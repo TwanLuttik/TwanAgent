@@ -102,7 +102,7 @@ function DockPill({
           >
             <div
               role="tooltip"
-              className="w-[15.5rem] rounded-2xl border border-line/55 bg-panel p-1 shadow-card"
+              className="w-64 rounded-xl border border-line/40 bg-panel p-1 shadow-card"
             >
               {items.length > 1 ? (
                 <div className="px-2 pt-1 pb-0.5 text-[10px] font-medium text-muted">
@@ -181,21 +181,24 @@ function RunningTipRow({
   running?: boolean;
   onOpen: (path: string, id: string) => void;
 }) {
-  const caption = preview.replace(/(…|\.\.\.)$/u, "").trim() || item.project;
-  const activityIcon = preview.trim() ? sidebarActivityIcon(caption) : "arrow.turn.down.right";
+  const live = preview.replace(/(…|\.\.\.)$/u, "").trim();
+  const caption = live || item.project;
+  const activityIcon = live ? sidebarActivityIcon(caption) : "folder";
   const down = Boolean(running && isProviderRetryStatus(caption));
   return (
     <button
       type="button"
       onClick={() => onOpen(item.path, item.id)}
-      className={`flex w-full items-start gap-2.5 rounded-xl px-2 py-1.5 text-left ${
-        selected ? "bg-wash" : "hover:bg-wash/80"
+      className={`flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left ${
+        selected ? "bg-wash-strong" : "hover:bg-wash"
       }`}
     >
-      <ProviderMark model={item.model} large />
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-inset/80">
+        <ProviderMark model={item.model} large />
+      </span>
       <span className="min-w-0 flex-1">
         <span className="block min-w-0 truncate text-[13px] leading-4 font-medium text-ink">{item.title}</span>
-        <span className={`mt-0.5 flex min-w-0 items-center gap-1 text-[11px] leading-4 ${down ? "text-warn" : "text-ink"}`}>
+        <span className={`mt-0.5 flex min-w-0 items-center gap-1 text-[11px] leading-4 ${down ? "text-warn" : "text-muted"}`}>
           <Symbol name={activityIcon} className="size-3 shrink-0" />
           <span className="min-w-0 truncate" title={caption}>
             {caption}

@@ -68,6 +68,60 @@ export function mcpSignIn(name: string): Promise<void> {
   return invoke("dev_mcp_sign_in", { name });
 }
 
+export type McpCatalogRow = {
+  name: string;
+  transport: "http" | "stdio";
+  url: string;
+  command: string;
+  template: string;
+  default_enabled: boolean;
+  project_enabled: boolean | null;
+  enabled: boolean;
+  authed: boolean;
+};
+
+export function mcpCatalog(projectPath = ""): Promise<McpCatalogRow[]> {
+  return invoke("dev_mcp_catalog", { projectPath, project_path: projectPath });
+}
+
+export function mcpAdd(input: {
+  name: string;
+  transport: "http" | "stdio";
+  url: string;
+  command: string;
+  args: string[];
+  template: string;
+}): Promise<McpCatalogRow> {
+  return invoke("dev_mcp_add", input);
+}
+
+export function mcpSetDefault(name: string, enabled: boolean): Promise<void> {
+  return invoke("dev_mcp_set_default", { name, enabled });
+}
+
+export function mcpSetProject(projectPath: string, name: string, mode: "default" | "on" | "off"): Promise<void> {
+  return invoke("dev_mcp_set_project", { projectPath, project_path: projectPath, name, mode });
+}
+
+export function mcpRemove(name: string): Promise<void> {
+  return invoke("dev_mcp_remove", { name });
+}
+
+export type SkillState = {
+  name: string;
+  default_enabled: boolean;
+  project_enabled: boolean | null;
+  enabled: boolean;
+};
+
+export function skillStates(projectPath: string, names: string[]): Promise<SkillState[]> {
+  return invoke("dev_skill_states", { projectPath, project_path: projectPath, names });
+}
+
+export function skillSetProject(projectPath: string, name: string, mode: "default" | "on" | "off"): Promise<void> {
+  return invoke("dev_skill_set_project", { projectPath, project_path: projectPath, name, mode });
+}
+
 export type SkillFile = {
   path: string;
   read_path: string;

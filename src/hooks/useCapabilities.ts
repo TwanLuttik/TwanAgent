@@ -1,14 +1,15 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { cloudSendWaiting } from "../lib/hosted";
 import { detectMcp, withMcpAuth, type DetectedMcpServer } from "../lib/mcp";
-import { detectSkills, parseSkillOrigin, type DetectedSkill } from "../lib/skill";
+import { detectSkills, parseSkillOrigin, type DetectedSkill, type SkillFileInput } from "../lib/skill";
 import { subscribeFileRefresh } from "../lib/file-structure";
 import type { RemoteWorkspace } from "../lib/permission";
+import type { McpCatalogRow, SkillFile } from "../lib/tauri";
 import * as api from "../lib/tauri";
 
 type Update<T> = Dispatch<SetStateAction<T>>;
 
-/** MCP servers and skills for the open project. A cloud project reads them from the server. */
+/** MCP servers and skills for the open project. A cloud project reads the paired machine. */
 export function useCapabilities({
   workspace,
   remoteWorkspace,
@@ -29,113 +30,16 @@ export function useCapabilities({
 
   useEffect(() => {
     let cancelled = false;
-    const loadMcp = () => {
+    const load = () => {
       if (cloudSendWaiting(Boolean(workspace), remoteKnown, remoteWorkspace, linkReady)) return;
       if (remoteWorkspace && workspace) {
-        void api
-          .workspaceCapabilities(workspace)
-          .then(async (remote) => {
-            if (!remote) {
-              if (!cancelled) {
-                setMcpServers([]);
-                setSkills([]);
-              }
-              return;
-            }
-            const home = new Map<string, string>();
-            for (const entry of remote.mcp) {
-              const split = entry.indexOf("\n");
-              if (split <= 0) continue;
-              home.set(entry.slice(0, split), entry.slice(split + 1));
-            }
-            const rows = await detectMcp({
-              readHome: async (path) => home.get(path) ?? null,
-              readWorkspace: workspace
-                ? async (path) => {
-                    try {
-                      return await api.readFile(workspace, path);
-                    } catch {
-                      return null;
-                    }
-                  }
-                : undefined,
-            });
-            if (cancelled) return;
-            setMcpServers(withMcpAuth(rows, remote.auth));
-            const grokToml = home.get(".grok/config.toml") ?? null;
-            setSkills(
-              detectSkills(
-                remote.skills.map((file) => ({
-                  source: file.path,
-                  origin: parseSkillOrigin(file.origin, file.path),
-                  contents: "",
-                })),
-                grokToml,
-              ),
-            );
-          })
-          .catch(() => {
-            if (!cancelled) {
-              setMcpServers([]);
-              setSkills([]);
-            }
-          });
+        void loadHosted(workspace, () => cancelled, setMcpServers, setSkills);
         return;
       }
-      void detectMcp({
-        readHome: async (path) => {
-          try {
-            return await api.readUserMcp(path);
-          } catch {
-            return null;
-          }
-        },
-        readWorkspace: workspace
-          ? async (path) => {
-              try {
-                return await api.readFile(workspace, path);
-              } catch {
-                return null;
-              }
-            }
-          : undefined,
-      }).then(async (rows) => {
-        let authed: string[] = [];
-        try {
-          authed = await api.mcpAuthNames();
-        } catch {
-          authed = [];
-        }
-        if (!cancelled) setMcpServers(withMcpAuth(rows, authed));
-      });
+      void loadLocal(workspace, () => cancelled, setMcpServers, setSkills);
     };
-    loadMcp();
-    const stopRefresh = subscribeFileRefresh(loadMcp);
-    if (remoteWorkspace) {
-      return () => {
-        cancelled = true;
-        stopRefresh();
-      };
-    }
-    void (async () => {
-      try {
-        const files = await api.listSkillFiles(workspace || null);
-        let grokToml: string | null = null;
-        try {
-          grokToml = await api.readUserMcp(".grok/config.toml");
-        } catch {
-          grokToml = null;
-        }
-        const inputs = files.map((file) => ({
-          source: file.path,
-          origin: parseSkillOrigin(file.origin, file.path),
-          contents: "",
-        }));
-        if (!cancelled) setSkills(detectSkills(inputs, grokToml));
-      } catch {
-        if (!cancelled) setSkills([]);
-      }
-    })();
+    load();
+    const stopRefresh = subscribeFileRefresh(load);
     return () => {
       cancelled = true;
       stopRefresh();
@@ -143,4 +47,125 @@ export function useCapabilities({
   }, [workspace, remoteWorkspace, remoteKnown, linkReady, setMcpServers, setSkills]);
 
   return { mcpBusy, setMcpBusy, skillBusy, setSkillBusy };
+}
+
+async function loadHosted(
+  workspace: string,
+  isCancelled: () => boolean,
+  setMcpServers: Update<DetectedMcpServer[]>,
+  setSkills: Update<DetectedSkill[]>,
+) {
+  try {
+    const remote = await api.workspaceCapabilities(workspace);
+    if (isCancelled()) return;
+    if (!remote) {
+      setMcpServers([]);
+      setSkills([]);
+      return;
+    }
+    const home = new Map<string, string>();
+    for (const entry of remote.mcp) {
+      const split = entry.indexOf("\n");
+      if (split <= 0) continue;
+      home.set(entry.slice(0, split), entry.slice(split + 1));
+    }
+    const rows = await detectMcp({
+      readHome: async (path) => home.get(path) ?? null,
+      readWorkspace: async (path) => {
+        try {
+          return await api.readFile(workspace, path);
+        } catch {
+          return null;
+        }
+      },
+    });
+    if (isCancelled()) return;
+    setMcpServers(withMcpAuth(rows, remote.auth));
+    setSkills(
+      detectSkills(
+        remote.skills.map((file) => ({
+          source: file.path,
+          origin: parseSkillOrigin(file.origin, file.path),
+          contents: file.contents,
+        })),
+        home.get(".grok/config.toml") ?? null,
+      ),
+    );
+  } catch {
+    if (!isCancelled()) {
+      setMcpServers([]);
+      setSkills([]);
+    }
+  }
+}
+
+async function loadLocal(
+  workspace: string,
+  isCancelled: () => boolean,
+  setMcpServers: Update<DetectedMcpServer[]>,
+  setSkills: Update<DetectedSkill[]>,
+) {
+  try {
+    const rows = await api.mcpCatalog(workspace);
+    if (!isCancelled()) setMcpServers(rows.map(catalogToServer));
+  } catch {
+    if (!isCancelled()) setMcpServers([]);
+  }
+  try {
+    const inputs = await localSkillInputs(workspace);
+    if (isCancelled()) return;
+    const base = detectSkills(inputs, null);
+    let statesKnown = true;
+    let states: { name: string; enabled: boolean }[] = [];
+    try {
+      states = await api.skillStates(
+        workspace,
+        base.map((row) => row.name),
+      );
+    } catch {
+      statesKnown = false;
+    }
+    if (isCancelled()) return;
+    if (!statesKnown) {
+      setSkills(base);
+      return;
+    }
+    const enabled = new Map(states.map((row) => [row.name, row.enabled]));
+    setSkills(base.map((row) => ({ ...row, enabled: enabled.get(row.name) ?? true })));
+  } catch {
+    if (!isCancelled()) setSkills([]);
+  }
+}
+
+function catalogToServer(row: McpCatalogRow): DetectedMcpServer {
+  const source = row.url || row.command || row.transport;
+  return {
+    name: row.name,
+    source,
+    sources: [source],
+    transport: row.transport,
+    enabled: row.enabled,
+    authed: row.authed,
+  };
+}
+
+async function localSkillInputs(workspace: string): Promise<SkillFileInput[]> {
+  const files = await api.listSkillFiles(workspace || null);
+  return Promise.all(
+    files.map(async (file) => ({
+      source: file.path,
+      origin: parseSkillOrigin(file.origin, file.path),
+      contents: await skillText(workspace, file),
+    })),
+  );
+}
+
+async function skillText(workspace: string, file: SkillFile): Promise<string> {
+  try {
+    if (file.home) return await api.readUserSkill(file.read_path);
+    if (!workspace) return "";
+    return await api.readFile(workspace, file.path);
+  } catch {
+    return "";
+  }
 }

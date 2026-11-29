@@ -267,7 +267,7 @@ function markdownComponents(
     hr: () => <hr className="my-4 border-line" />,
     table: ({ children }) => (
       <div className="my-3 overflow-x-auto overflow-y-hidden rounded-md border border-line first:mt-0 last:mb-0">
-        <table className="min-w-full border-collapse text-[13px] [overflow-wrap:normal]">
+        <table className="w-max min-w-full border-collapse text-[13px] leading-snug">
           {children}
         </table>
       </div>
@@ -275,13 +275,13 @@ function markdownComponents(
     thead: ({ children }) => <thead className="bg-panel">{children}</thead>,
     tr: ({ children }) => <tr className="border-b border-line last:border-b-0">{children}</tr>,
     th: ({ children }) => (
-      <th className="px-2.5 py-1.5 text-left align-bottom font-medium whitespace-nowrap text-ink">
-        {children}
+      <th className="px-3 py-2 text-left align-top font-medium text-ink">
+        <div className="w-max max-w-[20rem] min-w-[8rem] whitespace-normal [overflow-wrap:anywhere]">{children}</div>
       </th>
     ),
     td: ({ children }) => (
-      <td className="px-2.5 py-1.5 align-top [overflow-wrap:break-word] [&:not(:last-child)]:whitespace-nowrap">
-        {children}
+      <td className="px-3 py-2 align-top text-ink/85">
+        <div className="w-max max-w-[20rem] min-w-[8rem] whitespace-normal [overflow-wrap:anywhere]">{children}</div>
       </td>
     ),
     img: ({ src, alt }) => (

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { cloudSendWaiting, frameRunsToolsOnClient, hostedPromptFrame, hostedTranscriptsToWarm, hostedTurnStaysOnServer, linkChatsOnServer, linkSendBlock, projectLink, runHostedTurn, runPool, type HostedEvent, type HostedServer } from "../hosted.ts";
+import { cloudSendWaiting, commitHostedConfigToggle, frameRunsToolsOnClient, hostedGrokConfigText, hostedPromptFrame, hostedTranscriptsToWarm, hostedTurnStaysOnServer, linkChatsOnServer, linkSendBlock, projectLink, runHostedTurn, runPool, type HostedEvent, type HostedServer } from "../hosted.ts";
+import { setMcpEnabledInToml } from "../mcp.ts";
+import { setSkillEnabledInToml } from "../skill.ts";
 import type { ChatMessage } from "../core.ts";
 
 describe("hosted turns", () => {
@@ -232,3 +234,80 @@ describe("runPool", () => {
 async function drain(): Promise<void> {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
 }
+
+describe("hosted capability toggles", () => {
+  const remoteConfig = [
+    `.grok/config.toml
+disabled_mcp_servers = []
+
+[cli]
+auto_update = true
+
+[mcp_servers.notion]
+url = "https://mcp.notion.com/mcp"
+
+[skills]
+disabled = ["brainstorming"]
+`,
+    ".cursor/mcp.json\n{}",
+  ];
+
+  it("reads the paired machine's grok config and ignores the other home files", () => {
+    assert.match(hostedGrokConfigText(remoteConfig), /auto_update = true/);
+    assert.equal(hostedGrokConfigText([".cursor/mcp.json\n{}"]), "");
+    assert.equal(hostedGrokConfigText([]), "");
+  });
+
+  it("writes the edited grok config before the dock reloads", async () => {
+    const order: string[] = [];
+    let written = "";
+    await commitHostedConfigToggle({
+      entries: remoteConfig,
+      edit: (raw) => setMcpEnabledInToml(raw, "notion", false),
+      write: async (contents) => {
+        order.push("write");
+        written = contents;
+      },
+      reload: () => order.push("reload"),
+    });
+    assert.deepEqual(order, ["write", "reload"]);
+    assert.match(written, /"notion"/);
+    assert.match(written, /auto_update = true/);
+    assert.match(written, /brainstorming/);
+    assert.equal(written.includes(".cursor/mcp.json"), false);
+  });
+
+  it("edits the skill list in that same file", async () => {
+    let written = "";
+    await commitHostedConfigToggle({
+      entries: remoteConfig,
+      edit: (raw) => setSkillEnabledInToml(raw, "writing-plans", false),
+      write: async (contents) => {
+        written = contents;
+      },
+      reload: () => undefined,
+    });
+    assert.match(written, /writing-plans/);
+    assert.match(written, /brainstorming/);
+    assert.match(written, /\[mcp_servers\.notion\]/);
+  });
+
+  it("does not reload when the remote write fails", async () => {
+    let reloaded = false;
+    await assert.rejects(
+      () =>
+        commitHostedConfigToggle({
+          entries: remoteConfig,
+          edit: (raw) => raw,
+          write: async () => {
+            throw new Error("ssh down");
+          },
+          reload: () => {
+            reloaded = true;
+          },
+        }),
+      /ssh down/,
+    );
+    assert.equal(reloaded, false);
+  });
+});

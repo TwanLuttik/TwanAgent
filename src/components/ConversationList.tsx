@@ -176,7 +176,7 @@ export const ConversationList = memo(function ConversationList({
       onDragEnd={onDragEnd}
     >
       <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-        <div ref={listRef} className="flex flex-col gap-0.5" role="list">
+        <div ref={listRef} className="flex flex-col gap-1" role="list">
           {conversations.map((row) => (
             <SortableRow
               key={row.id}
@@ -450,7 +450,7 @@ const ConversationCard = memo(function ConversationCard({
   const activityText = running && caption ? sidebarActivityText(caption) : caption;
   const snippetQuiet = !running && !selected;
   const retrying = running && isProviderRetryStatus(activityText);
-  const snippetClass = `mt-px flex min-w-0 items-center gap-1 text-[11px] leading-[14px] transition-colors duration-150 ease-out motion-reduce:transition-none ${
+  const snippetClass = `mt-1 flex min-w-0 items-center gap-1 text-[11px] leading-[14px] transition-colors duration-150 ease-out motion-reduce:transition-none ${
     retrying ? "text-warn" : running ? "text-ink" : snippetQuiet ? "text-muted/55 group-hover/chat:text-muted" : "text-muted"
   }`;
   const arrowClass = `size-3 shrink-0 transition-opacity duration-150 ease-out motion-reduce:transition-none ${
@@ -483,7 +483,7 @@ const ConversationCard = memo(function ConversationCard({
           onSelect?.(rowId, { toggle: false, range: false });
           onOpen?.(rowId);
         }}
-        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1 pr-2 pl-2 text-left text-ink outline-none disabled:cursor-default"
+        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 pr-2 pl-2 text-left text-ink outline-none disabled:cursor-default"
       >
         <ChatLogo model={row.model} />
         <span className={`min-w-0 flex-1 ${onDelete ? "transition-[padding] duration-150 ease-out group-hover/chat:pr-4" : ""}`}>

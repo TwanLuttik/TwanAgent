@@ -11,6 +11,7 @@ import {
   loadSidebarCollapsed,
   loadSidebarFocus,
   loadPaneCollapsed,
+  loadDesignV2,
   loadExpandEdits,
   loadWrapLines,
   loadFileHoverCard,
@@ -51,6 +52,7 @@ import {
   saveWorkspace,
   saveMarkdownOpenMode,
   saveOpenFileTree,
+  setDesignV2,
   setExpandEdits,
   setWrapLines,
   setFileHoverCard,
@@ -241,6 +243,32 @@ describe("file hover card", () => {
     assert.equal(loadFileHoverCard(), false);
     localStorage.setItem("twanagent.fileHoverCard", "0");
     assert.equal(loadFileHoverCard(), false);
+  });
+});
+
+describe("design v2", () => {
+  beforeEach(() => {
+    mockStorage();
+  });
+
+  it("defaults to off when nothing is stored", () => {
+    assert.equal(loadDesignV2(), false);
+  });
+
+  it("saves and reloads the preference", () => {
+    setDesignV2(true);
+    assert.equal(loadDesignV2(), true);
+    setDesignV2(false);
+    assert.equal(loadDesignV2(), false);
+  });
+
+  it("treats off/false/0 as disabled", () => {
+    localStorage.setItem("twanagent.designV2", "off");
+    assert.equal(loadDesignV2(), false);
+    localStorage.setItem("twanagent.designV2", "false");
+    assert.equal(loadDesignV2(), false);
+    localStorage.setItem("twanagent.designV2", "0");
+    assert.equal(loadDesignV2(), false);
   });
 });
 

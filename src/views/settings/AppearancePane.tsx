@@ -3,6 +3,7 @@ import { Button } from "../../components/Button";
 import { ThemePicker } from "../../components/ThemePicker";
 import { DEFAULT_SCENE, isSceneId, SCENES, type SceneId } from "../../lib/ascii/scenes";
 import {
+  loadDesignV2,
   loadExpandEdits,
   loadFileHoverCard,
   loadLiveSocketDebug,
@@ -15,6 +16,7 @@ import {
   loadWrapLines,
   saveMarkdownOpenMode,
   saveSidebarAccountUsage,
+  setDesignV2,
   setExpandEdits,
   setFileHoverCard,
   setLiveSocketDebug,
@@ -43,6 +45,7 @@ export function AppearancePane() {
   const [spaceVideo, setSpaceVideo] = useState(() => isSceneId(loadSpaceCornerScene()));
   const [spaceImage, setSpaceImage] = useState<SpaceCornerImage | null>(() => loadSpaceCornerImage());
   const [pickingImage, setPickingImage] = useState(false);
+  const [designV2, setDesignV2On] = useState(() => loadDesignV2());
   const [fileHoverCard, setFileHoverCardOn] = useState(() => loadFileHoverCard());
   const [perfOverlay, setPerfOverlayOn] = useState(() => loadPerfOverlay());
   const [liveSocketDebug, setLiveSocketDebugOn] = useState(() => loadLiveSocketDebug());
@@ -185,6 +188,15 @@ export function AppearancePane() {
       </Group>
 
       <Group title="Chat">
+        <Toggle
+          title="Design V2"
+          text="Choice buttons on A, B, C replies. Tool calls stay on one line, then a short summary when they finish."
+          checked={designV2}
+          onChange={(next) => {
+            setDesignV2On(next);
+            setDesignV2(next);
+          }}
+        />
         <Toggle
           title="File hover cards"
           text="Show a small preview when you hover a file name."

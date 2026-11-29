@@ -94,16 +94,23 @@ pub async fn stream(
     {
         body["service_tier"] = serde_json::Value::String(tier.to_string());
     }
-    let resp = crate::model_providers::runner::http_client()
-        .post(twanagent_service::openai::RESPONSES_URL)
-        .bearer_auth(token)
-        .header("content-type", "application/json")
-        .header(reqwest::header::ACCEPT, "text/event-stream")
-        .header(reqwest::header::ACCEPT_ENCODING, "identity")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|err| Error::Other(format!("OpenAI request failed: {err}")))?;
+    let resp = match crate::model_providers::runner::until_stopped(
+        &cancel,
+        crate::model_providers::runner::http_client()
+            .post(twanagent_service::openai::RESPONSES_URL)
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .json(&body)
+            .send(),
+    )
+    .await
+    {
+        Err(()) => return Err(Error::Other("Stopped.".into())),
+        Ok(Err(err)) => return Err(Error::Other(format!("OpenAI request failed: {err}"))),
+        Ok(Ok(resp)) => resp,
+    };
     usage::remember_rate_headers(resp.headers());
     if !resp.status().is_success() {
         let status = resp.status();

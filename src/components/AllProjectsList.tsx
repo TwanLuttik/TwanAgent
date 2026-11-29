@@ -181,7 +181,7 @@ export function AllProjectsList({
       onDragEnd={onDragEnd}
     >
     <SortableContext items={favoriteProjectsFirst(groups, favoritePaths).map((group) => projectKey(group.path))} strategy={verticalListSortingStrategy}>
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-2">
       {pickedProjects.length >= 2 && onCreateGroup ? (
         <button
           type="button"
@@ -261,7 +261,7 @@ export function AllProjectsList({
                   setPickedProjects([]);
                   onOpenProject(group.path);
                 }}
-                className={`flex min-w-0 flex-1 items-center gap-1.5 py-[7px] pr-1 text-left text-[13px] font-medium ${
+                className={`flex min-w-0 flex-1 items-center gap-1.5 py-2 pr-1 text-left text-[13px] font-medium ${
                   current ? "text-ink" : "text-ink/75"
                 }`}
               >
@@ -351,7 +351,7 @@ export function AllProjectsList({
               </div>
             )}
             {showArchived || members.length === 0 ? null : (
-              <div className={grouped ? undefined : "mt-0.5 mb-0.5 ml-3 border-l border-line/40 pl-1.5"}>
+              <div className={grouped ? undefined : "my-1.5 ml-3 border-l border-line/40 pl-1.5"}>
                 {members.map((member) => {
                   const memberGit = gitByProject?.[projectGitKey(member.path)] ?? null;
                   const memberClosed = !chatQuery.trim() && isProjectCollapsed(collapsed, member.path);
@@ -386,7 +386,7 @@ export function AllProjectsList({
                         <button
                           type="button"
                           onClick={() => onOpenProject(member.path)}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-[5px] pr-1 text-left text-[12px]"
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1.5 pr-1 text-left text-[12px]"
                         >
                           <ProjectMark path={member.path} remote={Boolean(member.remote)} refresh={logoRefresh} className="size-3" />
                           <span className="min-w-0 flex-1 truncate">{member.name}</span>
@@ -452,7 +452,7 @@ export function AllProjectsList({
                 {showArchived ? "No archived chats" : "No chats yet"}
               </p>
             ) : (
-              <div className="mt-1">
+              <div className="mt-1.5">
                 {renderList(listed, {
                   showArchived: chatQuery.trim() ? false : showArchived,
                   place: {

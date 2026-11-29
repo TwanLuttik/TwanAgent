@@ -10,13 +10,18 @@ use super::{
 };
 use crate::error::{Error, Result};
 
-pub(super) fn search(app: &AppHandle, data_dir: &Path, arguments: &str) -> Result<String> {
+pub(super) fn search(
+    app: &AppHandle,
+    data_dir: &Path,
+    arguments: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
     let app = app.clone();
     let data_dir = data_dir.to_path_buf();
     let arguments = arguments.to_string();
     let stream = uuid::Uuid::new_v4().to_string();
     tauri::async_runtime::block_on(crate::web_search::search(
-        &app, &data_dir, &stream, &arguments,
+        &app, &data_dir, &stream, &arguments, cancel,
     ))
 }
 

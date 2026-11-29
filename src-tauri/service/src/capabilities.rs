@@ -68,6 +68,27 @@ struct ServerSpec {
     enabled: bool,
 }
 
+/// Servers and skill on/off for one turn. Home config files are not read.
+/// Workspace MCP files still add servers this list does not know.
+#[derive(Clone, Debug, Default)]
+pub struct TurnCatalog {
+    pub servers: Vec<CatalogServer>,
+    pub disabled_skills: Vec<String>,
+    /// Skills a project turned on. A workspace config must not turn them back off.
+    pub kept_skills: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CatalogServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub enabled: bool,
+}
+
 pub struct Capabilities {
     skills: Vec<Skill>,
     tools: Vec<McpTool>,
@@ -148,8 +169,22 @@ pub fn install(id: &str, workspace: &Path, home: &Path) -> Guard {
 
 /// `workspaces` is the group folder first, then each member. A normal project passes one path.
 pub fn install_roots(id: &str, workspaces: &[PathBuf], home: &Path) -> Guard {
+    install_prepared(id, prepare_with(workspaces, home, None))
+}
+
+/// Same as `install_roots`, but home servers and skill on/off come from `catalog`.
+pub fn install_catalog(
+    id: &str,
+    workspaces: &[PathBuf],
+    home: &Path,
+    catalog: &TurnCatalog,
+) -> Guard {
+    install_prepared(id, prepare_with(workspaces, home, Some(catalog)))
+}
+
+fn install_prepared(id: &str, caps: Capabilities) -> Guard {
     let id = id.trim();
-    let slot = Arc::new(Mutex::new(prepare_roots(workspaces, home)));
+    let slot = Arc::new(Mutex::new(caps));
     if let Ok(mut map) = slots().lock() {
         map.insert(id.to_string(), slot.clone());
     }
@@ -200,6 +235,17 @@ pub fn load_skill_at(workspace: &Path, home: &Path, name: &str) -> String {
     caps.invoke_skill(name)
 }
 
+/// Like `load_skill_at`, but skill on/off is the provided list instead of the Grok toml.
+pub fn load_skill_filtered(
+    workspace: &Path,
+    home: &Path,
+    name: &str,
+    disabled: &[String],
+) -> String {
+    let caps = discover_roots_with(&[workspace.to_path_buf()], home, Some(disabled));
+    caps.invoke_skill(name)
+}
+
 fn with_caps<T>(conversation_id: &str, f: impl FnOnce(&Capabilities) -> T) -> T
 where
     T: Default,
@@ -220,8 +266,19 @@ fn discover(workspace: &Path, home: &Path) -> Capabilities {
 }
 
 fn discover_roots(workspaces: &[PathBuf], home: &Path) -> Capabilities {
+    discover_roots_with(workspaces, home, None)
+}
+
+fn discover_roots_with(
+    workspaces: &[PathBuf],
+    home: &Path,
+    skill_disabled: Option<&[String]>,
+) -> Capabilities {
     let grok = home.join(".grok");
-    let disabled_skills = disabled_names(&grok.join("config.toml"), "skills", "disabled");
+    let disabled_skills = match skill_disabled {
+        Some(names) => names.to_vec(),
+        None => disabled_names(&grok.join("config.toml"), "skills", "disabled"),
+    };
     let mut disabled_mcp = disabled_names(&grok.join("config.toml"), "", "disabled_mcp_servers");
     for workspace in workspaces {
         disabled_mcp.extend(disabled_names(
@@ -274,24 +331,25 @@ fn discover_roots(workspaces: &[PathBuf], home: &Path) -> Capabilities {
     }
 }
 
-fn prepare_full(workspaces: &[PathBuf], home: &Path) -> Capabilities {
+fn prepare_with(
+    workspaces: &[PathBuf],
+    home: &Path,
+    catalog: Option<&TurnCatalog>,
+) -> Capabilities {
     let workspace = workspaces.first().cloned().unwrap_or_default();
     let grok = home.join(".grok");
-    let mut disabled_skill_names = disabled_names(&grok.join("config.toml"), "skills", "disabled");
-    let mut disabled_mcp = disabled_names(&grok.join("config.toml"), "", "disabled_mcp_servers");
-    for root in workspaces {
-        disabled_mcp.extend(disabled_names(
-            &root.join(".grok/config.toml"),
-            "",
-            "disabled_mcp_servers",
-        ));
-        for name in disabled_names(&root.join(".grok/config.toml"), "skills", "disabled") {
-            if !disabled_skill_names.iter().any(|row| row == &name) {
-                disabled_skill_names.push(name);
-            }
-        }
+    let (mut disabled_skill_names, mut listed) = match catalog {
+        Some(catalog) => (catalog.disabled_skills.clone(), specs_from_catalog(catalog)),
+        None => file_sources(workspaces, home, &grok),
+    };
+    if let Some(catalog) = catalog {
+        merge_workspace_sources(
+            workspaces,
+            &mut disabled_skill_names,
+            &catalog.kept_skills,
+            &mut listed,
+        );
     }
-    let disabled_set: HashSet<String> = disabled_mcp.iter().cloned().collect();
     let mut skills = Vec::new();
     let mut seen = HashSet::new();
     let mut disabled_skills = 0usize;
@@ -311,11 +369,11 @@ fn prepare_full(workspaces: &[PathBuf], home: &Path) -> Capabilities {
     let mut servers = Vec::new();
     let mut disabled_mcp_names = Vec::new();
     let mut seen_servers = HashSet::new();
-    for server in read_servers(workspaces, home) {
+    for server in listed {
         if !seen_servers.insert(server.name.clone()) {
             continue;
         }
-        if !server.enabled || disabled_set.contains(&server.name) {
+        if !server.enabled {
             disabled_mcp_names.push(server.name);
             continue;
         }
@@ -403,8 +461,92 @@ fn prepare_full(workspaces: &[PathBuf], home: &Path) -> Capabilities {
     caps
 }
 
-fn prepare_roots(workspaces: &[PathBuf], home: &Path) -> Capabilities {
-    prepare_full(workspaces, home)
+fn file_sources(
+    workspaces: &[PathBuf],
+    home: &Path,
+    grok: &Path,
+) -> (Vec<String>, Vec<ServerSpec>) {
+    let mut disabled_skill_names = disabled_names(&grok.join("config.toml"), "skills", "disabled");
+    let mut disabled_mcp = disabled_names(&grok.join("config.toml"), "", "disabled_mcp_servers");
+    for root in workspaces {
+        disabled_mcp.extend(disabled_names(
+            &root.join(".grok/config.toml"),
+            "",
+            "disabled_mcp_servers",
+        ));
+        for name in disabled_names(&root.join(".grok/config.toml"), "skills", "disabled") {
+            if !disabled_skill_names.iter().any(|row| row == &name) {
+                disabled_skill_names.push(name);
+            }
+        }
+    }
+    let disabled_set: HashSet<String> = disabled_mcp.iter().cloned().collect();
+    let mut servers = read_servers(workspaces, home);
+    for server in &mut servers {
+        if disabled_set.contains(&server.name) {
+            server.enabled = false;
+        }
+    }
+    (disabled_skill_names, servers)
+}
+
+/// Catalog rows win on name. A project file can still add a server the catalog does not have,
+/// and can turn that extra server off. It cannot turn a catalog server back on or off.
+fn merge_workspace_sources(
+    workspaces: &[PathBuf],
+    disabled_skills: &mut Vec<String>,
+    kept_skills: &[String],
+    servers: &mut Vec<ServerSpec>,
+) {
+    let mut disabled_mcp = Vec::new();
+    let mut skill_off = Vec::new();
+    for root in workspaces {
+        disabled_mcp.extend(disabled_names(
+            &root.join(".grok/config.toml"),
+            "",
+            "disabled_mcp_servers",
+        ));
+        skill_off.extend(disabled_names(
+            &root.join(".grok/config.toml"),
+            "skills",
+            "disabled",
+        ));
+    }
+    let disabled_set: HashSet<String> = disabled_mcp.into_iter().collect();
+    let known: HashSet<String> = servers.iter().map(|server| server.name.clone()).collect();
+    for mut server in read_server_paths(&workspace_server_paths(workspaces)) {
+        if known.contains(&server.name) || servers.iter().any(|row| row.name == server.name) {
+            continue;
+        }
+        if disabled_set.contains(&server.name) {
+            server.enabled = false;
+        }
+        servers.push(server);
+    }
+    for name in skill_off {
+        if kept_skills.iter().any(|row| row == &name) {
+            continue;
+        }
+        if !disabled_skills.iter().any(|row| row == &name) {
+            disabled_skills.push(name);
+        }
+    }
+}
+
+fn specs_from_catalog(catalog: &TurnCatalog) -> Vec<ServerSpec> {
+    catalog
+        .servers
+        .iter()
+        .map(|server| ServerSpec {
+            name: server.name.clone(),
+            command: server.command.clone(),
+            args: server.args.clone(),
+            env: server.env.clone(),
+            url: server.url.clone(),
+            headers: server.headers.clone(),
+            enabled: server.enabled,
+        })
+        .collect()
 }
 
 impl Capabilities {
@@ -1025,7 +1167,7 @@ fn read_skill(path: &Path) -> Option<Skill> {
     })
 }
 
-fn normalize_skill_name(raw: &str) -> String {
+pub fn normalize_skill_name(raw: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
     for ch in raw.trim().chars() {
@@ -1127,13 +1269,8 @@ fn strip_quotes(value: &str) -> String {
     value.to_string()
 }
 
-fn read_servers(workspaces: &[PathBuf], home: &Path) -> Vec<ServerSpec> {
-    let mut out = Vec::new();
-    let mut paths = vec![
-        home.join(".grok/config.toml"),
-        home.join(".cursor/mcp.json"),
-        home.join(".claude.json"),
-    ];
+fn workspace_server_paths(workspaces: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     for workspace in workspaces {
         paths.push(workspace.join(".mcp.json"));
         paths.push(workspace.join("mcp.json"));
@@ -1141,8 +1278,23 @@ fn read_servers(workspaces: &[PathBuf], home: &Path) -> Vec<ServerSpec> {
         paths.push(workspace.join(".vscode/mcp.json"));
         paths.push(workspace.join(".grok/config.toml"));
     }
+    paths
+}
+
+fn read_servers(workspaces: &[PathBuf], home: &Path) -> Vec<ServerSpec> {
+    let mut paths = vec![
+        home.join(".grok/config.toml"),
+        home.join(".cursor/mcp.json"),
+        home.join(".claude.json"),
+    ];
+    paths.extend(workspace_server_paths(workspaces));
+    read_server_paths(&paths)
+}
+
+fn read_server_paths(paths: &[PathBuf]) -> Vec<ServerSpec> {
+    let mut out = Vec::new();
     for path in paths {
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
         if path.extension().and_then(|ext| ext.to_str()) == Some("toml") {
@@ -1638,5 +1790,84 @@ for line in sys.stdin:
         assert!(shared_from_api);
         assert_eq!(names.iter().filter(|name| *name == "shared").count(), 1);
         assert!(names.iter().any(|name| name == "only-web"));
+    }
+
+    #[test]
+    fn a_catalog_replaces_file_discovery() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".grok")).unwrap();
+        fs::write(
+            home.path().join(".grok/config.toml"),
+            "[skills]\ndisabled = [\"hidden\"]\n\n[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join(".grok/skills/hidden")).unwrap();
+        fs::write(
+            root.path().join(".grok/skills/hidden/SKILL.md"),
+            "---\nname: hidden\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join(".grok/skills/commit")).unwrap();
+        fs::write(
+            root.path().join(".grok/skills/commit/SKILL.md"),
+            "---\nname: commit\n---\n",
+        )
+        .unwrap();
+        let catalog = TurnCatalog {
+            servers: vec![
+                CatalogServer {
+                    name: "docs".into(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                    url: String::new(),
+                    headers: Vec::new(),
+                    enabled: false,
+                },
+                CatalogServer {
+                    name: "only".into(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                    url: String::new(),
+                    headers: Vec::new(),
+                    enabled: true,
+                },
+            ],
+            disabled_skills: vec!["commit".into()],
+            kept_skills: vec!["hidden".into()],
+        };
+        fs::write(
+            root.path().join(".mcp.json"),
+            r#"{"mcpServers":{"repo":{"command":"echo"},"wiki":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join(".grok/config.toml"),
+            "disabled_mcp_servers = [\"wiki\"]\n\n[skills]\ndisabled = [\"hidden\"]\n",
+        )
+        .unwrap();
+        let caps = prepare_with(&[root.path().to_path_buf()], home.path(), Some(&catalog));
+        assert_eq!(
+            caps.skills
+                .iter()
+                .map(|skill| skill.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["hidden"]
+        );
+        assert_eq!(caps.disabled_skills, 1);
+        assert_eq!(
+            caps.disabled_mcp,
+            vec!["docs".to_string(), "wiki".to_string()]
+        );
+        assert!(caps.connected.is_empty());
+        assert!(caps.failed.iter().any(|(name, _)| name == "only"));
+        assert!(caps.failed.iter().any(|(name, _)| name == "repo"));
+        assert!(!caps.disabled_mcp.iter().any(|name| name == "notion"));
+        assert!(!caps.failed.iter().any(|(name, _)| name == "wiki"));
+        let from_files = discover(root.path(), home.path());
+        assert!(from_files.skills.iter().all(|skill| skill.name != "hidden"));
+        assert_eq!(from_files.skills[0].name, "commit");
     }
 }

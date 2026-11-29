@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result};
 use crate::process::WindowlessCommand;
 
-use super::mcp::{mcp_name_ok, read_user_mcp, USER_MCP_FILES};
+use super::mcp::mcp_name_ok;
 
 const CALLBACK_PATH: &str = "/callback";
 const AUTH_WAIT: Duration = Duration::from_secs(180);
@@ -70,96 +70,15 @@ pub fn mcp_sign_in(name: &str) -> Result<()> {
 }
 
 fn find_remote_server(name: &str) -> Result<RemoteMcp> {
-    let mut found: Option<RemoteMcp> = None;
-    for path in USER_MCP_FILES {
-        let Ok(contents) = read_user_mcp(path) else {
-            continue;
-        };
-        if let Some(url) = remote_url_in(path, &contents, name) {
-            found = Some(RemoteMcp {
-                name: name.to_string(),
-                url,
-            });
-        }
-    }
-    found.ok_or_else(|| {
+    let url = crate::appdb::http_url_for(name)?.ok_or_else(|| {
         Error::Other(format!(
-            "{name} has no remote URL. Add url = \"https://…\" under its MCP config, then try again."
+            "{name} has no remote URL. Add it in Settings, then try again."
         ))
+    })?;
+    Ok(RemoteMcp {
+        name: name.to_string(),
+        url,
     })
-}
-
-fn remote_url_in(path: &str, contents: &str, name: &str) -> Option<String> {
-    if path.ends_with(".toml") {
-        return toml_server_url(contents, name);
-    }
-    json_server_url(contents, name)
-}
-
-fn json_server_url(contents: &str, name: &str) -> Option<String> {
-    let raw: Value = serde_json::from_str(contents).ok()?;
-    let map = raw
-        .get("mcpServers")
-        .or_else(|| raw.get("servers"))
-        .or_else(|| raw.get("mcp").and_then(|mcp| mcp.get("servers")))?
-        .as_object()?;
-    let entry = map.get(name)?;
-    http_url(entry.get("url").and_then(|value| value.as_str()))
-}
-
-fn toml_server_url(contents: &str, name: &str) -> Option<String> {
-    let mut current: Option<String> = None;
-    let mut url: Option<String> = None;
-    for raw in contents.lines() {
-        let line = raw.trim();
-        if let Some(header) = toml_header(line) {
-            if current.as_deref() == Some(name) {
-                if let Some(found) = url.clone() {
-                    return Some(found);
-                }
-            }
-            current = Some(header);
-            url = None;
-            continue;
-        }
-        if current.as_deref() != Some(name) {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() == "url" {
-            url = http_url(Some(unquote(value.trim())));
-        }
-    }
-    if current.as_deref() == Some(name) {
-        url
-    } else {
-        None
-    }
-}
-
-fn toml_header(line: &str) -> Option<String> {
-    let quoted = line
-        .strip_prefix("[mcp_servers.\"")
-        .and_then(|rest| rest.split('"').next())
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
-    if quoted.is_some() {
-        return quoted.map(str::to_string);
-    }
-    let rest = line.strip_prefix("[mcp_servers.")?;
-    let name = rest.split(['.', ']']).next()?.trim();
-    (!name.is_empty()).then(|| name.to_string())
-}
-
-fn unquote(value: &str) -> &str {
-    value.trim().trim_matches(|c| c == '"' || c == '\'').trim()
-}
-
-fn http_url(value: Option<&str>) -> Option<String> {
-    let url = value?.trim();
-    (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_string())
 }
 
 fn discover(resource_url: &str) -> Result<AuthServer> {
@@ -752,25 +671,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_linear_url_from_grok_toml_and_cursor_json() {
-        let toml = r#"
-[mcp_servers.linear]
-url = "https://mcp.linear.app/mcp"
-enabled = true
-
-[mcp_servers.notion]
-url = "https://mcp.notion.com/mcp"
-"#;
+    fn sign_in_reads_the_saved_http_url() {
+        let data = tempfile::tempdir().unwrap();
+        let conn = crate::appdb::open(data.path()).unwrap();
+        crate::appdb::add_mcp(
+            &conn,
+            crate::appdb::McpDraft {
+                name: "linear".into(),
+                transport: "http".into(),
+                url: "https://mcp.linear.app/mcp".into(),
+                command: String::new(),
+                args: Vec::new(),
+                template: "linear".into(),
+            },
+        )
+        .unwrap();
+        crate::appdb::add_mcp(
+            &conn,
+            crate::appdb::McpDraft {
+                name: "local".into(),
+                transport: "stdio".into(),
+                url: String::new(),
+                command: "npx".into(),
+                args: Vec::new(),
+                template: String::new(),
+            },
+        )
+        .unwrap();
         assert_eq!(
-            toml_server_url(toml, "linear").as_deref(),
+            crate::appdb::saved_http_url(&conn, "linear")
+                .unwrap()
+                .as_deref(),
             Some("https://mcp.linear.app/mcp")
         );
-        let json = r#"{"mcpServers":{"linear":{"url":"https://mcp.linear.app/sse"}}}"#;
-        assert_eq!(
-            json_server_url(json, "linear").as_deref(),
-            Some("https://mcp.linear.app/sse")
-        );
-        assert!(json_server_url(json, "missing").is_none());
+        assert!(crate::appdb::saved_http_url(&conn, "local")
+            .unwrap()
+            .is_none());
+        assert!(crate::appdb::saved_http_url(&conn, "missing")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -1,7 +1,17 @@
+mod catalog;
 mod projects;
 mod schema;
 mod settings;
 mod sidebar;
+
+pub use catalog::{
+    add_mcp, catalog_imported, disabled_skill_names, ensure_imported, grok_config_from_catalog,
+    http_url_for, list_mcp, project_enabled_skills, remove_mcp, runtime_mcp, set_mcp_default,
+    set_mcp_project, set_skill_project, skill_states, McpDraft, McpListRow, SkillState,
+};
+// OAuth tests call this. The app uses `http_url_for`.
+#[allow(unused_imports)]
+pub use catalog::saved_http_url;
 
 pub use projects::{
     add_project, add_project_named, import_legacy_projects, list_projects, project_key_public,

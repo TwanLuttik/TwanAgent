@@ -50,6 +50,9 @@ impl AppState {
             ) {
                 eprintln!("app database project import failed: {err}");
             }
+            if let Err(err) = appdb::ensure_imported(&conn) {
+                eprintln!("mcp catalog import failed: {err}");
+            }
         }
         Self {
             data_dir,

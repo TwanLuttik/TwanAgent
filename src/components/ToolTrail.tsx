@@ -8,7 +8,8 @@ import {
   type ToolFileChange,
   type ToolTrailRow,
 } from "../lib/core";
-import { loadExpandEdits, subscribePrefs } from "../lib/prefs";
+import { loadDesignV2, loadExpandEdits, subscribePrefs } from "../lib/prefs";
+import { collapsedToolRows, finishedToolLine } from "../lib/tool-line";
 import { lineDiffRows, type LineDiffPart, type LineDiffRow } from "../lib/line-diff";
 import { toolRevealNextAt, toolRevealSteps, toolRowsVisibleOnMount } from "../lib/tool-reveal";
 import { isSubagentLabel, subagentCardTitle, type SubagentRun } from "../lib/subagent";
@@ -34,6 +35,12 @@ export function resetSeenToolSignatures(): void {
 /** Drop one chat so the next time it opens, its current rows do not animate in. */
 export function forgetSeenToolSignature(conversationId: string): void {
   if (conversationId) seenToolSignatures.delete(conversationId);
+}
+
+function useDesignV2(): boolean {
+  const [on, setOn] = useState(() => loadDesignV2());
+  useEffect(() => subscribePrefs(() => setOn(loadDesignV2())), []);
+  return on;
 }
 
 function prefersReducedMotion(): boolean {
@@ -138,10 +145,11 @@ export function ToolTrail({
   const signature = rows.map((row) => row.label).join("\n");
   if (rows.length === 0) return null;
   const trail = { model, modelName, runningOpenIds, runs, onOpen };
+  const summary = finishedToolLine(labels);
   if (!live) {
     // History renders before the live trail. Writing its labels here made opening
     // a running chat look like a new batch, so every call already finished staggered in.
-    return <ToolTrailRows rows={rows} trail={trail} />;
+    return <ToolTrailRows rows={rows} summary={summary} trail={trail} />;
   }
   return (
     <LiveToolTrail
@@ -149,6 +157,7 @@ export function ToolTrail({
       rows={rows}
       signature={signature}
       conversationId={conversationId}
+      summary={summary}
       trail={trail}
     />
   );
@@ -166,11 +175,13 @@ function LiveToolTrail({
   rows,
   signature,
   conversationId,
+  summary,
   trail,
 }: {
   rows: ReturnType<typeof foldToolTrailRows>;
   signature: string;
   conversationId: string;
+  summary: string;
   trail: SubagentTrail;
 }) {
   // Read before this paint records itself, so a remount can tell new rows from ones already shown.
@@ -183,42 +194,98 @@ function LiveToolTrail({
   useEffect(() => {
     seenToolSignatures.set(conversationId, signature);
   }, [conversationId, signature]);
-  return <ToolTrailRows rows={visible} spinningLast animateFrom={settledOnMount} trail={trail} />;
+  return <ToolTrailRows rows={visible} summary={summary} spinningLast animateFrom={settledOnMount} trail={trail} />;
+}
+
+function FinishedToolLine({ text, open, onToggle }: { text: string; open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className="group flex min-w-0 cursor-pointer items-center gap-2 text-left text-[13px] leading-5 text-muted hover:text-ink"
+    >
+      <Symbol name="wrench.fill" className="size-3.5 text-muted/80 group-hover:text-ink" />
+      <span className="min-w-0 truncate">{text}</span>
+    </button>
+  );
 }
 
 function ToolTrailRows({
   rows,
+  summary = "",
   spinningLast = false,
   animateFrom = rows.length,
   trail,
 }: {
   rows: ReturnType<typeof foldToolTrailRows>;
+  /** Design V2 summary once this batch is done. Empty while the line is still changing. */
+  summary?: string;
   spinningLast?: boolean;
   /** First row index that should fade in. Earlier rows render in place. */
   animateFrom?: number;
   trail: SubagentTrail;
 }) {
+  const designV2 = useDesignV2();
+  const [open, setOpen] = useState(false);
+  const doneSummary = designV2 && !spinningLast ? summary : "";
+  const shown = !designV2
+    ? rows
+    : doneSummary
+      ? collapsedToolRows(rows).filter((row) => isSubagentLabel(row.label))
+      : collapsedToolRows(rows);
+  const latest = rows[rows.length - 1];
   return (
     <div className="mb-3" aria-label="Tool activity">
       <div>
-        {rows.map((row, i) => (
-          <motion.div
-            key={`${row.label}-${i}`}
-            initial={i >= animateFrom ? { opacity: 0, y: 6 } : false}
-            animate={{ opacity: 1, y: 0 }}
-            transition={REVEAL}
-          >
-            <ToolCallBlock
-              label={row.label}
-              change={row.change}
-              detail={row.detail}
-              openId={row.openId}
-              children={row.children}
-              spinning={spinningLast && i === rows.length - 1 && !isSubagentLabel(row.label)}
-              trail={trail}
-            />
-          </motion.div>
-        ))}
+        {doneSummary ? (
+          <FinishedToolLine text={doneSummary} open={open} onToggle={() => setOpen((value) => !value)} />
+        ) : null}
+        {doneSummary ? (
+          <ToolCallBody show={open}>
+            {() => (
+              <div className="mt-1">
+                {rows.map((row, i) =>
+                  isSubagentLabel(row.label) ? null : (
+                    <ToolCallBlock
+                      key={`${row.label}-${i}`}
+                      label={row.label}
+                      change={row.change}
+                      detail={row.detail}
+                      openId={row.openId}
+                      children={row.children}
+                      trail={trail}
+                    />
+                  ),
+                )}
+              </div>
+            )}
+          </ToolCallBody>
+        ) : null}
+        <div className={doneSummary && shown.length ? "mt-1" : undefined}>
+        {shown.map((row, i) => {
+          const lineOnly = designV2 && !isSubagentLabel(row.label);
+          return (
+            <motion.div
+              key={lineOnly ? "tool-line" : `${row.label}-${i}`}
+              initial={!lineOnly && i >= animateFrom ? { opacity: 0, y: 6 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              transition={REVEAL}
+            >
+              <ToolCallBlock
+                label={row.label}
+                change={row.change}
+                detail={row.detail}
+                openId={row.openId}
+                children={row.children}
+                spinning={spinningLast && row === latest && !isSubagentLabel(row.label)}
+                lineOnly={lineOnly}
+                trail={trail}
+              />
+            </motion.div>
+          );
+        })}
+        </div>
       </div>
     </div>
   );
@@ -267,6 +334,7 @@ function ToolCallBlock({
   children = [],
   spinning = false,
   counts = true,
+  lineOnly = false,
   trail,
 }: {
   label: string;
@@ -277,6 +345,8 @@ function ToolCallBlock({
   spinning?: boolean;
   /** Child calls keep their own diff, but the parent already shows the total. */
   counts?: boolean;
+  /** Design V2. One line, no diff or command body. */
+  lineOnly?: boolean;
   trail?: SubagentTrail;
 }) {
   if (isSubagentLabel(label)) {
@@ -301,6 +371,7 @@ function ToolCallBlock({
       children={children}
       spinning={spinning}
       counts={counts}
+      lineOnly={lineOnly}
       trail={trail}
     />
   );
@@ -313,6 +384,7 @@ function ExpandableToolCall({
   children = [],
   spinning = false,
   counts = true,
+  lineOnly = false,
   trail,
 }: {
   label: string;
@@ -321,6 +393,7 @@ function ExpandableToolCall({
   children?: ToolTrailRow[];
   spinning?: boolean;
   counts?: boolean;
+  lineOnly?: boolean;
   trail?: SubagentTrail;
 }) {
   const hasDiff = change != null && (change.added.length > 0 || change.removed.length > 0);
@@ -329,7 +402,7 @@ function ExpandableToolCall({
   const searching = label.startsWith("Web search");
   const nested = children.length > 0;
   const [open, setOpen] = useState(() => nested || searching || (hasDiff && expandEdits));
-  const canOpen = nested || hasDiff || command.length > 0;
+  const canOpen = !lineOnly && (nested || hasDiff || command.length > 0);
   const show = open && canOpen;
 
   useEffect(() => subscribePrefs(() => setExpandEditsOn(loadExpandEdits())), []);
@@ -356,7 +429,19 @@ function ExpandableToolCall({
         }`}
       >
         <ToolMark label={label} />
-        <ToolLabel label={label} />
+        {lineOnly ? (
+          <motion.span
+            key={label}
+            className="flex min-w-0"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={REVEAL}
+          >
+            <ToolLabel label={label} />
+          </motion.span>
+        ) : (
+          <ToolLabel label={label} />
+        )}
         {counts && change && (change.additions > 0 || change.deletions > 0) ? <LineChangeCounts change={change} /> : null}
         <span className="min-w-0 flex-1" />
         {spinning ? <LiveSpinner /> : null}

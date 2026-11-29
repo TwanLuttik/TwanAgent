@@ -19,6 +19,24 @@ export const MCP_CONFIG_PATHS = [
 
 export const HOME_MCP_CONFIG_PATHS = [".grok/config.toml", ".cursor/mcp.json", ".claude.json"] as const;
 
+/** HTTP templates. Sign-in is OAuth. There is no token field. */
+export const MCP_TEMPLATES = [
+  { id: "railway", label: "Railway", url: "https://mcp.railway.com/mcp" },
+  { id: "linear", label: "Linear", url: "https://mcp.linear.app/mcp" },
+  { id: "notion", label: "Notion", url: "https://mcp.notion.com/mcp" },
+  { id: "github", label: "GitHub", url: "https://api.githubcopilot.com/mcp/" },
+] as const;
+
+/** `base`, then `base_2`, `base_3`, … */
+export function nextMcpName(base: string, taken: Iterable<string>): string {
+  const names = new Set(taken);
+  const trimmed = base.trim();
+  if (!trimmed || !names.has(trimmed)) return trimmed;
+  let n = 2;
+  while (names.has(`${trimmed}_${n}`)) n += 1;
+  return `${trimmed}_${n}`;
+}
+
 export function parseMcpConfig(source: string, contents: string): DetectedMcpServer[] {
   if (source.endsWith(".toml")) return parseGrokMcpToml(source, contents);
   return parseMcpJson(source, contents);

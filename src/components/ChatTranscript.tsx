@@ -1,5 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { letteredChoice, type LetteredChoice } from "../lib/lettered-choice";
+import { loadDesignV2, subscribePrefs } from "../lib/prefs";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { OptionSelector } from "./OptionSelector";
 import { FilePathTip, PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
 import { forgetSeenToolSignature, ToolTrail } from "./ToolTrail";
@@ -64,7 +67,27 @@ function ModelMark({ model, name }: { model: string; name?: string }) {
   );
 }
 
-/** The concluding reply. Narration that is still followed by tool calls is not it. */
+function useDesignV2(): boolean {
+  const [on, setOn] = useState(() => loadDesignV2());
+  useEffect(() => subscribePrefs(() => setOn(loadDesignV2())), []);
+  return on;
+}
+
+/** The reply the user would answer. Narration that is still followed by tool calls is not it. */
+function concludingAssistantText(items: TranscriptItem[]): string {
+  const rest = items[0]?.kind === "user" ? items.slice(1) : items;
+  let last = -1;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i]?.kind === "assistant") last = i;
+  }
+  if (last < 0) return "";
+  for (let i = last + 1; i < rest.length; i++) {
+    if (rest[i]?.kind === "tools") return "";
+  }
+  const item = rest[last];
+  return item?.kind === "assistant" ? item.content : "";
+}
+
 function finalAssistantIndex(rest: TranscriptTurn["rest"]): number {
   let last = -1;
   for (let i = 0; i < rest.length; i++) {
@@ -217,6 +240,7 @@ export function ChatTranscript({
   subagents = [],
   subagentRuns,
   onOpenConversation,
+  onChooseOption,
 }: {
   messages: ChatMessage[];
   streamText: string;
@@ -238,6 +262,8 @@ export function ChatTranscript({
   /** Latest tool and start time, keyed by subagent conversation id. */
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
   onOpenConversation?: (id: string) => void;
+  /** Sends the letter of a Design V2 choice. Absent until that setting is wired. */
+  onChooseOption?: (letter: string) => void;
 }) {
   // splitLiveTranscript parses messages once and returns the same settled turns
   // while only the stream changes, so SettledTurn does not rebuild per token.
@@ -333,6 +359,11 @@ export function ChatTranscript({
     if (!scrollerNeedsOlderPage(el, visible.hidden || split.moreAbove)) return;
     revealOnePage();
   }, [visible.hidden, split.moreAbove, limit, messages, conversationId]);
+  const designV2 = useDesignV2();
+  const choice = useMemo(() => {
+    if (!designV2 || busy || streamText.trim() || !onChooseOption) return null;
+    return letteredChoice(concludingAssistantText(visible.tail));
+  }, [designV2, busy, streamText, onChooseOption, visible.tail]);
   const showTail = visible.tail.length > 0;
   const tailKeyStart = split.tail.length - visible.tail.length;
   return (
@@ -363,6 +394,8 @@ export function ChatTranscript({
           runningOpenIds={runningOpenIds}
           subagentRuns={subagentRuns}
           onOpenConversation={onOpenConversation}
+          choice={choice}
+          onChooseOption={onChooseOption}
         />
       ) : null}
       <EarlySubagentCards
@@ -469,6 +502,8 @@ function LiveTail({
   runningOpenIds,
   subagentRuns,
   onOpenConversation,
+  choice = null,
+  onChooseOption,
 }: {
   items: TranscriptItem[];
   /** Index of `items[0]` in the full open turn, so keys stay put as older rows mount. */
@@ -482,6 +517,8 @@ function LiveTail({
   runningOpenIds?: ReadonlySet<string>;
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
   onOpenConversation?: (id: string) => void;
+  choice?: LetteredChoice | null;
+  onChooseOption?: (letter: string) => void;
 }) {
   const head = items[0];
   const hasUser = head?.kind === "user";
@@ -504,6 +541,8 @@ function LiveTail({
       runningOpenIds={runningOpenIds}
       subagentRuns={subagentRuns}
       onOpenConversation={onOpenConversation}
+      choice={choice}
+      onChooseOption={onChooseOption}
     />
   );
 }
@@ -625,6 +664,8 @@ function TranscriptTurn({
   runningOpenIds,
   subagentRuns,
   onOpenConversation,
+  choice = null,
+  onChooseOption,
 }: {
   turn: TranscriptTurn;
   /** Stable key for `rest[0]`. Older rows prepend above this without renumbering it. */
@@ -639,6 +680,9 @@ function TranscriptTurn({
   runningOpenIds?: ReadonlySet<string>;
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
   onOpenConversation?: (id: string) => void;
+  /** Set only on the open turn, and only for its concluding reply. */
+  choice?: LetteredChoice | null;
+  onChooseOption?: (letter: string) => void;
 }) {
   const userOffset = turn.user ? 1 : 0;
   const finalReply = finalAssistantIndex(turn.rest);
@@ -705,6 +749,8 @@ function TranscriptTurn({
           );
         }
         const streaming = liveIndex >= 0 && last && item.kind === "assistant" && typeof item.durationMs !== "number";
+        const showChoice = Boolean(choice) && i === finalReply && !streaming;
+        const body = showChoice && choice ? choice.lead : item.content;
         return (
           <div
             key={rowKey}
@@ -715,7 +761,10 @@ function TranscriptTurn({
                 <ModelMark model={model} name={modelName} />
               </div>
             ) : null}
-            <ChatMarkdown text={item.content} live={streaming} />
+            {body.trim() ? <ChatMarkdown text={body} live={streaming} /> : null}
+            {showChoice && choice && onChooseOption ? (
+              <OptionSelector options={choice.options} onChoose={onChooseOption} />
+            ) : null}
             {typeof item.durationMs === "number" || item.finishedAt ? (
               <FinishedLine durationMs={item.durationMs} finishedAt={item.finishedAt} />
             ) : null}

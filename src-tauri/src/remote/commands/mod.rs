@@ -116,11 +116,12 @@ pub use machines::{
 pub use capabilities::{
     __cmd__dev_server_capabilities, __cmd__dev_sync_server_capabilities,
     __cmd__dev_workspace_capabilities, __cmd__dev_workspace_server_id,
-    __tauri_command_name_dev_server_capabilities,
+    __cmd__dev_write_workspace_grok_config, __tauri_command_name_dev_server_capabilities,
     __tauri_command_name_dev_sync_server_capabilities,
     __tauri_command_name_dev_workspace_capabilities, __tauri_command_name_dev_workspace_server_id,
-    dev_server_capabilities, dev_sync_server_capabilities, dev_workspace_capabilities,
-    dev_workspace_server_id, RemoteCapabilities, RemoteSkillFile,
+    __tauri_command_name_dev_write_workspace_grok_config, dev_server_capabilities,
+    dev_sync_server_capabilities, dev_workspace_capabilities, dev_workspace_server_id,
+    dev_write_workspace_grok_config, RemoteCapabilities, RemoteSkillFile,
 };
 
 pub use servers::{

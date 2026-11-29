@@ -355,7 +355,8 @@ pub async fn dev_web_search(
     arguments: String,
 ) -> Result<String> {
     let data_dir = state.data_dir.clone();
-    crate::web_search::search(&app, &data_dir, &stream_id, &arguments).await
+    let cancel = AtomicBool::new(false);
+    crate::web_search::search(&app, &data_dir, &stream_id, &arguments, &cancel).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -572,14 +573,20 @@ async fn stream_anthropic(
     } else {
         req.header("x-api-key", &auth.token)
     };
-    let resp = req
-        .header("content-type", "application/json")
-        .header(reqwest::header::ACCEPT, "text/event-stream")
-        .header(reqwest::header::ACCEPT_ENCODING, "identity")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| Error::Other(format!("Anthropic request failed: {e}")))?;
+    let resp = match crate::model_providers::runner::until_stopped(
+        &cancel,
+        req.header("content-type", "application/json")
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .json(&body)
+            .send(),
+    )
+    .await
+    {
+        Err(()) => return Err(Error::Other("Stopped.".into())),
+        Ok(Err(e)) => return Err(Error::Other(format!("Anthropic request failed: {e}"))),
+        Ok(Ok(resp)) => resp,
+    };
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -622,16 +629,23 @@ async fn stream_minimax(
             &extra_tools,
         ),
     );
-    let resp = http_client()
-        .post(crate::minimax::messages_url(&auth.base_url))
-        .header("x-api-key", &auth.token)
-        .header("content-type", "application/json")
-        .header(reqwest::header::ACCEPT, "text/event-stream")
-        .header(reqwest::header::ACCEPT_ENCODING, "identity")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| Error::Other(format!("MiniMax request failed: {e}")))?;
+    let resp = match crate::model_providers::runner::until_stopped(
+        &cancel,
+        http_client()
+            .post(crate::minimax::messages_url(&auth.base_url))
+            .header("x-api-key", &auth.token)
+            .header("content-type", "application/json")
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .json(&body)
+            .send(),
+    )
+    .await
+    {
+        Err(()) => return Err(Error::Other("Stopped.".into())),
+        Ok(Err(e)) => return Err(Error::Other(format!("MiniMax request failed: {e}"))),
+        Ok(Ok(resp)) => resp,
+    };
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -693,11 +707,13 @@ async fn stream_chat(
             .header("x-grok-model-override", &model);
     }
     let _permit = xai_permit(&cancel).await?;
-    let resp = req
-        .json(&body)
-        .send()
+    let resp = match crate::model_providers::runner::until_stopped(&cancel, req.json(&body).send())
         .await
-        .map_err(|e| Error::Other(format!("xAI request failed: {e}")))?;
+    {
+        Err(()) => return Err(Error::Other("Stopped.".into())),
+        Ok(Err(e)) => return Err(Error::Other(format!("xAI request failed: {e}"))),
+        Ok(Ok(resp)) => resp,
+    };
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();

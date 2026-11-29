@@ -1,4 +1,7 @@
 import { type Dispatch, type RefObject, type SetStateAction } from "react";
+
+/** Chats the user just stopped. Late tool events must not turn the stop button back on. */
+const stoppedChats = new Set<string>();
 import { nextTopSort } from "../lib/all-projects";
 import { completeTurn, resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
@@ -953,11 +956,13 @@ function showLive(id: string) {
 }
 
 function markRunning(id: string, patch: Partial<RunningTurn> = {}) {
+  if (stoppedChats.has(id)) return;
   setRunningTurns((prev) => patchRunningTurn(prev, id, patch));
 }
 
 /** A prompt is starting. Drop the previous stamp so this turn does not inherit it. */
 function startRunningTurn(id: string, startedAt: number) {
+  stoppedChats.delete(id);
   const stamp = beginTurnClock(id, startedAt);
   setRunningTurns((prev) => {
     const cleared = { ...prev };
@@ -1133,17 +1138,21 @@ function partialReply(id: string): { text: string; reasoning: string } {
   return { text: live?.streamText ?? "", reasoning: live?.streamReasoning ?? "" };
 }
 
-async function send(targetId = activeIdRef.current) {
+async function send(targetId = activeIdRef.current, textOverride?: string) {
+  const forced = typeof textOverride === "string" ? textOverride.trim() : "";
   const sendingSide = Boolean(targetId) && targetId !== activeIdRef.current;
   const imageKey = sendingSide ? targetId : activeIdRef.current;
-  await waitPrepares(imageKey);
-  const heldImages = imagesForChat(draftImagesRef.current, imageKey);
+  if (!forced) await waitPrepares(imageKey);
+  const heldImages = forced ? [] : imagesForChat(draftImagesRef.current, imageKey);
   // Keep the short `[name]` in the stored message. The model copy swaps it for the full path.
   // `#project` becomes `project name (path)` the same way, so the model can use that folder.
-  const typed = sendingSide
-    ? expandFileMentions(draftForChat(draftsRef.current, targetId), mentionFiles)
-    : expandFileMentions(expandPasteTokens(draftForChat(draftsRef.current, imageKey) || draft, draftPastes), mentionFiles);
-  const text = expandProjectMentions(typed, mentionProjects).trim();
+  // A choice button sends its letter and leaves whatever is in the composer.
+  const typed = forced
+    ? forced
+    : sendingSide
+      ? expandFileMentions(draftForChat(draftsRef.current, targetId), mentionFiles)
+      : expandFileMentions(expandPasteTokens(draftForChat(draftsRef.current, imageKey) || draft, draftPastes), mentionFiles);
+  const text = forced ? forced : expandProjectMentions(typed, mentionProjects).trim();
   const images = persistableImages(heldImages);
   if (!canSendPrompt(text, images)) return;
   const blocked = linkSendBlock({
@@ -1249,7 +1258,7 @@ async function send(targetId = activeIdRef.current) {
     }
   }
   if (onScreen) stickToBottomRef.current = true;
-  clearPrompt(id);
+  if (!forced) clearPrompt(id);
   if (chatShouldQueue(turnsRef.current, id)) {
     setPending(enqueuePending(pendingRef.current, id, text, images));
     return;
@@ -1426,6 +1435,7 @@ async function runTurn(
     } finally {
       ac.signal.removeEventListener("abort", onAbort);
       unlisten?.();
+      stoppedChats.delete(id);
       if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
       clearRunning(id);
       syncRunningFromTurns();
@@ -1698,6 +1708,7 @@ async function runTurn(
   } finally {
     // Dropping the live entry first lets a deferred disk paint put the pre-send list back.
     keepShownTranscript(id, latestMessages);
+    stoppedChats.delete(id);
     if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
     if (abortRef.current === ac) abortRef.current = null;
     liveByChatRef.current.delete(id);
@@ -1744,7 +1755,18 @@ function stop(targetId = activeIdRef.current) {
   const parentId = visibleId ? subagentParentId(visibleId) : "";
   const parentTurn = parentId ? turnsRef.current.get(parentId) : undefined;
   (target ?? parentTurn ?? (visibleId === activeIdRef.current ? abortRef.current : null))?.abort();
-  if (visibleId) rejectShells(visibleId);
+  if (!visibleId) return;
+  // The button follows this map. Clear it on the click. A late tool event must not put it back
+  // while the request is still closing.
+  stoppedChats.add(visibleId);
+  clearRunning(visibleId);
+  rejectShells(visibleId);
+  if (visibleId === activeIdRef.current) {
+    setRunningActivity(null);
+    setTurnStartedAt(0);
+    runningIdRef.current = "";
+    setRunningId("");
+  }
 }
 
 function parentModel(parentId: string): string {

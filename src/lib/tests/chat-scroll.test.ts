@@ -7,6 +7,11 @@ import {
   applyComposerPadResize,
   chatBottomPadding,
   easeChatToEnd,
+  followChatEnd,
+  consumeOwnScroll,
+  countOwnScroll,
+  openingFollowSettled,
+  stickAfterUserScroll,
   isNearBottom,
   panesThatFollow,
   pinChatToEnd,
@@ -16,6 +21,7 @@ import {
   forgetChatScroll,
   rememberChatScroll,
   restoreChatScroll,
+  restoreOpeningScroll,
   scrollOffsetFits,
   scrollTopAfterComposerResize,
   stickToBottomAfterRestore,
@@ -181,6 +187,52 @@ describe("restoreChatScroll", () => {
   });
 });
 
+describe("restoreOpeningScroll", () => {
+  const page = { scrollTop: 0, scrollHeight: 900, clientHeight: 200 };
+
+  it("follows when this chat has never been scrolled", () => {
+    assert.deepEqual(restoreOpeningScroll(page, null, false), {
+      scrollTop: 0,
+      follow: true,
+      pending: null,
+    });
+  });
+
+  it("puts a scrolled-up chat back and does not follow", () => {
+    assert.deepEqual(restoreOpeningScroll(page, 40, false), {
+      scrollTop: 40,
+      follow: false,
+      pending: null,
+    });
+  });
+
+  it("puts a bottom chat back and keeps following the new end", () => {
+    assert.deepEqual(restoreOpeningScroll(page, 700, true), {
+      scrollTop: 700,
+      follow: true,
+      pending: null,
+    });
+  });
+
+  it("waits to restore a scrolled-up offset the page cannot hold yet", () => {
+    const short = { scrollTop: 12, scrollHeight: 400, clientHeight: 300 };
+    assert.deepEqual(restoreOpeningScroll(short, 5000, false), {
+      scrollTop: 12,
+      follow: false,
+      pending: 5000,
+    });
+  });
+
+  it("follows a bottom chat whose saved offset is taller than this page", () => {
+    const short = { scrollTop: 0, scrollHeight: 400, clientHeight: 300 };
+    assert.deepEqual(restoreOpeningScroll(short, 5000, true), {
+      scrollTop: 0,
+      follow: true,
+      pending: null,
+    });
+  });
+});
+
 describe("scrollTopAfterComposerResize", () => {
   const atEnd = { scrollTop: 500, scrollHeight: 700, clientHeight: 200 };
 
@@ -225,6 +277,81 @@ describe("pinChatToEnd", () => {
     pinChatToEnd(el, false);
     assert.equal(el.scrollTop, 40);
     pinChatToEnd(null, true);
+  });
+});
+
+describe("own scroll events", () => {
+  it("ignores one event per programmatic move and then hears the user", () => {
+    const once = countOwnScroll(0, true);
+    assert.equal(once, 1);
+    const ignored = consumeOwnScroll(once);
+    assert.equal(ignored.own, true);
+    const user = consumeOwnScroll(ignored.pending);
+    assert.equal(user.own, false);
+    assert.equal(countOwnScroll(0, false), 0);
+  });
+});
+
+describe("stickAfterUserScroll", () => {
+  it("lets go when the user scrolls up, even close to the end", () => {
+    assert.equal(stickAfterUserScroll(500, 490, true), false);
+  });
+
+  it("keeps following when the user is still at the end", () => {
+    assert.equal(stickAfterUserScroll(500, 500, true), true);
+    assert.equal(stickAfterUserScroll(400, 500, true), true);
+  });
+
+  it("stays released while the user is above the end", () => {
+    assert.equal(stickAfterUserScroll(100, 180, false), false);
+  });
+
+  it("keeps a follow that has not reached the end yet", () => {
+    assert.equal(stickAfterUserScroll(0, 0, false, true), true);
+    assert.equal(stickAfterUserScroll(0, 120, false, true), true);
+  });
+
+  it("releases a follow when the user scrolls up", () => {
+    assert.equal(stickAfterUserScroll(400, 360, true, true), false);
+  });
+});
+
+describe("openingFollowSettled", () => {
+  it("keeps following until the end has the same height twice", () => {
+    const first = openingFollowSettled(-1, 800, true);
+    assert.equal(first.settled, false);
+    assert.equal(first.seenHeight, 800);
+    const grown = openingFollowSettled(first.seenHeight, 1100, true);
+    assert.equal(grown.settled, false);
+    assert.equal(grown.seenHeight, 1100);
+    const again = openingFollowSettled(grown.seenHeight, 1100, true);
+    assert.equal(again.settled, true);
+  });
+
+  it("does not settle while the view is still short of the end", () => {
+    const mid = openingFollowSettled(800, 1100, false);
+    assert.equal(mid.settled, false);
+    assert.equal(mid.seenHeight, 800);
+  });
+});
+
+describe("followChatEnd", () => {
+  it("eases a long jump and keeps following", () => {
+    const el = { scrollTop: 0, scrollHeight: 900, clientHeight: 200 };
+    assert.equal(followChatEnd(el, true), true);
+    assert.ok(el.scrollTop > 0 && el.scrollTop < 700);
+  });
+
+  it("snaps a short gap so streaming text does not lag", () => {
+    const el = { scrollTop: 680, scrollHeight: 900, clientHeight: 200 };
+    assert.equal(followChatEnd(el, true), false);
+    assert.equal(el.scrollTop, 700);
+  });
+
+  it("does not move once the user has scrolled up", () => {
+    const el = { scrollTop: 40, scrollHeight: 900, clientHeight: 200 };
+    assert.equal(followChatEnd(el, false), false);
+    assert.equal(el.scrollTop, 40);
   });
 });
 

@@ -136,8 +136,11 @@ pub fn dev_load_skill(
 ) -> Result<String> {
     let root = state.require_workspace(&workspace)?;
     let home = crate::dev::paths::home_dir().unwrap_or_default();
-    Ok(twanagent_service::capabilities::load_skill_at(
-        &root, &home, &name,
+    let conn = crate::appdb::open(&state.data_dir)?;
+    crate::appdb::ensure_imported(&conn)?;
+    let disabled = crate::appdb::disabled_skill_names(&conn, &workspace)?;
+    Ok(twanagent_service::capabilities::load_skill_filtered(
+        &root, &home, &name, &disabled,
     ))
 }
 

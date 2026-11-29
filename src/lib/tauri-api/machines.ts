@@ -323,7 +323,23 @@ export function workspaceServerId(workspace: string): Promise<string | null> {
   return invoke("dev_workspace_server_id", { workspace });
 }
 
-/** Copy MCP configs and skills. `mcpName` signs in through the browser on this Mac first. */
-export function syncServerCapabilities(id: string, mcpName?: string): Promise<RemoteCapabilities> {
-  return invoke("dev_sync_server_capabilities", { id, mcpName: mcpName ?? null, mcp_name: mcpName ?? null });
+/** Copy MCP configs and skills. `mcpName` signs in through the browser on this Mac first.
+ * `replaceConfigs` false copies only the sign-in, so a dock toggle on the machine stays put. */
+export function syncServerCapabilities(
+  id: string,
+  mcpName?: string,
+  replaceConfigs = true,
+): Promise<RemoteCapabilities> {
+  return invoke("dev_sync_server_capabilities", {
+    id,
+    mcpName: mcpName ?? null,
+    mcp_name: mcpName ?? null,
+    replaceConfigs,
+    replace_configs: replaceConfigs,
+  });
+}
+
+/** Replace `~/.grok/config.toml` on the paired machine. Does not copy OAuth or skills. */
+export function writeWorkspaceGrokConfig(workspace: string, contents: string): Promise<void> {
+  return invoke("dev_write_workspace_grok_config", { workspace, contents });
 }

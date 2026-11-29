@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { CHAT_BOTTOM_PAD_FALLBACK, applyComposerPadResize, chatBottomPadding, chatScrollFor, chatScrollNearBottom, forgetChatScroll, isNearBottom, pinChatToEnd, rememberChatScroll, restoreChatScroll } from "../lib/chat-scroll";
+import { CHAT_BOTTOM_PAD_FALLBACK, applyComposerPadResize, chatBottomPadding, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, forgetChatScroll, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, stickAfterUserScroll } from "../lib/chat-scroll";
 import { insertCompactionEvent } from "../lib/compact";
-import { cloudSendWaiting, linkChatsOnServer, projectLink } from "../lib/hosted";
+import { cloudSendWaiting, commitHostedConfigToggle, linkChatsOnServer, projectLink } from "../lib/hosted";
 import { type ChatUsage } from "../lib/context";
 import { setMcpEnabledInToml, type DetectedMcpServer } from "../lib/mcp";
 import { setSkillEnabledInToml, type DetectedSkill } from "../lib/skill";
@@ -44,7 +44,7 @@ import { bumpFileRefresh, fileStructureFiles, fileStructureSignature, publishFil
 import { attachmentPathsFromDrop, imagesForChat } from "../lib/image";
 import { isSameProject } from "../lib/all-projects";
 
-import { codeTabEditor, emptyEditor, mcpEditorPath, pinEditorTab, previewEditorTab, setEditorFileView, skillEditorPath, type EditorState } from "../lib/editor";
+import { codeTabEditor, emptyEditor, pinEditorTab, previewEditorTab, setEditorFileView, skillEditorPath, type EditorState } from "../lib/editor";
 import {
   SIDEBAR_MAX,
   SIDEBAR_MIN,
@@ -721,7 +721,9 @@ export function MainView() {
         const top = applyComposerPadResize(scrollerEl, next, stickToBottomRef.current);
         if (scrollerEl && top != null && scrollerEl.scrollTop !== top) {
           holdFollow();
+          const before = scrollerEl.scrollTop;
           scrollerEl.scrollTop = top;
+          ownScroll.current = countOwnScroll(ownScroll.current, scrollerEl.scrollTop !== before);
         }
       }
       setComposerPad((prev) => (prev === next ? prev : next));
@@ -757,6 +759,14 @@ export function MainView() {
   }, []);
 
   const scrollSettledFor = useRef("");
+  const followFrame = useRef(0);
+  const lastScrollTop = useRef(0);
+  /** Scroll events caused by this view. A scrollbar or key move is not one of these. */
+  const ownScroll = useRef(0);
+  /** True until a newly opened chat has sat at the real end for two frames. */
+  const openingFollow = useRef(false);
+  const openedHeight = useRef(-1);
+  const pendingRestore = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && activeId && scrollSettledFor.current !== activeId) {
@@ -764,41 +774,98 @@ export function MainView() {
         // The loading shell clamps scrollTop. That is not this chat's position, and it must not pin.
         stickToBottomRef.current = false;
       } else {
-        const restored = restoreChatScroll(el, chatScrollFor(activeId), chatScrollNearBottom(activeId));
-        if (el.scrollTop !== restored.scrollTop) el.scrollTop = restored.scrollTop;
-        stickToBottomRef.current = restored.stick;
+        const saved = chatScrollFor(activeId);
+        const atEnd = saved == null || chatScrollNearBottom(activeId);
+        const plan = restoreOpeningScroll(el, saved, atEnd);
+        followingRef.current = true;
+        const before = el.scrollTop;
+        if (before !== plan.scrollTop) el.scrollTop = plan.scrollTop;
+        ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
+        lastScrollTop.current = el.scrollTop;
+        stickToBottomRef.current = plan.follow;
+        openingFollow.current = plan.follow;
+        openedHeight.current = -1;
+        pendingRestore.current = plan.pending;
         scrollSettledFor.current = activeId;
+        if (!plan.follow) {
+          requestAnimationFrame(() => {
+            followingRef.current = false;
+          });
+        }
       }
     }
     const scrollerEl = scroller.current;
     if (!scrollerEl) return;
-    let frame = 0;
-    // One jump to the end. Streaming must not ease across frames.
-    const pin = () => {
+    if (pendingRestore.current != null && scrollSettledFor.current === activeId) {
+      const plan = restoreOpeningScroll(scrollerEl, pendingRestore.current, false);
+      if (plan.pending == null) {
+        followingRef.current = true;
+        const before = scrollerEl.scrollTop;
+        if (before !== plan.scrollTop) scrollerEl.scrollTop = plan.scrollTop;
+        ownScroll.current = countOwnScroll(ownScroll.current, scrollerEl.scrollTop !== before);
+        lastScrollTop.current = scrollerEl.scrollTop;
+        pendingRestore.current = null;
+        stickToBottomRef.current = false;
+        requestAnimationFrame(() => {
+          followingRef.current = false;
+        });
+      }
+    }
+    const tick = () => {
+      followFrame.current = 0;
+      follow();
+    };
+    const follow = () => {
       if (scrollAdjustRef.current) return;
       if (!activeId || scrollSettledFor.current !== activeId || !stickToBottomRef.current) return;
-      holdFollow();
-      pinChatToEnd(scroller.current, true);
+      const node = scroller.current;
+      if (!node) return;
+      // Hold through the whole ease. Only the scroll event from this move is ignored.
+      followingRef.current = true;
+      const before = node.scrollTop;
+      const more = followChatEnd(node, true);
+      ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== before);
+      if (!more) {
+        const end = openingFollow.current
+          ? openingFollowSettled(openedHeight.current, node.scrollHeight, true)
+          : { settled: true, seenHeight: node.scrollHeight };
+        openedHeight.current = end.seenHeight;
+        if (openingFollow.current && !end.settled) {
+          if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
+          return;
+        }
+        openingFollow.current = false;
+        if (activeId) rememberChatScroll(activeId, node.scrollTop, true);
+        // The scroll event from this move is still queued. Keep holding through it.
+        requestAnimationFrame(() => {
+          if (openingFollow.current || followFrame.current) return;
+          followingRef.current = false;
+        });
+        return;
+      }
+      if (followFrame.current) return;
+      followFrame.current = requestAnimationFrame(tick);
     };
-    const pinAfterLayout = () => {
-      if (!stickToBottomRef.current || frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        pin();
+    const followAfterLayout = () => {
+      if (!stickToBottomRef.current || followFrame.current) return;
+      followFrame.current = requestAnimationFrame(() => {
+        followFrame.current = 0;
+        follow();
       });
     };
-    pin();
-    // Tokens no longer re-render MainView. Pin once per store update, no setState.
-    const stopStream = subscribeLiveStream(pin);
+    follow();
+    // Tokens no longer re-render MainView. Follow once per store update, no setState.
+    const stopStream = subscribeLiveStream(follow);
     const content = scrollerEl.firstElementChild;
     const ro =
       content && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(pinAfterLayout)
+        ? new ResizeObserver(followAfterLayout)
         : null;
     if (content) ro?.observe(content);
     return () => {
       followingRef.current = false;
-      if (frame) cancelAnimationFrame(frame);
+      if (followFrame.current) cancelAnimationFrame(followFrame.current);
+      followFrame.current = 0;
       stopStream();
       ro?.disconnect();
     };
@@ -1380,24 +1447,40 @@ export function MainView() {
 
   const toggleMcpServer = useCallback(
     async (server: DetectedMcpServer, enabled: boolean) => {
+      if (!remoteWorkspace && !workspace) {
+        setFlash({ kind: "err", text: "Open a project to change MCP for this chat." });
+        return;
+      }
       setMcpBusy(server.name);
       try {
-        const raw = await api.readUserMcp(".grok/config.toml");
-        await api.writeUserMcp(".grok/config.toml", setMcpEnabledInToml(raw, server.name, enabled));
-        bumpFiles();
+        if (remoteWorkspace) {
+          if (!workspace) throw new Error("Open a project to change MCP for this chat.");
+          const remote = await api.workspaceCapabilities(workspace);
+          if (!remote) throw new Error("This project is not on a paired machine.");
+          await commitHostedConfigToggle({
+            entries: remote.mcp,
+            edit: (raw) => setMcpEnabledInToml(raw, server.name, enabled),
+            write: (contents) => api.writeWorkspaceGrokConfig(workspace, contents),
+            reload: bumpFiles,
+          });
+        } else {
+          await api.mcpSetProject(workspace, server.name, enabled ? "on" : "off");
+          bumpFiles();
+        }
       } catch (e) {
         setFlash({ kind: "err", text: String(e) });
       } finally {
         setMcpBusy(null);
       }
     },
-    [setFlash],
+    [remoteWorkspace, workspace, setFlash, bumpFiles],
   );
 
-  const editMcpServer = useCallback((server: DetectedMcpServer) => {
+  const editMcpServer = useCallback(() => {
     closeOverlays();
-    setEditor((prev) => pinEditorTab(prev, mcpEditorPath(server.source)));
-  }, [closeOverlays]);
+    setSettingsTab("mcp");
+    openSettings();
+  }, [closeOverlays, openSettings, setSettingsTab]);
 
   const reauthMcpServer = useCallback(
     async (server: DetectedMcpServer) => {
@@ -1406,7 +1489,7 @@ export function MainView() {
         if (remoteWorkspace && workspace) {
           const remoteId = await api.workspaceServerId(workspace);
           if (remoteId) {
-            await api.syncServerCapabilities(remoteId, server.name);
+            await api.syncServerCapabilities(remoteId, server.name, false);
             bumpFiles();
             setFlash({ kind: "ok", text: `Signed in to ${server.name} and sent it to the server.` });
             return;
@@ -1428,18 +1511,33 @@ export function MainView() {
 
   const toggleSkill = useCallback(
     async (skill: DetectedSkill, enabled: boolean) => {
+      if (!remoteWorkspace && !workspace) {
+        setFlash({ kind: "err", text: "Open a project to change skills for this chat." });
+        return;
+      }
       setSkillBusy(skill.name);
       try {
-        const raw = await api.readUserMcp(".grok/config.toml");
-        await api.writeUserMcp(".grok/config.toml", setSkillEnabledInToml(raw, skill.name, enabled));
-        bumpFiles();
+        if (remoteWorkspace) {
+          if (!workspace) throw new Error("Open a project to change skills for this chat.");
+          const remote = await api.workspaceCapabilities(workspace);
+          if (!remote) throw new Error("This project is not on a paired machine.");
+          await commitHostedConfigToggle({
+            entries: remote.mcp,
+            edit: (raw) => setSkillEnabledInToml(raw, skill.name, enabled),
+            write: (contents) => api.writeWorkspaceGrokConfig(workspace, contents),
+            reload: bumpFiles,
+          });
+        } else {
+          await api.skillSetProject(workspace, skill.name, enabled ? "on" : "off");
+          bumpFiles();
+        }
       } catch (e) {
         setFlash({ kind: "err", text: String(e) });
       } finally {
         setSkillBusy(null);
       }
     },
-    [setFlash],
+    [remoteWorkspace, workspace, setFlash, bumpFiles],
   );
 
   const editSkill = useCallback(
@@ -1508,17 +1606,42 @@ export function MainView() {
     // and that pane follows itself. This listener is only the single-chat column.
     const el = scroller.current;
     if (!el) return;
+    const releaseFollow = () => {
+      stickToBottomRef.current = false;
+      followingRef.current = false;
+      openingFollow.current = false;
+      if (followFrame.current) cancelAnimationFrame(followFrame.current);
+      followFrame.current = 0;
+    };
     const onScroll = () => {
-      if (followingRef.current || scrollAdjustRef.current) return;
+      if (scrollAdjustRef.current) return;
       const id = activeIdRef.current;
+      const top = el.scrollTop;
       // The shell is shorter than the saved offset. Its clamped scrollTop is not where the user was.
-      if (!id || !transcriptOnScreen(id)) return;
+      // A switch also resets scrollTop before the transcript is restored. That is not a user scroll.
+      if (!id || !transcriptOnScreen(id) || scrollSettledFor.current !== id) {
+        lastScrollTop.current = top;
+        return;
+      }
+      const caused = consumeOwnScroll(ownScroll.current);
+      ownScroll.current = caused.pending;
+      if (caused.own) {
+        lastScrollTop.current = top;
+        return;
+      }
       const near = isNearBottom(el);
-      stickToBottomRef.current = near;
-      rememberChatScroll(id, el.scrollTop, near);
+      const stick = stickAfterUserScroll(lastScrollTop.current, top, near, stickToBottomRef.current);
+      lastScrollTop.current = top;
+      if (!stick) releaseFollow();
+      else stickToBottomRef.current = true;
+      rememberChatScroll(id, top, stick);
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0) stickToBottomRef.current = false;
+      if (event.deltaY >= 0) return;
+      // Stop before the scroll event. A short nudge is still inside the bottom band,
+      // and that event used to turn following back on.
+      openingFollow.current = false;
+      releaseFollow();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: true });

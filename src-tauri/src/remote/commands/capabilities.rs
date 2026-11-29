@@ -119,20 +119,49 @@ fn read_capabilities(work: &ServerWork, machine: &Machine) -> Result<super::Remo
     Ok(super::RemoteCapabilities { mcp, auth, skills })
 }
 
+/// Replace `~/.grok/config.toml` on the machine that owns this workspace.
+/// Credentials and skills are left alone. Local projects have nothing to write.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dev_write_workspace_grok_config(
+    state: State<'_, AppState>,
+    workspace: String,
+    contents: String,
+) -> Result<()> {
+    let root = state.require_workspace(&workspace)?;
+    let Some(project) = super::super::project_for_workspace(&state, &root)? else {
+        return Err(Error::Other(
+            "this project is not on a paired machine".into(),
+        ));
+    };
+    let conn = super::open_db(&state)?;
+    let machine = config::machine_by_id(&conn, &project.machine_id)?
+        .ok_or_else(|| Error::NotFound("machine not found".into()))?;
+    let work = super::server_work(&state);
+    crate::state::run_blocking(move || {
+        let script = grok_config_copy_command(&contents)?;
+        let _ = super::require_exec(&work, &machine, &script, 60)?;
+        Ok(())
+    })
+    .await
+}
+
 /// Copy this Mac's MCP configs, skills, and the browser sign-in for one server. The browser stays here.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dev_sync_server_capabilities(
     state: State<'_, AppState>,
     id: String,
     mcp_name: Option<String>,
+    replace_configs: Option<bool>,
 ) -> Result<super::RemoteCapabilities> {
     let work = super::server_work(&state);
     let signed = mcp_name.unwrap_or_default();
+    let replace = replace_configs.unwrap_or(true);
+    let data_dir = work.data_dir.clone();
     crate::state::run_blocking(move || {
         if !signed.trim().is_empty() {
             crate::dev::mcp_oauth::mcp_sign_in(signed.trim())?;
         }
-        let bundle = local_capability_bundle()?;
+        let bundle = local_capability_bundle(&data_dir, replace)?;
         let conn = super::work_db(&work)?;
         let server = super::servers::agent_server_by_id(&conn, &id)?;
         let machine = super::machine_for_server(&work, &server)?;
@@ -143,21 +172,47 @@ pub async fn dev_sync_server_capabilities(
     .await
 }
 
-fn local_capability_bundle() -> Result<serde_json::Value> {
+fn local_capability_bundle(
+    data_dir: &std::path::Path,
+    replace_configs: bool,
+) -> Result<serde_json::Value> {
     let home = crate::dev::paths::home_dir()
         .ok_or_else(|| Error::Other("home folder is unknown".into()))?;
-    let mut mcp = serde_json::Map::new();
-    for rel in crate::dev::mcp::USER_MCP_FILES {
-        if let Ok(text) = crate::dev::mcp::read_user_mcp(rel) {
-            mcp.insert((*rel).to_string(), serde_json::Value::String(text));
-        }
-    }
     let creds = std::fs::read_to_string(
         crate::grok_cli::grok_home()
             .unwrap_or_else(|| home.join(".grok"))
             .join("mcp_credentials.json"),
     )
     .unwrap_or_else(|_| "{}".into());
+    // Re-auth only refreshes the sign-in. Replacing the grok file would undo a dock toggle.
+    if !replace_configs {
+        return Ok(serde_json::json!({ "credentials": creds }));
+    }
+    let mut mcp = serde_json::Map::new();
+    let conn = crate::appdb::open(data_dir)?;
+    crate::appdb::ensure_imported(&conn)?;
+    if crate::appdb::catalog_imported(&conn)? {
+        let existing = crate::dev::mcp::read_user_mcp(".grok/config.toml").unwrap_or_default();
+        mcp.insert(
+            ".grok/config.toml".to_string(),
+            serde_json::Value::String(crate::appdb::grok_config_from_catalog(&conn, &existing)?),
+        );
+        for rel in [".cursor/mcp.json", ".claude.json"] {
+            let Ok(text) = crate::dev::mcp::read_user_mcp(rel) else {
+                continue;
+            };
+            let Some(cleared) = clear_mcp_servers_json(&text) else {
+                continue;
+            };
+            mcp.insert(rel.to_string(), serde_json::Value::String(cleared));
+        }
+    } else {
+        for rel in crate::dev::mcp::USER_MCP_FILES {
+            if let Ok(text) = crate::dev::mcp::read_user_mcp(rel) {
+                mcp.insert((*rel).to_string(), serde_json::Value::String(text));
+            }
+        }
+    }
     let grok = crate::grok_cli::grok_home().unwrap_or_else(|| home.join(".grok"));
     let skills = crate::dev::skills::collect_skill_files(&home, &grok, None);
     let mut copied = Vec::new();
@@ -280,11 +335,13 @@ for rel, text in data.get("mcp", {}).items():
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text if isinstance(text, str) else "")
 
-cred = os.path.join(home, ".grok", "mcp_credentials.json")
-os.makedirs(os.path.dirname(cred), exist_ok=True)
-with open(cred, "w", encoding="utf-8") as handle:
-    handle.write(data.get("credentials") if isinstance(data.get("credentials"), str) else "{}")
-os.chmod(cred, 0o600)
+# A dock toggle sends only the grok config. Writing credentials then would wipe the sign-in.
+if "credentials" in data:
+    cred = os.path.join(home, ".grok", "mcp_credentials.json")
+    os.makedirs(os.path.dirname(cred), exist_ok=True)
+    with open(cred, "w", encoding="utf-8") as handle:
+        handle.write(data.get("credentials") if isinstance(data.get("credentials"), str) else "{}")
+    os.chmod(cred, 0o600)
 
 for row in data.get("skills", []):
     if not isinstance(row, dict):
@@ -307,4 +364,91 @@ print("copied")
         super::super::ssh::shell_single_quote(&encoded),
         program_b64
     ))
+}
+
+/// MCP servers live in the catalog, which is written as `config.toml`.
+/// Clearing the server maps keeps the rest of a Claude or Cursor file.
+fn clear_mcp_servers_json(text: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object_mut()?;
+    if let Some(map) = object
+        .get_mut("mcpServers")
+        .and_then(|row| row.as_object_mut())
+    {
+        map.clear();
+    }
+    if let Some(map) = object
+        .get_mut("servers")
+        .and_then(|row| row.as_object_mut())
+    {
+        map.clear();
+    }
+    if let Some(mcp) = object.get_mut("mcp").and_then(|row| row.as_object_mut()) {
+        if let Some(map) = mcp.get_mut("servers").and_then(|row| row.as_object_mut()) {
+            map.clear();
+        }
+    }
+    serde_json::to_string(&value).ok()
+}
+
+/// One home file for a dock toggle. No credentials and no skills, so OAuth stays where it is.
+fn grok_config_copy_command(contents: &str) -> Result<String> {
+    let bundle = serde_json::json!({
+        "mcp": { ".grok/config.toml": contents },
+    });
+    capability_copy_script(&bundle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clear_mcp_servers_json, grok_config_copy_command};
+
+    #[test]
+    fn grok_config_toggle_writes_only_that_file_and_leaves_oauth() {
+        let contents = "disabled_mcp_servers = [\n  \"notion\"\n]\n\n[cli]\nauto_update = true\n";
+        let command = grok_config_copy_command(contents).unwrap();
+        assert!(
+            !command.contains("notion"),
+            "file text must stay inside the base64 payload"
+        );
+        let (payload, program) = decode_copy_command(&command);
+        assert_eq!(payload["mcp"][".grok/config.toml"], contents);
+        assert!(payload.get("credentials").is_none());
+        assert!(payload.get("skills").is_none());
+        assert!(payload["mcp"].as_object().unwrap().len() == 1);
+        let cleared = clear_mcp_servers_json(
+            r#"{"user":"me","mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}"#,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&cleared).unwrap();
+        assert_eq!(parsed["user"], "me");
+        assert!(parsed["mcpServers"].as_object().unwrap().is_empty());
+        let guard = program
+            .find("if \"credentials\" in data:")
+            .expect("oauth is written only when a sync bundle includes it");
+        let write = program
+            .find("mcp_credentials.json")
+            .expect("sync still knows how to copy credentials");
+        assert!(write > guard);
+    }
+
+    fn decode_copy_command(command: &str) -> (serde_json::Value, String) {
+        let json_b64 = command
+            .strip_prefix("printf %s '")
+            .and_then(|rest| rest.split_once("' | base64 -d | "))
+            .map(|(b64, _)| b64)
+            .expect("json payload");
+        let py_b64 = command
+            .rsplit_once("base64.b64decode('")
+            .and_then(|(_, rest)| rest.strip_suffix("'))\""))
+            .expect("python payload");
+        let json = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, json_b64)
+            .expect("json base64");
+        let py = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, py_b64)
+            .expect("python base64");
+        (
+            serde_json::from_slice(&json).unwrap(),
+            String::from_utf8(py).unwrap(),
+        )
+    }
 }

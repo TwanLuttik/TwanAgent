@@ -10,7 +10,7 @@ import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo, type SubagentRecord } from "../../lib/subagent";
 import { holdTranscript } from "../../lib/chat-window";
 import { clearTranscriptPreview, useTranscriptPreview } from "../../lib/transcript-open";
-import { chatScrollFor, chatScrollMax, isNearBottom, rememberChatScroll, scrollOffsetFits } from "../../lib/chat-scroll";
+import { isNearBottom, rememberChatScroll } from "../../lib/chat-scroll";
 import { composerDockPlace } from "../../lib/composer-dock";
 import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
 import { providerProfile } from "../../lib/provider";
@@ -56,6 +56,8 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     skills,
     subagents,
     openChat,
+    send,
+    bumpFiles,
     toggleMcpServer,
     toggleSkill,
     turnStartedAt,
@@ -90,13 +92,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     if (current && current !== id) rememberSubagentParent(id, current);
     void openChatRef.current(id);
   }, []);
-  useLayoutEffect(() => {
-    if (!showingTranscript) return;
-    const el = scroller.current;
-    const saved = chatScrollFor(transcriptId);
-    if (!el || saved == null || !scrollOffsetFits(el, saved)) return;
-    el.scrollTop = Math.min(saved, chatScrollMax(el));
-  }, [showingTranscript, transcriptId, scroller]);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   useEffect(() => {
@@ -119,8 +114,9 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
             servers={mcpServers}
             busyName={mcpBusy}
             onToggle={(server, enabled) => void toggleMcpServer(server, enabled)}
-            onEdit={(server) => void editMcpServer(server)}
+            onEdit={() => void editMcpServer()}
             onReauth={(server) => void reauthMcpServer(server)}
+            onAdded={bumpFiles}
           />
           <SkillDock
             skills={skills}
@@ -171,6 +167,13 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                 pendingPlan={Boolean(pendingPlan)}
                 activity={runningTurns[transcriptId]?.activity}
                 startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}
+                onChooseOption={
+                  transcriptId
+                    ? (letter) => {
+                        void send(transcriptId, letter);
+                      }
+                    : undefined
+                }
               />
             ) : transcriptPending ? (
               <ActivityStatus label="Loading…" />
@@ -377,6 +380,7 @@ export const LiveTranscript = memo(function LiveTranscript({
   pendingPlan,
   activity,
   startedAt,
+  onChooseOption,
   streamText: givenText,
   streamReasoning: givenReasoning,
   liveTools: givenTools,
@@ -400,6 +404,7 @@ export const LiveTranscript = memo(function LiveTranscript({
   pendingPlan: boolean;
   activity: Parameters<typeof conversationActivityLabel>[0];
   startedAt: number;
+  onChooseOption?: (letter: string) => void;
   streamText?: string;
   streamReasoning?: string;
   liveTools?: Parameters<typeof ChatTranscript>[0]["liveTools"];
@@ -433,6 +438,7 @@ export const LiveTranscript = memo(function LiveTranscript({
         onOpenConversation={onOpenConversation}
         onLoadOlder={onLoadOlder}
         scrollerRef={scrollerRef}
+        onChooseOption={pendingShell || pendingPlan ? undefined : onChooseOption}
       />
       {transcriptPending && !activeRunning ? <ActivityStatus label="Loading…" /> : null}
       {activeRunning && !pendingShell && !pendingPlan && (

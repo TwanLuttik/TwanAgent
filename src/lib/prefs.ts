@@ -646,6 +646,19 @@ export function saveSidebarAccountUsage(mode: SidebarAccountUsageMode): void {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_EVENT));
 }
 
+const DESIGN_V2_KEY = "twanagent.designV2";
+
+/** Choice buttons on a reply that ends in A, B, C. Off until turned on in Appearance. */
+export function loadDesignV2(): boolean {
+  const raw = localStorage.getItem(DESIGN_V2_KEY);
+  return raw === "on" || raw === "1" || raw === "true";
+}
+
+export function setDesignV2(on: boolean): void {
+  localStorage.setItem(DESIGN_V2_KEY, on ? "on" : "off");
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_EVENT));
+}
+
 const EXPAND_EDITS_KEY = "twanagent.expandEdits";
 
 export function loadExpandEdits(): boolean {

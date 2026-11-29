@@ -20,14 +20,16 @@ import { ProvidersPane, PROVIDER_CARDS, type ProviderCard, type ProviderCardId }
 import { MicTest, VoiceModelCard, VoiceModelDialog } from "./settings/VoiceSettings";
 import { StorageInventory } from "./settings/StorageInventory";
 import { PermissionsPane } from "./settings/PermissionsPane";
+import { McpPane } from "./settings/McpPane";
 
-export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions";
+export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp";
 
 export const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string; icon: string; group: string }[] = [
   { id: "appearance", label: "Appearance", hint: "Theme and display", icon: "paintbrush", group: "General" },
   { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, and OpenAI", icon: "sparkles", group: "Models" },
   { id: "voice", label: "Voice", hint: "Dictation", icon: "mic", group: "Models" },
   { id: "permissions", label: "Permissions", hint: "Folders and chats", icon: "lock", group: "System" },
+  { id: "mcp", label: "MCP", hint: "Servers for every model", icon: "cable.connector", group: "System" },
   { id: "storage", label: "Storage", hint: "Projects and usage", icon: "externaldrive", group: "System" },
 ];
 
@@ -287,6 +289,8 @@ export function SettingsView({
               <StorageInventory />
             </Page>
           )}
+
+          {tab === "mcp" && <McpPane />}
 
           {tab === "permissions" && (
             <PermissionsPane

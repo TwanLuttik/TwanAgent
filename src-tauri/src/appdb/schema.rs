@@ -160,6 +160,45 @@ fn ensure_compat(conn: &Connection) -> Result<()> {
     migrate_project_groups(conn)?;
     migrate_action_runs(conn)?;
     migrate_account_usage_samples(conn)?;
+    migrate_mcp_catalog(conn)?;
+    Ok(())
+}
+
+/// MCP servers and skill on/off live here. Home config files are imported once.
+/// `CREATE TABLE IF NOT EXISTS` is enough for a database already stamped at version 3.
+fn migrate_mcp_catalog(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS mcp_servers (
+            name TEXT PRIMARY KEY,
+            transport TEXT NOT NULL,
+            url TEXT NOT NULL DEFAULT '',
+            command TEXT NOT NULL DEFAULT '',
+            args_json TEXT NOT NULL DEFAULT '[]',
+            headers_json TEXT NOT NULL DEFAULT '{}',
+            env_json TEXT NOT NULL DEFAULT '{}',
+            template TEXT NOT NULL DEFAULT '',
+            default_enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS mcp_project (
+            project_path TEXT NOT NULL,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL,
+            PRIMARY KEY (project_path, name)
+        );
+        CREATE TABLE IF NOT EXISTS skill_defaults (
+            name TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS skill_project (
+            project_path TEXT NOT NULL,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL,
+            PRIMARY KEY (project_path, name)
+        );
+        ",
+    )?;
     Ok(())
 }
 

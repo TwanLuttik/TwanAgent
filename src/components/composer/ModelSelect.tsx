@@ -158,7 +158,7 @@ function ModelProviderRail({
   }, [listRef, listToken]);
 
   return (
-    <div className="flex w-9 max-w-9 min-w-9 shrink-0 flex-col gap-0.5 overflow-hidden border-r border-line/20 bg-panel/40 p-1" role="group" aria-label="Model providers">
+    <div className="flex w-11 max-w-11 min-w-11 shrink-0 flex-col gap-1 overflow-hidden border-r border-line/25 bg-panel/30 p-1.5" role="group" aria-label="Model providers">
       {providers.map((row) => {
         const on = active === row.id;
         const locked = lockedProviders != null && !lockedProviders.includes(row.id);
@@ -201,11 +201,11 @@ function ModelProviderRail({
             }}
             onMouseLeave={() => setProviderTip(null)}
             data-colored={on || undefined}
-            className={`group/minimax flex h-7 w-full shrink-0 items-center justify-center rounded-md transition-colors duration-150 ${
+            className={`group/minimax flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 ${
               locked && !on ? "cursor-pointer text-muted/35 hover:bg-wash" : `cursor-pointer ${providerIconClass(row.id, on)}`
             }`}
           >
-            <Symbol name={row.icon} className="size-3.5" />
+            <Symbol name={row.icon} className="size-5" />
           </button>
         );
       })}
@@ -325,7 +325,7 @@ export function ModelSelect({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: menuAbove ? 6 : -6 }}
             transition={{ duration: 0.16, ease: MODEL_MENU_EASE }}
-            className={`no-scrollbar absolute left-0 z-30 flex h-80 w-[420px] overflow-hidden rounded-lg border border-line/25 bg-canvas shadow-card ${
+            className={`no-scrollbar absolute left-0 z-30 flex h-80 w-[420px] overflow-hidden rounded-xl border border-line bg-canvas shadow-card ${
               menuAbove ? "bottom-full mb-1 origin-bottom" : "top-full mt-1 origin-top"
             }`}
           >
@@ -450,23 +450,23 @@ export function ModelSelect({
 }
 
 const CAPABILITIES: { id: string; icon: string; label: string; detail: string; className: string }[] = [
-  { id: "vision", icon: "eye.fill", label: "Images", detail: "Accepts image input.", className: "text-ok" },
-  { id: "pdf", icon: "doc.fill", label: "PDFs", detail: "Reads PDF documents.", className: "text-[#d97757]" },
-  { id: "thinking", icon: "brain.fill", label: "Thinking", detail: "Can think before it answers.", className: "text-accent" },
-  { id: "effort", icon: "chart.bars", label: "Effort", detail: "Effort steers how thoroughly it works.", className: "text-warn" },
+  { id: "vision", icon: "cap.vision", label: "Images", detail: "Accepts image input.", className: "text-ok" },
+  { id: "pdf", icon: "cap.pdf", label: "PDFs", detail: "Reads PDF documents.", className: "text-[#d97757]" },
+  { id: "thinking", icon: "cap.think", label: "Thinking", detail: "Can think before it answers.", className: "text-accent" },
+  { id: "effort", icon: "cap.effort", label: "Effort", detail: "Effort steers how thoroughly it works.", className: "text-warn" },
 ];
 
 function CapabilityIcons({ ids }: { ids?: string[] | null }) {
   const known = new Set(ids ?? []);
   const [tip, setTip] = useState<{ label: string; detail: string; className: string; icon: string; top: number; left: number } | null>(null);
   return (
-    <span className="grid w-[4.5rem] shrink-0 grid-cols-4 place-items-center">
+    <span className="flex shrink-0 items-center gap-1.5">
       {CAPABILITIES.map((row) =>
         known.has(row.id) ? (
           <span
             key={row.id}
             aria-label={row.label}
-            className={`flex size-4 items-center justify-center rounded-full bg-current/10 ${row.className}`}
+            className={`flex items-center justify-center ${row.className}`}
             onMouseEnter={(event) => {
               const box = event.currentTarget.getBoundingClientRect();
               setTip({
@@ -480,7 +480,7 @@ function CapabilityIcons({ ids }: { ids?: string[] | null }) {
             }}
             onMouseLeave={() => setTip(null)}
           >
-            <Symbol name={row.icon} className="size-3" />
+            <Symbol name={row.icon} className="size-3.5" />
           </span>
         ) : (
           <span key={row.id} />

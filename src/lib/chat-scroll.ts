@@ -5,6 +5,11 @@ const CHAT_COMPOSER_GAP_PX = 24;
 export const CHAT_FOLLOW_EASE = 0.28;
 /** A gap smaller than this snaps closed instead of easing the last pixel. */
 export const CHAT_FOLLOW_SNAP_PX = 1;
+/**
+ * Gaps this small snap. A new token is one of these. Opening a chat or sending
+ * a prompt is larger, and that distance eases instead of jumping.
+ */
+export const CHAT_FOLLOW_SMOOTH_PX = 48;
 
 export function chatBottomPadding(composerHeight: number, gap = CHAT_COMPOSER_GAP_PX): number {
   if (!Number.isFinite(composerHeight) || composerHeight <= 0) return CHAT_BOTTOM_PAD_FALLBACK;
@@ -22,6 +27,49 @@ export function isNearBottom(el: {
   clientHeight: number;
 }, threshold = CHAT_NEAR_BOTTOM_PX): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+}
+
+/**
+ * Stick-to-bottom after a scroll that was not ours.
+ * Moving up releases immediately, including inside the near-bottom band.
+ * A follow that has not reached the end yet stays on. Otherwise it sticks
+ * only when the viewport is actually at the end.
+ */
+/**
+ * Opening a chat is at the end only once the height stops changing.
+ * The first arrival is the short page. The composer pad and the rest of the
+ * reply land after that, and those must still be followed.
+ */
+export function openingFollowSettled(
+  seenHeight: number,
+  height: number,
+  atEnd: boolean,
+): { settled: boolean; seenHeight: number } {
+  if (!atEnd) return { settled: false, seenHeight };
+  if (seenHeight === height) return { settled: true, seenHeight: height };
+  return { settled: false, seenHeight: height };
+}
+
+/** One programmatic scrollTop change queues one scroll event. Count it so that event is not the user. */
+export function countOwnScroll(pending: number, moved: boolean): number {
+  return moved ? pending + 1 : pending;
+}
+
+/** The next scroll event is one we caused. Later events belong to the user, including a scrollbar drag. */
+export function consumeOwnScroll(pending: number): { pending: number; own: boolean } {
+  if (pending > 0) return { pending: pending - 1, own: true };
+  return { pending, own: false };
+}
+
+export function stickAfterUserScroll(
+  previousTop: number,
+  nextTop: number,
+  nearBottom: boolean,
+  currentlyStuck = false,
+): boolean {
+  if (nextTop < previousTop - 1) return false;
+  if (currentlyStuck) return true;
+  return nearBottom;
 }
 
 export function scrollChatToEnd(
@@ -78,6 +126,24 @@ export function restoreChatScroll(
       savedTop,
     ),
   };
+}
+
+/**
+ * Where to put the scroller when a conversation is opened again.
+ * A saved place is put back. Only a chat left at the bottom keeps following.
+ * An offset the current page cannot hold yet stays pending instead of jumping.
+ */
+export function restoreOpeningScroll(
+  el: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  savedTop: number | null,
+  nearBottom: boolean,
+): { scrollTop: number; follow: boolean; pending: number | null } {
+  if (savedTop == null) return { scrollTop: el.scrollTop, follow: true, pending: null };
+  if (!scrollOffsetFits(el, savedTop)) {
+    return { scrollTop: el.scrollTop, follow: nearBottom, pending: nearBottom ? null : savedTop };
+  }
+  const scrollTop = Math.min(Math.max(0, savedTop), chatScrollMax(el));
+  return { scrollTop, follow: nearBottom, pending: null };
 }
 
 export function forgetChatScroll(id: string) {
@@ -188,9 +254,28 @@ export function pinChatToEnd(
 }
 
 /**
+ * Ease a long distance to the end, and snap a short one.
+ * Returns true when the caller should keep following on the next frame.
+ * Streaming stays snapped so tokens do not trail the caret. Selecting a chat
+ * or sending a prompt travels far enough to ease.
+ */
+export function followChatEnd(
+  el: { scrollTop: number; scrollHeight: number; clientHeight?: number } | null,
+  pin: boolean,
+  ease = CHAT_FOLLOW_EASE,
+): boolean {
+  if (!el || !pin) return false;
+  const gap = chatScrollMax(el) - el.scrollTop;
+  if (gap <= CHAT_FOLLOW_SMOOTH_PX) {
+    scrollChatToEnd(el, true);
+    return false;
+  }
+  return easeChatToEnd(el, true, ease);
+}
+
+/**
  * Move part of the way to the end.
  * Returns true when the view is still short, so the caller keeps following.
- * The live chat no longer uses this loop; it stays for tests.
  */
 export function easeChatToEnd(
   el: { scrollTop: number; scrollHeight: number; clientHeight?: number } | null,

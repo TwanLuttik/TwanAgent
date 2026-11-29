@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { mcpPillSummary, type DetectedMcpServer } from "../lib/mcp";
 import { Button } from "./Button";
 import { DockShell } from "./DockShell";
+import { McpAddDialog } from "./McpAddDialog";
 
 export function McpDock({
   servers,
@@ -8,23 +10,30 @@ export function McpDock({
   onToggle,
   onEdit,
   onReauth,
+  onAdded,
 }: {
   servers: DetectedMcpServer[];
   busyName?: string | null;
   onToggle: (server: DetectedMcpServer, enabled: boolean) => void;
   onEdit: (server: DetectedMcpServer) => void;
   onReauth: (server: DetectedMcpServer) => void;
+  onAdded: () => void;
 }) {
-  if (servers.length === 0) return null;
+  const [adding, setAdding] = useState(false);
   const onCount = servers.filter((row) => row.enabled).length;
   return (
     <DockShell
       icon="cable.connector"
-      summary={mcpPillSummary(servers)}
-      meta={`${onCount}/${servers.length} on`}
-      hint="On means this chat can call that server. Edit opens the config. Sign in opens the browser."
+      summary={servers.length ? mcpPillSummary(servers) : "MCP"}
+      meta={servers.length ? `${onCount}/${servers.length} on` : "None yet"}
+      hint="On is this project only. Add saves a server for every project. Edit opens MCP settings."
     >
       <div className="space-y-1">
+        <div className="flex justify-end px-1.5">
+          <Button size="sm" onClick={() => setAdding(true)}>
+            Add
+          </Button>
+        </div>
         {servers.map((server) => {
           const busy = busyName === server.name;
           return (
@@ -67,7 +76,7 @@ export function McpDock({
                     Re-auth
                   </Button>
                 ) : null}
-                <Button size="sm" disabled={busy} onClick={() => onEdit(server)} title="Edit config">
+                <Button size="sm" disabled={busy} onClick={() => onEdit(server)} title="Open MCP settings">
                   Edit
                 </Button>
               </div>
@@ -75,6 +84,16 @@ export function McpDock({
           );
         })}
       </div>
+      {adding ? (
+        <McpAddDialog
+          taken={servers.map((row) => row.name)}
+          onClose={() => setAdding(false)}
+          onSaved={() => {
+            setAdding(false);
+            onAdded();
+          }}
+        />
+      ) : null}
     </DockShell>
   );
 }

@@ -3,9 +3,11 @@ import { describe, it } from "node:test";
 import {
   detectMcp,
   detectWorkspaceMcp,
+  MCP_TEMPLATES,
   mcpAuthNames,
   mcpPillSummary,
   mcpSystemLine,
+  nextMcpName,
   parseMcpConfig,
   setMcpEnabledInToml,
   userMcpRel,
@@ -258,5 +260,22 @@ describe("mcp auth helpers", () => {
     assert.equal(marked[1].authed, false);
     assert.equal(userMcpRel("~/.grok/config.toml"), ".grok/config.toml");
     assert.equal(userMcpRel(".cursor/mcp.json"), null);
+  });
+});
+
+describe("mcp catalog helpers", () => {
+  it("names templates and the next free server", () => {
+    assert.deepEqual(
+      MCP_TEMPLATES.map((row) => [row.id, row.url]),
+      [
+        ["railway", "https://mcp.railway.com/mcp"],
+        ["linear", "https://mcp.linear.app/mcp"],
+        ["notion", "https://mcp.notion.com/mcp"],
+        ["github", "https://api.githubcopilot.com/mcp/"],
+      ],
+    );
+    assert.equal(nextMcpName("railway", []), "railway");
+    assert.equal(nextMcpName("railway", ["railway"]), "railway_2");
+    assert.equal(nextMcpName("railway", ["railway", "railway_2"]), "railway_3");
   });
 });

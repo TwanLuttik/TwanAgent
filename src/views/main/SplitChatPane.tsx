@@ -6,7 +6,7 @@ import { DropImagesHint, PendingUserMessage } from "../../components/ChatTranscr
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo } from "../../lib/subagent";
-import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, isNearBottom, pinChatToEnd, rememberChatScroll, restoreChatScroll } from "../../lib/chat-scroll";
+import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, stickAfterUserScroll } from "../../lib/chat-scroll";
 import { screenHasTranscript } from "../../lib/transcript-open";
 import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
 import { rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
@@ -94,6 +94,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     removePendingAt,
     runningTurns,
     savePendingEdit,
+    send,
     tabItems,
     workspace,
   } = useMain();
@@ -101,6 +102,12 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   const dockRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const followingRef = useRef(false);
+  const followFrame = useRef(0);
+  const lastScrollTop = useRef(0);
+  const ownScroll = useRef(0);
+  const openingFollow = useRef(false);
+  const openedHeight = useRef(-1);
+  const pendingRestore = useRef<number | null>(null);
   /** True while a prepend is writing scrollTop. That event is not the user leaving the bottom. */
   const scrollAdjustRef = useRef(false);
   /** False until this pane's transcript is showing. A short first paint must not decide. */
@@ -138,10 +145,24 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       stickRef.current = false;
       return;
     }
-    const restored = restoreChatScroll(el, chatScrollFor(chatId), chatScrollNearBottom(chatId));
-    if (el.scrollTop !== restored.scrollTop) el.scrollTop = restored.scrollTop;
-    stickRef.current = restored.stick;
+    const saved = chatScrollFor(chatId);
+    const atEnd = saved == null || chatScrollNearBottom(chatId);
+    const plan = restoreOpeningScroll(el, saved, atEnd);
+    followingRef.current = true;
+    const before = el.scrollTop;
+    if (before !== plan.scrollTop) el.scrollTop = plan.scrollTop;
+    ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
+    lastScrollTop.current = el.scrollTop;
+    stickRef.current = plan.follow;
+    openingFollow.current = plan.follow;
+    openedHeight.current = -1;
+    pendingRestore.current = plan.pending;
     settledRef.current = true;
+    if (!plan.follow) {
+      requestAnimationFrame(() => {
+        followingRef.current = false;
+      });
+    }
   }, [chatId, messages, transcriptShowing]);
   const stream = useSecondaryLiveStream();
   const streamEmpty = useSecondaryLiveStreamEmpty();
@@ -201,31 +222,70 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    let frame = 0;
-    const pin = () => {
+    if (pendingRestore.current != null && settledRef.current) {
+      const plan = restoreOpeningScroll(el, pendingRestore.current, false);
+      if (plan.pending == null) {
+        followingRef.current = true;
+        const before = el.scrollTop;
+        if (before !== plan.scrollTop) el.scrollTop = plan.scrollTop;
+        ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
+        lastScrollTop.current = el.scrollTop;
+        pendingRestore.current = null;
+        stickRef.current = false;
+        requestAnimationFrame(() => {
+          followingRef.current = false;
+        });
+      }
+    }
+    const tick = () => {
+      followFrame.current = 0;
+      follow();
+    };
+    const follow = () => {
       if (scrollAdjustRef.current || !settledRef.current || !stickRef.current) return;
+      const node = scroller.current;
+      if (!node) return;
       followingRef.current = true;
-      pinChatToEnd(el, true);
-      requestAnimationFrame(() => {
-        followingRef.current = false;
+      const before = node.scrollTop;
+      const more = followChatEnd(node, true);
+      ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== before);
+      if (!more) {
+        const end = openingFollow.current
+          ? openingFollowSettled(openedHeight.current, node.scrollHeight, true)
+          : { settled: true, seenHeight: node.scrollHeight };
+        openedHeight.current = end.seenHeight;
+        if (openingFollow.current && !end.settled) {
+          if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
+          return;
+        }
+        openingFollow.current = false;
+        rememberChatScroll(chatId, node.scrollTop, true);
+        requestAnimationFrame(() => {
+          if (openingFollow.current || followFrame.current) return;
+          followingRef.current = false;
+        });
+        return;
+      }
+      if (followFrame.current) return;
+      followFrame.current = requestAnimationFrame(tick);
+    };
+    const followAfterLayout = () => {
+      if (!stickRef.current || followFrame.current) return;
+      followFrame.current = requestAnimationFrame(() => {
+        followFrame.current = 0;
+        follow();
       });
     };
-    const pinAfterLayout = () => {
-      if (!stickRef.current || frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        pin();
-      });
-    };
-    pin();
+    follow();
     // The focused pane reads the primary stream. The other pane reads the secondary one.
-    const stopStream = active ? subscribeLiveStream(pin) : subscribeSecondaryLiveStream(pin);
+    const stopStream = active ? subscribeLiveStream(follow) : subscribeSecondaryLiveStream(follow);
     const content = el.firstElementChild;
-    const ro = content && typeof ResizeObserver !== "undefined" ? new ResizeObserver(pinAfterLayout) : null;
+    const ro = content && typeof ResizeObserver !== "undefined" ? new ResizeObserver(followAfterLayout) : null;
     if (content) ro?.observe(content);
     return () => {
       followingRef.current = false;
-      if (frame) cancelAnimationFrame(frame);
+      if (followFrame.current) cancelAnimationFrame(followFrame.current);
+      followFrame.current = 0;
       stopStream();
       ro?.disconnect();
     };
@@ -241,7 +301,9 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
         const top = applyComposerPadResize(scrollerEl, next, stickRef.current && settledRef.current);
         if (scrollerEl && top != null && scrollerEl.scrollTop !== top) {
           followingRef.current = true;
+          const before = scrollerEl.scrollTop;
           scrollerEl.scrollTop = top;
+          ownScroll.current = countOwnScroll(ownScroll.current, scrollerEl.scrollTop !== before);
           requestAnimationFrame(() => {
             followingRef.current = false;
           });
@@ -277,14 +339,40 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
         className="no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
         onScroll={() => {
           const el = scroller.current;
-          if (!el || followingRef.current || scrollAdjustRef.current) return;
-          if (!transcriptShowing) return;
+          if (!el || scrollAdjustRef.current) return;
+          const top = el.scrollTop;
+          // The loading shell and the restore itself move scrollTop. That is not the user.
+          if (!transcriptShowing || !settledRef.current) {
+            lastScrollTop.current = top;
+            return;
+          }
+          const caused = consumeOwnScroll(ownScroll.current);
+          ownScroll.current = caused.pending;
+          if (caused.own) {
+            lastScrollTop.current = top;
+            return;
+          }
           const near = isNearBottom(el);
-          stickRef.current = near;
-          rememberChatScroll(chatId, el.scrollTop, near);
+          const stick = stickAfterUserScroll(lastScrollTop.current, top, near, stickRef.current);
+          lastScrollTop.current = top;
+          if (!stick) {
+            stickRef.current = false;
+            followingRef.current = false;
+            openingFollow.current = false;
+            if (followFrame.current) cancelAnimationFrame(followFrame.current);
+            followFrame.current = 0;
+          } else {
+            stickRef.current = true;
+          }
+          rememberChatScroll(chatId, top, stick);
         }}
         onWheel={(event) => {
-          if (event.deltaY < 0) stickRef.current = false;
+          if (event.deltaY >= 0) return;
+          openingFollow.current = false;
+          stickRef.current = false;
+          followingRef.current = false;
+          if (followFrame.current) cancelAnimationFrame(followFrame.current);
+          followFrame.current = 0;
         }}
         onMouseDown={() => {
           if (group) focusSplitPane(group.id, pane as 0 | 1);
@@ -334,6 +422,13 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             streamReasoning={active ? undefined : stream.streamReasoning}
             liveTools={active ? undefined : stream.liveTools}
             runningActivity={active ? undefined : stream.runningActivity}
+            onChooseOption={
+              chatId
+                ? (letter) => {
+                    void send(chatId, letter);
+                  }
+                : undefined
+            }
           />
           {queued.map((item: PendingMessage, i: number) => (
             <PendingUserMessage

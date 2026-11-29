@@ -370,6 +370,25 @@ fn finish_session(
     Ok(())
 }
 
+/// Run `work` until it finishes or `cancel` is set.
+/// Dropping `work` aborts an in-flight HTTP send, so Stop does not wait for the first byte.
+pub async fn until_stopped<T>(
+    cancel: &AtomicBool,
+    work: impl std::future::Future<Output = T>,
+) -> std::result::Result<T, ()> {
+    tokio::pin!(work);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(());
+        }
+        tokio::select! {
+            biased;
+            result = &mut work => return Ok(result),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
 /// Drive one HTTP stream. `parse` turns each `data:` payload into zero or more pieces.
 /// A decode error after any output finishes the turn instead of failing it.
 /// A JSON body with no `data:` lines is one completion. Dropping it used to look empty.

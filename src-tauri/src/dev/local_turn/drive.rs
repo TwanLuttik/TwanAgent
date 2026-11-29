@@ -24,6 +24,45 @@ use super::{
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
+fn turn_catalog(data_dir: &Path, project: &str) -> twanagent_service::capabilities::TurnCatalog {
+    let Ok(conn) = crate::appdb::open(data_dir) else {
+        eprintln!("mcp catalog was not opened");
+        return twanagent_service::capabilities::TurnCatalog::default();
+    };
+    if let Err(err) = crate::appdb::ensure_imported(&conn) {
+        eprintln!("mcp catalog import failed: {err}");
+    }
+    let servers = crate::appdb::runtime_mcp(&conn, project).unwrap_or_else(|err| {
+        eprintln!("mcp catalog was not read: {err}");
+        Vec::new()
+    });
+    let disabled_skills =
+        crate::appdb::disabled_skill_names(&conn, project).unwrap_or_else(|err| {
+            eprintln!("skill switches were not read: {err}");
+            Vec::new()
+        });
+    let kept_skills = crate::appdb::project_enabled_skills(&conn, project).unwrap_or_else(|err| {
+        eprintln!("skill switches were not read: {err}");
+        Vec::new()
+    });
+    twanagent_service::capabilities::TurnCatalog {
+        disabled_skills,
+        kept_skills,
+        servers: servers
+            .into_iter()
+            .map(|server| twanagent_service::capabilities::CatalogServer {
+                name: server.name,
+                command: server.command,
+                args: server.args,
+                env: server.env,
+                url: server.url,
+                headers: server.headers,
+                enabled: server.enabled,
+            })
+            .collect(),
+    }
+}
+
 pub(super) fn drive(
     app: &AppHandle,
     data_dir: &Path,
@@ -34,7 +73,9 @@ pub(super) fn drive(
     let id = request.conversation_id.trim();
     let home = crate::dev::paths::home_dir().unwrap_or_default();
     let roots = capability_roots(workspace);
-    let _capabilities = twanagent_service::capabilities::install_roots(id, &roots, &home);
+    let catalog = turn_catalog(data_dir, &request.workspace);
+    let _capabilities =
+        twanagent_service::capabilities::install_catalog(id, &roots, &home, &catalog);
     let model = if request.model.trim().is_empty() {
         "grok-4.6".to_string()
     } else {
@@ -793,7 +834,7 @@ pub(super) fn run_tool(
             permission,
             live,
         ),
-        "web_search" => search(app, data_dir, &call.arguments),
+        "web_search" => search(app, data_dir, &call.arguments, &live.cancel),
         "list_chats" => {
             list_group_chats(data_dir, workspace, workspace_key, &args, conversation_id)
         }

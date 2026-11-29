@@ -113,7 +113,7 @@ export function AnchoredMenu({
       ref={ref}
       role="menu"
       aria-label={label}
-      className="cloud-card fixed z-50 min-w-[168px] overflow-hidden rounded-xl bg-canvas/60 p-1 backdrop-blur-xl"
+      className="fixed z-50 min-w-[168px] overflow-hidden rounded-xl border border-line bg-canvas p-1 shadow-card"
       style={{
         left: pos?.left ?? x,
         top: pos?.top ?? y,

@@ -105,6 +105,33 @@ export function linkSendBlock(input: {
   return null;
 }
 
+/** The file a hosted turn and the capability listing already read on the paired machine. */
+export const HOSTED_GROK_CONFIG = ".grok/config.toml";
+
+/** Text of that file from a capabilities listing. A missing file is empty, not an error. */
+export function hostedGrokConfigText(entries: readonly string[]): string {
+  for (const entry of entries) {
+    const split = entry.indexOf("\n");
+    if (split > 0 && entry.slice(0, split) === HOSTED_GROK_CONFIG) return entry.slice(split + 1);
+  }
+  return "";
+}
+
+/**
+ * Edit the paired machine's grok config, then let the dock reload.
+ * The reload must wait: it reads the same remote file, and an early reload snaps the pill back.
+ */
+export async function commitHostedConfigToggle(input: {
+  entries: readonly string[];
+  edit: (raw: string) => string;
+  write: (contents: string) => Promise<void>;
+  reload: () => void;
+}): Promise<void> {
+  const contents = input.edit(hostedGrokConfigText(input.entries));
+  await input.write(contents);
+  input.reload();
+}
+
 export type HostedServer = {
   submit(prompt: HostedPrompt): Promise<HostedEvent[]>;
   getConversation(id: string): Promise<ChatMessage[]>;

@@ -2,6 +2,7 @@ import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "r
 import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
 import { afterInput } from "../../lib/after-input";
+import { isSameProject } from "../../lib/all-projects";
 import { overlayCoversChat } from "../../lib/overlay";
 import { holdPaneSelection, paneProjectFollow } from "../../lib/pane-follow";
 import { filePanePending } from "../../lib/pane-sessions";
@@ -190,6 +191,7 @@ export function ChatStage() {
             <ProjectSettingsView
               name={overlay.name}
               path={overlay.path}
+              hosted={allProjectGroups.some((group) => group.remote && isSameProject(group.path, overlay.path))}
               onClose={folderOpen ? undefined : closeProjectSettings}
             />
           ) : null}

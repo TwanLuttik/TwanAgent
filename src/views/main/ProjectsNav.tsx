@@ -604,7 +604,7 @@ export function ProjectsNav({
   return (
     <>
       <SidebarSearch query={query} onQuery={setQuery} />
-      <div className="relative z-20 flex items-center justify-between gap-2 px-4 pt-1.5 pb-1">
+      <div className="relative z-20 flex items-center justify-between gap-2 px-4 pt-2 pb-2">
         <span
           className={`min-w-0 truncate text-[11px] font-semibold tracking-[0.04em] text-muted ${focusedName ? "" : "uppercase"}`}
         >

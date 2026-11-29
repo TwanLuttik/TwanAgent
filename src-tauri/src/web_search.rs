@@ -6,6 +6,7 @@
 //! TwanAgent's chat loop stays on chat completions, so this module is that
 //! nested call.
 
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -453,6 +454,7 @@ pub async fn search(
     data_dir: &std::path::Path,
     stream_id: &str,
     arguments: &str,
+    cancel: &AtomicBool,
 ) -> Result<String> {
     let req = resolve_request(arguments).map_err(Error::Other)?;
     let Some(auth) = grok_cli::resolve_auth(data_dir) else {
@@ -461,7 +463,7 @@ pub async fn search(
         ));
     };
     emit_scope(app, stream_id, &req);
-    let output = execute(app, stream_id, &auth, &req).await?;
+    let output = execute(app, stream_id, &auth, &req, cancel).await?;
     Ok(format_output(&output))
 }
 
@@ -506,6 +508,7 @@ async fn execute(
     stream_id: &str,
     auth: &GrokAuth,
     req: &WebSearchRequest,
+    cancel: &AtomicBool,
 ) -> Result<WebSearchOutput> {
     let client = reqwest::Client::builder()
         .timeout(TIMEOUT)
@@ -527,13 +530,14 @@ async fn execute(
             .header("x-grok-client-identifier", headers.client_identifier)
             .header(reqwest::header::USER_AGENT, headers.user_agent);
     }
-    let resp = http.json(&body).send().await.map_err(|e| {
-        if e.is_timeout() {
-            Error::Other("Web search timed out.".into())
-        } else {
-            Error::Other(format!("Web search failed: {e}"))
-        }
-    })?;
+    let resp = match crate::model_providers::runner::until_stopped(cancel, http.json(&body).send())
+        .await
+    {
+        Err(()) => return Err(Error::Other("Stopped.".into())),
+        Ok(Err(e)) if e.is_timeout() => return Err(Error::Other("Web search timed out.".into())),
+        Ok(Err(e)) => return Err(Error::Other(format!("Web search failed: {e}"))),
+        Ok(Ok(resp)) => resp,
+    };
     let status = resp.status();
     if status.as_u16() == 401 {
         let _ = resp.text().await;
@@ -557,7 +561,7 @@ async fn execute(
         .unwrap_or("")
         .to_string();
     if content_type.contains("text/event-stream") {
-        return read_search_stream(app, stream_id, req, resp).await;
+        return read_search_stream(app, stream_id, req, resp, cancel).await;
     }
     let text = resp.text().await.unwrap_or_default();
     let body: Value = serde_json::from_str(&text).map_err(|_| {
@@ -578,6 +582,7 @@ async fn read_search_stream(
     stream_id: &str,
     req: &WebSearchRequest,
     resp: reqwest::Response,
+    cancel: &AtomicBool,
 ) -> Result<WebSearchOutput> {
     let mut stream = resp.bytes_stream();
     let mut buf = String::new();
@@ -585,7 +590,13 @@ async fn read_search_stream(
     let mut hosts: Vec<String> = Vec::new();
     let mut citations: Vec<WebCitation> = Vec::new();
     let mut failed = String::new();
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let chunk = match crate::model_providers::runner::until_stopped(cancel, stream.next()).await
+        {
+            Err(()) => return Err(Error::Other("Stopped.".into())),
+            Ok(None) => break,
+            Ok(Some(chunk)) => chunk,
+        };
         let chunk = chunk.map_err(|e| {
             if e.is_timeout() {
                 Error::Other("Web search timed out.".into())
