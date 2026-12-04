@@ -344,11 +344,21 @@ describe("estimated cost", () => {
     assert.equal(short, (1000 * 0.3 + 100 * 1.2) / 1_000_000);
     assert.equal(long, (1000 * 0.6 + 100 * 2.4) / 1_000_000);
     assert.equal(modelRate("MiniMax-M3.1-Flash")?.cachedInput, 0.015);
+    assert.equal(modelRate("MiniMax-M4")?.input, 0.8);
+    assert.equal(modelRate("MiniMax-M4")?.output, 3.1);
+    assert.equal(modelRate("MiniMax-M4")?.cachedInput, 0.05);
     assert.equal(modelRate("MiniMax-M2.7")?.input, 0.3);
     assert.equal(modelRate("MiniMax-M2.7-highspeed")?.input, 0.6);
     assert.equal(modelRate("MiniMax-M2.7-highspeed")?.output, 2.4);
     assert.equal(formatModelName("MiniMax-M3"), "MiniMax M3");
+    assert.equal(formatModelName("MiniMax-M4"), "MiniMax M4");
+    assert.equal(formatModelName("MiniMax-M3.1-Flash"), "MiniMax M3.1 Flash");
+    // A usage row from the preview id still reads the same.
+    assert.equal(formatModelName("MiniMax-M3.1-Flash-Preview"), "MiniMax M3.1 Flash");
+    assert.equal(modelRate("MiniMax-M3.1-Flash-Preview")?.input, 0.15);
     assert.equal(modelColorIndex("MiniMax-M3"), modelColorIndex("minimax-m3"));
+    // M4 is its own model, so it does not share the M3 swatch.
+    assert.notEqual(modelColorIndex("MiniMax-M4"), modelColorIndex("MiniMax-M3"));
   });
 
   it("prices OpenAI models and switches the whole request at 272,001 tokens", () => {

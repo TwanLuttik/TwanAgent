@@ -13,5 +13,7 @@ export const minimaxProfile: ProviderProfile = {
   planMode: false,
   agentName: "MiniMax",
   symbol: "logo.minimax",
-  contextFallback: 512_000,
+  // The current lineup carries a million tokens. This is only used when the
+  // catalog has no window for the model.
+  contextFallback: 1_000_000,
 };

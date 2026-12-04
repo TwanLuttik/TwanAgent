@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import {
   clampSidebarWidth,
+  currentModelId,
   SIDEBAR_DEFAULT,
   SIDEBAR_MAX,
   SIDEBAR_MIN,
@@ -656,5 +657,14 @@ describe("permission mode", () => {
 
   it("falls back to empty when nothing is stored", () => {
     assert.equal(loadPermission(), "");
+  });
+});
+
+describe("currentModelId", () => {
+  it("maps the renamed MiniMax preview id to the current one", () => {
+    assert.equal(currentModelId("MiniMax-M3.1-Flash-Preview"), "MiniMax-M3.1-Flash");
+    assert.equal(currentModelId("MiniMax-M4"), "MiniMax-M4");
+    assert.equal(currentModelId("grok-4.6"), "grok-4.6");
+    assert.equal(currentModelId(""), "");
   });
 });

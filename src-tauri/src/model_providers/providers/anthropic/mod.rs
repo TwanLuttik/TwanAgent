@@ -323,11 +323,12 @@ fn efforts_for_line(id: &str) -> &'static [&'static str] {
     }
 }
 
-/// Models this account can call.
+/// The models this account can call, as the provider lists them.
+///
 /// The catalog is the picker. A live page fills in display names, windows, and effort
 /// for ids it returns, including dated snapshots, but it never hides a catalog family
 /// that the page left out.
-pub async fn available_models(auth: &ClaudeAuth) -> Vec<DevModel> {
+pub async fn live_models(auth: &ClaudeAuth) -> Vec<DevModel> {
     let client = reqwest::Client::builder()
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
@@ -372,68 +373,40 @@ pub async fn available_models(auth: &ClaudeAuth) -> Vec<DevModel> {
         };
         after = Some(cursor);
     }
-    merge_catalog(out)
+    out
 }
 
 /// Keep every catalog family, in catalog order. Live rows overlay the same id and
 /// dated snapshots (`claude-sonnet-4-5-20250929`) follow their family.
-fn merge_catalog(live: Vec<DevModel>) -> Vec<DevModel> {
-    let mut used = vec![false; live.len()];
-    let mut out = Vec::with_capacity(CLAUDE_MODELS.len() + live.len());
-    for (id, name, window, _max_tokens, efforts) in CLAUDE_MODELS {
-        let mut row = DevModel {
-            id: (*id).into(),
-            name: (*name).into(),
-            efforts: efforts_for(efforts),
-            context_window: Some(*window),
-            context_windows: Vec::new(),
-            provider: PROVIDER_ANTHROPIC.into(),
-            capabilities: bundled_capabilities(id),
-        };
-        if let Some(index) = live.iter().position(|item| item.id == *id) {
-            row = overlay_catalog(row, &live[index]);
-            used[index] = true;
-        }
-        out.push(row);
-        let prefix = format!("{id}-");
-        for (index, item) in live.iter().enumerate() {
-            if used[index] || !item.id.starts_with(&prefix) {
-                continue;
-            }
-            used[index] = true;
-            out.push(item.clone());
-        }
-    }
-    for (index, item) in live.into_iter().enumerate() {
-        if !used[index] {
-            out.push(item);
-        }
-    }
-    out
+pub fn merge_catalog(live: Vec<DevModel>) -> Vec<DevModel> {
+    crate::model_providers::catalog::merge_over_catalog(claude_models(), live)
 }
 
-fn overlay_catalog(catalog: DevModel, live: &DevModel) -> DevModel {
-    DevModel {
-        id: catalog.id,
-        name: if live.name.trim().is_empty() {
-            catalog.name
-        } else {
-            live.name.clone()
+/// The provider's models, from the cache when the list is still good.
+///
+/// The catalog is the fallback. The live rows are merged over it, so a model
+/// that is not in the catalog still shows up and a catalog family never
+/// disappears.
+pub async fn catalog_models(
+    data_dir: &std::path::Path,
+    auth: Option<&ClaudeAuth>,
+) -> Vec<DevModel> {
+    let catalog = claude_models();
+    let Some(auth) = auth else {
+        return catalog;
+    };
+    crate::model_providers::catalog::provider_models(
+        data_dir,
+        PROVIDER_ANTHROPIC,
+        catalog,
+        || async {
+            match live_models(auth).await {
+                rows if !rows.is_empty() => crate::model_providers::catalog::Fetched::Rows(rows),
+                _ => crate::model_providers::catalog::Fetched::Failed,
+            }
         },
-        efforts: if live.efforts.is_empty() {
-            catalog.efforts
-        } else {
-            live.efforts.clone()
-        },
-        context_window: live.context_window.or(catalog.context_window),
-        context_windows: live.context_windows.clone(),
-        provider: PROVIDER_ANTHROPIC.into(),
-        capabilities: if live.capabilities.is_empty() {
-            catalog.capabilities
-        } else {
-            live.capabilities.clone()
-        },
-    }
+    )
+    .await
 }
 
 pub const MESSAGES_URL: &str = twanagent_service::anthropic::MESSAGES_URL;

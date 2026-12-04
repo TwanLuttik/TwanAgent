@@ -81,13 +81,13 @@ describe("groupModelFamilies", () => {
 
   it("nests MiniMax models under one header so they indent with the other providers", () => {
     const groups = groupModelFamilies([
+      { id: "MiniMax-M4", name: "MiniMax M4" },
+      { id: "MiniMax-M3.1-Flash", name: "MiniMax M3.1 Flash" },
       { id: "MiniMax-M3", name: "MiniMax M3" },
-      { id: "MiniMax-M3.1-Flash-Preview", name: "MiniMax M3.1 Flash" },
-      { id: "MiniMax-M2.7", name: "MiniMax M2.7" },
     ]);
     assert.deepEqual(
       groups.map((group) => [group.label, group.models.map((model) => model.id)]),
-      [["MiniMax", ["MiniMax-M3", "MiniMax-M3.1-Flash-Preview", "MiniMax-M2.7"]]],
+      [["MiniMax", ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]]],
     );
   });
 });

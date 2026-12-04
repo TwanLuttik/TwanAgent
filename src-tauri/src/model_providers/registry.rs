@@ -37,7 +37,16 @@ pub fn plan_mode(id: ProviderId) -> bool {
 }
 
 /// Fallback rows from every provider, with a signed-in provider's live list replacing its fallback.
-pub async fn list_models(_data_dir: &Path) -> Vec<DevModel> {
+///
+/// The live lists are cached. Each provider is asked at most once per catalog
+/// TTL, and a provider that is down is not asked again until the retry
+/// backoff passes. The auth is resolved once and passed in, so a token that
+/// is near expiry is not refreshed twice for one probe.
+pub async fn list_models(
+    data_dir: &Path,
+    claude: Option<&super::anthropic::ClaudeAuth>,
+    minimax: Option<&super::minimax::MinimaxAuth>,
+) -> Vec<DevModel> {
     // The caller already paid for `grok --version`. Take the model rows without spawning it again.
     let mut rows = grok_cli::load_models_public(grok_cli::grok_home().as_deref());
     rows.retain(|row| {
@@ -45,12 +54,8 @@ pub async fn list_models(_data_dir: &Path) -> Vec<DevModel> {
             && row.provider != super::minimax::PROVIDER_MINIMAX
             && row.provider != super::openai::PROVIDER_OPENAI
     });
-    if let Some(auth) = super::anthropic::resolve_claude_auth_fresh().await {
-        rows.extend(super::anthropic::available_models(&auth).await);
-    } else {
-        rows.extend(super::anthropic::claude_models());
-    }
-    rows.extend(super::minimax::minimax_models());
+    rows.extend(super::anthropic::catalog_models(data_dir, claude).await);
+    rows.extend(super::minimax::catalog_models(data_dir, minimax).await);
     rows.extend(super::openai::openai_models());
     rows
 }

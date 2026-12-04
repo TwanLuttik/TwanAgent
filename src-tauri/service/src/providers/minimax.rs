@@ -37,18 +37,38 @@ pub fn http_error_message(status: u16, body: &str) -> String {
     )
 }
 
+/// The model family. `MiniMax-M3.1-Flash` is `M3`, `MiniMax-M2.7-highspeed` is `M2`.
+/// Empty when the id is not a MiniMax text model.
+pub fn family(id: &str) -> &str {
+    let id = id.trim();
+    let Some(rest) = id.strip_prefix("MiniMax-") else {
+        return "";
+    };
+    rest.split('.').next().unwrap_or("")
+}
+
+/// The id the API answers to.
+///
+/// The picker used to offer `MiniMax-M3.1-Flash-Preview`. The API renamed it,
+/// so a chat that still carries the old id has to be sent the new one.
+pub fn api_model_id(model: &str) -> &str {
+    match model.trim() {
+        "MiniMax-M3.1-Flash-Preview" => "MiniMax-M3.1-Flash",
+        other => other,
+    }
+}
+
 /// OpenAI-shaped messages become the Messages body MiniMax accepts.
 /// `max_output` is the model's output cap. Effort is not an Anthropic output_config field here.
-/// M3 and M3.1 understand images. M2 rejects an image block, so those bytes stay off the request.
+/// M3, M3.1 and M4 understand images. M2 rejects an image block, so those bytes stay off the request.
 pub fn accepts_images(model: &str) -> bool {
-    let id = model.trim();
-    is_minimax_model(id) && (id.starts_with("MiniMax-M3") || id.starts_with("MiniMax-M3."))
+    matches!(family(model), "M3" | "M4")
 }
 
 pub fn to_minimax_body(messages: &Value, model: &str, tools: &Value, max_output: u32) -> Value {
     let mut body =
         to_messages_body_with_images(messages, model, None, tools, accepts_images(model));
-    body["model"] = Value::String(model.trim().to_string());
+    body["model"] = Value::String(api_model_id(model).to_string());
     body["max_tokens"] = Value::from(max_output);
     if let Some(obj) = body.as_object_mut() {
         obj.remove("output_config");
@@ -76,6 +96,42 @@ mod tests {
     }
 
     #[test]
+    fn the_family_is_the_part_before_the_dot() {
+        assert_eq!(family("MiniMax-M4"), "M4");
+        assert_eq!(family("MiniMax-M3"), "M3");
+        assert_eq!(family("MiniMax-M3.1-Flash"), "M3");
+        assert_eq!(family("MiniMax-M2.7-highspeed"), "M2");
+        assert_eq!(family("minimax-m3"), "");
+        assert_eq!(family("grok-4.6"), "");
+    }
+
+    #[test]
+    fn the_preview_id_is_sent_as_the_current_one() {
+        assert_eq!(api_model_id("MiniMax-M3.1-Flash-Preview"), "MiniMax-M3.1-Flash");
+        assert_eq!(api_model_id("MiniMax-M3"), "MiniMax-M3");
+        assert_eq!(api_model_id(" MiniMax-M4 "), "MiniMax-M4");
+        let body = to_minimax_body(
+            &serde_json::json!([{ "role": "user", "content": "hi" }]),
+            "MiniMax-M3.1-Flash-Preview",
+            &serde_json::json!([]),
+            128_000,
+        );
+        assert_eq!(body["model"], "MiniMax-M3.1-Flash");
+    }
+
+    #[test]
+    fn images_reach_m3_and_m4_but_not_m2() {
+        assert!(accepts_images("MiniMax-M3"));
+        assert!(accepts_images("MiniMax-M3.1-Flash"));
+        assert!(accepts_images("MiniMax-M4"));
+        assert!(!accepts_images("MiniMax-M2.7"));
+        assert!(!accepts_images("MiniMax-M2.7-highspeed"));
+        assert!(!accepts_images("MiniMax-M40"));
+        assert!(!accepts_images("grok-4.6"));
+        assert!(!accepts_images(""));
+    }
+
+    #[test]
     fn body_uses_the_caller_cap_and_drops_effort() {
         let body = to_minimax_body(
             &serde_json::json!([
@@ -97,7 +153,7 @@ mod tests {
                 "content": "see [board.png]",
                 "images": [{ "name": "board.png", "dataUrl": "data:image/png;base64,aaaa" }]
             }]),
-            "MiniMax-M3.1-Flash-Preview",
+            "MiniMax-M3.1-Flash",
             &serde_json::json!([]),
             128_000,
         );

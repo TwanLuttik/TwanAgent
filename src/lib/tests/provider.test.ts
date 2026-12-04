@@ -22,7 +22,8 @@ describe("providerFor", () => {
   it("classifies MiniMax text ids and leaves lookalikes on xai", () => {
     assert.equal(providerFor("MiniMax-M3"), "minimax");
     assert.equal(providerFor(" MiniMax-M2.7 "), "minimax");
-    assert.equal(providerFor("MiniMax-M3.1-Flash-Preview"), "minimax");
+    assert.equal(providerFor("MiniMax-M3.1-Flash"), "minimax");
+    assert.equal(providerFor("MiniMax-M4"), "minimax");
     assert.equal(isMinimaxModel("MiniMax-M2.7-highspeed"), true);
     assert.equal(providerFor("minimax-m3"), "xai");
     assert.equal(providerFor("not-a-model"), "xai");
@@ -119,7 +120,7 @@ describe("contextWindowForProvider", () => {
   it("lets a catalog window win and leaves grok unset", () => {
     assert.equal(contextWindowForProvider("claude-sonnet-4-6", 180_000), 180_000);
     assert.equal(contextWindowForProvider("grok-4.6", null), null);
-    assert.equal(contextWindowForProvider("MiniMax-M3", null), 512_000);
+    assert.equal(contextWindowForProvider("MiniMax-M3", null), 1_000_000);
     assert.equal(contextWindowForProvider("gpt-6.1-sol", null), 922_000);
     assert.equal(contextWindowForProvider("gpt-6-luna", 100), 100);
     assert.equal(contextWindowForProvider("MiniMax-M2.7", 200_000), 200_000);

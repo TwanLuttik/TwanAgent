@@ -54,9 +54,9 @@ export function useRuntime() {
     setContextWindow(resolveContextWindow(choices, loadContextWindow(), chosen?.context_window, nextModel));
   }, []);
 
-  const reloadRuntime = useCallback(() => {
+  const reloadRuntime = useCallback((force = false) => {
     void api
-      .runtime()
+      .runtime(force)
       .then(applyRuntime)
       .catch(() => {
         // A failed probe must not wipe a MiniMax or Claude login with a Grok-only snapshot.

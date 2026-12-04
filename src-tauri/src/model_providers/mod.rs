@@ -10,6 +10,7 @@
 //!
 //! No other file should branch on the provider id. Unknown model ids stay on xAI.
 
+pub mod catalog;
 pub mod cli_update;
 pub mod event;
 pub mod providers;

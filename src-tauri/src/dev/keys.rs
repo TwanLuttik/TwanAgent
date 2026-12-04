@@ -43,23 +43,41 @@ pub fn dev_runtime_cached(state: State<'_, AppState>) -> Option<grok_cli::DevRun
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_runtime(state: State<'_, AppState>) -> Result<grok_cli::DevRuntime> {
+pub async fn dev_runtime(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<grok_cli::DevRuntime> {
     let data_dir = state.data_dir.clone();
     // CLI probes and the model list block. Keep them off the thread that answers clicks.
     let status = crate::state::run_blocking(move || {
         let mut status = grok_cli::runtime(&data_dir);
+        // A new key can see models the old one could not. The cached lists are
+        // dropped so this probe asks the providers again.
+        if force.unwrap_or(false) {
+            crate::model_providers::catalog::forget_catalog(
+                &data_dir,
+                crate::anthropic::PROVIDER_ANTHROPIC,
+            );
+            crate::model_providers::catalog::forget_catalog(
+                &data_dir,
+                crate::minimax::PROVIDER_MINIMAX,
+            );
+        }
+        // The auth is resolved once and used for both the model list and the
+        // sign-in rows. A token near expiry is refreshed once, not twice.
+        let claude_auth = tauri::async_runtime::block_on(
+            crate::anthropic::resolve_claude_auth_fresh_in(&data_dir),
+        );
+        let minimax_auth =
+            tauri::async_runtime::block_on(crate::minimax::resolve_minimax_auth_fresh_in(&data_dir));
         let models = tauri::async_runtime::block_on(crate::model_providers::registry::list_models(
             &data_dir,
+            claude_auth.as_ref(),
+            minimax_auth.as_ref(),
         ));
         status.models = models;
-        let claude_ready = tauri::async_runtime::block_on(
-            crate::anthropic::resolve_claude_auth_fresh_in(&data_dir),
-        )
-        .is_some();
-        let minimax_ready = tauri::async_runtime::block_on(
-            crate::minimax::resolve_minimax_auth_fresh_in(&data_dir),
-        )
-        .is_some();
+        let claude_ready = claude_auth.is_some();
+        let minimax_ready = minimax_auth.is_some();
         let openai_ready = crate::openai::resolve_openai_auth(&data_dir).is_some();
         status.providers = vec![
             grok_cli::ProviderStatus {

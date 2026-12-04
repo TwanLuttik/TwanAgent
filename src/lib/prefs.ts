@@ -363,8 +363,18 @@ const CONTEXT_WINDOW_KEY = "twanagent.contextWindow";
 const PERMISSION_KEY = "twanagent.permission";
 const OPENAI_SPEED_KEY = "twanagent.openaiSpeed";
 
+/**
+ * The model id the picker offers today.
+ * The MiniMax preview id was renamed. A saved choice maps to the current one,
+ * so the composer does not fall back to another provider.
+ */
+export function currentModelId(id: string): string {
+  const trimmed = id.trim();
+  return trimmed === "MiniMax-M3.1-Flash-Preview" ? "MiniMax-M3.1-Flash" : trimmed;
+}
+
 export function loadModel(): string {
-  return localStorage.getItem(MODEL_KEY) ?? "";
+  return currentModelId(localStorage.getItem(MODEL_KEY) ?? "");
 }
 
 export function saveModel(id: string): void {

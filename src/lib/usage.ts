@@ -227,6 +227,7 @@ export const MODEL_RATES: Record<string, ModelRate> = {
   // MiniMax pay-as-you-go, per million tokens.
   // M3's long rate starts once the prompt is over 512k. The table uses >=, so the threshold is 512,001.
   // https://platform.minimax.io/docs/pricing/overview
+  "minimax-m4": { input: 0.8, cachedInput: 0.05, output: 3.1 },
   "minimax-m3": {
     input: 0.3,
     cachedInput: 0.06,
@@ -262,7 +263,10 @@ const MODEL_NAMES: Record<string, string> = {
   "claude-sonnet-4-6": "Claude Sonnet 4.6",
   "claude-sonnet-4-5": "Claude Sonnet 4.5",
   "claude-haiku-4-5": "Claude Haiku 4.5",
+  "minimax-m4": "MiniMax M4",
   "minimax-m3": "MiniMax M3",
+  "minimax-m3.1-flash": "MiniMax M3.1 Flash",
+  // The picker used to offer the preview id. Usage rows still carry it.
   "minimax-m3.1-flash-preview": "MiniMax M3.1 Flash",
   "minimax-m2.7": "MiniMax M2.7",
   "minimax-m2.7-highspeed": "MiniMax M2.7 Highspeed",
@@ -288,6 +292,7 @@ export function modelColorIndex(model: string): number {
   if (id.startsWith("claude-sonnet")) return 5;
   if (id.startsWith("claude-haiku")) return 3;
   if (id.startsWith("claude")) return 5;
+  if (id.startsWith("minimax-m4")) return 0;
   if (id.startsWith("minimax-m3")) return 2;
   if (id.startsWith("minimax")) return 6;
   if (id.startsWith("gpt-6-astra")) return 7;

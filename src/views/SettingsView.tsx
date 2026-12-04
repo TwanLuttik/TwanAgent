@@ -62,7 +62,7 @@ export function SettingsView({
   speechDownloading?: boolean;
   onSpeechModel?: (id: string) => void;
   onSpeechDownload?: (id: string) => void;
-  onKeyChange?: () => void;
+  onKeyChange?: (force?: boolean) => void;
   onClose?: () => void;
 } = {}) {
   const { setFlash } = useApp();
@@ -178,7 +178,8 @@ export function SettingsView({
                   .then((next) => {
                     setProviderKeyStatus(card.id, next);
                     setProviderKeys((prev) => ({ ...prev, [card.id]: "" }));
-                    onKeyChange?.();
+                    // A new key can see models the old one could not.
+                    onKeyChange?.(true);
                     setFlash({ kind: "ok", text: `Removed the saved ${card.keyName} key.` });
                   })
                   .catch((e) => setFlash({ kind: "err", text: String(e) }))
@@ -191,7 +192,8 @@ export function SettingsView({
                   .then((next) => {
                     setProviderKeyStatus(card.id, next);
                     setProviderKeys((prev) => ({ ...prev, [card.id]: "" }));
-                    onKeyChange?.();
+                    // A new key can see models the old one could not.
+                    onKeyChange?.(true);
                     setFlash({ kind: "ok", text: `Saved the ${card.keyName} API key.` });
                   })
                   .catch((e) => setFlash({ kind: "err", text: String(e) }))

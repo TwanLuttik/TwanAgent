@@ -34,8 +34,13 @@ export type Runtime = {
   providers?: ProviderStatus[];
 };
 
-export function runtime(): Promise<Runtime> {
-  return invoke("dev_runtime");
+/**
+ * The runtime with the model list.
+ * `force` drops the cached provider lists and asks every provider again.
+ * That is what a new API key needs: the old key may not have seen every model.
+ */
+export function runtime(force = false): Promise<Runtime> {
+  return invoke("dev_runtime", { force });
 }
 
 /** The runtime painted last launch. Null until one probe has finished. */
