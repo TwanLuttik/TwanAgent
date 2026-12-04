@@ -89,6 +89,13 @@ export function gitStatus(workspace: string, stats = true): Promise<GitChange[]>
   return invoke("dev_git_status", { workspace, stats });
 }
 
+export type GitIgnored = { repo: boolean; paths: string[] };
+
+/** Ignored paths when this folder is a git checkout. `repo` is false otherwise. */
+export function gitIgnored(workspace: string): Promise<GitIgnored> {
+  return invoke("dev_git_ignored", { workspace });
+}
+
 export function gitDiff(workspace: string, path = ""): Promise<string> {
   return invoke("dev_git_diff", { workspace, path });
 }

@@ -6,7 +6,7 @@ import { DropImagesHint, PendingUserMessage } from "../../components/ChatTranscr
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo } from "../../lib/subagent";
-import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, stickAfterUserScroll } from "../../lib/chat-scroll";
+import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../../lib/chat-scroll";
 import { screenHasTranscript } from "../../lib/transcript-open";
 import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
 import { rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
@@ -247,7 +247,9 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       if (!node) return;
       followingRef.current = true;
       const before = node.scrollTop;
-      const more = followChatEnd(node, true);
+      const opening = openingFollow.current;
+      if (opening) scrollChatToEnd(node, true);
+      const more = opening ? false : followChatEnd(node, true);
       ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== before);
       if (!more) {
         const end = openingFollow.current
@@ -336,7 +338,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       ) : null}
       <div
         ref={scroller}
-        className="no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
+        className="chat-scroll no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
         onScroll={() => {
           const el = scroller.current;
           if (!el || scrollAdjustRef.current) return;
@@ -350,6 +352,17 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
           ownScroll.current = caused.pending;
           if (caused.own) {
             lastScrollTop.current = top;
+            return;
+          }
+          if (stickRef.current) {
+            const max = Math.max(0, el.scrollHeight - el.clientHeight);
+            if (top < max - 1) {
+              const before = el.scrollTop;
+              el.scrollTop = max;
+              ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
+            }
+            lastScrollTop.current = el.scrollTop;
+            rememberChatScroll(chatId, el.scrollTop, true);
             return;
           }
           const near = isNearBottom(el);

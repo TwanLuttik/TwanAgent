@@ -58,7 +58,7 @@ export function SettingsDialog() {
         aria-hidden={!showSettings}
         aria-label="Settings"
         tabIndex={-1}
-        className="relative flex h-[70%] w-[70%] min-h-0 min-w-0 overflow-hidden rounded-xl border border-line bg-canvas shadow-card outline-none"
+        className="relative flex h-[70%] w-[70%] min-h-0 min-w-0 overflow-hidden rounded-xl border border-line/40 bg-canvas shadow-card outline-none"
         initial={reduceMotion ? false : { y: 10, scale: 0.98 }}
         animate={showSettings ? { y: 0, scale: 1 } : { y: 8, scale: 0.98 }}
         transition={{ duration, ease: EASE }}

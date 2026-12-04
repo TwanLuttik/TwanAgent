@@ -1,28 +1,28 @@
 @import "tailwindcss";
 
 @theme {
-  --color-canvas: #ffffff;
-  --color-sidebar: #ececec;
-  --color-panel: #f5f5f7;
-  --color-line: #d8d8dc;
-  --color-ink: #3f3f42;
-  --color-muted: #6e6e73;
-  --color-accent: #007aff;
-  --color-accent-hover: #0066d6;
+  --color-canvas: #191919;
+  --color-sidebar: #141414;
+  --color-panel: #1c1c1c;
+  --color-line: #2e2e2e;
+  --color-ink: #ececec;
+  --color-muted: #8d8d8d;
+  --color-accent: #3b82f6;
+  --color-accent-hover: #60a5fa;
   --color-on-accent: #ffffff;
-  --color-select: #c8daf5;
+  --color-select: #2a2a2a;
   --color-ok: #34c759;
   --color-err: #ff3b30;
   --color-warn: #ff9f0a;
-  --color-inset: #e8e8ed;
-  --color-wash: rgb(0 0 0 / 0.05);
-  --color-wash-strong: rgb(0 0 0 / 0.08);
+  --color-inset: #242424;
+  --color-wash: rgb(255 255 255 / 0.045);
+  --color-wash-strong: rgb(255 255 255 / 0.08);
   --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.08);
+  --shadow-card: 0 0 0 transparent;
 }
 
 html {
-  color-scheme: light;
+  color-scheme: dark;
   background: transparent;
 }
 
@@ -59,10 +59,10 @@ body {
 
 /* Usage, accounts, docs, and settings. Same surface as the composer, just set off the sidebar. */
 .sidebar-dock {
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--color-panel) 80%, var(--color-sidebar));
-  border: 1px solid color-mix(in srgb, var(--color-line) 32%, transparent);
-  box-shadow: 0 8px 16px -12px rgb(0 0 0 / 0.4);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-ink) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 55%, transparent);
+  box-shadow: none;
 }
 
 html[data-theme-mode="light"] .sidebar-dock {
@@ -253,8 +253,8 @@ textarea.text-transparent::selection {
 }
 
 .chrome-tab-on .chrome-tab-face {
-  background: color-mix(in srgb, var(--color-ink) 20%, var(--color-sidebar));
-  border-color: color-mix(in srgb, var(--color-ink) 28%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 10%, var(--color-sidebar));
+  border-color: transparent;
 }
 
 .chrome-tab-off {
@@ -264,16 +264,16 @@ textarea.text-transparent::selection {
 .chrome-tab-face {
   position: absolute;
   inset: 0;
-  border: 1px solid color-mix(in srgb, var(--color-line) 55%, transparent);
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--color-ink) 10%, var(--color-sidebar));
+  background: transparent;
   transition:
     background-color 150ms ease,
     border-color 150ms ease;
 }
 
 .chrome-tab-face-off {
-  background: color-mix(in srgb, var(--color-ink) 10%, var(--color-sidebar));
+  background: transparent;
   border-color: transparent;
 }
 
@@ -383,6 +383,25 @@ textarea.text-transparent::selection {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+.chat-switch {
+  animation: chat-switch 160ms ease-out;
+}
+
+@keyframes chat-switch {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-switch {
+    animation: none;
   }
 }
 
@@ -859,6 +878,12 @@ html[data-theme-mode="light"] .running-notch::after {
 
 .no-scrollbar {
   scrollbar-width: none;
+}
+
+/* A new prompt or a thinking row must not drag the transcript back up. */
+.chat-scroll,
+.chat-scroll * {
+  overflow-anchor: none;
 }
 
 .no-scrollbar::-webkit-scrollbar {

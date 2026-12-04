@@ -12,7 +12,7 @@ type MainFn = (...args: any[]) => any;
 export type MainModel = {
   activeId: any;
   addPromptImages: MainFn;
-  allProjectGroups: any;
+  allProjectGroups: ProjectChatGroup[];
   answerPlan: MainFn;
   answerShell: MainFn;
   applyWorkspace: MainFn;

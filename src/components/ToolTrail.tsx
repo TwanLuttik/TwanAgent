@@ -317,6 +317,22 @@ function ToolLabel({ label }: { label: string }) {
   );
 }
 
+/** The line already on screen when this chat opens stays put. Later calls fade in. */
+function ToolLine({ label }: { label: string }) {
+  const first = useRef(label);
+  return (
+    <motion.span
+      key={label}
+      className="flex min-w-0"
+      initial={label === first.current ? false : { opacity: 0 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={REVEAL}
+    >
+      <ToolLabel label={label} />
+    </motion.span>
+  );
+}
+
 function LiveSpinner() {
   return (
     <span
@@ -430,15 +446,7 @@ function ExpandableToolCall({
       >
         <ToolMark label={label} />
         {lineOnly ? (
-          <motion.span
-            key={label}
-            className="flex min-w-0"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={REVEAL}
-          >
-            <ToolLabel label={label} />
-          </motion.span>
+          <ToolLine label={label} />
         ) : (
           <ToolLabel label={label} />
         )}

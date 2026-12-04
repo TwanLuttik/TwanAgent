@@ -575,6 +575,56 @@ pub(super) fn clip_bytes(text: &str) -> String {
     out
 }
 
+/// Ignored untracked paths. `repo` is false when this folder is not a checkout.
+/// A directory is one path and covers everything inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitIgnored {
+    pub repo: bool,
+    pub paths: Vec<String>,
+}
+
+pub fn parse_git_ignored(text: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for raw in text.split('\0') {
+        let path = raw
+            .trim()
+            .trim_end_matches(['/', '\\'])
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        if path.is_empty() || path == "." {
+            continue;
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+pub fn git_ignored(target: &GitTarget) -> Result<GitIgnored> {
+    match git_text(
+        target,
+        &[
+            "ls-files",
+            "-z",
+            "-o",
+            "-i",
+            "--exclude-standard",
+            "--directory",
+        ],
+    )? {
+        GitText::NotRepo => Ok(GitIgnored {
+            repo: false,
+            paths: Vec::new(),
+        }),
+        GitText::Output(text) => Ok(GitIgnored {
+            repo: true,
+            paths: parse_git_ignored(&text),
+        }),
+    }
+}
+
 pub fn git_status(target: &GitTarget) -> Result<Vec<GitChange>> {
     git_status_with(target, true)
 }
@@ -1256,6 +1306,50 @@ mod tests {
         assert_eq!(parsed.current.as_deref(), Some("main"));
         assert_eq!(parsed.branches, ["develop", "main", "feature/login"]);
         assert!(parsed.repo);
+    }
+
+    #[test]
+    fn parse_git_ignored_keeps_files_and_collapses_directories() {
+        let paths = parse_git_ignored(".env.production\0skip/\0nested/dir/\0\0");
+        assert_eq!(paths, vec![".env.production", "nested/dir", "skip"]);
+    }
+
+    #[test]
+    fn git_ignored_lists_untracked_matches_only() {
+        let dir = temp_ws();
+        fs::write(dir.path().join(".gitignore"), ".env*\nskip/\n").unwrap();
+        fs::write(dir.path().join("README.md"), "hello\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "--local", "commit.gpgsign", "false"]);
+        git(&["config", "user.email", "dev@example.com"]);
+        git(&["config", "user.name", "Dev"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+        fs::write(dir.path().join(".env.production"), "secret\n").unwrap();
+        fs::create_dir(dir.path().join("skip")).unwrap();
+        fs::write(dir.path().join("skip").join("secret.txt"), "nope\n").unwrap();
+        fs::write(dir.path().join("kept.txt"), "stay\n").unwrap();
+        let listed = git_ignored(&local(dir.path())).unwrap();
+        assert!(listed.repo);
+        assert!(listed.paths.iter().any(|path| path == ".env.production"));
+        assert!(listed.paths.iter().any(|path| path == "skip"));
+        assert!(!listed.paths.iter().any(|path| path == "kept.txt" || path == "README.md"));
+    }
+
+    #[test]
+    fn git_ignored_is_empty_outside_a_repo() {
+        let dir = temp_ws();
+        let listed = git_ignored(&local(dir.path())).unwrap();
+        assert!(!listed.repo);
+        assert!(listed.paths.is_empty());
     }
 
     #[test]

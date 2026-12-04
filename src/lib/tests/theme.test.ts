@@ -6,11 +6,13 @@ import {
   importThemeText,
   loadTheme,
   loadStoredCustom,
+  markAgentsShell,
   parseAccent,
   parseHex,
   PRESETS,
   randomCustomTheme,
   saveTheme,
+  themeForShell,
   toCustom,
 } from "../theme.ts";
 
@@ -154,5 +156,27 @@ describe("custom theme persistence", () => {
     assert.equal(custom.accent, PRESETS.dusk.accent);
     assert.equal(custom.canvas, PRESETS.dusk.canvas);
     assert.equal(custom.sidebar, PRESETS.dusk.sidebar);
+  });
+});
+
+describe("agents shell", () => {
+  beforeEach(() => mockStorage());
+
+  it("moves an untouched Finder default onto Agents once", () => {
+    localStorage.setItem("twanagent.theme", JSON.stringify({ id: "finder" }));
+    const first = themeForShell(localStorage.getItem("twanagent.theme"));
+    assert.equal(first.migrated, true);
+    assert.equal(first.selection.id, "agents");
+    markAgentsShell();
+    const again = themeForShell(JSON.stringify({ id: "finder" }));
+    assert.equal(again.migrated, false);
+    assert.equal(again.selection.id, "finder");
+  });
+
+  it("leaves a chosen preset alone", () => {
+    const next = themeForShell(JSON.stringify({ id: "midnight" }));
+    assert.equal(next.migrated, false);
+    assert.equal(next.selection.id, "midnight");
+    assert.equal(PRESETS.agents.canvas, "#191919");
   });
 });

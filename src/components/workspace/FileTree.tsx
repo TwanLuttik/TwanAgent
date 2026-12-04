@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
-import { HEAVY_DIRS, gitChangeForPath, gitChangeMap, gitLineStats } from "../../lib/core";
+import { HEAVY_DIRS, gitChangeForPath, gitChangeMap, gitLineStats, pathIsGitIgnored } from "../../lib/core";
 import { canMoveSelection, fileDirDropId, fileRowDragId, validNewFileName } from "../../lib/file-actions";
 import type { Entry } from "../../lib/tauri";
 import { FileIcon } from "../FileIcon";
@@ -25,6 +25,7 @@ export function Tree({
   dragPaths,
   changes,
   dirtyDirs,
+  ignored,
   nodeMap,
   onToggle,
   onSelect,
@@ -49,6 +50,7 @@ export function Tree({
   dragPaths: string[] | null;
   changes: ReturnType<typeof gitChangeMap>;
   dirtyDirs: Set<string>;
+  ignored: Set<string> | null;
   nodeMap: Map<string, Entry>;
   onToggle: (path: string) => void;
   onSelect: (path: string, kind: string, ev: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => void;
@@ -72,6 +74,7 @@ export function Tree({
         const open = Boolean(expanded[row.path]);
         const change = isDir ? undefined : gitChangeForPath(changes, row.path);
         const dirty = Boolean(change) || (isDir && dirtyDirs.has(row.path));
+        const faded = Boolean(ignored && pathIsGitIgnored(ignored, row.path));
         const stats = gitLineStats(change);
         const on = selected.includes(row.path) || activePath === row.path;
         const prev = rows[index - 1];
@@ -86,6 +89,7 @@ export function Tree({
             isDir={isDir}
             open={open}
             dirty={dirty}
+            faded={faded}
             stats={stats}
             on={on}
             editing={editing}
@@ -116,6 +120,7 @@ export function Tree({
                 dragPaths={dragPaths}
                 changes={changes}
                 dirtyDirs={dirtyDirs}
+                ignored={ignored}
                 nodeMap={nodeMap}
                 onToggle={onToggle}
                 onSelect={onSelect}
@@ -142,6 +147,7 @@ function FileRow({
   isDir,
   open,
   dirty,
+  faded,
   stats,
   on,
   editing,
@@ -164,6 +170,7 @@ function FileRow({
   isDir: boolean;
   open: boolean;
   dirty: boolean;
+  faded: boolean;
   stats: { additions: number; deletions: number };
   on: boolean;
   editing: boolean;
@@ -231,11 +238,12 @@ function FileRow({
         onDoubleClick={() => {
           if (!isDir) onOpen(row.path, "pin");
         }}
+        title={faded ? "Ignored by git" : undefined}
         className={`file-row flex w-full items-center gap-1 rounded-[6px] py-[3px] pr-2 text-left text-[12px] select-none hover:bg-wash ${
           editing ? "cursor-text" : "cursor-grab touch-none active:cursor-grabbing"
         } ${on ? "bg-wash-strong" : ""} ${dragging || isDragging ? "opacity-40" : ""} ${
           dropHere ? FILE_DROP_CLASS : ""
-        } ${dirty && !dropHere ? "text-ok" : "text-ink/90"}`}
+        } ${faded ? "text-muted/55" : dirty && !dropHere ? "text-ok" : "text-ink/90"}`}
         style={{ paddingLeft: 8 + depth * 12 }}
       >
               <span className="flex min-w-0 flex-1 items-center gap-1">
@@ -245,9 +253,9 @@ function FileRow({
                   <span className="inline-block w-3" />
                 )}
                 {isDir ? (
-                  <Symbol name="folder.fill" className={`size-3.5 ${dirty ? "text-ok" : "text-accent"}`} />
+                  <Symbol name="folder.fill" className={`size-3.5 ${faded ? "text-muted/55" : dirty ? "text-ok" : "text-accent"}`} />
                 ) : (
-                  <FileIcon name={row.name} className="size-3.5 text-muted" />
+                  <FileIcon name={row.name} className={`size-3.5 ${faded ? "opacity-45" : "text-muted"}`} />
                 )}
                 {editing ? (
                   <NameField

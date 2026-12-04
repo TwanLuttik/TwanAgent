@@ -192,7 +192,7 @@ describe("restoreOpeningScroll", () => {
 
   it("follows when this chat has never been scrolled", () => {
     assert.deepEqual(restoreOpeningScroll(page, null, false), {
-      scrollTop: 0,
+      scrollTop: 700,
       follow: true,
       pending: null,
     });
@@ -226,7 +226,7 @@ describe("restoreOpeningScroll", () => {
   it("follows a bottom chat whose saved offset is taller than this page", () => {
     const short = { scrollTop: 0, scrollHeight: 400, clientHeight: 300 };
     assert.deepEqual(restoreOpeningScroll(short, 5000, true), {
-      scrollTop: 0,
+      scrollTop: 100,
       follow: true,
       pending: null,
     });
@@ -336,10 +336,10 @@ describe("openingFollowSettled", () => {
 });
 
 describe("followChatEnd", () => {
-  it("eases a long jump and keeps following", () => {
+  it("jumps a long distance instead of easing through it", () => {
     const el = { scrollTop: 0, scrollHeight: 900, clientHeight: 200 };
-    assert.equal(followChatEnd(el, true), true);
-    assert.ok(el.scrollTop > 0 && el.scrollTop < 700);
+    assert.equal(followChatEnd(el, true), false);
+    assert.equal(el.scrollTop, 700);
   });
 
   it("snaps a short gap so streaming text does not lag", () => {

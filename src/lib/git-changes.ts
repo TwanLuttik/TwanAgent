@@ -27,6 +27,27 @@ export function gitChangeForPath(
   return map.get(normalizeGitPath(path));
 }
 
+/** Paths git refuses to track. A directory stands for everything inside it. */
+export function gitIgnoredSet(paths: readonly string[]): Set<string> {
+  const set = new Set<string>();
+  for (const path of paths) {
+    const normalized = normalizeGitPath(path).replace(/\/+$/, "");
+    if (normalized) set.add(normalized);
+  }
+  return set;
+}
+
+export function pathIsGitIgnored(ignored: Set<string>, path: string): boolean {
+  let current = normalizeGitPath(path).replace(/\/+$/, "");
+  while (current) {
+    if (ignored.has(current)) return true;
+    const slash = current.lastIndexOf("/");
+    if (slash <= 0) break;
+    current = current.slice(0, slash);
+  }
+  return false;
+}
+
 export function gitFolderHasChanges(map: Map<string, GitDecorChange>, dirPath: string): boolean {
   return gitDirtyDirs(map).has(normalizeGitPath(dirPath));
 }

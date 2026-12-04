@@ -2,8 +2,8 @@
 //! Paths that cross the group boundary are `alias/file`.
 
 use super::git::{
-    git_commit, git_diff, git_discard, git_file_at, git_stage, git_status_with, git_unstage,
-    GitTarget,
+    git_commit, git_diff, git_discard, git_file_at, git_ignored, git_stage, git_status_with,
+    git_unstage, GitIgnored, GitTarget,
 };
 use super::group::{GroupLayout, GroupPath};
 use super::types::GitChange;
@@ -25,6 +25,22 @@ pub fn status(layout: &GroupLayout, stats: bool) -> Result<Vec<GitChange>> {
         out.extend(rows);
     }
     Ok(out)
+}
+
+pub fn ignored(layout: &GroupLayout) -> Result<GitIgnored> {
+    let mut repo = false;
+    let mut paths = Vec::new();
+    for member in &layout.members {
+        let target = GitTarget::local(&member.path)?;
+        let next = git_ignored(&target)?;
+        if next.repo {
+            repo = true;
+        }
+        for path in next.paths {
+            paths.push(prefix(&member.alias, &path));
+        }
+    }
+    Ok(GitIgnored { repo, paths })
 }
 
 pub fn diff(layout: &GroupLayout, rel: &str) -> Result<String> {

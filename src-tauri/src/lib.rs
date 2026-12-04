@@ -142,6 +142,7 @@ pub fn run() {
             dev::commands::file_cmds::dev_write_file,
             dev::commands::file_cmds::dev_edit_file,
             dev::commands::git_cmds::dev_git_status,
+            dev::commands::git_cmds::dev_git_ignored,
             dev::commands::git_cmds::dev_git_diff,
             dev::commands::git_cmds::dev_git_branches,
             dev::commands::git_cmds::dev_git_summary,

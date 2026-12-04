@@ -138,9 +138,11 @@ export function restoreOpeningScroll(
   savedTop: number | null,
   nearBottom: boolean,
 ): { scrollTop: number; follow: boolean; pending: number | null } {
-  if (savedTop == null) return { scrollTop: el.scrollTop, follow: true, pending: null };
+  if (savedTop == null || (nearBottom && !scrollOffsetFits(el, savedTop))) {
+    return { scrollTop: chatScrollMax(el), follow: true, pending: null };
+  }
   if (!scrollOffsetFits(el, savedTop)) {
-    return { scrollTop: el.scrollTop, follow: nearBottom, pending: nearBottom ? null : savedTop };
+    return { scrollTop: el.scrollTop, follow: false, pending: savedTop };
   }
   const scrollTop = Math.min(Math.max(0, savedTop), chatScrollMax(el));
   return { scrollTop, follow: nearBottom, pending: null };
@@ -254,23 +256,15 @@ export function pinChatToEnd(
 }
 
 /**
- * Ease a long distance to the end, and snap a short one.
- * Returns true when the caller should keep following on the next frame.
- * Streaming stays snapped so tokens do not trail the caret. Selecting a chat
- * or sending a prompt travels far enough to ease.
+ * Jump to the end. A long conversation used to ease there, which is the scroll
+ * you see when a chat or project opens. Streaming and that open both land at once.
  */
 export function followChatEnd(
   el: { scrollTop: number; scrollHeight: number; clientHeight?: number } | null,
   pin: boolean,
-  ease = CHAT_FOLLOW_EASE,
 ): boolean {
-  if (!el || !pin) return false;
-  const gap = chatScrollMax(el) - el.scrollTop;
-  if (gap <= CHAT_FOLLOW_SMOOTH_PX) {
-    scrollChatToEnd(el, true);
-    return false;
-  }
-  return easeChatToEnd(el, true, ease);
+  scrollChatToEnd(el, pin);
+  return false;
 }
 
 /**

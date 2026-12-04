@@ -181,7 +181,7 @@ export function AllProjectsList({
       onDragEnd={onDragEnd}
     >
     <SortableContext items={favoriteProjectsFirst(groups, favoritePaths).map((group) => projectKey(group.path))} strategy={verticalListSortingStrategy}>
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-0.5">
       {pickedProjects.length >= 2 && onCreateGroup ? (
         <button
           type="button"
@@ -227,7 +227,7 @@ export function AllProjectsList({
             header={(drag) => headerHidden ? null : (
             <div className="contents">
             <div
-              className={`group flex cursor-pointer items-center rounded-[6px] select-none hover:bg-wash [&_*]:cursor-pointer ${
+              className={`group flex min-h-8 cursor-pointer items-center rounded-[6px] select-none hover:bg-wash [&_*]:cursor-pointer ${
                 picked ? "bg-accent/10" : ""
               } ${group.remote ? "cloud-zebra" : ""}`}
               {...drag}
@@ -261,7 +261,7 @@ export function AllProjectsList({
                   setPickedProjects([]);
                   onOpenProject(group.path);
                 }}
-                className={`flex min-w-0 flex-1 items-center gap-1.5 py-2 pr-1 text-left text-[13px] font-medium ${
+                className={`flex min-w-0 flex-1 items-center gap-1.5 py-0.5 pr-1 text-left text-[13px] font-medium ${
                   current ? "text-ink" : "text-ink/75"
                 }`}
               >

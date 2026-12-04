@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { CHAT_BOTTOM_PAD_FALLBACK, applyComposerPadResize, chatBottomPadding, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, forgetChatScroll, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, stickAfterUserScroll } from "../lib/chat-scroll";
+import { CHAT_BOTTOM_PAD_FALLBACK, applyComposerPadResize, chatBottomPadding, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, forgetChatScroll, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../lib/chat-scroll";
 import { insertCompactionEvent } from "../lib/compact";
 import { cloudSendWaiting, commitHostedConfigToggle, linkChatsOnServer, projectLink } from "../lib/hosted";
 import { type ChatUsage } from "../lib/context";
@@ -820,10 +820,13 @@ export function MainView() {
       if (!activeId || scrollSettledFor.current !== activeId || !stickToBottomRef.current) return;
       const node = scroller.current;
       if (!node) return;
-      // Hold through the whole ease. Only the scroll event from this move is ignored.
+      // Opening jumps to the end. Easing that distance is the scroll the user sees.
+      // Streaming still eases only when a later growth is large.
       followingRef.current = true;
       const before = node.scrollTop;
-      const more = followChatEnd(node, true);
+      const opening = openingFollow.current;
+      if (opening) scrollChatToEnd(node, true);
+      const more = opening ? false : followChatEnd(node, true);
       ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== before);
       if (!more) {
         const end = openingFollow.current
@@ -1629,6 +1632,19 @@ export function MainView() {
         lastScrollTop.current = top;
         return;
       }
+      // Wheel and keys let go before this event. A thinking row or the composer
+      // shrinking moves scrollTop without the user, and used to drop the pin.
+      if (stickToBottomRef.current) {
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        if (top < max - 1) {
+          const before = el.scrollTop;
+          el.scrollTop = max;
+          ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
+        }
+        lastScrollTop.current = el.scrollTop;
+        rememberChatScroll(id, el.scrollTop, true);
+        return;
+      }
       const near = isNearBottom(el);
       const stick = stickAfterUserScroll(lastScrollTop.current, top, near, stickToBottomRef.current);
       lastScrollTop.current = top;
@@ -1643,11 +1659,20 @@ export function MainView() {
       openingFollow.current = false;
       releaseFollow();
     };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "ArrowUp" && event.key !== "PageUp" && event.key !== "Home") return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("textarea, input")) return;
+      openingFollow.current = false;
+      releaseFollow();
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("keydown", onKey);
     return () => {
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("keydown", onKey);
     };
   }, [showLanding, showSettings, showUsage, showDocs, showServers, editor.focus, splitChatIds.join("|")]);
 

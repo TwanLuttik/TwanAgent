@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -13,7 +13,7 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { snapCenterToCursor } from "@dnd-kit/modifiers";
-import { HEAVY_DIRS, gitChangeMap, gitDirtyDirs } from "../../lib/core";
+import { HEAVY_DIRS, gitChangeMap, gitDirtyDirs, gitIgnoredSet } from "../../lib/core";
 import {
   canMoveSelection,
   canRenameSelection,
@@ -43,6 +43,7 @@ export function FilesPane({
   creating,
   newFileParent,
   changes,
+  ignored = null,
   onToggle,
   onSelect,
   onOpen,
@@ -66,6 +67,8 @@ export function FilesPane({
   creating: string | null;
   newFileParent: string | null;
   changes: GitChange[];
+  /** Null when this folder is not a git checkout. Empty means a repo with nothing ignored. */
+  ignored?: string[] | null;
   onToggle: (path: string) => void;
   onSelect: (path: string, kind: string, ev: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => void;
   onOpen: (path: string, mode?: "preview" | "pin") => void;
@@ -81,6 +84,7 @@ export function FilesPane({
 }) {
   const byPath = gitChangeMap(changes);
   const dirtyDirs = gitDirtyDirs(byPath);
+  const ignoredSet = useMemo(() => (ignored ? gitIgnoredSet(ignored) : null), [ignored]);
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; paths: string[] } | null>(null);
   const [blankMenu, setBlankMenu] = useState<{ x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -208,6 +212,7 @@ export function FilesPane({
         dragPaths={dragPaths}
         changes={byPath}
         dirtyDirs={dirtyDirs}
+        ignored={ignoredSet}
         nodeMap={nodeMap}
         onToggle={onToggle}
         onSelect={onSelect}

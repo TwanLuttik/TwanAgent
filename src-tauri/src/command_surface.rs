@@ -81,6 +81,7 @@ const REGISTERED: &[&str] = &[
     "dev_write_file",
     "dev_edit_file",
     "dev_git_status",
+    "dev_git_ignored",
     "dev_git_diff",
     "dev_git_branches",
     "dev_git_summary",

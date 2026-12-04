@@ -1,6 +1,16 @@
 export type ThemeMode = "light" | "dark";
 
-export type PresetId = "finder" | "paper" | "moss" | "rose" | "midnight" | "graphite" | "dusk" | "lagoon" | "ember";
+export type PresetId =
+  | "agents"
+  | "finder"
+  | "paper"
+  | "moss"
+  | "rose"
+  | "midnight"
+  | "graphite"
+  | "dusk"
+  | "lagoon"
+  | "ember";
 
 export type ThemeTokens = {
   canvas: string;
@@ -35,6 +45,8 @@ export type ThemeSelection =
 export type Rgb = { r: number; g: number; b: number };
 
 const KEY = "twanagent.theme";
+/** Set once the old Finder default has been offered the Agents shell. A later choice sticks. */
+const SHELL_KEY = "twanagent.shell";
 export const THEME_SETTING_KEY = "appearance.theme";
 const DEFAULT_ACCENT = "#007aff";
 
@@ -82,7 +94,28 @@ const MIDNIGHT_NEUTRALS = {
   ...DARK_CHROME,
 } as const;
 
+const AGENTS_NEUTRALS = {
+  canvas: "#191919",
+  sidebar: "#141414",
+  panel: "#1c1c1c",
+  inset: "#242424",
+  line: "#2e2e2e",
+  ink: "#ececec",
+  muted: "#8d8d8d",
+  select: "#2a2a2a",
+  ...STATUS,
+  wash: "rgb(255 255 255 / 0.045)",
+  washStrong: "rgb(255 255 255 / 0.08)",
+  shadowCard: "0 0 0 transparent",
+} as const;
+
 export const PRESETS: Record<PresetId, ThemeTokens> = {
+  agents: {
+    ...AGENTS_NEUTRALS,
+    accent: "#3b82f6",
+    accentHover: "#60a5fa",
+    onAccent: "#ffffff",
+  },
   finder: {
     ...FINDER_NEUTRALS,
     accent: "#007aff",
@@ -209,6 +242,7 @@ export const PRESETS: Record<PresetId, ThemeTokens> = {
 };
 
 export const PRESET_META: { id: PresetId; label: string; mode: ThemeMode }[] = [
+  { id: "agents", label: "Agents", mode: "dark" },
   { id: "finder", label: "Finder", mode: "light" },
   { id: "paper", label: "Paper", mode: "light" },
   { id: "moss", label: "Moss", mode: "light" },
@@ -516,7 +550,29 @@ export function parseStoredTheme(rawText: string | null | undefined): StoredThem
   } catch {
     /* default */
   }
-  return { id: "finder" };
+  return { id: "agents" };
+}
+
+/**
+ * Someone still on the old default (Finder, or nothing saved) sees Agents once.
+ * After that, picking Finder again stays on Finder.
+ */
+export function themeForShell(raw: string | null | undefined): { selection: ThemeSelection; migrated: boolean } {
+  const sel = selectionFromStored(parseStoredTheme(raw));
+  let introduced = false;
+  try {
+    introduced = localStorage.getItem(SHELL_KEY) === "agents";
+  } catch {
+    introduced = false;
+  }
+  if (!introduced && (sel.id === "finder" || raw == null || raw === "")) {
+    return { selection: { id: "agents" }, migrated: true };
+  }
+  return { selection: sel, migrated: false };
+}
+
+export function markAgentsShell(): void {
+  localStorage.setItem(SHELL_KEY, "agents");
 }
 
 function readStored(): StoredTheme {
@@ -527,7 +583,7 @@ export function selectionFromStored(stored: StoredTheme): ThemeSelection {
   if (stored.id === "custom" && stored.custom) {
     return { id: "custom", ...stored.custom };
   }
-  return { id: stored.id === "custom" ? "finder" : stored.id };
+  return { id: stored.id === "custom" ? "agents" : stored.id };
 }
 
 export function serializeTheme(sel: ThemeSelection): string {

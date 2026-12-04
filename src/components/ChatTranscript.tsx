@@ -272,10 +272,12 @@ export function ChatTranscript({
   const pendingHold = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
   /** The full list was committed from a scroll-up. Reveal one page after it paints. */
   const armRevealRef = useRef(false);
-  const chatRef = useRef(conversationId);
+  const chatRef = useRef<string | null>(null);
   if (chatRef.current !== conversationId) {
-    // Coming back should paint calls that finished while this chat was hidden, not stagger them.
-    forgetSeenToolSignature(chatRef.current);
+    // A running chat keeps the signature from the last time it was on screen.
+    // Leaving that in place makes this open stagger every call that already finished.
+    if (chatRef.current) forgetSeenToolSignature(chatRef.current);
+    forgetSeenToolSignature(conversationId);
     chatRef.current = conversationId;
     revealingRef.current = false;
     pendingHold.current = null;

@@ -8,17 +8,26 @@ import { startAccountUsage } from "./lib/account-usage-store";
 import { installDocumentScrollLock } from "./lib/document-scroll";
 import { installOverlayScroll } from "./lib/overlay-scroll";
 import { applyFileHoverCard, applySpaceCorner, loadFileHoverCard, loadSpaceCorner } from "./lib/prefs";
-import { applyStoredTheme, applyTheme, loadTheme, serializeTheme, THEME_SETTING_KEY } from "./lib/theme";
+import { applyStoredTheme, applyTheme, loadTheme, markAgentsShell, serializeTheme, setTheme, themeForShell, THEME_SETTING_KEY } from "./lib/theme";
 import { getAppSetting, microphoneInfo, setAppSetting } from "./lib/tauri";
 import { AppProvider } from "./state/app-state";
 
-applyTheme(loadTheme());
+const bootTheme = themeForShell(
+  typeof localStorage === "undefined" ? null : localStorage.getItem("twanagent.theme"),
+);
+applyTheme(bootTheme.selection);
 // Allowance checks start before the first paint and keep running while settings
 // covers the sidebar. The row only reads the latest snapshot.
 startAccountUsage();
 void microphoneInfo().catch(() => undefined);
 void getAppSetting(THEME_SETTING_KEY)
   .then((stored) => {
+    const next = themeForShell(stored || localStorage.getItem("twanagent.theme"));
+    if (next.migrated) {
+      markAgentsShell();
+      setTheme(next.selection);
+      return;
+    }
     if (stored) {
       applyStoredTheme(stored);
       return;

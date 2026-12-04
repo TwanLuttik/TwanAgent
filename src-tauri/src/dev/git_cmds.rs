@@ -4,11 +4,11 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::dev::git::{
     fetch_action_runs, git_branch_pull_request, git_branches, git_commit, git_create_branch,
-    git_diff, git_discard, git_file_at, git_identity, git_label, git_log,
+    git_diff, git_discard, git_file_at, git_identity, git_ignored, git_label, git_log,
     git_pull_request_checkout, git_pull_requests, git_remote_url, git_set_identity, git_show,
     git_stage, git_stash, git_status_with, git_switch, git_sync, git_unstage, git_worktree_add,
     git_worktree_remove, git_worktree_rename, git_worktrees, github_repo_slug, GitActionRun,
-    GitActionsSnapshot, GitBranchPullRequest, GitCommit, GitIdentity, GitPullRequest,
+    GitActionsSnapshot, GitBranchPullRequest, GitCommit, GitIdentity, GitIgnored, GitPullRequest,
     GitRepoSummary, GitTarget, GitWorktree, GitWorktreeAdd,
 };
 use crate::dev::paths::{expand_folder_path, path_string};
@@ -29,6 +29,15 @@ pub async fn dev_git_status(
     }
     let target = git_target(&state, &workspace)?;
     off_main(move || git_status_with(&target, with_stats)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dev_git_ignored(state: State<'_, AppState>, workspace: String) -> Result<GitIgnored> {
+    if let Some(layout) = group_layout(&state, &workspace)? {
+        return off_main(move || crate::dev::group_git::ignored(&layout)).await;
+    }
+    let target = git_target(&state, &workspace)?;
+    off_main(move || git_ignored(&target)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

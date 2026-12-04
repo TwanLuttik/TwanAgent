@@ -144,9 +144,12 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
             const el = scroller.current;
             rememberChatScroll(transcriptId, el.scrollTop, isNearBottom(el));
           }}
-          className="no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
+          className="chat-scroll no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
         >
-          <div className={`relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && subagentParent ? "pt-14" : "pt-5"}`}>
+          <div
+            key={showingTranscript ? transcriptId : activeId || "empty"}
+            className={`chat-switch relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && subagentParent ? "pt-14" : "pt-5"}`}
+          >
             {showingTranscript ? (
               <LiveTranscript
                 key={transcriptId}
@@ -288,6 +291,8 @@ function StreamComposerDock({
   const composerCentered = useComposerCentered(centeredWithoutStream);
   const [placed, setPlaced] = useState(0);
   if (dock.current.id !== activeId) {
+    // Opening a chat puts the composer in its place immediately. Sliding it
+    // moves the transcript underneath.
     dock.current = { id: activeId, centered: composerCentered, sliding: false };
   } else if (dock.current.centered && !composerCentered) {
     dock.current.sliding = true;

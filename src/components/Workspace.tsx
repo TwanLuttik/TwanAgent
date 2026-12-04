@@ -93,6 +93,7 @@ export const Workspace = memo(function Workspace({
   const [creating, setCreating] = useState<string | null>(null);
   const [newFileParent, setNewFileParent] = useState<string | null>(null);
   const [changes, setChanges] = useState<GitChange[]>([]);
+  const [ignored, setIgnored] = useState<string[] | null>(null);
   const groupMembers = useGroupMembers(workspace);
   const [branches, setBranches] = useState<GitBranches>({ current: null, branches: [] });
   const [summary, setSummary] = useState<GitRepoSummary | null>(null);
@@ -137,6 +138,7 @@ export const Workspace = memo(function Workspace({
     setTerminalReady(false);
     setChildren({});
     setChanges([]);
+    setIgnored(null);
     setBranches({ current: null, branches: [] });
     setSummary(null);
     setIdentity(null);
@@ -198,6 +200,7 @@ export const Workspace = memo(function Workspace({
     if (wantStats) lastStatsAt.current = Date.now();
     // Git and the file tree are independent. A missing remembered folder must
     // not throw away a status that already came back.
+    const ignoredResult = api.gitIgnored(workspace).catch(() => ({ repo: false, paths: [] as string[] }));
     const gitResult = api.gitStatus(workspace, wantStats).then(
       (rows) => ({ rows, missing: false }),
       (err: unknown) => {
@@ -273,11 +276,13 @@ export const Workspace = memo(function Workspace({
       }
     }
     const git = nextGit;
+    const ignoredList = await ignoredResult;
     if (gen !== refreshGen.current || !git) return;
     startTransition(() => {
       if (gen !== refreshGen.current) return;
       setGitMissing(git.missing);
       setChanges(git.rows);
+      setIgnored(git.missing || !ignoredList.repo ? null : ignoredList.paths);
       if (listError) setError(listError);
       else if (!gitFailed) setError(null);
     });
@@ -365,12 +370,16 @@ export const Workspace = memo(function Workspace({
   }, [workspace, fileRefresh, structureTick, refreshTree]);
 
   useEffect(() => {
-    void loadDir("").catch((e) => setError(String(e)));
-  }, [workspace, loadDir]);
-
-  useEffect(() => {
-    void refreshBranches();
-  }, [workspace, refreshBranches]);
+    // Branches, history, and worktrees are not needed to paint the chat.
+    // Starting them on the click competed with the file list and the transcript.
+    if (activeKind === "git") {
+      void refreshBranches();
+      return;
+    }
+    return afterInput(() => {
+      void refreshBranches();
+    });
+  }, [workspace, refreshBranches, activeKind]);
 
   async function toggle(path: string) {
     setExpanded((prev) => {
@@ -595,8 +604,9 @@ export const Workspace = memo(function Workspace({
       creating,
       newFileParent,
       changes,
+      ignored,
     }),
-    [error, gitMissing, expanded, children, selected, selectedPath, renaming, creating, newFileParent, changes],
+    [error, gitMissing, expanded, children, selected, selectedPath, renaming, creating, newFileParent, changes, ignored],
   );
   const gitModel = useMemo(
     () => ({
@@ -688,7 +698,13 @@ export const Workspace = memo(function Workspace({
       className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
     >
       <PaneTabs pane={pane} onChange={setPane} onAdd={addKind} onCollapse={onCollapse} />
-      <div className={`relative min-h-0 flex-1 ${pending || !treeReady ? "invisible" : ""}`} data-pane-pending={pending || !treeReady ? "" : undefined} inert={pending ? true : undefined}>
+      <div
+        className={`relative min-h-0 flex-1 transition-opacity duration-150 ease-out motion-reduce:transition-none ${
+          pending || !treeReady ? "opacity-0" : "opacity-100"
+        }`}
+        data-pane-pending={pending || !treeReady ? "" : undefined}
+        inert={pending || !treeReady ? true : undefined}
+      >
         {pane.tabs.map((tab) => {
           const active = tab.id === pane.activeId;
           return (
@@ -727,6 +743,7 @@ type FilesModel = {
   creating: string | null;
   newFileParent: string | null;
   changes: GitChange[];
+  ignored: string[] | null;
 };
 
 type GitModel = {
@@ -758,6 +775,7 @@ const StableFiles = memo(function StableFiles({ model, act }: { model: FilesMode
       creating={model.creating}
       newFileParent={model.newFileParent}
       changes={model.changes}
+      ignored={model.ignored}
       onToggle={(path) => act.current.toggle(path)}
       onSelect={(path, kind, ev) => act.current.selectRow(path, kind, ev)}
       onOpen={(path, mode) => act.current.openFile(path, mode)}
