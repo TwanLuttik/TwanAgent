@@ -30,11 +30,22 @@ export function isNearBottom(el: {
 }
 
 /**
- * Stick-to-bottom after a scroll that was not ours.
- * Moving up releases immediately, including inside the near-bottom band.
- * A follow that has not reached the end yet stays on. Otherwise it sticks
- * only when the viewport is actually at the end.
+ * An opened chat is at its real end only after the height stays put.
+ * The first layout is often the composer gap or a guessed tool row, which is
+ * why the same chat sometimes stops short and sometimes runs past the last line.
+ * `need` is how many times that height must repeat. Two repeats is three looks.
  */
+export function nextOpeningStability(
+  previousHeight: number,
+  height: number,
+  stable: number,
+  need = 2,
+): { settled: boolean; height: number; stable: number } {
+  if (height !== previousHeight) return { settled: false, height, stable: 0 };
+  const next = stable + 1;
+  return { settled: next >= need, height, stable: next };
+}
+
 /**
  * Opening a chat is at the end only once the height stops changing.
  * The first arrival is the short page. The composer pad and the rest of the
@@ -61,6 +72,12 @@ export function consumeOwnScroll(pending: number): { pending: number; own: boole
   return { pending, own: false };
 }
 
+/**
+ * Stick-to-bottom after a scroll that was not ours.
+ * Moving up releases immediately, including inside the near-bottom band.
+ * A follow that has not reached the end yet stays on. Otherwise it sticks
+ * only when the viewport is actually at the end.
+ */
 export function stickAfterUserScroll(
   previousTop: number,
   nextTop: number,

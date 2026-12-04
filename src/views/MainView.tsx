@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { CHAT_BOTTOM_PAD_FALLBACK, applyComposerPadResize, chatBottomPadding, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, forgetChatScroll, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../lib/chat-scroll";
+import { CHAT_BOTTOM_PAD_FALLBACK, applyComposerPadResize, chatBottomPadding, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, chatScrollMax, followChatEnd, forgetChatScroll, isNearBottom, nextOpeningStability, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../lib/chat-scroll";
 import { insertCompactionEvent } from "../lib/compact";
 import { cloudSendWaiting, commitHostedConfigToggle, linkChatsOnServer, projectLink } from "../lib/hosted";
 import { type ChatUsage } from "../lib/context";
@@ -766,6 +766,8 @@ export function MainView() {
   /** True until a newly opened chat has sat at the real end for two frames. */
   const openingFollow = useRef(false);
   const openedHeight = useRef(-1);
+  const openStable = useRef(0);
+  const relayout = useRef(false);
   const pendingRestore = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -779,12 +781,13 @@ export function MainView() {
         const plan = restoreOpeningScroll(el, saved, atEnd);
         followingRef.current = true;
         const before = el.scrollTop;
+        if (before !== plan.scrollTop) ownScroll.current = countOwnScroll(ownScroll.current, true);
         if (before !== plan.scrollTop) el.scrollTop = plan.scrollTop;
-        ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
         lastScrollTop.current = el.scrollTop;
         stickToBottomRef.current = plan.follow;
         openingFollow.current = plan.follow;
         openedHeight.current = -1;
+        openStable.current = 0;
         pendingRestore.current = plan.pending;
         scrollSettledFor.current = activeId;
         if (!plan.follow) {
@@ -801,8 +804,8 @@ export function MainView() {
       if (plan.pending == null) {
         followingRef.current = true;
         const before = scrollerEl.scrollTop;
+        if (before !== plan.scrollTop) ownScroll.current = countOwnScroll(ownScroll.current, true);
         if (before !== plan.scrollTop) scrollerEl.scrollTop = plan.scrollTop;
-        ownScroll.current = countOwnScroll(ownScroll.current, scrollerEl.scrollTop !== before);
         lastScrollTop.current = scrollerEl.scrollTop;
         pendingRestore.current = null;
         stickToBottomRef.current = false;
@@ -823,19 +826,19 @@ export function MainView() {
       // Opening jumps to the end. Easing that distance is the scroll the user sees.
       // Streaming still eases only when a later growth is large.
       followingRef.current = true;
-      const before = node.scrollTop;
       const opening = openingFollow.current;
+      if (opening || stickToBottomRef.current) ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== chatScrollMax(node));
       if (opening) scrollChatToEnd(node, true);
       const more = opening ? false : followChatEnd(node, true);
-      ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== before);
       if (!more) {
-        const end = openingFollow.current
-          ? openingFollowSettled(openedHeight.current, node.scrollHeight, true)
-          : { settled: true, seenHeight: node.scrollHeight };
-        openedHeight.current = end.seenHeight;
-        if (openingFollow.current && !end.settled) {
-          if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
-          return;
+        if (openingFollow.current) {
+          const step = nextOpeningStability(openedHeight.current, node.scrollHeight, openStable.current);
+          openedHeight.current = step.height;
+          openStable.current = step.stable;
+          if (!step.settled) {
+            if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
+            return;
+          }
         }
         openingFollow.current = false;
         if (activeId) rememberChatScroll(activeId, node.scrollTop, true);
@@ -850,10 +853,17 @@ export function MainView() {
       followFrame.current = requestAnimationFrame(tick);
     };
     const followAfterLayout = () => {
-      if (!stickToBottomRef.current || followFrame.current) return;
+      if (!stickToBottomRef.current) return;
+      if (followFrame.current) {
+        relayout.current = true;
+        return;
+      }
       followFrame.current = requestAnimationFrame(() => {
         followFrame.current = 0;
         follow();
+        if (!relayout.current) return;
+        relayout.current = false;
+        followAfterLayout();
       });
     };
     follow();
@@ -869,6 +879,7 @@ export function MainView() {
       followingRef.current = false;
       if (followFrame.current) cancelAnimationFrame(followFrame.current);
       followFrame.current = 0;
+      relayout.current = false;
       stopStream();
       ro?.disconnect();
     };

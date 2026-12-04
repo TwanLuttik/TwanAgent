@@ -6,7 +6,7 @@ import { DropImagesHint, PendingUserMessage } from "../../components/ChatTranscr
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo } from "../../lib/subagent";
-import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, isNearBottom, openingFollowSettled, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../../lib/chat-scroll";
+import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, isNearBottom, nextOpeningStability, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../../lib/chat-scroll";
 import { screenHasTranscript } from "../../lib/transcript-open";
 import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
 import { rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
@@ -107,6 +107,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   const ownScroll = useRef(0);
   const openingFollow = useRef(false);
   const openedHeight = useRef(-1);
+  const openStable = useRef(0);
+  const relayout = useRef(false);
   const pendingRestore = useRef<number | null>(null);
   /** True while a prepend is writing scrollTop. That event is not the user leaving the bottom. */
   const scrollAdjustRef = useRef(false);
@@ -156,6 +158,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     stickRef.current = plan.follow;
     openingFollow.current = plan.follow;
     openedHeight.current = -1;
+    openStable.current = 0;
     pendingRestore.current = plan.pending;
     settledRef.current = true;
     if (!plan.follow) {
@@ -252,13 +255,14 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       const more = opening ? false : followChatEnd(node, true);
       ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== before);
       if (!more) {
-        const end = openingFollow.current
-          ? openingFollowSettled(openedHeight.current, node.scrollHeight, true)
-          : { settled: true, seenHeight: node.scrollHeight };
-        openedHeight.current = end.seenHeight;
-        if (openingFollow.current && !end.settled) {
-          if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
-          return;
+        if (openingFollow.current) {
+          const step = nextOpeningStability(openedHeight.current, node.scrollHeight, openStable.current);
+          openedHeight.current = step.height;
+          openStable.current = step.stable;
+          if (!step.settled) {
+            if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
+            return;
+          }
         }
         openingFollow.current = false;
         rememberChatScroll(chatId, node.scrollTop, true);
@@ -272,10 +276,17 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       followFrame.current = requestAnimationFrame(tick);
     };
     const followAfterLayout = () => {
-      if (!stickRef.current || followFrame.current) return;
+      if (!stickRef.current) return;
+      if (followFrame.current) {
+        relayout.current = true;
+        return;
+      }
       followFrame.current = requestAnimationFrame(() => {
         followFrame.current = 0;
         follow();
+        if (!relayout.current) return;
+        relayout.current = false;
+        followAfterLayout();
       });
     };
     follow();
@@ -288,6 +299,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       followingRef.current = false;
       if (followFrame.current) cancelAnimationFrame(followFrame.current);
       followFrame.current = 0;
+      relayout.current = false;
       stopStream();
       ro?.disconnect();
     };

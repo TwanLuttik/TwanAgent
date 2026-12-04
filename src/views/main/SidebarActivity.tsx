@@ -7,9 +7,10 @@ import { sidebarActivityIcon, type ChatMessage } from "../../lib/core";
 import { providerProfile } from "../../lib/provider";
 import { isProviderRetryStatus } from "../../lib/turn";
 
-const TIP_EASE = [0.22, 1, 0.36, 1] as const;
+/** One ease for the dock rows and their tips. */
+const DOCK_EASE = [0.22, 1, 0.36, 1] as const;
 
-/** Running and finished chats, stacked on the top edge of the usage card. Finished sits under running. */
+/** Running and finished chats, as rows in the dock above Usage. Finished sits under running. */
 export function ActivityDock({
   items,
   activeId,
@@ -25,12 +26,12 @@ export function ActivityDock({
 }) {
   const running = items.filter((item) => item.status === "running");
   const finished = items.filter((item) => item.status === "finished");
-  if (!running.length && !finished.length) return null;
   const one = running.length === 1 ? running[0] : null;
   return (
-    <div className="absolute bottom-[calc(100%-2px)] left-3 z-30 flex flex-col items-start gap-1">
+    <AnimatePresence initial={false}>
       {running.length ? (
-        <DockPill
+        <DockRow
+          key="running"
           items={running}
           activeId={activeId}
           label={one ? one.title : `${running.length} running`}
@@ -42,7 +43,8 @@ export function ActivityDock({
         />
       ) : null}
       {finished.length ? (
-        <DockPill
+        <DockRow
+          key="finished"
           items={finished}
           activeId={activeId}
           label={finished.length === 1 ? finished[0]!.title : `${finished.length} finished`}
@@ -52,11 +54,11 @@ export function ActivityDock({
           onOpen={onOpen}
         />
       ) : null}
-    </div>
+    </AnimatePresence>
   );
 }
 
-function DockPill({
+function DockRow({
   items,
   activeId,
   label,
@@ -89,15 +91,55 @@ function DockPill({
     window.clearTimeout(openTimer.current);
     setOpen(false);
   }
+  const selected = items.some((item) => item.id === activeId);
   return (
     <div className="relative" onMouseEnter={arm} onMouseLeave={disarm}>
+      <motion.div
+        initial={{ height: 0, opacity: 0 }}
+        animate={{ height: "auto", opacity: 1 }}
+        exit={{ height: 0, opacity: 0 }}
+        transition={{ duration: reduceMotion ? 0 : 0.22, ease: DOCK_EASE }}
+        className="overflow-hidden"
+      >
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={ariaLabel}
+          onClick={() => {
+            if (only) onOpen(only.path, only.id);
+          }}
+          className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-[5px] text-left text-[13px] ${
+            selected || open ? "bg-wash-strong text-ink" : "text-ink/90 hover:bg-wash"
+          }`}
+        >
+          {running ? (
+            <span className="size-4 shrink-0 animate-spin rounded-full border border-ok border-t-transparent" />
+          ) : model != null ? (
+            <ProviderMark model={model} large />
+          ) : (
+            <Symbol name="checkmark" className="size-4 shrink-0 text-ok" />
+          )}
+          <motion.span
+            key={label}
+            initial={{ opacity: 0, y: 2 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: reduceMotion ? 0 : 0.16, ease: DOCK_EASE }}
+            className="min-w-0 flex-1 truncate"
+          >
+            {label}
+          </motion.span>
+          {clock > 0 ? (
+            <RunningElapsed startedAt={clock} className="shrink-0 text-[11px] tabular-nums text-muted" />
+          ) : null}
+        </button>
+      </motion.div>
       <AnimatePresence>
         {open ? (
           <motion.div
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 2 }}
-            transition={{ duration: reduceMotion ? 0 : 0.15, ease: TIP_EASE }}
+            transition={{ duration: reduceMotion ? 0 : 0.15, ease: DOCK_EASE }}
             className="absolute bottom-full left-0 z-40 pb-1.5"
           >
             <div
@@ -125,27 +167,6 @@ function DockPill({
           </motion.div>
         ) : null}
       </AnimatePresence>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={ariaLabel}
-        onClick={() => {
-          if (only) onOpen(only.path, only.id);
-        }}
-        className={`flex h-[22px] max-w-[11rem] items-center gap-1.5 rounded-full border bg-panel px-2 text-ink ${
-          open ? "border-line shadow-card" : "border-line/70"
-        }`}
-      >
-        {running ? (
-          <span className="size-3 shrink-0 animate-spin rounded-full border border-ok border-t-transparent" />
-        ) : model != null ? (
-          <ProviderMark model={model} />
-        ) : null}
-        <span className="min-w-0 truncate text-[11px] leading-none font-medium">{label}</span>
-        {clock > 0 ? (
-          <RunningElapsed startedAt={clock} className="shrink-0 text-[11px] leading-none tabular-nums text-muted" />
-        ) : null}
-      </button>
     </div>
   );
 }

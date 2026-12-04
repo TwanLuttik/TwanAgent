@@ -10,7 +10,6 @@ import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo, type SubagentRecord } from "../../lib/subagent";
 import { holdTranscript } from "../../lib/chat-window";
 import { clearTranscriptPreview, useTranscriptPreview } from "../../lib/transcript-open";
-import { isNearBottom, rememberChatScroll } from "../../lib/chat-scroll";
 import { composerDockPlace } from "../../lib/composer-dock";
 import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
 import { providerProfile } from "../../lib/provider";
@@ -139,11 +138,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         ) : null}
         <div
           ref={scroller}
-          onScroll={() => {
-            if (!showingTranscript || !scroller.current || !transcriptId) return;
-            const el = scroller.current;
-            rememberChatScroll(transcriptId, el.scrollTop, isNearBottom(el));
-          }}
           className="chat-scroll no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
         >
           <div

@@ -708,7 +708,7 @@ function TranscriptTurn({
         if (item.kind === "tools") {
           const live = liveIndex === index;
           return (
-            <div key={rowKey} className="[content-visibility:auto] [contain-intrinsic-size:auto_64px]">
+            <div key={rowKey} className={live ? undefined : "[content-visibility:auto] [contain-intrinsic-size:auto_64px]"}>
               <ToolTrail
                 labels={item.labels}
                 files={item.files}

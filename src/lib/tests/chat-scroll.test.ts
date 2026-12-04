@@ -10,6 +10,7 @@ import {
   followChatEnd,
   consumeOwnScroll,
   countOwnScroll,
+  nextOpeningStability,
   openingFollowSettled,
   stickAfterUserScroll,
   isNearBottom,
@@ -313,6 +314,21 @@ describe("stickAfterUserScroll", () => {
 
   it("releases a follow when the user scrolls up", () => {
     assert.equal(stickAfterUserScroll(400, 360, true, true), false);
+  });
+});
+
+describe("opening scroll stability", () => {
+  it("waits through a guessed height and a later correction", () => {
+    const first = nextOpeningStability(-1, 800, 0);
+    assert.equal(first.settled, false);
+    assert.equal(first.stable, 0);
+    const held = nextOpeningStability(first.height, 800, first.stable);
+    assert.equal(held.settled, false);
+    const again = nextOpeningStability(held.height, 800, held.stable);
+    assert.equal(again.settled, true);
+    const grown = nextOpeningStability(again.height, 1100, again.stable);
+    assert.equal(grown.settled, false);
+    assert.equal(grown.stable, 0);
   });
 });
 
