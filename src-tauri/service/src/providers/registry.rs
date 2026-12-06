@@ -8,6 +8,77 @@ pub enum ProviderId {
     OpenAi,
 }
 
+/// Window to compact against. A chosen size wins. Otherwise the catalog default.
+/// xAI has no catalog default here: the chat's own choice is the window.
+pub fn budget_window(chosen: u64, model: &str) -> u64 {
+    if chosen > 0 {
+        chosen
+    } else {
+        catalog_window(model).unwrap_or(0)
+    }
+}
+
+/// Output tokens the request reserves. xAI does not send a max, so it reserves nothing.
+pub fn output_reserve(model: &str) -> u64 {
+    match find(model) {
+        ProviderId::Anthropic => u64::from(super::anthropic::max_tokens_for(model)),
+        ProviderId::Minimax => u64::from(super::minimax::max_output_tokens(model)),
+        ProviderId::OpenAi => u64::from(super::openai::MAX_OUTPUT_TOKENS),
+        ProviderId::Xai => 0,
+    }
+}
+
+fn catalog_window(model: &str) -> Option<u64> {
+    match find(model) {
+        ProviderId::Anthropic => super::anthropic::context_window_for(model),
+        ProviderId::Minimax => super::minimax::context_window_for(model),
+        ProviderId::OpenAi => super::openai::context_window_for(model),
+        ProviderId::Xai => None,
+    }
+}
+
+/// Oldest provider first, one model id per provider.
+/// A later id for the same provider replaces the earlier one and moves to the end.
+pub fn collapse_used_models(models: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut order: Vec<ProviderId> = Vec::new();
+    let mut chosen: Vec<String> = Vec::new();
+    for raw in models {
+        let id = raw.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let provider = find(id);
+        if let Some(at) = order.iter().position(|item| *item == provider) {
+            order.remove(at);
+            chosen.remove(at);
+        }
+        order.push(provider);
+        chosen.push(id.to_string());
+    }
+    chosen
+}
+
+/// Providers that have replied, oldest first.
+/// A composer pick is not a reply, and an error row is not one either.
+pub fn reply_models_used(messages: &[serde_json::Value]) -> Vec<String> {
+    collapse_used_models(messages.iter().filter_map(assistant_reply_model))
+}
+
+fn assistant_reply_model(message: &serde_json::Value) -> Option<String> {
+    if message.get("role").and_then(|value| value.as_str()) != Some("assistant") {
+        return None;
+    }
+    if message.get("error").and_then(|value| value.as_bool()) == Some(true) {
+        return None;
+    }
+    message
+        .get("model")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 pub fn find(model_id: &str) -> ProviderId {
     if super::minimax::is_minimax_model(model_id) {
         ProviderId::Minimax
@@ -25,6 +96,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reply_models_ignore_a_composer_pick() {
+        let messages = vec![
+            serde_json::json!({"role": "user", "content": "hi", "model": "gpt-6.1-sol"}),
+            serde_json::json!({"role": "assistant", "content": "from grok", "model": "grok-4.7"}),
+            serde_json::json!({"role": "assistant", "content": "still grok", "model": "grok-4.6"}),
+            serde_json::json!({"role": "assistant", "content": "failed", "model": "gpt-6.1-sol", "error": true}),
+            serde_json::json!({"role": "assistant", "content": "from claude", "model": "claude-sonnet-4-6"}),
+        ];
+        assert_eq!(
+            reply_models_used(&messages),
+            vec!["grok-4.6".to_string(), "claude-sonnet-4-6".to_string()]
+        );
+        assert!(reply_models_used(&[]).is_empty());
+    }
+
+    #[test]
     fn matcher_keeps_unknown_ids_on_xai() {
         assert_eq!(find("grok-4.6"), ProviderId::Xai);
         assert_eq!(find("claude-sonnet-4-6"), ProviderId::Anthropic);
@@ -35,5 +122,20 @@ mod tests {
         assert_eq!(find("gpt-future_1"), ProviderId::OpenAi);
         assert_eq!(find("gpt-"), ProviderId::Xai);
         assert_eq!(find(""), ProviderId::Xai);
+    }
+
+    #[test]
+    fn the_chosen_window_wins_and_output_is_reserved() {
+        assert_eq!(budget_window(512_000, "MiniMax-M3"), 512_000);
+        assert_eq!(budget_window(0, "MiniMax-M3"), 1_000_000);
+        assert_eq!(budget_window(0, "MiniMax-M2.7"), 204_800);
+        assert_eq!(budget_window(0, "claude-haiku-4-5"), 200_000);
+        assert_eq!(budget_window(0, "claude-opus-4-8"), 1_000_000);
+        assert_eq!(budget_window(0, "grok-4.6"), 0);
+        assert_eq!(output_reserve("MiniMax-M4"), 131_072);
+        assert_eq!(output_reserve("MiniMax-M3"), 128_000);
+        assert_eq!(output_reserve("claude-sonnet-4-6"), 64_000);
+        assert_eq!(output_reserve("gpt-6.1-sol"), 128_000);
+        assert_eq!(output_reserve("grok-4.6"), 0);
     }
 }

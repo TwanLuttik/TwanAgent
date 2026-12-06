@@ -68,8 +68,9 @@ pub async fn dev_runtime(
         let claude_auth = tauri::async_runtime::block_on(
             crate::anthropic::resolve_claude_auth_fresh_in(&data_dir),
         );
-        let minimax_auth =
-            tauri::async_runtime::block_on(crate::minimax::resolve_minimax_auth_fresh_in(&data_dir));
+        let minimax_auth = tauri::async_runtime::block_on(
+            crate::minimax::resolve_minimax_auth_fresh_in(&data_dir),
+        );
         let models = tauri::async_runtime::block_on(crate::model_providers::registry::list_models(
             &data_dir,
             claude_auth.as_ref(),

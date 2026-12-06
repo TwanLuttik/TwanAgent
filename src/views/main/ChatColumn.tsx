@@ -148,8 +148,10 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
               <LiveTranscript
                 key={transcriptId}
                 messages={transcriptMessages}
-                model={model}
-                modelName={catalogModelName(models, model)}
+                model={held.model || model}
+                modelName={catalogModelName(models, held.model || model)}
+                models={models}
+                liveModel={runningTurns[transcriptId]?.model || ""}
                 centeredWithoutStream={centeredWithoutStream}
                 activeRunning={activeRunning}
                 transcriptPending={transcriptPending}
@@ -365,6 +367,8 @@ export const LiveTranscript = memo(function LiveTranscript({
   messages,
   model,
   modelName = "",
+  models,
+  liveModel = "",
   centeredWithoutStream,
   activeRunning,
   transcriptPending,
@@ -389,6 +393,9 @@ export const LiveTranscript = memo(function LiveTranscript({
   model: string;
   /** Catalog name, such as "Grok 4.6". Looked up by the parent so a composer resize does not rebuild the turns. */
   modelName?: string;
+  models?: { id?: string; name?: string }[];
+  /** Model the open turn started with. Empty when nothing is running. */
+  liveModel?: string;
   centeredWithoutStream: boolean;
   activeRunning: boolean;
   transcriptPending: boolean;
@@ -432,6 +439,8 @@ export const LiveTranscript = memo(function LiveTranscript({
         mentionFiles={mentionFiles}
         model={model}
         modelName={modelName}
+        models={models}
+        liveModel={liveModel}
         subagents={subagents}
         subagentRuns={subagentRuns}
         onOpenConversation={onOpenConversation}

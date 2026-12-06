@@ -354,12 +354,13 @@ function planModeLine(plan: PlanToolIO): string {
 function stoppedTranscript(
   transcript: ChatMessage[],
   result: { text: string; reasoning: string; thinking: ThinkingBlock[]; reasoning_items?: Record<string, unknown>[] },
+  model = "",
 ): ChatMessage[] {
   const text = result.text;
   const thought = result.reasoning.trim();
   const items = result.reasoning_items ?? [];
   if (!text.trim() && !thought && !result.thinking.length && !items.length) return transcript;
-  return [...transcript, assistantMessage(text, thought, [], result.thinking, items)];
+  return [...transcript, assistantMessage(text, thought, [], result.thinking, items, model)];
 }
 
 function assistantMessage(
@@ -368,14 +369,17 @@ function assistantMessage(
   toolCalls: ToolCall[],
   thinking: ThinkingBlock[] = [],
   reasoningItems: Record<string, unknown>[] = [],
+  model = "",
 ): ChatMessage {
   const thought = reasoning.trim();
+  const modelId = model.trim();
   return {
     role: "assistant",
     content: text,
     ...(thought ? { reasoning: thought } : {}),
     ...(thinking.length ? { thinking } : {}),
     ...(reasoningItems.length ? { reasoning_items: reasoningItems } : {}),
+    ...(modelId ? { model: modelId } : {}),
     tool_calls: toolCalls.length ? toolCalls : undefined,
   };
 }
@@ -580,12 +584,12 @@ export async function completeTurn(opts: TurnOpts): Promise<ChatMessage[]> {
       opts.onError(result.error);
       if (result.error !== "Stopped.") {
         const thought = result.reasoning.trim();
-        if (thought || result.thinking.length || result.reasoning_items.length) transcript = [...transcript, assistantMessage("", thought, [], result.thinking, result.reasoning_items)];
+        if (thought || result.thinking.length || result.reasoning_items.length) transcript = [...transcript, assistantMessage("", thought, [], result.thinking, result.reasoning_items, opts.model)];
         transcript = [...transcript, turnFailureMessage(result.error)];
         opts.onUpdate?.(transcript);
         return transcript;
       }
-      return stoppedTranscript(transcript, result);
+      return stoppedTranscript(transcript, result, opts.model);
     }
     const empty = isEmptyCompletion(result.text, result.toolCalls) && !result.reasoning.trim();
     if (empty) {
@@ -595,12 +599,12 @@ export async function completeTurn(opts: TurnOpts): Promise<ChatMessage[]> {
         opts.onError(result.error);
         if (result.error !== "Stopped.") {
           const thought = result.reasoning.trim();
-          if (thought || result.thinking.length || result.reasoning_items.length) transcript = [...transcript, assistantMessage("", thought, [], result.thinking, result.reasoning_items)];
+          if (thought || result.thinking.length || result.reasoning_items.length) transcript = [...transcript, assistantMessage("", thought, [], result.thinking, result.reasoning_items, opts.model)];
           transcript = [...transcript, turnFailureMessage(result.error)];
           opts.onUpdate?.(transcript);
           return transcript;
         }
-        return stoppedTranscript(transcript, result);
+        return stoppedTranscript(transcript, result, opts.model);
       }
     }
     if (isEmptyCompletion(result.text, result.toolCalls) && !result.reasoning.trim()) {
@@ -612,7 +616,7 @@ export async function completeTurn(opts: TurnOpts): Promise<ChatMessage[]> {
       promptTokens = result.usage.promptTokens;
       opts.onUsage?.(result.usage);
     }
-    transcript = [...transcript, assistantMessage(result.text || "", result.reasoning, result.toolCalls, result.thinking, result.reasoning_items)];
+    transcript = [...transcript, assistantMessage(result.text || "", result.reasoning, result.toolCalls, result.thinking, result.reasoning_items, opts.model)];
     opts.onUpdate?.(transcript);
     if (!result.toolCalls.length) return transcript;
     const contents: string[] = new Array(result.toolCalls.length);

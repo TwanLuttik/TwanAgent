@@ -36,6 +36,8 @@ import {
   composerRowForOpen,
   composerSettingsForChat,
   effortForModel,
+  modelIdForPersist,
+  turnModelForOpenedChat,
   messagesForSend,
   modelForTurn,
   localTurnsToRejoin,
@@ -849,6 +851,28 @@ describe("per-conversation pending queue", () => {
     });
     assert.equal(composerRowForOpen(known, { model: null }, "").model, "minimax-m2");
     assert.equal(composerRowForOpen(null, null, "").model, undefined);
+  });
+
+  it("keeps the opened chat's model when the chip still names the conversation just left", () => {
+    const left = { model: "grok-4.7", effort: "high", contextWindow: 256000, permission: "ask" };
+    const opened = { model: "claude-sonnet-4-5", effort: "low", contextWindow: 200000, permission: "ask" };
+    const foreignChip = turnModelForOpenedChat("grok-4.7", false);
+    assert.equal(foreignChip, "");
+    assert.equal(composerRowForOpen(left, opened, foreignChip).model, "claude-sonnet-4-5");
+    assert.equal(composerRowForOpen(opened, null, foreignChip).model, "claude-sonnet-4-5");
+    assert.equal(turnModelForOpenedChat("  grok-4.7  ", true), "grok-4.7");
+    assert.equal(composerRowForOpen(left, opened, turnModelForOpenedChat("grok-4.7", true)).model, "grok-4.7");
+  });
+
+  it("does not store another conversation's model when that chip is selected", () => {
+    const user = [{ role: "user" }];
+    const replied = [...user, { role: "assistant" }];
+    assert.equal(modelIdForPersist(user, "grok-4.7", "claude-sonnet-4-5", false), "grok-4.7");
+    assert.equal(modelIdForPersist(replied, "claude-sonnet-4-5", "grok-4.7", true), "claude-sonnet-4-5");
+    assert.equal(modelIdForPersist(user, "grok-4.6", "claude-haiku-4-5", true), "claude-haiku-4-5");
+    assert.equal(modelIdForPersist(user, "", "claude-haiku-4-5", false), null);
+    assert.equal(modelIdForPersist(replied, "", "claude-haiku-4-5", false), null);
+    assert.equal(modelIdForPersist(user, "  ", "  MiniMax-M3  ", true), "MiniMax-M3");
   });
 
   it("keeps a chat's thinking level only when the model offers it", () => {

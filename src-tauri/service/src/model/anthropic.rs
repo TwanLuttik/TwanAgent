@@ -55,12 +55,26 @@ pub(super) fn apply_line(data: &str, open: &mut OpenRound) {
             open.tool_block(index as usize).arguments.push_str(&partial);
         }
         SseEvent::Stop => open.stop = true,
+        SseEvent::Failed(message) => open.note_failure(message),
         SseEvent::Usage {
             prompt_tokens,
             completion_tokens,
             cache_read_tokens,
-            ..
+            cache_creation_tokens,
         } => {
+            let prev = open.usage.unwrap_or_default();
+            let (prompt_tokens, completion_tokens, cache_read_tokens, cache_creation_tokens) =
+                anthropic::fold_usage(
+                    prev.prompt_tokens,
+                    prev.completion_tokens,
+                    prev.cache_read_tokens,
+                    open.cache_creation_tokens,
+                    prompt_tokens,
+                    completion_tokens,
+                    cache_read_tokens,
+                    cache_creation_tokens,
+                );
+            open.cache_creation_tokens = cache_creation_tokens;
             open.note_usage(
                 Some(prompt_tokens),
                 Some(completion_tokens),

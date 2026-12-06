@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { motion } from "motion/react";
 import {
   foldToolTrailRows,
@@ -9,7 +10,7 @@ import {
   type ToolTrailRow,
 } from "../lib/core";
 import { loadDesignV2, loadExpandEdits, subscribePrefs } from "../lib/prefs";
-import { collapsedToolRows, finishedToolLine } from "../lib/tool-line";
+import { collapsedToolRows, finishedToolCounts, finishedToolLine, type FinishedToolCount } from "../lib/tool-line";
 import { lineDiffRows, type LineDiffPart, type LineDiffRow } from "../lib/line-diff";
 import { toolRevealNextAt, toolRevealSteps, toolRowsVisibleOnMount } from "../lib/tool-reveal";
 import { isSubagentLabel, subagentCardTitle, type SubagentRun } from "../lib/subagent";
@@ -20,6 +21,26 @@ import { RunningElapsed } from "./RunningElapsed";
 import { Symbol } from "./Symbol";
 
 const REVEAL = { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const };
+const POP_MS = 160;
+const POP_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+type LineChange = { additions: number; deletions: number };
+
+function summedLineChange(details: (ToolFileChange | null)[]): LineChange {
+  let additions = 0;
+  let deletions = 0;
+  for (const row of details) {
+    if (!row) continue;
+    additions += row.additions;
+    deletions += row.deletions;
+  }
+  return { additions, deletions };
+}
+
+function summaryMark(counts: FinishedToolCount[]): string {
+  if (counts.some((row) => row.type === "Edit" || row.type === "Write")) return "pencil";
+  return "wrench.fill";
+}
 
 /**
  * Folded-row labels already painted, keyed by conversation. A live trail
@@ -146,10 +167,12 @@ export function ToolTrail({
   if (rows.length === 0) return null;
   const trail = { model, modelName, runningOpenIds, runs, onOpen };
   const summary = finishedToolLine(labels);
+  const counts = finishedToolCounts(labels);
+  const diff = summedLineChange(details);
   if (!live) {
     // History renders before the live trail. Writing its labels here made opening
     // a running chat look like a new batch, so every call already finished staggered in.
-    return <ToolTrailRows rows={rows} summary={summary} trail={trail} />;
+    return <ToolTrailRows rows={rows} summary={summary} counts={counts} diff={diff} trail={trail} />;
   }
   return (
     <LiveToolTrail
@@ -158,6 +181,8 @@ export function ToolTrail({
       signature={signature}
       conversationId={conversationId}
       summary={summary}
+      counts={counts}
+      diff={diff}
       trail={trail}
     />
   );
@@ -176,12 +201,16 @@ function LiveToolTrail({
   signature,
   conversationId,
   summary,
+  counts,
+  diff,
   trail,
 }: {
   rows: ReturnType<typeof foldToolTrailRows>;
   signature: string;
   conversationId: string;
   summary: string;
+  counts: FinishedToolCount[];
+  diff: LineChange;
   trail: SubagentTrail;
 }) {
   // Read before this paint records itself, so a remount can tell new rows from ones already shown.
@@ -194,26 +223,217 @@ function LiveToolTrail({
   useEffect(() => {
     seenToolSignatures.set(conversationId, signature);
   }, [conversationId, signature]);
-  return <ToolTrailRows rows={visible} summary={summary} spinningLast animateFrom={settledOnMount} trail={trail} />;
+  return (
+    <ToolTrailRows
+      rows={visible}
+      summary={summary}
+      counts={counts}
+      diff={diff}
+      spinningLast
+      animateFrom={settledOnMount}
+      trail={trail}
+    />
+  );
 }
 
-function FinishedToolLine({ text, open, onToggle }: { text: string; open: boolean; onToggle: () => void }) {
+function FinishedToolLine({
+  text,
+  counts,
+  diff,
+  open,
+  onToggle,
+}: {
+  text: string;
+  counts: FinishedToolCount[];
+  diff: LineChange;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const popId = useId();
+  const showTimer = useRef(0);
+  const hideTimer = useRef(0);
+  const [pop, setPop] = useState(false);
+  const canPop = counts.length > 0 && !open;
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(showTimer.current);
+      window.clearTimeout(hideTimer.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (canPop) return;
+    window.clearTimeout(showTimer.current);
+    window.clearTimeout(hideTimer.current);
+    setPop(false);
+  }, [canPop]);
+
+  function armShow() {
+    if (!canPop) return;
+    window.clearTimeout(hideTimer.current);
+    window.clearTimeout(showTimer.current);
+    showTimer.current = window.setTimeout(() => setPop(true), 140);
+  }
+
+  function armHide() {
+    window.clearTimeout(showTimer.current);
+    hideTimer.current = window.setTimeout(() => setPop(false), 80);
+  }
+
+  const touched = diff.additions > 0 || diff.deletions > 0;
   return (
-    <button
-      type="button"
-      aria-expanded={open}
-      onClick={onToggle}
-      className="group flex min-w-0 cursor-pointer items-center gap-2 text-left text-[13px] leading-5 text-muted hover:text-ink"
+    <div className="relative">
+      <button
+        ref={anchor}
+        type="button"
+        aria-expanded={open}
+        aria-describedby={pop ? popId : undefined}
+        onClick={onToggle}
+        onMouseEnter={armShow}
+        onMouseLeave={armHide}
+        onFocus={armShow}
+        onBlur={armHide}
+        className={`group flex min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-[13px] leading-5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash ${
+          open ? "bg-wash text-ink" : "text-muted hover:text-ink"
+        }`}
+      >
+        <Symbol name={summaryMark(counts)} className="size-3.5 shrink-0 text-muted/80 group-hover:text-ink" />
+        <span className="min-w-0 truncate">{text}</span>
+        {touched ? <LineChangeCounts additions={diff.additions} deletions={diff.deletions} /> : null}
+      </button>
+      <ToolCountPop
+        id={popId}
+        counts={counts}
+        anchor={anchor}
+        open={pop && canPop}
+        onMouseEnter={armShow}
+        onMouseLeave={armHide}
+      />
+    </div>
+  );
+}
+
+function ToolCountPop({
+  id,
+  counts,
+  anchor,
+  open,
+  onMouseEnter,
+  onMouseLeave,
+}: {
+  id: string;
+  counts: FinishedToolCount[];
+  anchor: RefObject<HTMLButtonElement | null>;
+  open: boolean;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+}) {
+  const [held, setHeld] = useState(open);
+  const [grown, setGrown] = useState(false);
+  const [place, setPlace] = useState<{ left: number; top: number; above: boolean } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setHeld(true);
+      if (prefersReducedMotion()) {
+        setGrown(true);
+        return;
+      }
+      const frame = requestAnimationFrame(() => setGrown(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    setGrown(false);
+    if (!held) return;
+    if (prefersReducedMotion()) {
+      setHeld(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setHeld(false), POP_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, held]);
+
+  useLayoutEffect(() => {
+    const node = anchor.current;
+    if (!held || !node) return;
+    const update = () => {
+      const rect = node.getBoundingClientRect();
+      const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 48));
+      const above = window.innerHeight - rect.bottom < 52 && rect.top > 80;
+      const top = above ? rect.top - 6 : rect.bottom + 6;
+      setPlace((current) =>
+        current && current.left === left && current.top === top && current.above === above
+          ? current
+          : { left, top, above },
+      );
+    };
+    update();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  }, [held, counts.length, anchor]);
+
+  if (!held || !place || counts.length === 0) return null;
+  const reduce = prefersReducedMotion();
+  const shift = place.above ? 5 : -5;
+  return createPortal(
+    <div
+      id={id}
+      role="tooltip"
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      className="fixed z-50 flex w-max items-center gap-0.5 rounded-xl border border-line bg-panel/95 px-1.5 py-1.5 shadow-[0_16px_40px_-18px_rgb(0,0,0,0.7)] backdrop-blur-md"
+      style={{
+        left: place.left,
+        top: place.above ? undefined : place.top,
+        bottom: place.above ? window.innerHeight - place.top : undefined,
+        maxWidth: `min(440px, calc(100vw - ${place.left}px - 12px))`,
+        opacity: reduce || grown ? 1 : 0,
+        transform: reduce || grown ? "translateY(0) scale(1)" : `translateY(${shift}px) scale(0.97)`,
+        transformOrigin: place.above ? "bottom left" : "top left",
+        transition: reduce ? "none" : `opacity ${POP_MS}ms ${POP_EASE}, transform ${POP_MS}ms ${POP_EASE}`,
+      }}
+      onTransitionEnd={(event) => {
+        if (event.target !== event.currentTarget || event.propertyName !== "opacity") return;
+        if (!open) setHeld(false);
+      }}
     >
-      <Symbol name="wrench.fill" className="size-3.5 text-muted/80 group-hover:text-ink" />
-      <span className="min-w-0 truncate">{text}</span>
-    </button>
+      {counts.map((row) => (
+        <ToolCountChip key={row.type} row={row} />
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
+const CHIP_EASE =
+  "duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
+
+function ToolCountChip({ row }: { row: FinishedToolCount }) {
+  return (
+    <span className={`group/chip flex min-w-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] leading-4 text-muted transition-colors ${CHIP_EASE} hover:bg-wash hover:text-ink`}>
+      <Symbol name={row.icon} className="size-3 shrink-0" />
+      <span className="shrink-0 tabular-nums">{row.count}</span>
+      <span
+        className={`inline-block min-w-0 max-w-0 overflow-hidden text-ellipsis whitespace-nowrap opacity-0 transition-[max-width,opacity] ${CHIP_EASE} group-hover/chip:max-w-56 group-hover/chip:opacity-100`}
+      >
+        <span className="pl-1.5 text-ink/90">{row.title}</span>
+        {row.detail ? <span className="pl-1.5 text-muted">{row.detail}</span> : null}
+      </span>
+    </span>
   );
 }
 
 function ToolTrailRows({
   rows,
   summary = "",
+  counts = [],
+  diff = { additions: 0, deletions: 0 },
   spinningLast = false,
   animateFrom = rows.length,
   trail,
@@ -221,6 +441,8 @@ function ToolTrailRows({
   rows: ReturnType<typeof foldToolTrailRows>;
   /** Design V2 summary once this batch is done. Empty while the line is still changing. */
   summary?: string;
+  counts?: FinishedToolCount[];
+  diff?: LineChange;
   spinningLast?: boolean;
   /** First row index that should fade in. Earlier rows render in place. */
   animateFrom?: number;
@@ -239,7 +461,13 @@ function ToolTrailRows({
     <div className="mb-3" aria-label="Tool activity">
       <div>
         {doneSummary ? (
-          <FinishedToolLine text={doneSummary} open={open} onToggle={() => setOpen((value) => !value)} />
+          <FinishedToolLine
+            text={doneSummary}
+            counts={counts}
+            diff={diff}
+            open={open}
+            onToggle={() => setOpen((value) => !value)}
+          />
         ) : null}
         {doneSummary ? (
           <ToolCallBody show={open}>
@@ -450,7 +678,9 @@ function ExpandableToolCall({
         ) : (
           <ToolLabel label={label} />
         )}
-        {counts && change && (change.additions > 0 || change.deletions > 0) ? <LineChangeCounts change={change} /> : null}
+        {counts && change && (change.additions > 0 || change.deletions > 0) ? (
+          <LineChangeCounts additions={change.additions} deletions={change.deletions} />
+        ) : null}
         <span className="min-w-0 flex-1" />
         {spinning ? <LiveSpinner /> : null}
       </button>
@@ -532,11 +762,11 @@ function ToolCallTree({ rows, trail }: { rows: ToolTrailRow[]; trail?: SubagentT
 }
 
 /** Combined additions and deletions, shown once on the edit that owns the file. */
-function LineChangeCounts({ change }: { change: ToolFileChange }) {
+function LineChangeCounts({ additions, deletions }: LineChange) {
   return (
     <span className="flex shrink-0 items-baseline gap-1 font-mono text-[11px] leading-none tabular-nums">
-      {change.additions > 0 ? <span className="text-ok">+{change.additions}</span> : null}
-      {change.deletions > 0 ? <span className="text-err">-{change.deletions}</span> : null}
+      {additions > 0 ? <span className="text-ok">+{additions}</span> : null}
+      {deletions > 0 ? <span className="text-err">-{deletions}</span> : null}
     </span>
   );
 }

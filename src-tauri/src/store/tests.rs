@@ -21,6 +21,7 @@ fn conv(id: &str, title: &str, messages: Vec<Value>) -> Conversation {
         sort_order: 0,
         effort: None,
         model: None,
+        models_used: Vec::new(),
         context_window: None,
         permission: None,
         archived: false,
@@ -176,7 +177,7 @@ fn older_store_gains_message_order_index() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 14);
 }
 
 #[test]
@@ -610,7 +611,7 @@ fn older_store_gains_archived_column() {
         })
         .unwrap();
     // Opening any older store runs every later migration, including composer settings.
-    assert_eq!(version, 12);
+    assert_eq!(version, 14);
 }
 
 #[test]
@@ -643,6 +644,80 @@ fn save_keeps_composer_settings_until_new_ones_are_written() {
     assert_eq!(updated.model.as_deref(), Some("grok-4.7"));
     assert_eq!(updated.context_window, Some(256_000));
     assert_eq!(updated.permission.as_deref(), Some("approve-all"));
+}
+
+#[test]
+fn save_keeps_models_used_until_a_new_list_is_written() {
+    let dir = tempdir().unwrap();
+    let conn = open(dir.path()).unwrap();
+    let mut row = conv("c1", "Hello", vec![json!({"role":"user","content":"hi"})]);
+    row.model = Some("claude-sonnet-4-6".into());
+    row.models_used = vec!["grok-4.7".into(), "claude-sonnet-4-6".into()];
+    save_conversation(&conn, &row).unwrap();
+    let loaded = get_conversation(&conn, "c1").unwrap();
+    assert_eq!(
+        loaded.models_used,
+        vec!["grok-4.7".to_string(), "claude-sonnet-4-6".to_string()]
+    );
+    row.models_used.clear();
+    row.title = "Hello again".into();
+    save_conversation(&conn, &row).unwrap();
+    let kept = get_conversation(&conn, "c1").unwrap();
+    assert_eq!(
+        kept.models_used,
+        vec!["grok-4.7".to_string(), "claude-sonnet-4-6".to_string()]
+    );
+    row.model = Some("grok-4.6".into());
+    row.models_used = vec!["claude-sonnet-4-6".into(), "grok-4.6".into()];
+    save_conversation(&conn, &row).unwrap();
+    let summaries = list_conversation_summaries(&conn).unwrap();
+    assert_eq!(
+        summaries[0].models_used,
+        vec!["claude-sonnet-4-6".to_string(), "grok-4.6".to_string()]
+    );
+}
+
+#[test]
+fn sent_model_is_kept_over_reply_stamps() {
+    let dir = tempdir().unwrap();
+    let conn = open(dir.path()).unwrap();
+    let mut row = conv(
+        "c1",
+        "Hello",
+        vec![
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"assistant","content":"from grok","model":"grok-4.7"}),
+            json!({"role":"assistant","content":"still grok","model":"grok-4.6"}),
+            json!({"role":"assistant","content":"failed","model":"gpt-6.1-sol","error":true}),
+            json!({"role":"assistant","content":"from claude","model":"claude-sonnet-4-6"}),
+        ],
+    );
+    row.model = Some("gpt-6.1-sol".into());
+    row.models_used = vec!["grok-4.6".into(), "claude-sonnet-4-6".into()];
+    save_conversation(&conn, &row).unwrap();
+    let loaded = get_conversation(&conn, "c1").unwrap();
+    assert_eq!(
+        loaded.models_used,
+        vec!["grok-4.6".to_string(), "claude-sonnet-4-6".to_string()]
+    );
+    let summaries = list_conversation_summaries(&conn).unwrap();
+    assert_eq!(summaries[0].models_used, loaded.models_used);
+    let bare = conv(
+        "c2",
+        "Empty mark",
+        vec![
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"assistant","content":"from grok","model":"grok-4.7"}),
+            json!({"role":"assistant","content":"from claude","model":"claude-sonnet-4-6"}),
+        ],
+    );
+    save_conversation(&conn, &bare).unwrap();
+    let listed = list_conversation_summaries(&conn).unwrap();
+    let filled = listed.iter().find(|item| item.id == "c2").unwrap();
+    assert_eq!(
+        filled.models_used,
+        vec!["grok-4.7".to_string(), "claude-sonnet-4-6".to_string()]
+    );
 }
 
 #[test]
@@ -681,7 +756,7 @@ fn older_store_gains_composer_setting_columns() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 14);
 }
 
 #[test]
@@ -771,6 +846,30 @@ fn persists_finished_at() {
 }
 
 #[test]
+fn persists_the_model_that_wrote_a_reply() {
+    let dir = tempdir().unwrap();
+    let conn = open(dir.path()).unwrap();
+    let row = conv(
+        "c1",
+        "Hello",
+        vec![
+            json!({"role":"user","content":"hi"}),
+            json!({
+                "role":"assistant",
+                "content":"Done.",
+                "model":"claude-sonnet-4-6"
+            }),
+            json!({"role":"assistant","content":"Next.","model":"  grok-4.7  "}),
+        ],
+    );
+    save_conversation(&conn, &row).unwrap();
+    let loaded = get_conversation(&conn, "c1").unwrap();
+    assert_eq!(loaded.messages[0].get("model"), None);
+    assert_eq!(loaded.messages[1]["model"], "claude-sonnet-4-6");
+    assert_eq!(loaded.messages[2]["model"], "grok-4.7");
+}
+
+#[test]
 fn older_store_gains_finished_at_column() {
     let dir = tempdir().unwrap();
     let conn = Connection::open(dir.path().join("store.db")).unwrap();
@@ -822,7 +921,7 @@ fn older_store_gains_finished_at_column() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 14);
 }
 
 #[test]

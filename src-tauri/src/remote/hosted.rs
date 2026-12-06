@@ -21,6 +21,9 @@ pub struct HostedTurn {
     pub permission: String,
     pub context_window: Option<u64>,
     pub service_tier: String,
+    /// Providers this chat has used, oldest first. Empty leaves the stored list alone.
+    #[serde(default)]
+    pub models_used: Vec<String>,
 }
 
 /// Build the only frame a send is allowed to produce.
@@ -46,6 +49,12 @@ pub fn prompt_frame(turn: &HostedTurn) -> Result<ClientFrame> {
         project: String::new(),
         context_window: turn.context_window.filter(|value| *value > 0),
         service_tier: turn.service_tier.trim().to_string(),
+        models_used: turn
+            .models_used
+            .iter()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .collect(),
     }))
 }
 
@@ -105,6 +114,7 @@ pub async fn dev_hosted_turn(
     permission: Option<String>,
     context_window: Option<u64>,
     service_tier: Option<String>,
+    models_used: Option<Vec<String>>,
 ) -> Result<()> {
     let root = state.require_workspace(&workspace)?;
     let project = crate::remote::project_for_workspace(&state, &root)?
@@ -133,6 +143,7 @@ pub async fn dev_hosted_turn(
         permission: permission.unwrap_or_else(|| "ask".into()),
         context_window: context_window.filter(|value| *value > 0),
         service_tier: service_tier.unwrap_or_default(),
+        models_used: models_used.unwrap_or_default(),
     })?;
     let bytes = resident_bytes(&project.remote_path, &frame, &token)?;
     let remote_path = project.remote_path.clone();
@@ -782,6 +793,7 @@ fn summary_from_hosted(
         sort_order: row.sort_order,
         effort: row.effort.clone(),
         model: row.model.clone(),
+        models_used: row.models_used.clone(),
         context_window: row.context_window,
         permission: row.permission.clone(),
         archived: row.archived,
@@ -813,6 +825,7 @@ fn conversation_from_hosted(row: &twanagent_service::Conversation) -> crate::dev
         sort_order: row.sort_order,
         effort: row.effort.clone(),
         model: row.model.clone(),
+        models_used: row.models_used.clone(),
         context_window: row.context_window,
         permission: row.permission.clone(),
         archived: row.archived,
@@ -835,10 +848,20 @@ fn remember_hosted_list(
     let Ok(conn) = crate::appdb::open(data_dir) else {
         return;
     };
-    let summaries: Vec<_> = rows.iter().map(summary_from_hosted).collect();
-    let journeys = crate::appdb::sidebar_for(&conn, workspace)
-        .map(|(_, journeys)| journeys)
-        .unwrap_or_default();
+    let previous = crate::appdb::sidebar_for(&conn, workspace).unwrap_or_default();
+    let mut summaries: Vec<_> = rows.iter().map(summary_from_hosted).collect();
+    // An older server omits the provider list. Keep the one this machine already saved.
+    for summary in &mut summaries {
+        if !summary.models_used.is_empty() {
+            continue;
+        }
+        if let Some(kept) = previous.0.iter().find(|row| row.id == summary.id) {
+            if !kept.models_used.is_empty() {
+                summary.models_used = kept.models_used.clone();
+            }
+        }
+    }
+    let journeys = previous.1;
     let _ = crate::appdb::replace_sidebar_source(&conn, workspace, &summaries, &journeys, true);
 }
 
@@ -1200,6 +1223,7 @@ mod tests {
             permission: "ask".into(),
             context_window: None,
             service_tier: String::new(),
+            models_used: Vec::new(),
         })
         .unwrap();
         let bytes = twanagent_service::encode_frame(&frame).unwrap();

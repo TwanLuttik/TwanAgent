@@ -1,4 +1,5 @@
 import { isSubagentLabel } from "./subagent.ts";
+import { toolTrailKind, toolTrailParts, toolTrailTypeIcon } from "./transcript.ts";
 
 function clause(count: number, one: string, many: string): string {
   return count === 1 ? one : many.replace("%", String(count));
@@ -23,22 +24,126 @@ function isFileRead(label: string): boolean {
   return text === "Read" || text.startsWith("Read ");
 }
 
-/** One line for a finished tool batch. Reads, code searches, then everything else. */
+function isFileEdit(label: string): boolean {
+  const text = label.trim();
+  return text === "Edit" || text.startsWith("Edit ") || text === "Editing" || text.startsWith("Editing ");
+}
+
+function isFileCreate(label: string): boolean {
+  const text = label.trim();
+  return text === "Write" || text.startsWith("Write ");
+}
+
+function isCommand(label: string): boolean {
+  const text = label.trim();
+  return text === "Run" || text.startsWith("Run ") || text.startsWith("$ ");
+}
+
+/** One line for a finished tool batch. File changes stay visible; the rest is counted underneath. */
 export function finishedToolLine(labels: readonly string[]): string {
   let reads = 0;
+  let edits = 0;
+  let creates = 0;
   let searches = 0;
+  let commands = 0;
   let other = 0;
   for (const label of labels) {
     if (isSubagentLabel(label)) continue;
     if (isFileRead(label)) reads += 1;
+    else if (isFileEdit(label)) edits += 1;
+    else if (isFileCreate(label)) creates += 1;
     else if (isCodeSearch(label)) searches += 1;
+    else if (isCommand(label)) commands += 1;
     else if (label.trim()) other += 1;
   }
   const parts: string[] = [];
   if (reads) parts.push(clause(reads, "read 1 file", "read % files"));
+  if (edits) parts.push(clause(edits, "edited 1 file", "edited % files"));
+  if (creates) parts.push(clause(creates, "created 1 file", "created % files"));
   if (searches) parts.push(clause(searches, "searched code 1 time", "searched code % times"));
+  if (commands) parts.push(clause(commands, "ran 1 command", "ran % commands"));
   if (other) parts.push(clause(other, "performed 1 other action", "performed % other actions"));
   return sentence(parts);
+}
+
+const COUNT_ORDER = [
+  "Read",
+  "Edit",
+  "Write",
+  "Search",
+  "Find",
+  "$",
+  "List",
+  "Web",
+  "Diff",
+  "Git status",
+  "Commit",
+  "Skill",
+  "Chat",
+  "Chats",
+  "Create",
+  "MCP",
+];
+
+const COUNT_TITLE: Record<string, string> = {
+  $: "Run",
+  Write: "New file",
+  Web: "Web search",
+};
+
+export type FinishedToolCount = {
+  type: string;
+  title: string;
+  count: number;
+  icon: string;
+  /** Paths, commands, or queries. Empty when the title already says it. */
+  detail: string;
+};
+
+function cleanCountDetail(type: string, raw: string): string {
+  let text = raw.replace(/\s+/g, " ").trim();
+  if (type === "Web") text = text.replace(/^search:\s*/i, "");
+  if (!text || text === ".") return "";
+  return text.length > 72 ? `${text.slice(0, 71)}…` : text;
+}
+
+function formatCountDetails(parts: string[]): string {
+  if (parts.length === 0) return "";
+  if (parts.length <= 2) return parts.join(", ");
+  return `${parts[0]}, ${parts[1]} +${parts.length - 2}`;
+}
+
+/** One row per tool kind, for the hover breakdown. Subagents stay on their own cards. */
+export function finishedToolCounts(labels: readonly string[]): FinishedToolCount[] {
+  const counts = new Map<string, number>();
+  const details = new Map<string, string[]>();
+  const seen: string[] = [];
+  for (const label of labels) {
+    if (isSubagentLabel(label)) continue;
+    const kind = toolTrailKind(label);
+    if (!kind || kind === "Subagent") continue;
+    const type = kind === "Editing" ? "Edit" : kind;
+    if (!counts.has(type)) seen.push(type);
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+    const detail = cleanCountDetail(type, toolTrailParts(label).detail);
+    if (!detail) continue;
+    const list = details.get(type) ?? [];
+    if (!list.includes(detail)) list.push(detail);
+    details.set(type, list);
+  }
+  const rank = (type: string) => {
+    const index = COUNT_ORDER.indexOf(type);
+    return index === -1 ? COUNT_ORDER.length + seen.indexOf(type) : index;
+  };
+  return [...counts.keys()]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((type) => ({
+      type,
+      title: COUNT_TITLE[type] ?? type,
+      count: counts.get(type) ?? 0,
+      icon: toolTrailTypeIcon(type),
+      detail: formatCountDetails(details.get(type) ?? []),
+    }));
 }
 
 /**

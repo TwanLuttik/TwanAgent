@@ -22,6 +22,8 @@ import { displayFileMentions, type MentionFile } from "../lib/mention";
 import { displayProjectMentions, useMentionProjects } from "../lib/project-mention";
 import { formatElapsed, formatMessageTime } from "../lib/relative-time";
 import { providerProfile } from "../lib/provider";
+import { visibleReplyModel } from "../lib/turn-prompt";
+import { formatModelName } from "../lib/usage";
 import { isProviderRetryStatus } from "../lib/turn";
 import { subagentOpenId, type SubagentRecord, type SubagentRun } from "../lib/subagent";
 import { RunningElapsed } from "./RunningElapsed";
@@ -53,12 +55,44 @@ function RoleBadge() {
   );
 }
 
+type ModelNameList = readonly { id?: string; name?: string }[];
+
+function catalogName(models: ModelNameList | undefined, id: string): string {
+  const name = models?.find((row) => row.id === id)?.name;
+  return typeof name === "string" ? name.trim() : "";
+}
+
+/** Model already stored on this turn. Empty when every reply predates that stamp. */
+function turnStoredModel(rest: TranscriptTurn["rest"]): string {
+  for (let i = rest.length - 1; i >= 0; i--) {
+    const item = rest[i];
+    if (item?.kind !== "assistant") continue;
+    const model = item.model?.trim() ?? "";
+    if (model) return model;
+  }
+  return "";
+}
+
+/** Catalog name for a stored model. The composer name is only for a reply still streaming. */
+function markName(shown: string, stored: string, composerModel: string, composerName: string, models?: ModelNameList): string {
+  const id = shown.trim();
+  if (!id) return "";
+  const own = stored.trim();
+  if (!own || own === composerModel.trim()) return composerName;
+  return catalogName(models, id);
+}
+
 /** Provider mark and name for the model that wrote this turn. Same colors as the composer chip. */
 function ModelMark({ model, name }: { model: string; name?: string }) {
   const profile = providerProfile(model);
   const color =
     profile.id === "anthropic" ? "text-[#d97757]" : profile.id === "minimax" ? "text-[#e21680]" : "text-ink/80";
-  const label = (name ?? "").trim() || profile.agentName || model.trim() || "Assistant";
+  const formatted = formatModelName(model);
+  const pretty =
+    formatted && formatted !== "Unknown model" && formatted.toLowerCase() !== model.trim().toLowerCase()
+      ? formatted
+      : "";
+  const label = (name ?? "").trim() || pretty || profile.agentName || model.trim() || "Assistant";
   return (
     <span className="inline-flex items-center gap-1.5 text-muted" title={label} aria-label={label}>
       <Symbol name={profile.symbol} colored className={`size-3.5 ${color}`} />
@@ -235,6 +269,8 @@ export function ChatTranscript({
   mentionFiles = [],
   model = "",
   modelName = "",
+  models,
+  liveModel = "",
   onLoadOlder,
   scrollerRef,
   subagents = [],
@@ -249,10 +285,14 @@ export function ChatTranscript({
   busy: boolean;
   conversationId?: string;
   mentionFiles?: MentionFile[];
-  /** Model id for this chat. Its mark sits on each turn's final reply. */
+  /** Composer model. Used only for a reply that has not stored one, and for the open stream. */
   model?: string;
-  /** Catalog name, such as "Grok 4.6". The id is used when this is empty. */
+  /** Catalog name for `model`, such as "Grok 4.6". */
   modelName?: string;
+  /** Catalog rows, so an older reply can show its own name after the composer changes. */
+  models?: ModelNameList;
+  /** Model id the open turn started with. Empty until a turn is running. */
+  liveModel?: string;
   /** Called before older turns mount so the scroller can keep its place. */
   onLoadOlder?: () => { scrollTop: number; scrollHeight: number } | null | void;
   /** The chat scroller. Older rows mount only when this is near the top. */
@@ -362,6 +402,8 @@ export function ChatTranscript({
     revealOnePage();
   }, [visible.hidden, split.moreAbove, limit, messages, conversationId]);
   const designV2 = useDesignV2();
+  const streamingModel = visibleReplyModel(liveModel, model, true);
+  const streamingName = markName(streamingModel, liveModel, model, modelName, models);
   const choice = useMemo(() => {
     if (!designV2 || busy || streamText.trim() || !onChooseOption) return null;
     return letteredChoice(concludingAssistantText(visible.tail));
@@ -378,6 +420,7 @@ export function ChatTranscript({
           conversationId={conversationId}
           model={model}
           modelName={modelName}
+          models={models}
           runningOpenIds={runningOpenIds}
           subagentRuns={subagentRuns}
           onOpenConversation={onOpenConversation}
@@ -390,8 +433,9 @@ export function ChatTranscript({
           busy={busy}
           mentionFiles={mentionFiles}
           conversationId={conversationId}
-          model={model}
-          modelName={modelName}
+          model={streamingModel}
+          modelName={streamingName}
+          models={models}
           subagents={subagents}
           runningOpenIds={runningOpenIds}
           subagentRuns={subagentRuns}
@@ -405,8 +449,8 @@ export function ChatTranscript({
         subagents={subagents}
         runningOpenIds={runningOpenIds}
         subagentRuns={subagentRuns}
-        model={model}
-        modelName={modelName}
+        model={streamingModel}
+        modelName={streamingName}
         onOpenConversation={onOpenConversation}
       />
     </>
@@ -419,6 +463,7 @@ const SettledTurn = memo(function SettledTurn({
   conversationId,
   model,
   modelName,
+  models,
   subagents = [],
   runningOpenIds,
   subagentRuns,
@@ -429,6 +474,7 @@ const SettledTurn = memo(function SettledTurn({
   conversationId?: string;
   model?: string;
   modelName?: string;
+  models?: ModelNameList;
   subagents?: SubagentRecord[];
   runningOpenIds?: ReadonlySet<string>;
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
@@ -442,6 +488,7 @@ const SettledTurn = memo(function SettledTurn({
         conversationId={conversationId}
         model={model}
         modelName={modelName}
+        models={models}
         subagents={subagents}
         runningOpenIds={runningOpenIds}
         subagentRuns={subagentRuns}
@@ -500,6 +547,7 @@ function LiveTail({
   conversationId,
   model,
   modelName,
+  models,
   subagents = [],
   runningOpenIds,
   subagentRuns,
@@ -515,6 +563,7 @@ function LiveTail({
   conversationId?: string;
   model?: string;
   modelName?: string;
+  models?: ModelNameList;
   subagents?: SubagentRecord[];
   runningOpenIds?: ReadonlySet<string>;
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
@@ -539,6 +588,8 @@ function LiveTail({
       conversationId={conversationId}
       model={model}
       modelName={modelName}
+      models={models}
+      liveFallback={busy}
       subagents={subagents}
       runningOpenIds={runningOpenIds}
       subagentRuns={subagentRuns}
@@ -662,6 +713,8 @@ function TranscriptTurn({
   conversationId,
   model = "",
   modelName = "",
+  models,
+  liveFallback = false,
   subagents = [],
   runningOpenIds,
   subagentRuns,
@@ -678,6 +731,9 @@ function TranscriptTurn({
   conversationId?: string;
   model?: string;
   modelName?: string;
+  models?: ModelNameList;
+  /** The composer may label only the reply that is still being written. */
+  liveFallback?: boolean;
   subagents?: SubagentRecord[];
   runningOpenIds?: ReadonlySet<string>;
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
@@ -688,6 +744,9 @@ function TranscriptTurn({
 }) {
   const userOffset = turn.user ? 1 : 0;
   const finalReply = finalAssistantIndex(turn.rest);
+  const storedModel = turnStoredModel(turn.rest);
+  const trailModel = visibleReplyModel(storedModel, model, false);
+  const trailName = markName(trailModel, storedModel, model, modelName, models);
   return (
     <div className="mb-4">
       {turn.user ? (
@@ -719,8 +778,8 @@ function TranscriptTurn({
                 )}
                 live={live}
                 conversationId={conversationId}
-                model={model}
-                modelName={modelName}
+                model={trailModel}
+                modelName={trailName}
                 runningOpenIds={runningOpenIds}
                 runs={subagentRuns}
                 onOpen={onOpenConversation}
@@ -751,6 +810,10 @@ function TranscriptTurn({
           );
         }
         const streaming = liveIndex >= 0 && last && item.kind === "assistant" && typeof item.durationMs !== "number";
+        const unfinished =
+          item.kind === "assistant" && typeof item.durationMs !== "number" && !item.finishedAt;
+        const liveLabel = liveFallback && i === finalReply && unfinished;
+        const replyId = visibleReplyModel(item.kind === "assistant" ? item.model : "", model, liveLabel);
         const showChoice = Boolean(choice) && i === finalReply && !streaming;
         const body = showChoice && choice ? choice.lead : item.content;
         return (
@@ -760,7 +823,16 @@ function TranscriptTurn({
           >
             {i === finalReply ? (
               <div className="mb-1">
-                <ModelMark model={model} name={modelName} />
+                <ModelMark
+                  model={replyId}
+                  name={markName(
+                    replyId,
+                    item.kind === "assistant" ? (item.model ?? "") : "",
+                    model,
+                    modelName,
+                    models,
+                  )}
+                />
               </div>
             ) : null}
             {body.trim() ? <ChatMarkdown text={body} live={streaming} /> : null}

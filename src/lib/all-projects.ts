@@ -302,8 +302,15 @@ export function sameSidebarConversation(a: ConversationSummary, b: ConversationS
     (a.effort ?? null) === (b.effort ?? null) &&
     (a.context_window ?? null) === (b.context_window ?? null) &&
     (a.permission ?? null) === (b.permission ?? null) &&
-    (a.archived ?? false) === (b.archived ?? false)
+    (a.archived ?? false) === (b.archived ?? false) &&
+    sameModelList(a.models_used, b.models_used)
   );
+}
+
+function sameModelList(a?: readonly string[] | null, b?: readonly string[] | null): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
 /**
@@ -685,6 +692,24 @@ function sameProjectServer(
 /** Two projects can reuse a chat id. The sidebar chip is keyed by both. */
 export function sidebarTodoKey(path: string, id: string): string {
   return `${projectKey(path)}\t${id}`;
+}
+
+/**
+ * Sidebar row for a chat that is being opened.
+ * The live list belongs to the open project. A chat in another project is not
+ * in that list, and a reused id there must not keep the composer on the project
+ * being left.
+ */
+export function conversationForOpen<T extends { id: string }>(
+  id: string,
+  path: string,
+  currentPath: string,
+  current: readonly T[] | null | undefined,
+  groups: readonly { path: string; conversations?: readonly T[] | null }[] | null | undefined,
+): T | undefined {
+  if (!id) return undefined;
+  if (!path || isSameProject(path, currentPath)) return current?.find((row) => row.id === id);
+  return groups?.find((group) => isSameProject(group.path, path))?.conversations?.find((row) => row.id === id);
 }
 
 /** A chat created elsewhere, placed above that project's list. An existing id stays put. */

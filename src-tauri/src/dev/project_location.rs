@@ -648,6 +648,7 @@ mod tests {
             sort_order: 0,
             effort: None,
             model: None,
+            models_used: Vec::new(),
             context_window: None,
             permission: None,
             archived: false,

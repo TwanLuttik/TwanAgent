@@ -28,6 +28,9 @@ pub struct ConversationSummary {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Providers this chat has used, oldest first, one model id per provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models_used: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +41,37 @@ pub struct ConversationSummary {
 
 fn default_kind() -> String {
     "chat".into()
+}
+
+/// The client writes this when a prompt is sent.
+/// An empty list leaves the stored column alone, so a composer pick cannot move it.
+fn models_used_for_save(conversation: &Conversation) -> Option<String> {
+    models_used_to_db(&conversation.models_used)
+}
+
+fn models_used_to_db(models: &[String]) -> Option<String> {
+    let cleaned: Vec<&str> = models
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&cleaned).ok()
+    }
+}
+
+fn models_used_from_db(raw: Option<String>) -> Vec<String> {
+    let Some(text) = raw.filter(|value| !value.trim().is_empty()) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +96,9 @@ pub struct Conversation {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Providers this chat has used, oldest first, one model id per provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models_used: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,7 +143,8 @@ pub fn open(dir: &Path) -> Result<Connection> {
             model TEXT,
             context_window INTEGER,
             permission TEXT,
-            archived INTEGER NOT NULL DEFAULT 0
+            archived INTEGER NOT NULL DEFAULT 0,
+            models_used TEXT
         );
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -118,6 +156,7 @@ pub fn open(dir: &Path) -> Result<Connection> {
     )?;
     // Chats that share a sort_order used to jump by updated_at. Freeze the order they have now
     // so a later reply does not move them. Rows that already have their own place are left alone.
+    let _ = conn.execute("ALTER TABLE conversations ADD COLUMN models_used TEXT", []);
     freeze_tied_orders(&conn)?;
     Ok(conn)
 }
@@ -127,38 +166,80 @@ pub fn with_conn<T>(dir: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Res
 }
 
 pub fn list_conversation_summaries(conn: &Connection) -> Result<Vec<ConversationSummary>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived
-         FROM conversations ORDER BY sort_order ASC, id ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        let window: Option<i64> = row.get(9)?;
-        Ok(ConversationSummary {
-            id: row.get(0)?,
-            title: row.get(1)?,
-            created_at: row.get(2)?,
-            updated_at: row.get(3)?,
-            kind: row.get(4)?,
-            journey_id: row.get(5)?,
-            sort_order: row.get(6)?,
-            effort: row.get(7)?,
-            model: row.get(8)?,
-            context_window: window.and_then(|value| u64::try_from(value).ok()),
-            permission: row.get(10)?,
-            archived: row.get::<_, i64>(11)? != 0,
-        })
-    })?;
     let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, models_used
+             FROM conversations ORDER BY sort_order ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let window: Option<i64> = row.get(9)?;
+            Ok(ConversationSummary {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+                kind: row.get(4)?,
+                journey_id: row.get(5)?,
+                sort_order: row.get(6)?,
+                effort: row.get(7)?,
+                model: row.get(8)?,
+                context_window: window.and_then(|value| u64::try_from(value).ok()),
+                permission: row.get(10)?,
+                archived: row.get::<_, i64>(11)? != 0,
+                models_used: models_used_from_db(row.get(12)?),
+            })
+        })?;
+        for row in rows {
+            out.push(row?);
+        }
     }
+    apply_reply_series(conn, &mut out)?;
     Ok(out)
+}
+
+/// Chats that have never recorded a sent model still show the model on their replies.
+/// A list already stored is the model a prompt was sent with, so replies must not replace it.
+fn apply_reply_series(conn: &Connection, rows: &mut [ConversationSummary]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT conversation_id, json_extract(body, '$.model')
+         FROM messages
+         WHERE json_extract(body, '$.role') = 'assistant'
+           AND COALESCE(json_extract(body, '$.error'), 0) = 0
+           AND typeof(json_extract(body, '$.model')) = 'text'
+         ORDER BY conversation_id ASC, sort_order ASC, id ASC",
+    )?;
+    let found = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut grouped: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in found {
+        let (id, model) = row?;
+        grouped.entry(id).or_default().push(model);
+    }
+    drop(stmt);
+    for summary in rows {
+        if !summary.models_used.is_empty() {
+            continue;
+        }
+        let Some(models) = grouped.get(&summary.id) else {
+            continue;
+        };
+        let series = crate::registry::collapse_used_models(models.clone());
+        if !series.is_empty() {
+            summary.models_used = series;
+        }
+    }
+    Ok(())
 }
 
 pub fn get_conversation(conn: &Connection, id: &str) -> Result<Conversation> {
     let head = conn
         .query_row(
-            "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived
+            "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used
              FROM conversations WHERE id = ?1",
             [id],
             |row| {
@@ -179,6 +260,7 @@ pub fn get_conversation(conn: &Connection, id: &str) -> Result<Conversation> {
                     context_window: window.and_then(|value| u64::try_from(value).ok()),
                     permission: row.get(12)?,
                     archived: row.get::<_, i64>(13)? != 0,
+                    models_used: models_used_from_db(row.get(14)?),
                 })
             },
         )
@@ -233,8 +315,9 @@ fn save_conversation_in(conn: &Connection, conversation: &Conversation) -> Resul
         conn.execute(
             "UPDATE conversations SET title = ?1, updated_at = ?2, kind = ?3,
              context_usage = ?4, compaction = ?5, effort = ?6, model = ?7,
-             context_window = ?8, permission = ?9
-             WHERE id = ?10",
+             context_window = ?8, permission = ?9,
+             models_used = COALESCE(?10, models_used)
+             WHERE id = ?11",
             params![
                 conversation.title,
                 conversation.updated_at,
@@ -245,14 +328,15 @@ fn save_conversation_in(conn: &Connection, conversation: &Conversation) -> Resul
                 conversation.model,
                 window,
                 conversation.permission,
+                models_used_for_save(conversation),
                 conversation.id,
             ],
         )?;
     } else {
         let sort = next_sort(conn, conversation.journey_id.as_deref())?;
         conn.execute(
-            "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 conversation.id,
                 conversation.title,
@@ -268,6 +352,7 @@ fn save_conversation_in(conn: &Connection, conversation: &Conversation) -> Resul
                 window,
                 conversation.permission,
                 if conversation.archived { 1 } else { 0 },
+                models_used_for_save(conversation),
             ],
         )?;
     }
@@ -406,6 +491,7 @@ mod tests {
             sort_order: 0,
             effort: None,
             model: None,
+            models_used: Vec::new(),
             context_window: None,
             permission: None,
             archived: false,
@@ -447,5 +533,33 @@ mod tests {
         save_conversation(&conn, &chat("first", "2026-04-01T00:00:00Z")).unwrap();
         save_conversation(&conn, &chat("third", "2026-05-01T00:00:00Z")).unwrap();
         assert_eq!(ids(&conn), ["third", "second", "first"]);
+    }
+
+    #[test]
+    fn sent_model_stays_when_replies_name_another() {
+        let dir = tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        let mut row = chat("c1", "2026-01-01T00:00:00Z");
+        row.model = Some("gpt-6.1-sol".into());
+        row.models_used = vec!["grok-4.6".into(), "claude-sonnet-4-6".into()];
+        row.messages = vec![
+            serde_json::json!({"role":"user","content":"hi"}),
+            serde_json::json!({"role":"assistant","content":"from grok","model":"grok-4.7"}),
+            serde_json::json!({"role":"assistant","content":"still grok","model":"grok-4.6"}),
+            serde_json::json!({"role":"assistant","content":"failed","model":"gpt-6.1-sol","error":true}),
+            serde_json::json!({"role":"assistant","content":"from claude","model":"claude-sonnet-4-6"}),
+        ];
+        save_conversation(&conn, &row).unwrap();
+        let summaries = list_conversation_summaries(&conn).unwrap();
+        assert_eq!(
+            summaries[0].models_used,
+            vec!["grok-4.6".to_string(), "claude-sonnet-4-6".to_string()]
+        );
+        let mut bare = chat("c2", "2026-01-02T00:00:00Z");
+        bare.messages = row.messages.clone();
+        save_conversation(&conn, &bare).unwrap();
+        let listed = list_conversation_summaries(&conn).unwrap();
+        let filled = listed.iter().find(|item| item.id == "c2").unwrap();
+        assert_eq!(filled.models_used, summaries[0].models_used);
     }
 }

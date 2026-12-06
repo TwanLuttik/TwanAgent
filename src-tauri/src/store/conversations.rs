@@ -22,6 +22,7 @@ struct ConvHead {
     context_window: Option<i64>,
     permission: Option<String>,
     archived: bool,
+    models_used: Option<String>,
 }
 
 fn map_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConvHead> {
@@ -40,10 +41,11 @@ fn map_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConvHead> {
         context_window: row.get(11)?,
         permission: row.get(12)?,
         archived: row.get::<_, i64>(13)? != 0,
+        models_used: row.get(14)?,
     })
 }
 
-const HEAD_SQL: &str = "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived
+const HEAD_SQL: &str = "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used
          FROM conversations";
 
 fn summary_from_head(head: ConvHead) -> ConversationSummary {
@@ -67,6 +69,7 @@ fn summary_from_head(head: ConvHead) -> ConversationSummary {
             .filter(|value| *value > 0),
         permission: head.permission.filter(|value| !value.trim().is_empty()),
         archived: head.archived,
+        models_used: crate::dev::models_used_from_db(head.models_used),
         preview: String::new(),
     }
 }
@@ -132,12 +135,19 @@ pub fn conversation_summary(conn: &Connection, id: &str) -> Result<ConversationS
     };
     let mut summary = summary_from_head(head);
     summary.preview = last_message_line(conn, id)?;
+    if summary.models_used.is_empty() {
+        let series = reply_series_for(conn, id)?;
+        if !series.is_empty() {
+            summary.models_used = series;
+        }
+    }
     Ok(summary)
 }
 
 /// Sidebar rows. Messages stay in the database until a chat is opened.
 pub fn list_conversation_summaries(conn: &Connection) -> Result<Vec<ConversationSummary>> {
     let previews = last_message_lines(conn)?;
+    let series = reply_series_map(conn)?;
     let mut stmt = conn.prepare(&format!("{HEAD_SQL} ORDER BY sort_order ASC, id ASC"))?;
     let rows = stmt.query_map([], map_head)?;
     let mut out = Vec::new();
@@ -146,9 +156,52 @@ pub fn list_conversation_summaries(conn: &Connection) -> Result<Vec<Conversation
         if let Some(line) = previews.get(&summary.id) {
             summary.preview = line.clone();
         }
+        if summary.models_used.is_empty() {
+            if let Some(models) = series.get(&summary.id) {
+                if !models.is_empty() {
+                    summary.models_used = models.clone();
+                }
+            }
+        }
         out.push(summary);
     }
     Ok(out)
+}
+
+/// Assistant models already stored, oldest first, one id per provider.
+fn reply_series_for(conn: &Connection, id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT model FROM messages
+         WHERE conversation_id = ?1 AND role = 'assistant'
+           AND model IS NOT NULL AND length(trim(model)) > 0
+         ORDER BY sort_order ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+    let mut models = Vec::new();
+    for row in rows {
+        models.push(row?);
+    }
+    Ok(twanagent_service::registry::collapse_used_models(models))
+}
+
+fn reply_series_map(conn: &Connection) -> Result<std::collections::HashMap<String, Vec<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT conversation_id, model FROM messages
+         WHERE role = 'assistant' AND model IS NOT NULL AND length(trim(model)) > 0
+         ORDER BY conversation_id ASC, sort_order ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut grouped: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in rows {
+        let (id, model) = row?;
+        grouped.entry(id).or_default().push(model);
+    }
+    for models in grouped.values_mut() {
+        *models = twanagent_service::registry::collapse_used_models(std::mem::take(models));
+    }
+    Ok(grouped)
 }
 
 #[cfg(test)]
@@ -175,6 +228,7 @@ pub fn list_conversations(conn: &Connection) -> Result<Vec<Conversation>> {
             head.permission,
             head.archived,
             messages,
+            head.models_used,
         )?);
     }
     Ok(out)
@@ -238,6 +292,7 @@ fn conversation_from_head(
         head.permission,
         head.archived,
         messages,
+        head.models_used,
     )
 }
 
@@ -253,7 +308,8 @@ pub fn save_conversation(conn: &Connection, conv: &Conversation) -> Result<()> {
     result
 }
 
-/// Write `messages[from_index..]` and bump `updated_at`. Does not read the row or any message body.
+/// Write `messages[from_index..]` and bump `updated_at`.
+/// The sidebar mark is not derived from these rows. A prompt send writes that list.
 /// `from_index` is the first sort_order to replace. Earlier rows stay as they are.
 /// `context_usage` is the last model round. Leave it `None` to keep the stored snapshot.
 pub fn save_conversation_suffix_with_usage(
@@ -281,7 +337,8 @@ pub fn save_conversation_suffix_with_usage(
         if n == 0 {
             return Err(Error::NotFound("conversation not found".into()));
         }
-        replace_messages_from(conn, id, messages, from_index)
+        replace_messages_from(conn, id, messages, from_index)?;
+        Ok(())
     })();
     match result {
         Ok(()) => conn.execute_batch("COMMIT")?,
@@ -341,8 +398,9 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
              effort = COALESCE(?6, effort),
              model = COALESCE(?7, model),
              context_window = COALESCE(?8, context_window),
-             permission = COALESCE(?9, permission)
-             WHERE id = ?10",
+             permission = COALESCE(?9, permission),
+             models_used = COALESCE(?10, models_used)
+             WHERE id = ?11",
             params![
                 conv.title,
                 conv.updated_at,
@@ -353,6 +411,7 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
                 model,
                 context_window.map(|value| value as i64),
                 permission,
+                super::models_used_for_save(conv),
                 conv.id
             ],
         )?;

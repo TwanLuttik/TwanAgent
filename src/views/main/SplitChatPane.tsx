@@ -7,9 +7,10 @@ import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCru
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo } from "../../lib/subagent";
 import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, isNearBottom, nextOpeningStability, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../../lib/chat-scroll";
+import { holdTranscript } from "../../lib/chat-window";
 import { screenHasTranscript } from "../../lib/transcript-open";
 import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
-import { rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
+import { rememberSplitPane, splitGroupForChat, splitPaneCache, subscribeSplitPanes } from "../../lib/split-pane";
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
@@ -132,6 +133,13 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   useEffect(() => {
     if (messages.length) rememberSplitPane(chatId, { messages });
   }, [chatId, messages]);
+  useEffect(() => {
+    return subscribeSplitPanes(() => {
+      if (active) return;
+      const cached = splitPaneCache(chatId)?.messages;
+      if (cached) setStoredMessages(cached);
+    });
+  }, [active, chatId]);
   // The loading shell clamps scrollTop. That is not this chat's position, and it must not pin.
   // Rows, a finished load (including a real empty chat), or the committed transcript count.
   const transcriptShowing = messages.length > 0 || !loading || (active && screenHasTranscript(chatId));
@@ -172,6 +180,12 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   const activeRunning = chatHasRunningTurn(runningTurns, chatId);
   const queued = pendingForChat(pendingByChat, chatId);
   const centered = !loading && messages.length === 0 && !activeRunning && queued.length === 0 && streamEmpty;
+  const paneModel = active
+    ? model
+    : conversations.find((row: { id: string; model?: string | null }) => row.id === chatId)?.model?.trim() || model;
+  const heldModelRef = useRef({ id: chatId, messages, model: paneModel });
+  const heldModel = holdTranscript(heldModelRef.current, messages, chatId, paneModel);
+  heldModelRef.current = heldModel;
   const [pad, setPad] = useState(96);
 
   useEffect(() => {
@@ -407,8 +421,10 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
           <LiveTranscript
             key={chatId}
             messages={messages}
-            model={model}
-            modelName={catalogModelName(models, model)}
+            model={heldModel.model || paneModel}
+            modelName={catalogModelName(models, heldModel.model || paneModel)}
+            models={models}
+            liveModel={runningTurns[chatId]?.model || ""}
             centeredWithoutStream={centered}
             activeRunning={activeRunning}
             transcriptPending={!active && loading && messages.length === 0}

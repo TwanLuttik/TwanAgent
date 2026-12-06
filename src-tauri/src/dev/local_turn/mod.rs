@@ -311,7 +311,7 @@ fn fail(app: &AppHandle, id: &str, transcript: &mut Vec<Value>, error: &str) {
     }));
 }
 
-fn keep_partial(transcript: &mut Vec<Value>, round: &Round) {
+fn keep_partial(transcript: &mut Vec<Value>, round: &Round, model: &str) {
     if round.text.trim().is_empty() && round.reasoning.trim().is_empty() {
         return;
     }
@@ -321,6 +321,7 @@ fn keep_partial(transcript: &mut Vec<Value>, round: &Round) {
         &[],
         &round.thinking,
         &round.reasoning_items,
+        model,
     ));
 }
 
@@ -330,6 +331,7 @@ fn assistant_value(
     tools: &[DevToolCall],
     thinking: &[crate::model_providers::ThinkingBlock],
     reasoning_items: &[Value],
+    model: &str,
 ) -> Value {
     let mut message = json!({ "role": "assistant", "content": text });
     if !reasoning.trim().is_empty() {
@@ -345,6 +347,10 @@ fn assistant_value(
     }
     if !reasoning_items.is_empty() {
         message["reasoning_items"] = Value::Array(reasoning_items.to_vec());
+    }
+    let model_id = model.trim();
+    if !model_id.is_empty() {
+        message["model"] = Value::String(model_id.to_string());
     }
     message
 }

@@ -195,6 +195,7 @@ pub(crate) fn summary_from(c: Conversation) -> ConversationSummary {
         sort_order: c.sort_order,
         effort: c.effort.filter(|value| !value.trim().is_empty()),
         model: c.model.filter(|value| !value.trim().is_empty()),
+        models_used: c.models_used,
         context_window: c.context_window.filter(|value| *value > 0),
         permission: c.permission.filter(|value| !value.trim().is_empty()),
         archived: c.archived,
@@ -347,6 +348,9 @@ pub fn dev_save_conversation(
         conversation.sort_order = summary.sort_order;
         conversation.journey_id = summary.journey_id;
         conversation.archived = summary.archived;
+        if !summary.models_used.is_empty() {
+            conversation.models_used = summary.models_used;
+        }
     }
     Ok(conversation)
 }
@@ -607,6 +611,7 @@ mod tests {
                 sort_order: 0,
                 effort: None,
                 model: None,
+                models_used: Vec::new(),
                 context_window: None,
                 permission: None,
                 archived: false,
@@ -643,6 +648,7 @@ mod tests {
             sort_order: 0,
             effort: None,
             model: None,
+            models_used: Vec::new(),
             context_window: None,
             permission: None,
             archived: false,
@@ -711,6 +717,7 @@ mod tests {
             sort_order: 0,
             effort: None,
             model: None,
+            models_used: Vec::new(),
             context_window: None,
             permission: None,
             archived: false,

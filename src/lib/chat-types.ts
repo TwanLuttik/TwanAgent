@@ -51,6 +51,8 @@ export type ChatMessage = {
   durationMs?: number;
   /** When this reply finished, as an ISO timestamp. Kept on the final assistant reply. */
   finishedAt?: string;
+  /** Model id that wrote this assistant step. Absent on rows saved before this was stored. */
+  model?: string;
 };
 
 export const HEAVY_DIRS = new Set([

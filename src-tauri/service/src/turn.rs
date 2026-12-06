@@ -95,6 +95,9 @@ pub struct TurnRequest {
     /// OpenAI speed. Empty on other providers. `standard` is sent as `default`.
     #[serde(default)]
     pub service_tier: String,
+    /// Ignored. The sidebar stack is the models that have replied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models_used: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +169,7 @@ pub fn run_scripted_turn(
         Err(Error::NotFound(_)) => new_conversation(id, prompt, request),
         Err(err) => return Err(err),
     };
+    remember_turn_models(&mut conversation, request);
     conversation
         .messages
         .push(json!({ "role": "user", "content": prompt }));
@@ -184,11 +188,12 @@ pub fn run_scripted_turn(
                 name,
                 arguments,
             } => {
-                conversation.messages.push(json!({
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [{ "id": id, "name": name, "arguments": arguments }]
-                }));
+                conversation.messages.push(assistant_message(
+                    "",
+                    &[],
+                    &request.model,
+                    Some(json!([{ "id": id, "name": name, "arguments": arguments }])),
+                ));
                 let result = dispatch(workspace, &host, &request.permission, &name, &arguments)?;
                 conversation.messages.push(json!({
                     "role": "tool",
@@ -199,7 +204,7 @@ pub fn run_scripted_turn(
             ModelStep::Text(text) => {
                 conversation
                     .messages
-                    .push(json!({ "role": "assistant", "content": text }));
+                    .push(assistant_message(&text, &[], &request.model, None));
             }
         }
     }
@@ -292,6 +297,7 @@ fn run_live_turn_with(
         Err(Error::NotFound(_)) => new_conversation(id, prompt, request),
         Err(err) => return Err(err),
     };
+    remember_turn_models(&mut conversation, request);
     conversation
         .messages
         .push(json!({ "role": "user", "content": prompt }));
@@ -440,7 +446,7 @@ fn run_live_turn_with(
             };
             conversation
                 .messages
-                .push(assistant_message(&text, &round.reasoning_items));
+                .push(assistant_message(&text, &round.reasoning_items, &model_name, None));
             remember_compaction(&mut conversation, &compaction);
             conversation.updated_at = now();
             service.save_conversation(&conversation)?;
@@ -454,7 +460,7 @@ fn run_live_turn_with(
             .iter()
             .map(|call| json!({ "id": call.id, "name": call.name, "arguments": call.arguments }))
             .collect();
-        let mut message = assistant_message(&round.text, &round.reasoning_items);
+        let mut message = assistant_message(&round.text, &round.reasoning_items, &model_name, None);
         message["tool_calls"] = serde_json::Value::Array(calls);
         conversation.messages.push(message);
         for call in &round.tool_calls {
@@ -757,8 +763,13 @@ fn fit_prompt(
     if cancelled(cancel) {
         return Fit::Stopped;
     }
+    let window = crate::providers::registry::budget_window(window, model_name);
+    let measured = crate::compact::prompt_with_reserve(
+        *prompt_tokens,
+        crate::providers::registry::output_reserve(model_name),
+    );
     let can_fold = crate::compact::plan_fold(&conversation.messages, compaction.as_ref()).is_some();
-    match crate::compact::budget_action(*prompt_tokens, window, can_fold) {
+    match crate::compact::budget_action(measured, window, can_fold) {
         crate::compact::BudgetAction::Send => Fit::Ready,
         crate::compact::BudgetAction::Stop => Fit::TooBig,
         crate::compact::BudgetAction::Fold { times } => match fold_up_to(
@@ -774,7 +785,7 @@ fn fit_prompt(
             FoldStep::Folded => Fit::Ready,
             FoldStep::Stopped => Fit::Stopped,
             FoldStep::None => {
-                if crate::compact::prompt_exceeds_window(*prompt_tokens, window) {
+                if crate::compact::prompt_exceeds_window(measured, window) {
                     Fit::TooBig
                 } else {
                     Fit::Ready
@@ -959,10 +970,22 @@ fn finish_cancelled(
     Err(Error::Other("Stopped.".into()))
 }
 
-fn assistant_message(text: &str, reasoning_items: &[serde_json::Value]) -> serde_json::Value {
+fn assistant_message(
+    text: &str,
+    reasoning_items: &[serde_json::Value],
+    model: &str,
+    tool_calls: Option<serde_json::Value>,
+) -> serde_json::Value {
     let mut message = json!({ "role": "assistant", "content": text });
     if !reasoning_items.is_empty() {
         message["reasoning_items"] = serde_json::Value::Array(reasoning_items.to_vec());
+    }
+    if let Some(calls) = tool_calls {
+        message["tool_calls"] = calls;
+    }
+    let model_id = model.trim();
+    if !model_id.is_empty() {
+        message["model"] = serde_json::Value::String(model_id.to_string());
     }
     message
 }
@@ -986,7 +1009,18 @@ pub fn public_messages(conversation: &Conversation) -> Vec<serde_json::Value> {
                     if text.trim().is_empty() {
                         None
                     } else {
-                        Some(json!({ "role": role, "content": text }))
+                        let mut shown = json!({ "role": role, "content": text });
+                        if role == "assistant" {
+                            if let Some(model) = message
+                                .get("model")
+                                .and_then(|value| value.as_str())
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                            {
+                                shown["model"] = json!(model);
+                            }
+                        }
+                        Some(shown)
                     }
                 }
                 "system" if text.trim() == crate::compact::COMPACTION_EVENT_TEXT => Some(
@@ -1012,10 +1046,19 @@ fn new_conversation(id: &str, prompt: &str, request: &TurnRequest) -> Conversati
         journey_id: None,
         sort_order: 0,
         model: blank(&request.model),
+        models_used: Vec::new(),
         effort: blank(&request.effort),
         context_window: None,
         permission: blank(&request.permission),
         archived: false,
+    }
+}
+
+/// The composer model for this turn.
+/// The sidebar stack comes from replies saved on the transcript, not from this request.
+fn remember_turn_models(conversation: &mut Conversation, request: &TurnRequest) {
+    if let Some(model) = blank(&request.model) {
+        conversation.model = Some(model);
     }
 }
 
@@ -1110,6 +1153,7 @@ mod tests {
                     project: String::new(),
                     context_window: None,
                     service_tier: String::new(),
+                    models_used: Vec::new(),
                 },
                 &ReadThenAnswer,
             )
@@ -1152,6 +1196,7 @@ mod tests {
                 project: String::new(),
                 context_window: None,
                 service_tier: String::new(),
+                models_used: Vec::new(),
             },
             &Missing,
         );
@@ -1214,6 +1259,7 @@ mod tests {
                     project: String::new(),
                     context_window: None,
                     service_tier: String::new(),
+                    models_used: Vec::new(),
                 },
                 &DenyShellModel,
             )
@@ -1248,6 +1294,7 @@ mod tests {
                 project: String::new(),
                 context_window: None,
                 service_tier: String::new(),
+                models_used: Vec::new(),
             },
             &LocalWorkspace { root: project },
             &mut |_messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
@@ -1326,6 +1373,7 @@ mod tests {
                 sort_order: 0,
                 effort: None,
                 model: None,
+                models_used: Vec::new(),
                 context_window: Some(window),
                 permission: Some("approve-all".into()),
                 archived: false,
@@ -1367,6 +1415,7 @@ mod tests {
                 project: String::new(),
                 context_window: Some(500_000),
                 service_tier: String::new(),
+                models_used: Vec::new(),
             },
             &LocalWorkspace { root: project },
             &mut |messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
@@ -1423,6 +1472,7 @@ mod tests {
                 project: String::new(),
                 context_window: Some(500_000),
                 service_tier: String::new(),
+                models_used: Vec::new(),
             },
             &LocalWorkspace { root: project },
             &mut |messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
@@ -1488,6 +1538,7 @@ mod tests {
                 project: String::new(),
                 context_window: Some(500_000),
                 service_tier: String::new(),
+                models_used: Vec::new(),
             },
             &LocalWorkspace { root: project },
             &mut |_messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {

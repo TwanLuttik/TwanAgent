@@ -420,6 +420,12 @@ export type SplitPaneCache = {
 };
 
 const paneCache = new Map<string, SplitPaneCache>();
+const paneListeners = new Set<() => void>();
+
+export function subscribeSplitPanes(listener: () => void): () => void {
+  paneListeners.add(listener);
+  return () => paneListeners.delete(listener);
+}
 
 export function rememberSplitPane(id: string, patch: Partial<SplitPaneCache>) {
   if (!id) return;
@@ -430,7 +436,11 @@ export function rememberSplitPane(id: string, patch: Partial<SplitPaneCache>) {
     liveTools: [],
     activity: null,
   };
-  paneCache.set(id, { ...prev, ...patch });
+  const next = { ...prev, ...patch };
+  paneCache.set(id, next);
+  if (next.messages !== prev.messages) {
+    for (const listener of paneListeners) listener();
+  }
 }
 
 export function splitPaneCache(id: string): SplitPaneCache | null {

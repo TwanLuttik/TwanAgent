@@ -90,6 +90,10 @@ pub struct Conversation {
     /// Model chosen for this chat. Empty means the app default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Providers that have replied, oldest first, one model id per provider.
+    /// Empty means no reply stored a model, so the sidebar shows the composer model alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models_used: Vec<String>,
     /// Context size chosen for this chat. Empty means the app default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
@@ -103,6 +107,33 @@ pub struct Conversation {
 
 pub(crate) fn default_conversation_kind() -> String {
     "chat".into()
+}
+
+/// JSON text stored in `models_used`. Empty becomes NULL so a save can leave the old list alone.
+pub(crate) fn models_used_to_db(models: &[String]) -> Option<String> {
+    let cleaned: Vec<&str> = models
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&cleaned).ok()
+    }
+}
+
+/// A missing or broken column is no history, not a failed read.
+pub(crate) fn models_used_from_db(raw: Option<String>) -> Vec<String> {
+    let Some(text) = raw.filter(|value| !value.trim().is_empty()) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +152,9 @@ pub struct ConversationSummary {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Providers that have replied, oldest first, one model id per provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models_used: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

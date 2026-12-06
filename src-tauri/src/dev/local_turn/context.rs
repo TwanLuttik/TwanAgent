@@ -81,18 +81,19 @@ pub(super) fn load_budget(
     data_dir: &Path,
     workspace: &str,
     id: &str,
-) -> (u64, Option<super::super::types::DevCompaction>) {
+) -> (u64, Option<super::super::types::DevCompaction>, u64) {
     let dir = super::super::conv::conv_store_dir(data_dir, workspace);
     let Ok(row) = crate::store::with_conn(&dir, |conn| crate::store::get_conversation(conn, id))
     else {
-        return (0, None);
+        return (0, None, 0);
     };
     let tokens = row
         .context_usage
         .as_ref()
         .map(|usage| usage.prompt_tokens)
         .unwrap_or(0);
-    (tokens, row.compaction)
+    let window = row.context_window.filter(|value| *value > 0).unwrap_or(0);
+    (tokens, row.compaction, window)
 }
 
 pub(super) fn fit_prompt(
@@ -114,8 +115,13 @@ pub(super) fn fit_prompt(
     if stopped(live) || stopped_flag(cancel) {
         return Fit::Stopped;
     }
+    let window = twanagent_service::registry::budget_window(window, model);
+    let measured = super::super::compact::prompt_with_reserve(
+        *prompt_tokens,
+        twanagent_service::registry::output_reserve(model),
+    );
     let can_fold = super::super::compact::plan_fold(transcript, compaction.as_ref()).is_some();
-    match super::super::compact::budget_action(*prompt_tokens, window, can_fold) {
+    match super::super::compact::budget_action(measured, window, can_fold) {
         super::super::compact::BudgetAction::Send => Fit::Ready,
         super::super::compact::BudgetAction::Stop => Fit::TooBig,
         super::super::compact::BudgetAction::Fold { times } => match fold_up_to(
@@ -138,7 +144,7 @@ pub(super) fn fit_prompt(
             FoldStep::Folded => Fit::Ready,
             FoldStep::Stopped => Fit::Stopped,
             FoldStep::None => {
-                if super::super::compact::prompt_exceeds_window(*prompt_tokens, window) {
+                if super::super::compact::prompt_exceeds_window(measured, window) {
                     Fit::TooBig
                 } else {
                     Fit::Ready
@@ -407,6 +413,7 @@ mod tests {
             sort_order: 0,
             effort: None,
             model: None,
+            models_used: Vec::new(),
             context_window: None,
             permission: None,
             archived: false,
@@ -414,14 +421,16 @@ mod tests {
         let store = crate::dev::conv::conv_store_dir(dir.path(), ws);
         crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))
             .unwrap();
-        let (tokens, compaction) = load_budget(dir.path(), ws, "c1");
+        let (tokens, compaction, window) = load_budget(dir.path(), ws, "c1");
         assert_eq!(tokens, 400_000);
+        assert_eq!(window, 0);
         let compaction = compaction.expect("summary");
         assert_eq!(compaction.summary, "Read the first files.");
         assert_eq!(compaction.through, 5);
-        let (missing, none) = load_budget(dir.path(), ws, "missing");
+        let (missing, none, missing_window) = load_budget(dir.path(), ws, "missing");
         assert_eq!(missing, 0);
         assert!(none.is_none());
+        assert_eq!(missing_window, 0);
     }
 
     #[test]

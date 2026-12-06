@@ -361,6 +361,7 @@ function attachPlainReply(base: ChatMessage[], extra: ChatMessage[]): ChatMessag
         ...kept,
         content: String(reply.message.content ?? ""),
         ...(String(reply.message.reasoning ?? "").trim() ? { reasoning: reply.message.reasoning } : {}),
+        ...(String(reply.message.model ?? "").trim() ? { model: String(reply.message.model).trim() } : {}),
       };
       return copy;
     }
@@ -388,6 +389,7 @@ function plainReplyMessage(message: ChatMessage): ChatMessage {
     ...(message.reasoning_items?.length ? { reasoning_items: message.reasoning_items } : {}),
     ...(message.finishedAt ? { finishedAt: message.finishedAt } : {}),
     ...(typeof message.durationMs === "number" ? { durationMs: message.durationMs } : {}),
+    ...(String(message.model ?? "").trim() ? { model: String(message.model).trim() } : {}),
   };
 }
 
@@ -538,6 +540,8 @@ export type RunningTurn = {
   startedAt: number;
   /** `done/total` for the todo list in this turn. Absent when the turn has no todos. */
   todo?: { done: number; total: number } | null;
+  /** Model id this turn was started with. The composer can change while it runs. */
+  model?: string;
 };
 
 function sameActivity(a: ConversationActivity | null | undefined, b: ConversationActivity | null | undefined): boolean {
@@ -585,12 +589,14 @@ export function patchRunningTurn(
     activity: patch.activity !== undefined ? patch.activity : current.activity,
     startedAt: keepTurnStartedAt(held, requested),
     todo: patch.todo !== undefined ? patch.todo : current.todo,
+    model: patch.model !== undefined ? patch.model : current.model,
   };
   if (
     running[id] &&
     sameActivity(current.activity, next.activity) &&
     current.startedAt === next.startedAt &&
-    sameTodo(current.todo, next.todo)
+    sameTodo(current.todo, next.todo) &&
+    (current.model ?? "") === (next.model ?? "")
   ) {
     return running;
   }
@@ -656,6 +662,48 @@ export function modelForTurn(
   const chip = chipModel.trim();
   if (messages.some((message) => message.role === "assistant") && stored) return stored;
   return chip || stored;
+}
+
+/**
+ * Model id written when a transcript is saved.
+ * An unanswered chat follows the composer chip only while that chip is aimed
+ * at this chat. Selecting another conversation must not store that model here.
+ * A chat that already has a reply keeps the model saved on it.
+ */
+export function modelIdForPersist(
+  messages: readonly { role?: string | null }[],
+  storedModel: string | null | undefined,
+  chipModel: string,
+  chipOwnsChat: boolean,
+): string | null {
+  const stored = (storedModel ?? "").trim();
+  const chip = chipModel.trim();
+  const unanswered = !messages.some((message) => message.role === "assistant");
+  if (unanswered && chipOwnsChat && chip) return chip;
+  if (stored) return stored;
+  if (chipOwnsChat && chip) return chip;
+  return null;
+}
+
+/**
+ * Turn model preferred when this chat is opened.
+ * The shared chip is that model only when it was already aimed at this chat.
+ * After a selection it still names the conversation the user just left.
+ */
+export function turnModelForOpenedChat(chipModel: string, chipOwnsChat: boolean): string {
+  if (!chipOwnsChat) return "";
+  return chipModel.trim();
+}
+
+let composerChipChatId = "";
+
+/** The conversation the composer chip was last aimed at. Selecting another chat does not aim it until that chat's model is applied. */
+export function rememberComposerChipChat(chatId: string): void {
+  composerChipChatId = chatId;
+}
+
+export function composerChipOwnsChat(chatId: string): boolean {
+  return Boolean(chatId) && composerChipChatId === chatId;
 }
 
 /**

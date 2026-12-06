@@ -86,11 +86,12 @@ pub(super) fn drive(
     let permission = normalize_permission(&request.permission);
     let mut transcript = request.messages.clone();
     let saved_len = 0usize;
+    let (mut prompt_tokens, mut compaction, saved_window) =
+        load_budget(data_dir, &request.workspace, id);
     let window = request
         .context_window
         .filter(|value| *value > 0)
-        .unwrap_or(0);
-    let (mut prompt_tokens, mut compaction) = load_budget(data_dir, &request.workspace, id);
+        .unwrap_or(saved_window);
     let mut overflow_retries = 0u8;
     let mut model_tries = 0u8;
     let mut outage_tries = 0u32;
@@ -241,7 +242,7 @@ pub(super) fn drive(
             round.usage.as_ref(),
         );
         if stopped(live) || round.error.as_deref() == Some("Stopped.") {
-            keep_partial(&mut transcript, &round);
+            keep_partial(&mut transcript, &round, &model);
             save(
                 data_dir,
                 &request.workspace,
@@ -368,6 +369,7 @@ pub(super) fn drive(
                     &[],
                     &round.thinking,
                     &round.reasoning_items,
+                    &model,
                 ));
                 // The full transcript save is large after a tool round. Send the
                 // answer by itself first, or the window keeps the tool list and
@@ -400,6 +402,7 @@ pub(super) fn drive(
             &round.tool_calls,
             &round.thinking,
             &round.reasoning_items,
+            &model,
         ));
         save(
             data_dir,

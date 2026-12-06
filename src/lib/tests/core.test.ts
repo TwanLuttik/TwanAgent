@@ -55,6 +55,10 @@ import {
   messageIndexForEnd,
   groupTranscriptTurns,
   backfillFinishedAt,
+  replyModelId,
+  stampLatestTurnModel,
+  stampMissingReplyModels,
+  visibleReplyModel,
   stampTurnDuration,
   systemPrompt,
   withSystem,
@@ -1010,6 +1014,62 @@ describe("tool helpers", () => {
     assert.deepEqual(tools.labels, ["Edit src/app.ts"]);
     assert.deepEqual(tools.details[0]?.added, ["one", "two"]);
     assert.deepEqual(tools.details[0]?.removed, ["one"]);
+  });
+});
+
+describe("reply models stay on the turn that wrote them", () => {
+  it("stamps only the latest turn and leaves an earlier model alone", () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "first" },
+      { role: "assistant", content: "from grok" },
+      { role: "user", content: "second" },
+      { role: "assistant", content: "", tool_calls: [{ id: "1", name: "read_file", arguments: "{}" }] },
+      { role: "assistant", content: "from claude", model: "claude-sonnet-4-6" },
+    ];
+    const stamped = stampLatestTurnModel(messages, "grok-4.7");
+    assert.equal(stamped[1]?.model, undefined);
+    assert.equal(stamped[3]?.model, "grok-4.7");
+    assert.equal(stamped[4]?.model, "claude-sonnet-4-6");
+    assert.equal(stampLatestTurnModel(stamped, "grok-4.7"), stamped);
+    const items = transcriptItems(stamped);
+    const replies = items.filter((item) => item.kind === "assistant");
+    assert.equal(replies[0]?.kind === "assistant" && replies[0].model, undefined);
+    assert.equal(replies[1]?.kind === "assistant" && replies[1].model, "claude-sonnet-4-6");
+  });
+
+  it("freezes every unlabeled reply when the composer changes", () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "first" },
+      { role: "assistant", content: "old" },
+      { role: "user", content: "second" },
+      { role: "assistant", content: "also old" },
+      { role: "assistant", content: "already switched", model: "gpt-6.1-sol" },
+    ];
+    const frozen = stampMissingReplyModels(messages, "claude-sonnet-4-6");
+    assert.equal(frozen[1]?.model, "claude-sonnet-4-6");
+    assert.equal(frozen[3]?.model, "claude-sonnet-4-6");
+    assert.equal(frozen[4]?.model, "gpt-6.1-sol");
+    assert.equal(frozen[0]?.model, undefined);
+    assert.equal(stampMissingReplyModels(frozen, "grok-4.7"), frozen);
+    assert.equal(replyModelId(frozen[1]?.model, "grok-4.7"), "claude-sonnet-4-6");
+    assert.equal(replyModelId("", "grok-4.7"), "grok-4.7");
+    assert.equal(replyModelId(undefined, " grok-4.6 "), "grok-4.6");
+  });
+
+  it("keeps a finished reply on its stored model when the composer changes", () => {
+    assert.equal(visibleReplyModel("grok-4.7", "claude-haiku-4-5", false), "grok-4.7");
+    assert.equal(visibleReplyModel("", "grok-4.7", false), "grok-4.7");
+    assert.equal(visibleReplyModel("grok-4.7", "claude-haiku-4-5", true), "grok-4.7");
+  });
+
+  it("keeps a streaming reply on the model already stored for that turn", () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "Looking.", model: "claude-sonnet-4-6" },
+    ];
+    const live = liveTranscriptItems(messages, "Still Claude.");
+    const replies = live.filter((item) => item.kind === "assistant");
+    assert.equal(replies.at(-1)?.kind === "assistant" && replies.at(-1)?.model, "claude-sonnet-4-6");
   });
 });
 

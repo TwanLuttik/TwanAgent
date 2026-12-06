@@ -20,6 +20,7 @@ mod tool_schema;
 pub(crate) mod types;
 mod workspace_fs;
 
+pub(crate) use types::{models_used_from_db, models_used_to_db};
 pub use types::{
     Conversation, ConversationSummary, DevChatUsage, DevCompaction, Journey, SidebarItem,
     SidebarProject,

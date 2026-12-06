@@ -17,7 +17,7 @@ import {
   saveConversation,
 } from "../lib/prefs";
 import { rememberTurnClock } from "../lib/turn-clock";
-import { clearUnseenFinished, composerSettingsForChat, hostedChatToOpen, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, type RunningTurn } from "../lib/turn";
+import { clearUnseenFinished, composerSettingsForChat, hostedChatToOpen, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, rememberComposerChipChat, type RunningTurn } from "../lib/turn";
 import * as api from "../lib/tauri";
 import type { ConversationSummary, Runtime } from "../lib/tauri";
 
@@ -208,13 +208,20 @@ export function useChatSession({
           ...pending,
           ...rows.map((row) => {
             const live = fresh.find((item) => item.id === row.id);
-            if (!live?.model || live.model === row.model) return row;
+            const liveUsed = live?.models_used?.filter((model) => model.trim()) ?? [];
+            const modelChanged = Boolean(live?.model && live.model !== row.model);
+            if (!live || (!modelChanged && liveUsed.length === 0)) return row;
             return {
               ...row,
-              model: live.model,
-              effort: live.effort ?? row.effort,
-              context_window: live.context_window ?? row.context_window,
-              permission: live.permission ?? row.permission,
+              ...(modelChanged
+                ? {
+                    model: live.model,
+                    effort: live.effort ?? row.effort,
+                    context_window: live.context_window ?? row.context_window,
+                    permission: live.permission ?? row.permission,
+                  }
+                : {}),
+              ...(liveUsed.length ? { models_used: liveUsed } : {}),
             };
           }),
         ],
@@ -412,6 +419,7 @@ export function useChatSession({
       if (next.model) {
         modelRef.current = next.model;
         setModel(next.model);
+        rememberComposerChipChat(found.id);
       }
       if (next.effort) {
         effortRef.current = next.effort;

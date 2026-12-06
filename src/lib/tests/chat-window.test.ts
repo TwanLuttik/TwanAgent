@@ -42,6 +42,12 @@ describe("holdTranscript", () => {
       model: "gpt",
     });
   });
+
+  it("keeps the model on screen when only the composer changes", () => {
+    const messages = [{ role: "assistant", content: "pong" }];
+    const held = { id: "c", messages, model: "grok-4.7" };
+    assert.equal(holdTranscript(held, messages, "c", "claude-haiku-4-5").model, "grok-4.7");
+  });
 });
 
 describe("rememberShownTranscript", () => {

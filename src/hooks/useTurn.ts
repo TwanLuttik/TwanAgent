@@ -15,6 +15,8 @@ import {
   folderName,
   newConversationId,
   nowIso,
+  stampLatestTurnModel,
+  stampMissingReplyModels,
   stampTurnDuration,
   toolActivityLabel,
   toolDetail,
@@ -68,6 +70,7 @@ import {
   worktreeListsFor,
 } from "../lib/worktree.ts";
 import type { DetectedSkill } from "../lib/skill";
+import { pinSidebarModel, rememberUsedModels, replyModelsUsed } from "../lib/provider-stack";
 import { rememberSubagentParent, subagentChildIds, subagentParentId } from "../lib/subagent-parent";
 import {
   applySubagentToChat,
@@ -81,7 +84,7 @@ import { screenHasTranscript, transcriptLoad } from "../lib/transcript-open";
 import { beginTurnClock, endTurnClock } from "../lib/turn-clock";
 import { isTodoTool, todoBadge, todosInLatestTurn } from "../lib/todo";
 import { getLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
-import { rememberSplitPane } from "../lib/split-pane";
+import { rememberSplitPane, splitPaneCache } from "../lib/split-pane";
 import {
   chatShouldQueue,
   clearPendingForChat,
@@ -97,6 +100,7 @@ import {
   messagesForSend,
   messagesShowStream,
   modelForTurn,
+  rememberComposerChipChat,
   markUnseenFinished,
   patchRunningTurn,
   enqueuePending,
@@ -316,7 +320,7 @@ function applyDetachedEvent(
     // and clearing the stream then leaves nothing to paint when a fatter tool
     // save arrives without the answer.
     const merged = mergeHostedTranscript(live?.messages ?? [], event.messages ?? []);
-    const messages = commitPartialReply(merged, { text: event.text ?? "" });
+    const messages = withTurnModel(id, commitPartialReply(merged, { text: event.text ?? "" }));
     const covered =
       messagesShowStream(messages, live?.streamText ?? "", live?.streamReasoning ?? "") &&
       messagesShowStream(messages, event.text ?? "", "");
@@ -332,7 +336,7 @@ function applyDetachedEvent(
   }
   if (event.kind === "saved" && event.messages) {
     const live = liveByChatRef.current.get(id);
-    const messages = mergeHostedTranscript(live?.messages ?? [], event.messages);
+    const messages = withTurnModel(id, mergeHostedTranscript(live?.messages ?? [], event.messages));
     // Clearing the buffer before this snapshot contains it hides the reply.
     // The text then only comes back when the chat is read from disk.
     const covered = messagesShowStream(messages, live?.streamText ?? "", live?.streamReasoning ?? "");
@@ -502,23 +506,26 @@ function rejectShells(chatId: string) {
 function rememberChatSettings(
   chatId: string,
   patch: { model?: string; effort?: string; contextWindow?: number; permission?: string },
+  freezeModel = "",
 ) {
   if (!chatId || !workspace) return;
   const modelId = patch.model?.trim() ?? "";
   const effortId = patch.effort?.trim() ?? "";
   const permissionId = patch.permission?.trim() ?? "";
   const contextWindow = patch.contextWindow && patch.contextWindow > 0 ? Math.floor(patch.contextWindow) : 0;
-  const rows = conversationsRef.current.map((row) =>
-    row.id === chatId
-      ? {
-          ...row,
-          ...(modelId ? { model: modelId } : {}),
-          ...(effortId ? { effort: effortId } : {}),
-          ...(contextWindow ? { context_window: contextWindow } : {}),
-          ...(permissionId ? { permission: permissionId } : {}),
-        }
-      : row,
-  );
+  const rows = conversationsRef.current.map((row) => {
+    if (row.id !== chatId) return row;
+    // The composer can change now. The sidebar mark stays on the model already
+    // shown until a prompt is sent.
+    const held = modelId ? pinSidebarModel(row.models_used, freezeModel || row.model, modelId) : null;
+    return {
+      ...row,
+      ...(modelId ? { model: modelId, ...(held ? { models_used: held } : {}) } : {}),
+      ...(effortId ? { effort: effortId } : {}),
+      ...(contextWindow ? { context_window: contextWindow } : {}),
+      ...(permissionId ? { permission: permissionId } : {}),
+    };
+  });
   conversationsRef.current = rows;
   setConversations(rows);
   // Save even if the user has already moved to another chat. Dropping the write
@@ -528,8 +535,10 @@ function rememberChatSettings(
     : api.getConversation(workspace, chatId);
   void load.then((full) => {
     const current = conversationsRef.current.find((row) => row.id === chatId);
+    const held = (current?.models_used ?? []).map((model) => model.trim()).filter(Boolean);
     return api.saveConversation(workspace, {
       ...full,
+      ...(held.length ? { models_used: held } : {}),
       ...(modelId ? { model: current?.model || modelId } : {}),
       ...(effortId ? { effort: current?.effort || effortId } : {}),
       ...(contextWindow ? { context_window: current?.context_window || contextWindow } : {}),
@@ -540,9 +549,78 @@ function rememberChatSettings(
   });
 }
 
+/** Model id captured when a turn starts. Later composer changes do not rewrite that turn. */
+const turnModelByChat = new Map<string, string>();
+
+function noteSentModel(chatId: string, modelId: string) {
+  const sent = modelId.trim();
+  if (!chatId || !sent) return;
+  let changed = false;
+  const rows = conversationsRef.current.map((row) => {
+    if (row.id !== chatId) return row;
+    const base = row.models_used?.some((id) => id.trim())
+      ? row.models_used
+      : row.model?.trim()
+        ? [row.model.trim()]
+        : [];
+    const modelsUsed = rememberUsedModels(base, sent);
+    const prev = row.models_used ?? [];
+    if (prev.length === modelsUsed.length && prev.every((id, index) => id === modelsUsed[index])) return row;
+    changed = true;
+    return { ...row, models_used: modelsUsed };
+  });
+  if (!changed) return;
+  conversationsRef.current = rows;
+  setConversations(rows);
+}
+
+function rememberReplySeries(chatId: string, messages: ChatMessage[]) {
+  const sent = turnModelByChat.get(chatId) ?? "";
+  const series = rememberUsedModels(replyModelsUsed(messages), sent);
+  if (!series.length) return;
+  const current = conversationsRef.current.find((row) => row.id === chatId)?.models_used ?? [];
+  if (current.length === series.length && current.every((id, index) => id === series[index])) return;
+  const rows = conversationsRef.current.map((row) =>
+    row.id === chatId ? { ...row, models_used: series } : row,
+  );
+  conversationsRef.current = rows;
+  setConversations(rows);
+}
+
+function withTurnModel(id: string, next: ChatMessage[]): ChatMessage[] {
+  const modelId = turnModelByChat.get(id) ?? "";
+  return modelId ? stampLatestTurnModel(next, modelId) : next;
+}
+
+function freezeShownModels(chatId: string, previous: string) {
+  const modelId = previous.trim();
+  if (!chatId || !modelId) return;
+  const shown = shownMessagesRef.current.get(chatId) ?? [];
+  // The list on screen wins when the render closure is behind it. Stamping the
+  // shorter copy and painting that is what dropped the model off the reply.
+  const base = chatId === activeIdRef.current && messages.length >= shown.length ? messages : shown;
+  const stamped = stampMissingReplyModels(base.length ? base : messages, modelId);
+  if (chatId === activeIdRef.current && stamped !== messages) {
+    setMessages(stamped);
+    keepShownTranscript(chatId, stamped);
+    const live = liveByChatRef.current.get(chatId);
+    if (live) liveByChatRef.current.set(chatId, { ...live, messages: stamped });
+  } else if (stamped !== shown && stamped.length) {
+    shownMessagesRef.current.set(chatId, stamped);
+  }
+  const cached = splitPaneCache(chatId)?.messages;
+  if (cached?.length) {
+    const pane = stampMissingReplyModels(cached, modelId);
+    if (pane !== cached) rememberSplitPane(chatId, { messages: pane });
+  }
+}
+
 function pickModel(id: string, chatId = activeIdRef.current) {
+  const nextId = id.trim();
   const focused = !chatId || chatId === activeIdRef.current;
   const row = conversationsRef.current.find((item) => item.id === chatId);
+  const previous = (focused ? modelRef.current : row?.model || "").trim();
+  if (chatId && previous && nextId && previous !== nextId) freezeShownModels(chatId, previous);
   const resolved = composerSettingsForChat(
     {
       model: id,
@@ -557,6 +635,7 @@ function pickModel(id: string, chatId = activeIdRef.current) {
     modelRef.current = id;
     setModel(id);
     saveModel(id);
+    rememberComposerChipChat(chatId || activeIdRef.current);
     if (resolved.effort !== effortRef.current) {
       effortRef.current = resolved.effort;
       setEffort(resolved.effort);
@@ -569,11 +648,15 @@ function pickModel(id: string, chatId = activeIdRef.current) {
     }
   }
   if (chatId) {
-    rememberChatSettings(chatId, {
-      model: id,
-      ...(resolved.effort !== (row?.effort || "") ? { effort: resolved.effort } : {}),
-      ...(resolved.contextWindow !== (row?.context_window || 0) ? { contextWindow: resolved.contextWindow } : {}),
-    });
+    rememberChatSettings(
+      chatId,
+      {
+        model: id,
+        ...(resolved.effort !== (row?.effort || "") ? { effort: resolved.effort } : {}),
+        ...(resolved.contextWindow !== (row?.context_window || 0) ? { contextWindow: resolved.contextWindow } : {}),
+      },
+      previous !== nextId ? previous : "",
+    );
   }
 }
 
@@ -1338,6 +1421,11 @@ async function runTurn(
     models,
     { ...chip, model: chosenModel || chip.model },
   );
+  if (turnSettings.model) {
+    turnModelByChat.set(id, turnSettings.model);
+    noteSentModel(id, turnSettings.model);
+    markRunning(id, { model: turnSettings.model });
+  }
   if (hostedTurnStaysOnServer(remoteRef.current)) {
     const prompt = [...next].reverse().find((message) => message.role === "user");
     const text = expandImageTokens(String(prompt?.content ?? ""), prompt?.images ?? []).trim();
@@ -1391,12 +1479,16 @@ async function runTurn(
           // A stopped turn can publish the transcript from before this prompt.
           // The optimistic copy is already on screen, so a shorter one does not replace it.
           const held = mergeHostedTranscript(live?.messages ?? [], incoming);
-          const messages = commitPartialReply(held, {
-            text: live?.streamText ?? "",
-            reasoning: live?.streamReasoning ?? "",
-          });
+          const messages = withTurnModel(
+            id,
+            commitPartialReply(held, {
+              text: live?.streamText ?? "",
+              reasoning: live?.streamReasoning ?? "",
+            }),
+          );
           if (messages.length) {
             latestMessages = messages;
+            rememberReplySeries(id, messages);
             const covered = messagesShowStream(messages, live?.streamText ?? "", live?.streamReasoning ?? "");
             rememberLive(
               id,
@@ -1426,6 +1518,7 @@ async function runTurn(
         permission: turnSettings.permission,
         contextWindow: turnSettings.contextWindow || undefined,
         serviceTier: openAiServiceTier(turnSettings.model),
+        modelsUsed: conversationsRef.current.find((row) => row.id === id)?.models_used,
       });
       // The open chat joins under another stream id. Its `done` replaces the live copy
       // and clears the stream. The sender's own join resolves `finished` directly.
@@ -1594,7 +1687,8 @@ async function runTurn(
         noteSubagent(id, ws, event, visible());
       },
       onUpdate: (nextMessages) => {
-        saveMessages(nextMessages);
+        const stamped = withTurnModel(id, nextMessages);
+        saveMessages(stamped);
         const kept = liveByChatRef.current.get(id)?.activity;
         const last = nextMessages[nextMessages.length - 1];
         const commandStillOpen =
@@ -1602,20 +1696,20 @@ async function runTurn(
         const activity =
           commandStillOpen && kept?.kind === "tool" && kept.label.startsWith("Run ") ? kept : null;
         const previous = liveByChatRef.current.get(id);
-        const covered = messagesShowStream(nextMessages, previous?.streamText ?? "", previous?.streamReasoning ?? "");
+        const covered = messagesShowStream(stamped, previous?.streamText ?? "", previous?.streamReasoning ?? "");
         rememberLive(
           id,
           covered
-            ? { messages: nextMessages, streamText: "", streamReasoning: "", activity }
-            : { messages: nextMessages, activity },
+            ? { messages: stamped, streamText: "", streamReasoning: "", activity }
+            : { messages: stamped, activity },
         );
-        const badge = todoBadge(todosInLatestTurn(nextMessages));
+        const badge = todoBadge(todosInLatestTurn(stamped));
         markRunning(id, {
           activity,
           ...(badge ? { todo: badge.finished ? null : { done: badge.done, total: badge.total } } : {}),
         });
         if (!visible()) return;
-        setMessages(nextMessages);
+        setMessages(stamped);
         if (covered) {
           setStreamText("");
           setStreamReasoning("");
@@ -1648,13 +1742,16 @@ async function runTurn(
     sealedEpoch.set(id, epoch);
     const partial = partialReply(id);
     const painted = liveByChatRef.current.get(id)?.messages ?? [];
-    latestMessages = stampTurnDuration(
-      mergeFinishedTranscript(
-        commitPartialReply(closeDanglingToolCalls(storeWorktreeName(done, id, ws)), partial),
-        painted,
+    latestMessages = withTurnModel(
+      id,
+      stampTurnDuration(
+        mergeFinishedTranscript(
+          commitPartialReply(closeDanglingToolCalls(storeWorktreeName(done, id, ws)), partial),
+          painted,
+        ),
+        Date.now() - startedAt,
+        nowIso(),
       ),
-      Date.now() - startedAt,
-      nowIso(),
     );
     saveMessages(latestMessages, { flush: true });
     const covered = messagesShowStream(latestMessages, partial.text, partial.reasoning);
@@ -1695,9 +1792,12 @@ async function runTurn(
     }
     await after?.(latestMessages);
   } catch (e) {
-    latestMessages = commitPartialReply(
-      closeDanglingToolCalls(liveByChatRef.current.get(id)?.messages ?? next),
-      partialReply(id),
+    latestMessages = withTurnModel(
+      id,
+      commitPartialReply(
+        closeDanglingToolCalls(liveByChatRef.current.get(id)?.messages ?? next),
+        partialReply(id),
+      ),
     );
     if (latestMessages.length) {
       saveMessages(latestMessages, { flush: true });
@@ -1806,6 +1906,12 @@ function queueSubagentSave(workspace: string, parentId: string, agent: SubagentR
   const existing = conversationsRef.current.find((row) => row.id === agent.id);
   const model = (existing?.model || parentModel(parentId) || "").trim();
   const summary = agent.summary.trim();
+  const messages: ChatMessage[] = agent.messages.length
+    ? agent.messages
+    : agent.prompt.trim()
+      ? [{ role: "user", content: agent.prompt }]
+      : [];
+  const series = replyModelsUsed(messages);
   const row: ConversationSummary = {
     id: agent.id,
     title: agent.description.trim() || "Subagent",
@@ -1818,6 +1924,7 @@ function queueSubagentSave(workspace: string, parentId: string, agent: SubagentR
     context_window: existing?.context_window ?? null,
     sort_order: existing?.sort_order ?? nextTopSort(conversationsRef.current.map((item) => item.sort_order)),
     ...(summary ? { preview: summary.slice(0, 240) } : {}),
+    ...(series.length ? { models_used: series } : {}),
   };
   const rows = existing
     ? conversationsRef.current.map((item) =>
@@ -1826,11 +1933,6 @@ function queueSubagentSave(workspace: string, parentId: string, agent: SubagentR
     : [row, ...conversationsRef.current];
   conversationsRef.current = rows;
   setConversations(rows);
-  const messages: ChatMessage[] = agent.messages.length
-    ? agent.messages
-    : agent.prompt.trim()
-      ? [{ role: "user", content: agent.prompt }]
-      : [];
   const prev = subagentSaves.get(agent.id) ?? Promise.resolve();
   const next = prev
     .catch(() => undefined)

@@ -14,6 +14,7 @@ import {
   type ChatMessage,
 } from "../lib/core";
 import {
+  conversationForOpen,
   expandCollapsedProject,
   isLinkedWorktreePath,
   isSameProject,
@@ -37,11 +38,12 @@ import { getLiveStream, setLiveStream, setSecondaryLiveStream } from "../lib/liv
 import { closeTabChat, focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache, type TabItem } from "../lib/split-pane";
 import { shellSessions } from "../lib/shell-terminal";
 
-import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerRowForOpen, composerSettingsForChat, foregroundRunningId, forgetUnsavedDraft, liveTurnMessages, mergeHostedTranscript, messagesShowStream, transcriptKeepingLiveTurn, type PendingMessage, type RunningTurn } from "../lib/turn";
+import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, forgetUnsavedDraft, liveTurnMessages, mergeHostedTranscript, messagesShowStream, modelIdForPersist, rememberComposerChipChat, transcriptKeepingLiveTurn, turnModelForOpenedChat, type PendingMessage, type RunningTurn } from "../lib/turn";
 import { publishWorktreeList, worktreeForPath, worktreeListsFor } from "../lib/worktree";
 import { parsePermissionMode, type PermissionMode } from "../lib/permission";
 import { emptyGrokPlan, grokPlanFromPayload, planModeEngaged, type GrokPlan } from "../lib/plan";
 import { providerProfile } from "../lib/provider";
+import { rememberUsedModels, replyModelsUsed } from "../lib/provider-stack";
 import { isNewChatHotkey, isSettingsHotkey } from "../lib/hotkeys";
 import {
   loadContextWindow,
@@ -460,6 +462,9 @@ function applyWorkspace(path: string, preferId = "", name = "", remote = false) 
     // Show the project we are opening from the rows it already has, in this same
     // update. Clearing first would paint the empty gap onto the cloud project.
     if (entering && entering.conversations.length > 0) {
+      // The live ref still lists the project being left until the next render.
+      // Opening one of these chats would otherwise keep that project's model.
+      conversationsRef.current = entering.conversations;
       setConversations(entering.conversations);
       sidebarLoadedForRef.current = entering.path;
     } else {
@@ -505,7 +510,7 @@ function applyWorkspace(path: string, preferId = "", name = "", remote = false) 
       paintedChatsRef.current.add(prefer);
     } else if (savedId && shownMessages.current.has(savedId)) {
       const shown = shownMessages.current.get(savedId) ?? [];
-      showChatSettings(entering?.conversations.find((row) => row.id === savedId));
+      showChatSettings(entering?.conversations.find((row) => row.id === savedId), savedId);
       setActiveId(savedId);
       setMessages(shown);
       paintedChatsRef.current.add(savedId);
@@ -516,7 +521,7 @@ function applyWorkspace(path: string, preferId = "", name = "", remote = false) 
       // The row is selected, but its transcript is not in memory yet. Clearing
       // the list here paints the empty new-chat screen. Keep the previous
       // messages until the cached copy arrives, and mark this chat as opening.
-      showChatSettings(entering.conversations.find((row) => row.id === savedId));
+      showChatSettings(entering.conversations.find((row) => row.id === savedId), savedId);
       activeIdRef.current = savedId;
       setActiveId(savedId);
       setOpeningId(savedId);
@@ -681,9 +686,17 @@ useEffect(() => {
   return () => window.removeEventListener("keydown", onKey, true);
 }, []);
 
-function composerFallback() {
+function rowForOpenedChat(id: string, path = workspace) {
+  const live = conversationsRef.current.length ? conversationsRef.current : conversations;
+  return conversationForOpen(id, path, workspace, live, allProjectGroups);
+}
+
+function composerFallback(chatId = "") {
+  // The live chip still names the conversation we left. A chat that does not
+  // own it yet falls back to the saved preference, not that other model.
+  const owned = !chatId || composerChipOwnsChat(chatId);
   return {
-    model: model || loadModel(),
+    model: (owned ? model : "") || loadModel(),
     effort: effort || defaultEffort || loadEffort(),
     contextWindow: contextWindow || loadContextWindow(),
     permission: permission || loadPermission(),
@@ -691,7 +704,12 @@ function composerFallback() {
 }
 
 function applyComposerSettings(next: { model: string; effort: string; contextWindow: number; permission: string }) {
-  if (next.model) setModel(next.model);
+  if (next.model) {
+    // Aim the ref before the next render. A save in this turn must not still
+    // see the conversation that was open a moment ago.
+    modelRef.current = next.model;
+    setModel(next.model);
+  }
   if (next.effort) setEffort(next.effort);
   if (next.contextWindow) setContextWindow(next.contextWindow);
   setPermission(parsePermissionMode(next.permission));
@@ -702,7 +720,7 @@ function showChatSettings(row: {
   effort?: string | null;
   context_window?: number | null;
   permission?: string | null;
-} | null | undefined) {
+} | null | undefined, chatId = "") {
   applyComposerSettings(
     composerSettingsForChat(
       {
@@ -712,21 +730,22 @@ function showChatSettings(row: {
         permission: row?.permission,
       },
       models,
-      composerFallback(),
+      composerFallback(chatId),
     ),
   );
+  if (chatId) rememberComposerChipChat(chatId);
 }
 
 /**
  * Model the turn on screen is sending.
- * That chip belongs to the chat that was open when the turn started. A turn
- * started in the background keeps the model on its own row instead.
+ * The shared chip is that model only when it was already aimed at this chat.
+ * Selecting a conversation leaves the chip on the one the user just left.
  */
 function runningTurnModel(id: string): string {
   if (!chatHasRunningTurn(runningTurns, id)) return "";
   if ((runningIdRef.current || runningId) !== id) return "";
   if (activeIdRef.current && activeIdRef.current !== id) return "";
-  return (modelRef.current || "").trim();
+  return turnModelForOpenedChat(modelRef.current, composerChipOwnsChat(id));
 }
 
 function showOpenedChatSettings(
@@ -744,6 +763,8 @@ function showOpenedChatSettings(
     permission?: string | null;
   } | null,
 ) {
+  // Disk wins once it has been read. The shared chip is not a source for a
+  // chat the user only just selected, and it must not override that read.
   const row = composerRowForOpen(
     {
       model: known?.model,
@@ -759,19 +780,19 @@ function showOpenedChatSettings(
           permission: saved.permission,
         }
       : null,
-    runningTurnModel(id),
+    saved ? "" : runningTurnModel(id),
   );
   showChatSettings({
     model: row.model,
     effort: row.effort,
     context_window: row.contextWindow,
     permission: row.permission,
-  });
+  }, id);
 }
 
 /** A running chat paints from memory and used to return before its saved model was read. */
 function refreshOpenedChatSettings(id: string, path: string, generation: number) {
-  const known = conversationsRef.current.find((row) => row.id === id) ?? conversations.find((row) => row.id === id);
+  const known = rowForOpenedChat(id, path);
   const load = hostedChatsRef.current ? api.getConversationById(id) : api.getConversation(path, id, undefined, true);
   void load.then((full) => {
     if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
@@ -914,7 +935,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   const showing = splitGroupForChat(tabs, fromId);
   const clicked = splitGroupForChat(tabs, id);
   if (showing && clicked && showing.id === clicked.id) {
-    focusVisibleSplitChat(id, fromId, splitPaneCache(id)?.messages ?? []);
+    focusVisibleSplitChat(id, fromId, splitPaneCache(id)?.messages ?? [], path);
     finishOpen(generation, id);
     return;
   }
@@ -922,7 +943,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   const parked = !openLive ? splitPaneCache(id) : null;
   if (openLive) {
     const turn = runningTurns[id];
-    showOpenedChatSettings(id, conversationsRef.current.find((row) => row.id === id) ?? conversations.find((row) => row.id === id));
+    showOpenedChatSettings(id, rowForOpenedChat(id, path));
     setActiveId(id);
     runningIdRef.current = id;
     setRunningId(id);
@@ -941,7 +962,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
     return;
   }
   if (runningId === id && turnMessagesRef.current) {
-    showOpenedChatSettings(id, conversationsRef.current.find((row) => row.id === id) ?? conversations.find((row) => row.id === id));
+    showOpenedChatSettings(id, rowForOpenedChat(id, path));
     setActiveId(id);
     runningIdRef.current = id;
     setRunningId(id);
@@ -973,7 +994,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   setLiveTools([]);
   setRunningActivity(null);
   setTurnStartedAt(0);
-  showOpenedChatSettings(id, conversationsRef.current.find((row) => row.id === id) ?? conversations.find((row) => row.id === id));
+  showOpenedChatSettings(id, rowForOpenedChat(id, path));
   const cached = cachedTranscript(shownMessages.current, id, shownId.current, shownList.current);
   const painted = cached;
   const paintedLoaded = cachedTranscriptIsLoaded(painted);
@@ -989,7 +1010,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
     if (hostedChatsRef.current) {
       void refreshHostedTranscript(path, id, painted, generation);
       void watchHosted(path, id);
-      const openedRow = conversationsRef.current.find((row) => row.id === id);
+      const openedRow = rowForOpenedChat(id, path);
       void ensureChatPlan(path, id, openedRow?.model);
     } else {
       // The cache can be the tool rows from before the reply was saved.
@@ -1077,7 +1098,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
       full = loaded.value;
     }
     if (generation !== openGeneration.current || !full) return;
-    const known = conversationsRef.current.find((row) => row.id === id) ?? conversations.find((row) => row.id === id);
+    const known = rowForOpenedChat(id, path);
     const raw = (full.messages as ChatMessage[]) ?? [];
     const noticed =
       full.compaction?.summary && full.compaction.through > 0
@@ -1172,7 +1193,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
         });
       }
     });
-    const opened = conversationsRef.current.find((row) => row.id === id);
+    const opened = rowForOpenedChat(id, path);
     void ensureChatPlan(path, id, opened?.model);
     if (hostedChatsRef.current) {
       void watchHosted(path, id);
@@ -1191,8 +1212,8 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
 }
 
 /** Move focus inside a split without fetching the chat again. The other pane keeps what it was showing. */
-function focusVisibleSplitChat(id: string, fromId: string, shown: ChatMessage[]) {
-  showOpenedChatSettings(id, conversationsRef.current.find((row) => row.id === id) ?? conversations.find((row) => row.id === id));
+function focusVisibleSplitChat(id: string, fromId: string, shown: ChatMessage[], path = workspace) {
+  showOpenedChatSettings(id, rowForOpenedChat(id, path));
   const leaving = getLiveStream();
   if (fromId) {
     rememberSplitPane(fromId, {
@@ -1488,12 +1509,13 @@ async function writePersisted(id: string, payload: PersistPayload) {
   const now = payload.touch === false ? (existing?.updated_at || nowIso()) : nowIso();
   // Old terminal chats are normal chats now. Saving one drops that kind.
   const kind = existing?.kind === "terminal" ? "chat" : existing?.kind || "chat";
-  // Until an assistant reply exists, the composer chip is the model for this
-  // chat. The row may still hold the model copied when the empty chat was created.
-  const unanswered = !next.some((message) => message.role === "assistant");
+  // Until an assistant reply exists, the chip is the model only while it is
+  // aimed at this chat. Selecting another conversation must not store that model.
   const chipModel = (modelRef.current || model || loadModel()).trim();
-  const storedModel = (existing?.model ?? "").trim();
-  const modelId = (unanswered ? chipModel || storedModel : storedModel || chipModel) || null;
+  const modelId = modelIdForPersist(next, existing?.model, chipModel, composerChipOwnsChat(id));
+  const usedModels = (existing?.models_used ?? []).map((model) => model.trim()).filter(Boolean);
+  const sent = usedModels[usedModels.length - 1] ?? "";
+  const series = rememberUsedModels(replyModelsUsed(titled), sent);
   const saved = await api.saveConversation(ws, {
     id,
     title,
@@ -1507,6 +1529,7 @@ async function writePersisted(id: string, payload: PersistPayload) {
     context_window: existing?.context_window ?? null,
     permission: existing?.permission ?? null,
     archived: existing?.archived ?? false,
+    ...(series.length ? { models_used: series } : {}),
     messages: persistableMessages(next),
     context_usage: usageToPersist(usage, usageByChat[id]),
     compaction: persistableCompaction(compaction ?? compactionByChat[id]),
@@ -1525,6 +1548,7 @@ async function writePersisted(id: string, payload: PersistPayload) {
     context_window: existing?.context_window ?? null,
     permission: existing?.permission ?? null,
     preview: lastChatLine(titled),
+    ...(series.length ? { models_used: series } : {}),
   };
   if (isSameProject(ws, workspaceRef.current)) {
     setConversations((rows) => {

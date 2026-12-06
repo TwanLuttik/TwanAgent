@@ -232,6 +232,9 @@ pub(super) struct OpenRound {
     stop: bool,
     error: Option<String>,
     usage: Option<RoundUsage>,
+    /// Cache writes from the last Anthropic usage event. `RoundUsage` does not store them,
+    /// and a later event that omits the field must not drop them from the prompt.
+    cache_creation_tokens: u64,
     pub(super) reasoning_items: Vec<Value>,
     pub(super) sse: crate::providers::openai::SseState,
 }
@@ -247,6 +250,7 @@ impl Default for OpenRound {
             stop: false,
             error: None,
             usage: None,
+            cache_creation_tokens: 0,
             reasoning_items: Vec::new(),
             sse: crate::providers::openai::SseState::default(),
         }

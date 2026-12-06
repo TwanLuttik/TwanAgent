@@ -38,8 +38,8 @@ pub fn upsert_sidebar_conversation(
     conn.execute(
         "INSERT INTO sidebar_conversations (
             project_path, id, title, created_at, updated_at, kind, journey_id, sort_order,
-            effort, model, context_window, permission, archived, preview
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            effort, model, context_window, permission, archived, preview, models_used
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(project_path, id) DO UPDATE SET
             title = excluded.title,
             created_at = excluded.created_at,
@@ -52,7 +52,8 @@ pub fn upsert_sidebar_conversation(
             context_window = excluded.context_window,
             permission = excluded.permission,
             archived = excluded.archived,
-            preview = excluded.preview",
+            preview = excluded.preview,
+            models_used = excluded.models_used",
         params![
             key,
             row.id,
@@ -72,6 +73,7 @@ pub fn upsert_sidebar_conversation(
             row.permission,
             if row.archived { 1 } else { 0 },
             row.preview,
+            crate::dev::models_used_to_db(&row.models_used),
         ],
     )?;
     Ok(())
@@ -98,8 +100,8 @@ pub fn replace_sidebar_source(
         tx.execute(
             "INSERT INTO sidebar_conversations (
                 project_path, id, title, created_at, updated_at, kind, journey_id, sort_order,
-                effort, model, context_window, permission, archived, preview
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                effort, model, context_window, permission, archived, preview, models_used
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 key,
                 row.id,
@@ -119,6 +121,7 @@ pub fn replace_sidebar_source(
                 row.permission,
                 if row.archived { 1 } else { 0 },
                 row.preview,
+                crate::dev::models_used_to_db(&row.models_used),
             ],
         )?;
     }
@@ -220,7 +223,7 @@ pub fn save_sidebar_transcript(
 pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::dev::SidebarProject>> {
     let projects = list_projects(conn)?;
     let mut chats = conn.prepare(
-        "SELECT project_path, id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview
+        "SELECT project_path, id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview, models_used
          FROM sidebar_conversations ORDER BY project_path ASC, sort_order ASC, id ASC",
     )?;
     let chat_rows = chats.query_map([], conversation_summary_row)?;
@@ -296,6 +299,7 @@ fn conversation_summary_row(
             permission: row.get(11)?,
             archived: row.get::<_, i64>(12)? != 0,
             preview: row.get(13)?,
+            models_used: crate::dev::models_used_from_db(row.get(14)?),
         },
     ))
 }
@@ -324,7 +328,7 @@ pub fn sidebar_for(
 )> {
     let key = project_key(project);
     let mut chats = conn.prepare(
-        "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview
+        "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview, models_used
          FROM sidebar_conversations WHERE project_path = ?1 ORDER BY sort_order ASC, id ASC",
     )?;
     let chat_rows = chats.query_map([&key], |row| {
@@ -343,6 +347,7 @@ pub fn sidebar_for(
             permission: row.get(10)?,
             archived: row.get::<_, i64>(11)? != 0,
             preview: row.get(12)?,
+            models_used: crate::dev::models_used_from_db(row.get(13)?),
         })
     })?;
     let mut conversations = Vec::new();

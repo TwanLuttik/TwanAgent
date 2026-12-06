@@ -94,10 +94,16 @@ export function isContextLengthError(error: string): boolean {
   if (!text || text.includes("stopped")) return false;
   return (
     text.includes("context length") ||
+    text.includes("context_length") ||
     text.includes("context window") ||
     text.includes("maximum context") ||
     text.includes("too many tokens") ||
     text.includes("token limit") ||
+    text.includes("prompt is too long") ||
+    text.includes("prompt too long") ||
+    text.includes("input is too long") ||
+    text.includes("input too long") ||
+    text.includes("model_context_window_exceeded") ||
     (text.includes("context") && (text.includes("exceed") || text.includes("too long") || text.includes("too large")))
   );
 }

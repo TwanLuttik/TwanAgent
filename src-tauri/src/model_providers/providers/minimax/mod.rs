@@ -295,15 +295,7 @@ pub fn is_minimax_model(id: &str) -> bool {
 }
 
 pub fn max_tokens_for(id: &str) -> u32 {
-    let id = id.trim();
-    if let Some(row) = minimax_model(id) {
-        return row.3;
-    }
-    if is_minimax_model(id) {
-        128_000
-    } else {
-        4_096
-    }
+    twanagent_service::minimax::max_output_tokens(id)
 }
 
 pub fn context_window_for(id: &str) -> Option<u64> {

@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::dev::{Conversation, DevChatUsage};
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 14;
 
 pub fn db_path(dir: &Path) -> PathBuf {
     dir.join("store.db")
@@ -202,7 +202,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             model TEXT,
             context_window INTEGER,
             permission TEXT,
-            archived INTEGER NOT NULL DEFAULT 0
+            archived INTEGER NOT NULL DEFAULT 0,
+            models_used TEXT
         );
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -216,7 +217,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             reasoning TEXT,
             duration_ms INTEGER,
             finished_at TEXT,
-            reasoning_items TEXT
+            reasoning_items TEXT,
+            model TEXT
         );
         ",
     )?;
@@ -271,6 +273,12 @@ fn init_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS messages_conv_order ON messages(conversation_id, sort_order, id);",
         )?;
+    }
+    if version.unwrap_or(0) < 13 {
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN models_used TEXT", []);
+    }
+    if version.unwrap_or(0) < 14 {
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN model TEXT", []);
     }
     if version != Some(SCHEMA_VERSION) {
         conn.execute(
@@ -327,8 +335,8 @@ fn insert_conversation(conn: &Connection, conv: &Conversation, sort_order: i64) 
         .filter(|value| !value.is_empty());
     let context_window = conv.context_window.filter(|value| *value > 0);
     conn.execute(
-        "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             conv.id,
             conv.title,
@@ -348,10 +356,17 @@ fn insert_conversation(conn: &Connection, conv: &Conversation, sort_order: i64) 
             context_window.map(|value| value as i64),
             permission,
             if conv.archived { 1 } else { 0 },
+            models_used_for_save(conv),
         ],
     )?;
     replace_messages(conn, &conv.id, &conv.messages)?;
     Ok(())
+}
+
+/// The client writes this when a prompt is sent.
+/// An empty list leaves the stored column alone, so a composer pick cannot move it.
+pub(super) fn models_used_for_save(conv: &Conversation) -> Option<String> {
+    crate::dev::models_used_to_db(&conv.models_used)
 }
 
 fn message_columns(msg: &Value) -> Result<MessageColumns> {
@@ -399,6 +414,7 @@ fn message_columns(msg: &Value) -> Result<MessageColumns> {
         .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
         .map(serde_json::to_string)
         .transpose()?;
+    let model = message_model(msg);
     Ok(MessageColumns {
         role,
         content_text,
@@ -409,7 +425,19 @@ fn message_columns(msg: &Value) -> Result<MessageColumns> {
         duration_ms,
         finished_at,
         reasoning_items,
+        model,
     })
+}
+
+fn message_model(msg: &Value) -> Option<String> {
+    if msg.get("error").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    msg.get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 struct MessageColumns {
@@ -422,6 +450,7 @@ struct MessageColumns {
     duration_ms: Option<i64>,
     finished_at: Option<String>,
     reasoning_items: Option<String>,
+    model: Option<String>,
 }
 
 fn insert_message(
@@ -443,6 +472,7 @@ fn insert_message(
         cols.duration_ms,
         cols.finished_at,
         cols.reasoning_items,
+        cols.model,
     ])?;
     Ok(())
 }
@@ -466,8 +496,8 @@ pub(super) fn replace_messages_from(
         return Ok(());
     }
     let mut stmt = conn.prepare(
-        "INSERT INTO messages (conversation_id, sort_order, role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO messages (conversation_id, sort_order, role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
     for (i, msg) in messages.iter().enumerate().skip(from_index) {
         insert_message(&mut stmt, conversation_id, i as i64, msg)?;
@@ -569,6 +599,9 @@ fn message_same(stored: &Value, incoming: &Value) -> bool {
     if duration(stored) != duration(incoming) {
         return false;
     }
+    if message_model(stored) != message_model(incoming) {
+        return false;
+    }
     let finished = |msg: &Value| {
         msg.get("finishedAt")
             .and_then(Value::as_str)
@@ -634,6 +667,7 @@ type MessageRow = (
     Option<i64>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 fn message_from_row(row: MessageRow) -> Result<Value> {
@@ -647,6 +681,7 @@ fn message_from_row(row: MessageRow) -> Result<Value> {
         duration_ms,
         finished_at,
         reasoning_items,
+        model,
     ) = row;
     let mut obj = serde_json::Map::new();
     obj.insert("role".into(), Value::String(role));
@@ -680,6 +715,9 @@ fn message_from_row(row: MessageRow) -> Result<Value> {
             }
         }
     }
+    if let Some(text) = model.filter(|value| !value.trim().is_empty()) {
+        obj.insert("model".into(), Value::String(text));
+    }
     Ok(Value::Object(obj))
 }
 
@@ -690,7 +728,7 @@ fn load_message_at(
 ) -> Result<Option<Value>> {
     let row = conn
         .query_row(
-            "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items FROM messages
+            "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model FROM messages
              WHERE conversation_id = ?1 AND sort_order = ?2 ORDER BY id ASC LIMIT 1",
             params![conversation_id, sort_order],
             |row| {
@@ -704,6 +742,7 @@ fn load_message_at(
                     row.get::<_, Option<i64>>(6)?,
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             },
         )
@@ -752,7 +791,7 @@ fn load_messages_from(
     min_sort: i64,
 ) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items FROM messages
+        "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model FROM messages
          WHERE conversation_id = ?1 AND sort_order >= ?2 ORDER BY sort_order ASC, id ASC",
     )?;
     let rows = stmt.query_map(params![conversation_id, min_sort], |row| {
@@ -766,6 +805,7 @@ fn load_messages_from(
             row.get::<_, Option<i64>>(6)?,
             row.get::<_, Option<String>>(7)?,
             row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<String>>(9)?,
         ))
     })?;
     let mut out = Vec::new();
@@ -777,7 +817,7 @@ fn load_messages_from(
 
 fn load_messages(conn: &Connection, conversation_id: &str) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items FROM messages
+        "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model FROM messages
          WHERE conversation_id = ?1 ORDER BY sort_order ASC, id ASC",
     )?;
     let rows = stmt.query_map([conversation_id], |row| {
@@ -791,6 +831,7 @@ fn load_messages(conn: &Connection, conversation_id: &str) -> Result<Vec<Value>>
             row.get::<_, Option<i64>>(6)?,
             row.get::<_, Option<String>>(7)?,
             row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<String>>(9)?,
         ))
     })?;
     let mut out = Vec::new();
@@ -830,6 +871,7 @@ fn row_to_conversation(
     permission: Option<String>,
     archived: bool,
     messages: Vec<Value>,
+    models_used: Option<String>,
 ) -> Result<Conversation> {
     Ok(Conversation {
         id,
@@ -849,6 +891,7 @@ fn row_to_conversation(
             .filter(|value| *value > 0),
         permission: permission.filter(|value| !value.trim().is_empty()),
         archived,
+        models_used: crate::dev::models_used_from_db(models_used),
     })
 }
 

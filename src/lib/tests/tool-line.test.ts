@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { collapsedToolRows, finishedToolLine } from "../tool-line.ts";
+import { collapsedToolRows, finishedToolCounts, finishedToolLine } from "../tool-line.ts";
 
 describe("collapsedToolRows", () => {
   it("keeps only the latest tool call", () => {
@@ -40,23 +40,91 @@ describe("finishedToolLine", () => {
     ];
     assert.equal(
       finishedToolLine(labels),
-      "Read 7 files, searched code 4 times, and performed 2 other actions",
+      "Read 7 files, edited 1 file, searched code 4 times, and ran 1 command",
     );
   });
 
   it("uses singular words and joins two groups with and", () => {
     assert.equal(finishedToolLine(["Read a.ts"]), "Read 1 file");
     assert.equal(finishedToolLine(["Search foo"]), "Searched code 1 time");
-    assert.equal(finishedToolLine(["Edit a.ts"]), "Performed 1 other action");
+    assert.equal(finishedToolLine(["Edit a.ts"]), "Edited 1 file");
+    assert.equal(finishedToolLine(["Write a.ts"]), "Created 1 file");
+    assert.equal(finishedToolLine(["Run tests"]), "Ran 1 command");
     assert.equal(
       finishedToolLine(["Read a.ts", "Read b.ts", "Edit a.ts"]),
-      "Read 2 files and performed 1 other action",
+      "Read 2 files and edited 1 file",
     );
+  });
+
+  it("calls out edits, new files, and commands before other actions", () => {
+    assert.equal(
+      finishedToolLine(["Read a.ts", "Edit a.ts", "Write b.ts", "Search foo", "Run tests", "List ."]),
+      "Read 1 file, edited 1 file, created 1 file, searched code 1 time, ran 1 command, and performed 1 other action",
+    );
+    assert.equal(finishedToolLine(["Editing app.ts", "Editing app.ts"]), "Edited 2 files");
+    assert.equal(finishedToolLine(["Create chat notes"]), "Performed 1 other action");
   });
 
   it("counts find with search and skips subagents", () => {
     assert.equal(finishedToolLine(["Find *.ts", "Search foo", "Subagent: look"]), "Searched code 2 times");
     assert.equal(finishedToolLine(["Subagent"]), "");
     assert.equal(finishedToolLine([]), "");
+  });
+});
+
+describe("finishedToolCounts", () => {
+  it("counts each kind, merging edits and naming creates and commands", () => {
+    assert.deepEqual(
+      finishedToolCounts([
+        "Read a.ts",
+        "Read b.ts",
+        "Edit a.ts",
+        "Editing b.ts",
+        "Write c.ts",
+        "Search foo",
+        "Find *.ts",
+        "Run tests",
+        "List .",
+        "Web search: rust",
+        "Subagent: look",
+        "Skill brainstorming",
+      ]).map(({ type, title, count }) => ({ type, title, count })),
+      [
+        { type: "Read", title: "Read", count: 2 },
+        { type: "Edit", title: "Edit", count: 2 },
+        { type: "Write", title: "New file", count: 1 },
+        { type: "Search", title: "Search", count: 1 },
+        { type: "Find", title: "Find", count: 1 },
+        { type: "$", title: "Run", count: 1 },
+        { type: "List", title: "List", count: 1 },
+        { type: "Web", title: "Web search", count: 1 },
+        { type: "Skill", title: "Skill", count: 1 },
+      ],
+    );
+  });
+
+  it("uses the tool icon and skips empty batches", () => {
+    const counts = finishedToolCounts(["Write notes.md", "Run bun test"]);
+    assert.equal(counts[0]?.icon, "square.and.arrow.down");
+    assert.equal(counts[1]?.icon, "terminal");
+    assert.deepEqual(finishedToolCounts(["Subagent", ""]), []);
+  });
+
+  it("keeps a short detail for the hovered count", () => {
+    const counts = finishedToolCounts([
+      "Read src/App.tsx",
+      "Read src/main.tsx",
+      "Read src/extra.ts",
+      "Edit app.ts",
+      "Run bun test",
+      "Web search: rust fmt",
+      "List .",
+    ]);
+    const detail = (type: string) => counts.find((row) => row.type === type)?.detail;
+    assert.equal(detail("Read"), "src/App.tsx, src/main.tsx +1");
+    assert.equal(detail("Edit"), "app.ts");
+    assert.equal(detail("$"), "bun test");
+    assert.equal(detail("Web"), "rust fmt");
+    assert.equal(detail("List"), "");
   });
 });

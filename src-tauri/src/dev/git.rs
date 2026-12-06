@@ -1325,7 +1325,11 @@ mod tests {
                 .current_dir(dir.path())
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         git(&["init", "-b", "main"]);
         git(&["config", "--local", "commit.gpgsign", "false"]);
@@ -1341,7 +1345,10 @@ mod tests {
         assert!(listed.repo);
         assert!(listed.paths.iter().any(|path| path == ".env.production"));
         assert!(listed.paths.iter().any(|path| path == "skip"));
-        assert!(!listed.paths.iter().any(|path| path == "kept.txt" || path == "README.md"));
+        assert!(!listed
+            .paths
+            .iter()
+            .any(|path| path == "kept.txt" || path == "README.md"));
     }
 
     #[test]

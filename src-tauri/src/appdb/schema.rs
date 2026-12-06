@@ -100,6 +100,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
             permission TEXT,
             archived INTEGER NOT NULL DEFAULT 0,
             preview TEXT NOT NULL DEFAULT '',
+            models_used TEXT,
             PRIMARY KEY (project_path, id)
         );
         CREATE TABLE IF NOT EXISTS sidebar_journeys (
@@ -265,6 +266,12 @@ fn migrate_sidebar_cache(conn: &Connection) -> Result<()> {
     if !column_exists(conn, "sidebar_projects", "cloud")? {
         conn.execute(
             "ALTER TABLE sidebar_projects ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "sidebar_conversations", "models_used")? {
+        conn.execute(
+            "ALTER TABLE sidebar_conversations ADD COLUMN models_used TEXT",
             [],
         )?;
     }

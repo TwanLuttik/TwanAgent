@@ -531,6 +531,7 @@ mod tests {
             project: String::new(),
             context_window: None,
             service_tier: String::new(),
+            models_used: Vec::new(),
         }
     }
 

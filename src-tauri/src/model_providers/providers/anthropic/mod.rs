@@ -466,6 +466,7 @@ pub fn parse_sse_data(data: &str) -> Option<StreamPiece> {
         SseEvent::ThinkingSignature { index, signature } => {
             StreamPiece::ThinkingSignature { index, signature }
         }
+        SseEvent::Failed(message) => StreamPiece::Failed(message),
         SseEvent::Stop => StreamPiece::Stop,
     })
 }

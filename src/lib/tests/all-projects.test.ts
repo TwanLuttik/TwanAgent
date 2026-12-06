@@ -29,6 +29,7 @@ import {
   sidebarTodoKey,
   stampProjectServer,
   syncOpenProjectSidebar,
+  conversationForOpen,
   prependChatInGroups,
   prependProjectChat,
   upsertProjectGroup,
@@ -700,6 +701,8 @@ describe("patchSidebarConversations", () => {
     assert.equal(window[0]?.context_window, 256000);
     const permission = patchSidebarConversations(rows, [{ ...rows[0], permission: "read-only" }], now);
     assert.equal(permission[0]?.permission, "read-only");
+    const used = patchSidebarConversations(rows, [{ ...rows[0], models_used: ["grok-4.7", "claude-sonnet-4-6"] }], now);
+    assert.deepEqual(used[0]?.models_used, ["grok-4.7", "claude-sonnet-4-6"]);
   });
 
   it("replaces the row when the title changes", () => {
@@ -772,6 +775,34 @@ describe("removeProjectGroup", () => {
       next.map((row) => row.path),
       ["/app/projects/idle"],
     );
+  });
+});
+
+describe("conversationForOpen", () => {
+  const left = { id: "same", model: "grok-4.7" };
+  const opened = { id: "same", model: "claude-sonnet-4-6" };
+  const groups = [
+    { path: "/repos/backrooms", conversations: [left] },
+    { path: "/repos/apple", conversations: [opened, { id: "lava", model: "minimax-m2" }] },
+  ];
+
+  it("uses the live row while staying in the open project", () => {
+    const live = [{ id: "same", model: "gpt-6.1-sol" }];
+    assert.equal(conversationForOpen("same", "/repos/apple", "/repos/apple", live, groups)?.model, "gpt-6.1-sol");
+    assert.equal(conversationForOpen("missing", "/repos/apple", "/repos/apple", live, groups), undefined);
+  });
+
+  it("reads the other project instead of the list being left", () => {
+    const current = [left, { id: "lava", model: "gpt-6.1-sol" }];
+    assert.equal(
+      conversationForOpen("lava", "/repos/apple", "/repos/backrooms", current, groups)?.model,
+      "minimax-m2",
+    );
+    assert.equal(
+      conversationForOpen("same", "/repos/apple/", "/repos/backrooms", current, groups)?.model,
+      "claude-sonnet-4-6",
+    );
+    assert.equal(conversationForOpen("lava", "/repos/missing", "/repos/backrooms", current, groups), undefined);
   });
 });
 

@@ -12,6 +12,8 @@ export type ConversationSummary = {
   sort_order?: number;
   effort?: string | null;
   model?: string | null;
+  /** Providers that have replied, oldest first, one model id per provider. */
+  models_used?: string[] | null;
   context_window?: number | null;
   permission?: string | null;
   archived?: boolean;
@@ -55,6 +57,12 @@ async function hostedFrame(workspace: string, frame: Record<string, unknown>): P
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
+function usedModelsFromHosted(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const models = value.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
+  return models.length ? models : undefined;
+}
+
 function summaryFromHosted(row: Record<string, unknown>): ConversationSummary {
   return {
     id: String(row.id ?? ""),
@@ -66,6 +74,7 @@ function summaryFromHosted(row: Record<string, unknown>): ConversationSummary {
     sort_order: Number(row.sort_order ?? 0),
     effort: (row.effort as string | null | undefined) ?? null,
     model: (row.model as string | null | undefined) ?? null,
+    models_used: usedModelsFromHosted(row.models_used),
     context_window: (row.context_window as number | null | undefined) ?? null,
     permission: (row.permission as string | null | undefined) ?? null,
     archived: Boolean(row.archived),
@@ -289,6 +298,7 @@ export function hostedTurn(input: {
   permission?: string;
   contextWindow?: number;
   serviceTier?: string;
+  modelsUsed?: string[] | null;
 }): Promise<void> {
   return invoke("dev_hosted_turn", {
     workspace: input.workspace,
@@ -304,6 +314,8 @@ export function hostedTurn(input: {
     context_window: input.contextWindow ?? null,
     serviceTier: input.serviceTier ?? null,
     service_tier: input.serviceTier ?? null,
+    modelsUsed: input.modelsUsed ?? null,
+    models_used: input.modelsUsed ?? null,
   });
 }
 

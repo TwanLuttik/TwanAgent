@@ -22,7 +22,7 @@ import {
 export type TranscriptItem =
   | { kind: "user"; content: string; images?: ChatImage[] }
   | { kind: "thinking"; content: string; live?: boolean }
-  | { kind: "assistant"; content: string; durationMs?: number; finishedAt?: string }
+  | { kind: "assistant"; content: string; durationMs?: number; finishedAt?: string; model?: string }
   | { kind: "compaction" }
   | { kind: "error"; content: string }
   | {
@@ -326,6 +326,8 @@ export function transcriptItems(messages: ChatMessage[]): TranscriptItem[] {
     if (reasoning) out.push({ kind: "thinking", content: reasoning });
     if (text) {
       const item: TranscriptItem = { kind: "assistant", content: String(msg.content ?? "") };
+      const modelId = String(msg.model ?? "").trim();
+      if (modelId) item.model = modelId;
       if (!calls.length) {
         if (typeof msg.durationMs === "number" && msg.durationMs >= 0) item.durationMs = msg.durationMs;
         const finishedAt = String(msg.finishedAt ?? "").trim();
@@ -679,6 +681,19 @@ function pushLiveTools(out: TranscriptItem[], pending: LiveToolInput[]): void {
   out.push({ kind: "tools", labels, files, details, commands, callIds });
 }
 
+/** Model id already stored on this open turn, so a streaming reply keeps it. */
+function openTurnModel(items: TranscriptItem[]): string {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!item || item.kind === "user") return "";
+    if (item.kind === "assistant") {
+      const model = item.model?.trim() ?? "";
+      if (model) return model;
+    }
+  }
+  return "";
+}
+
 /**
  * Append live reasoning, text, and tools onto an already-parsed item list.
  * Does not walk messages. Copies a trailing tools item before merging so the
@@ -701,7 +716,8 @@ function appendLiveTranscript(
   }
   const last = out[out.length - 1];
   if (streamText && !(last?.kind === "assistant" && last.content === streamText)) {
-    out.push({ kind: "assistant", content: streamText });
+    const model = openTurnModel(out);
+    out.push({ kind: "assistant", content: streamText, ...(model ? { model } : {}) });
   }
   if (!showThought) pushLiveTools(out, pending);
   return out;

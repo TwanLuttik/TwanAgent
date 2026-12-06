@@ -55,12 +55,29 @@ pub(crate) fn is_context_length_error(error: &str) -> bool {
         return false;
     }
     text.contains("context length")
+        || text.contains("context_length")
         || text.contains("context window")
         || text.contains("maximum context")
         || text.contains("too many tokens")
         || text.contains("token limit")
+        || text.contains("prompt is too long")
+        || text.contains("prompt too long")
+        || text.contains("input is too long")
+        || text.contains("input too long")
+        || text.contains("model_context_window_exceeded")
         || (text.contains("context")
             && (text.contains("exceed") || text.contains("too long") || text.contains("too large")))
+}
+
+/// Tokens the next request will occupy. A measured prompt plus the output the provider
+/// reserves. Zero means this turn has not measured a prompt yet, so the reserve alone
+/// must not fold an empty chat.
+pub(crate) fn prompt_with_reserve(prompt_tokens: u64, reserve: u64) -> u64 {
+    if prompt_tokens == 0 || reserve == 0 {
+        prompt_tokens
+    } else {
+        prompt_tokens.saturating_add(reserve)
+    }
 }
 
 /// `prompt_tokens` is the previous request. Zero means this turn has not measured a prompt yet.
@@ -508,8 +525,42 @@ mod tests {
     fn the_proxy_overflow_is_a_context_length_error() {
         let err = r#"xAI error 400: {"code":"invalid-argument","error":"Failed to start sampling: [input_too_large] The prompt is too long for this model's context window (500333 tokens > 500000 tokens)"}"#;
         assert!(is_context_length_error(err));
+        assert!(is_context_length_error(
+            "prompt is too long: 213462 tokens > 200000 maximum"
+        ));
+        assert!(is_context_length_error(
+            "MiniMax error 400: invalid params, context window exceeds limit (2013)"
+        ));
+        assert!(is_context_length_error(
+            "This model's maximum context length is 128000 tokens."
+        ));
+        assert!(is_context_length_error("model_context_window_exceeded"));
+        assert!(is_context_length_error("context_length_exceeded"));
         assert!(!is_context_length_error("Stopped."));
         assert!(!is_context_length_error("xAI rejected the API key."));
+        assert!(!is_context_length_error(
+            "invalid params, thinking is disabled (2013)"
+        ));
+    }
+
+    #[test]
+    fn output_reserve_counts_toward_the_chosen_window() {
+        assert_eq!(prompt_with_reserve(0, 128_000), 0);
+        assert_eq!(prompt_with_reserve(300_000, 0), 300_000);
+        assert_eq!(prompt_with_reserve(300_000, 128_000), 428_000);
+        let window = 512_000;
+        assert!(should_auto_compact(
+            prompt_with_reserve(300_000, 128_000),
+            window
+        ));
+        assert!(!should_auto_compact(
+            prompt_with_reserve(280_000, 128_000),
+            window
+        ));
+        assert_eq!(
+            budget_action(prompt_with_reserve(400_000, 128_000), window, true),
+            BudgetAction::Fold { times: 4 }
+        );
     }
 
     #[test]

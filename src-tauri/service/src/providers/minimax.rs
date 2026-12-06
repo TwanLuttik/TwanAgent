@@ -37,6 +37,32 @@ pub fn http_error_message(status: u16, body: &str) -> String {
     )
 }
 
+/// Catalog window when the chat did not choose one. M2 is 204.8k. M3 and M4 are 1M.
+/// A chosen 512k stays on the conversation and is not replaced by this.
+pub fn context_window_for(id: &str) -> Option<u64> {
+    if !is_minimax_model(id) {
+        return None;
+    }
+    Some(if family(id) == "M2" {
+        204_800
+    } else {
+        1_000_000
+    })
+}
+
+/// Output cap sent as `max_tokens`. MiniMax reserves it against the context window.
+pub fn max_output_tokens(id: &str) -> u32 {
+    let id = id.trim();
+    if !is_minimax_model(id) {
+        return 4_096;
+    }
+    if id == "MiniMax-M4" {
+        131_072
+    } else {
+        128_000
+    }
+}
+
 /// The model family. `MiniMax-M3.1-Flash` is `M3`, `MiniMax-M2.7-highspeed` is `M2`.
 /// Empty when the id is not a MiniMax text model.
 pub fn family(id: &str) -> &str {

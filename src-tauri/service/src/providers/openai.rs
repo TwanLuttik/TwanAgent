@@ -50,6 +50,15 @@ pub fn catalog() -> &'static [(
     OPENAI_MODELS
 }
 
+/// Input cap the request is trimmed to. The picker uses the same number as the window.
+pub fn context_window_for(id: &str) -> Option<u64> {
+    if is_openai_model(id) {
+        Some(INPUT_CAP)
+    } else {
+        None
+    }
+}
+
 pub fn is_openai_model(id: &str) -> bool {
     let Some(rest) = id.trim().strip_prefix("gpt-") else {
         return false;

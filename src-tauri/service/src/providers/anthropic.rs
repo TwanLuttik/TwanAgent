@@ -107,6 +107,30 @@ pub fn is_claude_model(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '.')
 }
 
+/// Context window for a Claude id. A dated snapshot uses the undated row it starts with.
+/// An unknown Claude id uses 200k, the smaller window, rather than assuming 1M.
+pub fn context_window_for(id: &str) -> Option<u64> {
+    let id = id.trim();
+    if let Some(row) = claude_model(id) {
+        return Some(row.2);
+    }
+    let family = id.strip_suffix("-latest").unwrap_or(id);
+    if let Some(row) = claude_model(family) {
+        return Some(row.2);
+    }
+    if let Some(row) = CLAUDE_MODELS
+        .iter()
+        .find(|(row_id, ..)| id.starts_with(row_id))
+    {
+        return Some(row.2);
+    }
+    if is_claude_model(id) {
+        Some(200_000)
+    } else {
+        None
+    }
+}
+
 /// Output cap for the Messages API. Not the context window.
 pub fn max_tokens_for(id: &str) -> u32 {
     let id = id.trim();
@@ -255,14 +279,18 @@ pub fn to_messages_body_with_images(
         }
         out.push(serde_json::json!({ "role": "user", "content": blocks }));
     }
+    let shaped = reshape_tools(tools);
     let mut body = serde_json::json!({
         "model": model,
         "max_tokens": max_tokens_for(model),
         "stream": true,
         "messages": out,
-        "tools": reshape_tools(tools),
-        "tool_choice": { "type": "auto" },
     });
+    // An empty list is not "no tools". MiniMax rejects `"tools": []` on a summary call.
+    if !shaped.is_empty() {
+        body["tools"] = Value::Array(shaped);
+        body["tool_choice"] = serde_json::json!({ "type": "auto" });
+    }
     if supports_adaptive_thinking(model) {
         body["thinking"] = serde_json::json!({ "type": "adaptive" });
     } else if let Some(budget) = manual_thinking_budget(model, effort) {
@@ -597,7 +625,60 @@ pub enum SseEvent {
         index: u32,
         signature: String,
     },
+    /// The provider rejected the request. The message is what compaction matches on.
+    Failed(String),
     Stop,
+}
+
+/// Merge one SSE usage event into the running total.
+///
+/// `u64::MAX` means that side was not in the event. Claude and MiniMax leave cache
+/// out of `input_tokens`. A later event that only reports output must not wipe the
+/// prompt, and one that reports input without cache must keep the cache already counted.
+/// A reported zero does not erase a prompt that was already measured.
+pub fn fold_usage(
+    prev_prompt: u64,
+    prev_completion: u64,
+    prev_cache_read: u64,
+    prev_cache_creation: u64,
+    prompt: u64,
+    completion: u64,
+    cache_read: u64,
+    cache_creation: u64,
+) -> (u64, u64, u64, u64) {
+    let cache_read_known = cache_read != u64::MAX;
+    let cache_creation_known = cache_creation != u64::MAX;
+    let cache_read = if cache_read_known {
+        cache_read
+    } else {
+        prev_cache_read
+    };
+    let cache_creation = if cache_creation_known {
+        cache_creation
+    } else {
+        prev_cache_creation
+    };
+    let completion = if completion != u64::MAX {
+        completion
+    } else {
+        prev_completion
+    };
+    // `prompt` already includes the cache fields this event reported. A missing field
+    // is not zero: the last count still occupies the window. No input, or a reported
+    // zero, keeps the prompt that was already measured.
+    let prompt = if prompt == u64::MAX || prompt == 0 {
+        prev_prompt
+    } else {
+        let mut total = prompt;
+        if !cache_read_known {
+            total = total.saturating_add(prev_cache_read);
+        }
+        if !cache_creation_known {
+            total = total.saturating_add(prev_cache_creation);
+        }
+        if total == 0 { prev_prompt } else { total }
+    };
+    (prompt, completion, cache_read, cache_creation)
 }
 
 /// One Anthropic SSE `data:` payload. `None` when the line carries nothing to apply.
@@ -697,10 +778,34 @@ pub fn parse_sse_data(data: &str) -> Option<SseEvent> {
         "message_start" => {
             usage_event(json.get("message").and_then(|message| message.get("usage")))
         }
-        "message_delta" => usage_event(json.get("usage")),
+        "message_delta" => {
+            if let Some(reason) = json
+                .pointer("/delta/stop_reason")
+                .and_then(|item| item.as_str())
+                .filter(|reason| is_context_stop(reason))
+            {
+                return Some(SseEvent::Failed(reason.to_string()));
+            }
+            usage_event(json.get("usage"))
+        }
+        "error" => Some(SseEvent::Failed(sse_error_message(&json))),
         "message_stop" => Some(SseEvent::Stop),
         _ => None,
     }
+}
+
+fn is_context_stop(reason: &str) -> bool {
+    reason.trim().eq_ignore_ascii_case("model_context_window_exceeded")
+}
+
+fn sse_error_message(json: &Value) -> String {
+    json.pointer("/error/message")
+        .and_then(|item| item.as_str())
+        .or_else(|| json.get("message").and_then(|item| item.as_str()))
+        .unwrap_or("request failed")
+        .chars()
+        .take(400)
+        .collect()
 }
 
 fn usage_count(usage: &Value, key: &str) -> Option<u64> {
@@ -716,7 +821,9 @@ fn usage_event(usage: Option<&Value>) -> Option<SseEvent> {
     if fresh.is_none() && completion.is_none() && cache_read.is_none() && cache_creation.is_none() {
         return None;
     }
-    // Cached reads and writes still occupy the window. Anthropic leaves them out of input_tokens.
+    // Cached reads and writes still occupy the window. Anthropic leaves them out of
+    // input_tokens, so a field this event actually sent is added here. A field it
+    // left out stays `u64::MAX` and the fold keeps the last count instead of writing 0.
     let prompt_tokens = match fresh {
         Some(fresh) => fresh
             .saturating_add(cache_read.unwrap_or(0))
@@ -884,5 +991,69 @@ mod tests {
             parse_sse_data(r#"{"type":"message_stop"}"#),
             Some(SseEvent::Stop)
         );
+    }
+
+    #[test]
+    fn cache_stays_in_the_prompt_when_a_later_event_omits_it() {
+        let start = parse_sse_data(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":50,"cache_creation_input_tokens":10,"output_tokens":1}}}"#,
+        );
+        let Some(SseEvent::Usage {
+            prompt_tokens,
+            cache_read_tokens,
+            cache_creation_tokens,
+            completion_tokens,
+        }) = start
+        else {
+            panic!("message_start usage");
+        };
+        assert_eq!(prompt_tokens, 160);
+        assert_eq!(cache_read_tokens, 50);
+        assert_eq!(cache_creation_tokens, 10);
+        let later = parse_sse_data(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}"#,
+        );
+        let Some(SseEvent::Usage {
+            prompt_tokens: next_prompt,
+            completion_tokens: next_completion,
+            cache_read_tokens: next_read,
+            cache_creation_tokens: next_write,
+        }) = later
+        else {
+            panic!("message_delta usage");
+        };
+        assert_eq!(next_prompt, u64::MAX);
+        assert_eq!(next_read, u64::MAX);
+        assert_eq!(next_write, u64::MAX);
+        assert_eq!(
+            fold_usage(
+                prompt_tokens,
+                completion_tokens,
+                cache_read_tokens,
+                cache_creation_tokens,
+                next_prompt,
+                next_completion,
+                next_read,
+                next_write,
+            ),
+            (160, 20, 50, 10)
+        );
+        assert_eq!(
+            fold_usage(160, 20, 50, 10, 120, u64::MAX, u64::MAX, u64::MAX),
+            (180, 20, 50, 10)
+        );
+        assert_eq!(fold_usage(160, 20, 50, 10, 0, 8, u64::MAX, u64::MAX).0, 160);
+    }
+
+    #[test]
+    fn a_context_overflow_fails_the_stream() {
+        let err = parse_sse_data(
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 10 tokens > 8 maximum"}}"#,
+        );
+        assert!(matches!(err, Some(SseEvent::Failed(message)) if message.contains("prompt is too long")));
+        let stop = parse_sse_data(
+            r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"},"usage":{"output_tokens":1}}"#,
+        );
+        assert!(matches!(stop, Some(SseEvent::Failed(_))));
     }
 }

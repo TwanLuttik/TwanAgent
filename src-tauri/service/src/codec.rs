@@ -145,6 +145,7 @@ mod tests {
             project: String::new(),
             context_window: None,
             service_tier: String::new(),
+            models_used: Vec::new(),
         });
         let bytes = encode_frame(&frame).unwrap();
         let (decoded, used): (ClientFrame, usize) = decode_frame(&bytes).unwrap();

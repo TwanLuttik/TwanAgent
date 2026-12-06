@@ -65,8 +65,15 @@ describe("isContextLengthError", () => {
   it("catches a window overflow and ignores stop or auth", () => {
     assert.equal(isContextLengthError("maximum context length exceeded"), true);
     assert.equal(isContextLengthError("prompt is too long for the context window"), true);
+    assert.equal(isContextLengthError("prompt is too long: 213462 tokens > 200000 maximum"), true);
+    assert.equal(
+      isContextLengthError("MiniMax error 400: invalid params, context window exceeds limit (2013)"),
+      true,
+    );
+    assert.equal(isContextLengthError("context_length_exceeded"), true);
     assert.equal(isContextLengthError("Stopped."), false);
     assert.equal(isContextLengthError("xAI rejected the API key."), false);
+    assert.equal(isContextLengthError("invalid params, thinking is disabled (2013)"), false);
   });
 });
 

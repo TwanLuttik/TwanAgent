@@ -433,6 +433,7 @@ fn drive_subagent(
                 &[],
                 &round.thinking,
                 &round.reasoning_items,
+                &model,
             ));
             let summary = summarize_subagent(&transcript);
             emit_subagent(
@@ -450,6 +451,7 @@ fn drive_subagent(
             &round.tool_calls,
             &round.thinking,
             &round.reasoning_items,
+            &model,
         ));
         emit_subagent(
             app,

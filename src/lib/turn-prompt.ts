@@ -261,6 +261,76 @@ function isModelStep(message: ChatMessage): boolean {
   return Boolean((message.content ?? "").trim() || message.tool_calls?.length || message.thinking?.length || message.reasoning_items?.length);
 }
 
+/** Model id stored on an assistant step. Blank when the row was saved before this existed. */
+export function messageModel(message: { model?: string | null } | null | undefined): string {
+  return String(message?.model ?? "").trim();
+}
+
+/**
+ * The model a reply should show.
+ * A stored id wins. The composer selection is only the fallback for a row that has none.
+ */
+export function replyModelId(stored: string | null | undefined, fallback = ""): string {
+  return messageModel({ model: stored ?? "" }) || fallback.trim();
+}
+
+/**
+ * Model painted on a reply.
+ * A stored id wins. The fallback is the model this transcript was shown with,
+ * not a composer change that has not been sent yet.
+ */
+export function visibleReplyModel(
+  stored: string | null | undefined,
+  fallback = "",
+  _streaming = false,
+): string {
+  return messageModel({ model: stored ?? "" }) || fallback.trim();
+}
+
+/**
+ * Write `model` onto assistant steps from `from` onward that do not have one.
+ * Steps that already name a model are left alone.
+ */
+function stampAssistantModels(messages: ChatMessage[], model: string, from: number): ChatMessage[] {
+  const id = model.trim();
+  if (!id) return messages;
+  let changed = false;
+  const next = messages.slice();
+  const start = Math.max(0, from);
+  for (let i = start; i < next.length; i++) {
+    const message = next[i];
+    if (!message || !isModelStep(message) || messageModel(message)) continue;
+    next[i] = { ...message, model: id };
+    changed = true;
+  }
+  return changed ? next : messages;
+}
+
+/**
+ * Remember which model wrote the latest user turn.
+ * Earlier turns keep the model already stored on them.
+ */
+export function stampLatestTurnModel(messages: ChatMessage[], model: string): ChatMessage[] {
+  const id = model.trim();
+  if (!id || !messages.length) return messages;
+  let start = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") {
+      start = i + 1;
+      break;
+    }
+  }
+  return stampAssistantModels(messages, id, start);
+}
+
+/**
+ * Give every assistant step that has no model the id being left behind.
+ * Switching the composer must not relabel replies that already happened.
+ */
+export function stampMissingReplyModels(messages: ChatMessage[], model: string): ChatMessage[] {
+  return stampAssistantModels(messages, model, 0);
+}
+
 export function stampTurnDuration(
   messages: ChatMessage[],
   durationMs: number,

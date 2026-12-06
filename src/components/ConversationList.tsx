@@ -29,11 +29,12 @@ import type { ChatPlace } from "../lib/chat-place";
 import { formatRelativeAge, relativeAgeTickMs } from "../lib/relative-time";
 import { RunningElapsed } from "./RunningElapsed";
 import { providerProfile } from "../lib/provider";
+import { logoModel } from "../lib/provider-stack";
+import { formatModelName } from "../lib/usage";
 import type { TodoBadge } from "../lib/todo";
 import { subagentsForParent } from "../lib/subagent-parent";
 import { sidebarActivityIcon, sidebarActivityText } from "../lib/core";
 import { isProviderRetryStatus } from "../lib/turn";
-import { formatModelName } from "../lib/usage";
 
 export const ConversationList = memo(function ConversationList({
   conversations,
@@ -485,7 +486,7 @@ const ConversationCard = memo(function ConversationCard({
         }}
         className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 pr-2 pl-2 text-left text-ink outline-none disabled:cursor-default"
       >
-        <ChatLogo model={row.model} />
+        <ChatLogo model={row.model} modelsUsed={row.models_used} />
         <span className={`min-w-0 flex-1 ${onDelete ? "transition-[padding] duration-150 ease-out group-hover/chat:pr-4" : ""}`}>
           <span className="flex min-w-0 items-center gap-1.5">
             <span
@@ -700,7 +701,7 @@ function SubagentMenuItem({
         running ? "items-start py-1.5" : "items-center py-0.5"
       }`}
     >
-      <ChatLogo model={agent.model} />
+      <ChatLogo model={agent.model} modelsUsed={agent.models_used} />
       <span className="min-w-0 flex-1">
         <span
           className={`block truncate leading-4 font-medium ${
@@ -794,21 +795,41 @@ function conversationCaption({
   return place.branch.trim();
 }
 
-export const ChatLogo = memo(function ChatLogo({ model }: { model?: string | null }) {
-  const id = model?.trim() ?? "";
+function providerTone(model: string): string {
+  const profile = providerProfile(model);
+  if (profile.id === "anthropic") return "text-[#d97757]";
+  if (profile.id === "minimax") return "group/minimax";
+  return "usage-mark-xai";
+}
+
+export const ChatLogo = memo(function ChatLogo({
+  model,
+  modelsUsed,
+}: {
+  model?: string | null;
+  modelsUsed?: readonly string[] | null;
+}) {
+  const id = logoModel(model, modelsUsed);
   const profile = providerProfile(id);
   const name = id ? formatModelName(id) : profile.agentName;
-  const tone =
-    profile.id === "anthropic" ? "text-[#d97757]" : profile.id === "minimax" ? "group/minimax" : "usage-mark-xai";
   return (
-    <span className={`group/model relative flex size-5 shrink-0 items-center justify-center ${tone}`} data-colored="">
+    <span
+      className={`group/model relative flex size-5 shrink-0 items-center justify-center ${providerTone(id)}`}
+      data-colored=""
+    >
       <Symbol name={profile.symbol} colored={profile.id === "minimax"} className="size-4" />
-      <span
-        role="tooltip"
-        className="model-tip pointer-events-none absolute top-1/2 left-full z-50 ml-1.5 -translate-y-1/2 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/model:opacity-100"
-      >
-        {name}
-      </span>
+      <ModelTip name={name} />
     </span>
   );
 });
+
+function ModelTip({ name }: { name: string }) {
+  return (
+    <span
+      role="tooltip"
+      className="model-tip pointer-events-none absolute top-1/2 left-full z-50 ml-1.5 -translate-y-1/2 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/model:opacity-100"
+    >
+      {name}
+    </span>
+  );
+}
