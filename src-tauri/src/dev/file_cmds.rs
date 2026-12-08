@@ -13,9 +13,25 @@ use crate::state::AppState;
 pub async fn dev_tree_signature(
     state: State<'_, AppState>,
     workspace: String,
+    known: Option<String>,
 ) -> Result<TreeSnapshot> {
     let files = WorkspaceFiles::open(&state, &workspace)?;
-    off_main(move || files.tree()).await
+    off_main(move || {
+        let snap = files.tree()?;
+        if known
+            .as_deref()
+            .is_some_and(|sig| !sig.is_empty() && sig == snap.signature)
+        {
+            return Ok(TreeSnapshot {
+                signature: snap.signature,
+                dirs: Vec::new(),
+                files: Vec::new(),
+                unchanged: true,
+            });
+        }
+        Ok(snap)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]

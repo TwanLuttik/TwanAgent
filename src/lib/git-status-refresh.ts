@@ -1,6 +1,9 @@
 /** A stats pass already ran this recently should not start another numstat immediately. */
 export const GIT_STATUS_STATS_COALESCE_MS = 1500;
 
+/** Name-only status while the git tab is closed. The file tree may lag a little. */
+export const GIT_STATUS_NAMES_MS = 30_000;
+
 export type GitStatusRefresh =
   | { run: true; stats: boolean }
   | { run: false; stats: false; delayMs: number };
@@ -24,13 +27,22 @@ export function planGitStatusRefresh(input: {
   activeKind: string | null | undefined;
   /** When the last stats pass started. Null if none has. */
   lastStatsAt: number | null;
+  /** When names were last fetched while the git tab was closed. */
+  lastNamesAt?: number | null;
   now: number;
   /** The active tab just became git. */
   switchedToGit?: boolean;
   windowMs?: number;
 }): GitStatusRefresh {
   const windowMs = input.windowMs ?? GIT_STATUS_STATS_COALESCE_MS;
-  if (input.activeKind !== "git") return { run: true, stats: false };
+  if (input.activeKind !== "git") {
+    const namesMs = GIT_STATUS_NAMES_MS;
+    const last = input.lastNamesAt;
+    if (last != null && input.now - last < namesMs) {
+      return { run: false, stats: false, delayMs: Math.max(0, namesMs - (input.now - last)) };
+    }
+    return { run: true, stats: false };
+  }
   if (input.switchedToGit || input.lastStatsAt == null) return { run: true, stats: true };
   const elapsed = input.now - input.lastStatsAt;
   if (elapsed >= windowMs) return { run: true, stats: true };

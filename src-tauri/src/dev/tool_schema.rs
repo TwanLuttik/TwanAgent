@@ -45,7 +45,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "grep",
-                "description": "Search file contents in the workspace. Returns matching lines as path:line:text. The pattern is a case-insensitive substring, not a regular expression. Every text file is searched, including .ts and .tsx, unless glob says otherwise. Skips node_modules, target, dist, build, and .git. A miss means the substring was not found. It does not mean a file type was skipped. Use this to find a symbol instead of listing folders or running a shell search.",
+                "description": "Search file contents in the workspace. The pattern is a case-insensitive substring, not a regular expression.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -61,7 +61,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "glob",
-                "description": "Find files and folders by path pattern. Returns workspace-relative paths. Skips node_modules, target, dist, build, and .git. Use this to find files by name instead of listing the tree.",
+                "description": "Find files and folders by path pattern. Returns workspace-relative paths.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -76,7 +76,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a UTF-8 text file in the workspace. Optional offset and limit return a 1-based line range. Use them for large files instead of reading everything. Returned lines are prefixed with their line numbers.",
+                "description": "Read a UTF-8 text file in the workspace. Optional offset and limit return a 1-based line range.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -177,7 +177,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Search the web for current information. Use for facts, news, docs, and anything that may have changed since training. Returns a short answer with source URLs.",
+                "description": "Search the web for current information. Returns a short answer with source URLs.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -199,7 +199,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "Run a shell command in the workspace. The user must approve it first. Always set description to one short sentence of what the command does. That sentence is the chat line. A command runs in the foreground and this tool waits for it. Its output stays above the input while it runs, and closes when the command finishes. End the command with & only when it should keep running after the tool returns, such as a dev server, file watcher, or other long-lived process. That is the only way a command stays open after it finishes.",
+                "description": "Run a shell command in the workspace. End the command with & only when it should keep running after the tool returns.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -214,7 +214,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "spawn_subagent",
-                "description": "Start a child agent with its own context for a delegated task. Use for research, planning, or independent work. The child reports a summary when it finishes. Explore cannot edit files. Plan produces a plan without edits. General-purpose may edit. The child uses the same model as this chat.",
+                "description": "Start a child agent with its own context. Explore cannot edit files. Plan writes a plan. General-purpose may edit.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -264,7 +264,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "todo_write",
-                "description": "Create or update the step list shown above the user's input. Use for multi-step work. Call at the start of a turn or mid-turn as you progress. Keep at most one item in_progress.",
+                "description": "Create or update the step list shown above the input. Keep at most one item in_progress.",
                 "parameters": {
                     "type": "object",
                     "properties": {

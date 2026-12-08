@@ -519,6 +519,7 @@ export function MainView() {
     if (!workspace || !opened || cloudSendWaiting(Boolean(workspace), remoteKnown, remoteWorkspace, linkReady)) return;
     let gone = false;
     let timer = 0;
+    let known = "";
     // The file pane lists the top folder itself. The full walk feeds @ mentions,
     // so it waits until the window has had a chance to take a click.
     const watch = () => {
@@ -530,19 +531,19 @@ export function MainView() {
         return;
       }
       void api
-        .treeSignature(workspace)
+        .treeSignature(workspace, known)
         .then((snapshot) => {
-          if (!gone) {
-            publishFileStructure(
-              workspace,
-              snapshot.signature,
-              snapshot.dirs ?? [],
-              (snapshot.files ?? []).map((path) => {
-                const slash = path.lastIndexOf("/");
-                return { path, name: slash < 0 ? path : path.slice(slash + 1) };
-              }),
-            );
-          }
+          if (gone || snapshot.unchanged) return;
+          known = snapshot.signature;
+          publishFileStructure(
+            workspace,
+            snapshot.signature,
+            snapshot.dirs ?? [],
+            (snapshot.files ?? []).map((path) => {
+              const slash = path.lastIndexOf("/");
+              return { path, name: slash < 0 ? path : path.slice(slash + 1) };
+            }),
+          );
         })
         .catch(() => undefined)
         .finally(again);

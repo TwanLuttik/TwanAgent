@@ -311,6 +311,36 @@ fn suffix_write_leaves_the_prefix_rows() {
 }
 
 #[test]
+fn fold_rewrite_from_zero_replaces_prefix_rows() {
+    let dir = tempdir().unwrap();
+    let conn = open(dir.path()).unwrap();
+    let original = vec![
+        json!({"role":"user","content":"hi"}),
+        json!({"role":"assistant","content":"one"}),
+        json!({"role":"tool","tool_call_id":"t1","content":"ok"}),
+    ];
+    save_conversation(&conn, &conv("c1", "Hello", original)).unwrap();
+    let before = message_row_ids(&conn, "c1");
+    let folded = vec![
+        json!({"role":"system","content":"Conversation compacted"}),
+        json!({"role":"user","content":"hi"}),
+        json!({"role":"assistant","content":"one"}),
+    ];
+    save_conversation_suffix_with_usage(&conn, "c1", "2026-02-01T00:00:02Z", &folded, 0, None)
+        .unwrap();
+    let after = message_row_ids(&conn, "c1");
+    assert_ne!(after[0].0, before[2].0);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0].2, "Conversation compacted");
+    let loaded = get_conversation(&conn, "c1").unwrap();
+    assert_eq!(loaded.messages[0]["content"], "Conversation compacted");
+    assert!(loaded
+        .messages
+        .iter()
+        .all(|msg| msg["content"].as_str() != Some("ok")));
+}
+
+#[test]
 fn suffix_write_can_store_context_usage() {
     let dir = tempdir().unwrap();
     let conn = open(dir.path()).unwrap();

@@ -85,7 +85,7 @@ export type GitBranchPullRequest = {
   files: GitPullRequestFile[];
 };
 
-export function gitStatus(workspace: string, stats = true): Promise<GitChange[]> {
+export function gitStatus(workspace: string, stats = false): Promise<GitChange[]> {
   return invoke("dev_git_status", { workspace, stats });
 }
 

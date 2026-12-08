@@ -193,7 +193,8 @@ fn reply_series_map(conn: &Connection) -> Result<std::collections::HashMap<Strin
     let rows = stmt.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
-    let mut grouped: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut grouped: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     for row in rows {
         let (id, model) = row?;
         grouped.entry(id).or_default().push(model);

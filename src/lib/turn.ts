@@ -6,61 +6,6 @@ import { parsePermissionMode } from "./permission.ts";
 export const SKIPPED_STOPPED = "Skipped: stopped.";
 export { TURN_FAILURE_PREFIX };
 
-export function isRetryableChatError(error: string): boolean {
-  const text = error.toLowerCase();
-  if (!text || text.includes("stopped") || text.includes("signed in")) return false;
-  if (text.includes("401") || text.includes("api key") || text.includes("login expired")) return false;
-  return (
-    text.includes("xai request failed") ||
-    text.includes("429") ||
-    text.includes("500") ||
-    text.includes("502") ||
-    text.includes("503") ||
-    text.includes("504") ||
-    text.includes("timed out") ||
-    text.includes("timeout") ||
-    text.includes("decoding response body") ||
-    text.includes("connection reset") ||
-    text.includes("broken pipe")
-  );
-}
-
-/**
- * The provider is down. The turn keeps asking until it answers.
- * A one-off decode error stays on the single retry in `isRetryableChatError`.
- */
-export function isTransientProviderError(error: string): boolean {
-  if (!isRetryableChatError(error)) return false;
-  const text = error.toLowerCase();
-  return (
-    text.includes("temporarily unavailable") ||
-    text.includes("did not respond") ||
-    text.includes("overloaded") ||
-    text.includes("rate limit") ||
-    text.includes("too many requests") ||
-    text.includes("service unavailable") ||
-    text.includes("unavailable") ||
-    text.includes("error 429") ||
-    text.includes("error 500") ||
-    text.includes("error 502") ||
-    text.includes("error 503") ||
-    text.includes("error 504") ||
-    text.includes("timed out") ||
-    text.includes("timeout") ||
-    text.includes("connection reset") ||
-    text.includes("broken pipe") ||
-    text.includes("error sending request") ||
-    text.includes("connection refused") ||
-    text.includes("model stream closed")
-  );
-}
-
-/** 2s, 4s, 8s, 16s, then 30s. Matches the Rust pause. */
-export function providerRetryPauseMs(attempt: number): number {
-  const seconds = attempt <= 0 ? 2 : attempt === 1 ? 4 : attempt === 2 ? 8 : attempt === 3 ? 16 : 30;
-  return seconds * 1000;
-}
-
 const PROVIDER_RETRY_PREFIX = "The model is unavailable.";
 
 /** Shown while the turn waits out a provider outage. `retry` is 1 on the first try. */
@@ -184,6 +129,8 @@ export function hostedChatToOpen(input: {
 export function mergeHostedTranscript(shown: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
   if (incoming.length === 0) return shown;
   if (shown.length === 0) return incoming;
+  if (isEmptyLivePlaceholder(shown)) return incoming;
+  if (isEmptyLivePlaceholder(incoming)) return shown;
   const shownPrompts = promptCount(shown);
   const incomingPrompts = promptCount(incoming);
   if (shownPrompts > incomingPrompts) return shown;
@@ -191,6 +138,83 @@ export function mergeHostedTranscript(shown: ChatMessage[], incoming: ChatMessag
   const base = incoming.length >= shown.length ? incoming : shown;
   const extra = base === incoming ? shown : incoming;
   return attachPlainReply(base, extra);
+}
+
+/**
+ * A suffix save carries only the new rows. Splice them onto the painted prefix
+ * so a short snapshot cannot replace the reply already on screen.
+ * `fromIndex` 0 is a full transcript (a compaction fold).
+ */
+export function mergeSavedTranscript(
+  shown: ChatMessage[],
+  incoming: ChatMessage[],
+  fromIndex?: number | null,
+): ChatMessage[] {
+  if (incoming.length === 0) return shown;
+  const from = Math.floor(fromIndex ?? 0);
+  if (!Number.isFinite(from) || from <= 0) return mergeHostedTranscript(shown, incoming);
+  // Counted on the full stored transcript. A painted tail is shorter, so this
+  // index is not a cut in the list on screen. Slicing at it repeats the prompt.
+  // The same repeat happens when the index lands inside a tail whose prefix
+  // already ends on the new prompt. Align at that painted head instead of
+  // appending the whole suffix: a tool row before the reply is an insert.
+  const paintedPrefix = from >= shown.length ? shown : shown.slice(0, from);
+  const headOverlap = suffixPrefixOverlap(paintedPrefix, incoming);
+  if (from >= shown.length || headOverlap > 0) {
+    if (headOverlap > 0) return mergeAtPaintedHead(shown, incoming, paintedPrefix.length - headOverlap);
+    const extra = incoming.slice(suffixPrefixOverlap(shown, incoming));
+    if (extra.length === 0) return shown;
+    return mergeHostedTranscript(shown, shown.concat(extra));
+  }
+  const prefix = shown.slice(0, from);
+  // Saved rows line up with the painted tail. A match keeps that paint,
+  // including image urls the save never stored.
+  return mergeHostedTranscript(shown, prefix.concat(keepPaintedSlice(shown.slice(from), incoming)));
+}
+
+/**
+ * The painted prefix already ends on the incoming head. Walk from that
+ * overlap (`paintedPrefix.length - headOverlap`). Do not search backward for
+ * another copy of `incoming[0]`: a repeated prompt would be replayed.
+ * A matching row stays the one on screen. A saved row the paint does not have
+ * yet (a tool result before the reply) is inserted. The rest of the paint stays.
+ */
+function mergeAtPaintedHead(shown: ChatMessage[], incoming: ChatMessage[], start: number): ChatMessage[] {
+  const out = shown.slice(0, start);
+  let shownIndex = start;
+  let incomingIndex = 0;
+  while (incomingIndex < incoming.length) {
+    const saved = incoming[incomingIndex];
+    const painted = shown[shownIndex];
+    if (saved && painted && sameTranscriptRow(painted, saved)) {
+      out.push(painted);
+      shownIndex += 1;
+      incomingIndex += 1;
+      continue;
+    }
+    if (saved) out.push(saved);
+    incomingIndex += 1;
+  }
+  while (shownIndex < shown.length) {
+    const painted = shown[shownIndex];
+    if (painted) out.push(painted);
+    shownIndex += 1;
+  }
+  return out;
+}
+
+/** A blank row painted before the disk read is not a newer transcript. */
+function isEmptyLivePlaceholder(messages: ChatMessage[]): boolean {
+  if (messages.length === 0) return true;
+  return messages.every((message) => {
+    if (!message) return true;
+    if (String(message.content ?? "").trim()) return false;
+    if (String(message.reasoning ?? "").trim()) return false;
+    if ((message.tool_calls?.length ?? 0) > 0) return false;
+    if ((message.images?.length ?? 0) > 0) return false;
+    if (message.tool_call_id) return false;
+    return true;
+  });
 }
 
 /**
@@ -203,7 +227,7 @@ export function transcriptKeepingLiveTurn(
   live: ChatMessage[] | null | undefined,
   turnLive: boolean,
 ): ChatMessage[] | null {
-  if (!turnLive || !live?.length) return disk;
+  if (!turnLive || !live?.length || isEmptyLivePlaceholder(live)) return disk;
   return mergeHostedTranscript(live, disk);
 }
 
@@ -272,7 +296,127 @@ function plainReply(messages: ChatMessage[]): PlainReply | null {
   return null;
 }
 
+/**
+ * A painted tail matches inside the stored transcript after a deferred prefix.
+ * Returning that window keeps the scroll. An adjacent copy of the prompt is
+ * the save applied twice; the database has one.
+ */
+function deferredTail(live: ChatMessage[], stored: ChatMessage[]): ChatMessage[] | null {
+  const painted = alignedTail(live, stored, false);
+  if (painted) return painted;
+  const deduped = withoutAdjacentDuplicatePrompt(live);
+  if (deduped.length === live.length) return null;
+  return alignedTail(deduped, stored, true);
+}
+
+function alignedTail(rows: ChatMessage[], stored: ChatMessage[], collapsed: boolean): ChatMessage[] | null {
+  if (!rows.length || rows.length > stored.length) return null;
+  const start = findTailStart(rows, stored);
+  if (start === null || (start === 0 && !collapsed)) return null;
+  const rest = stored.slice(start + rows.length);
+  return rest.length ? rows.concat(rest) : rows;
+}
+
+function findTailStart(rows: ChatMessage[], stored: ChatMessage[]): number | null {
+  for (let start = stored.length - rows.length; start >= 0; start--) {
+    if (rangeEquals(rows, stored, start)) return start;
+  }
+  return null;
+}
+
+function rangeEquals(rows: ChatMessage[], stored: ChatMessage[], start: number): boolean {
+  for (let i = 0; i < rows.length; i++) {
+    const left = rows[i];
+    const right = stored[start + i];
+    if (!left || !right || !sameTranscriptRow(left, right)) return false;
+  }
+  return true;
+}
+
+function suffixPrefixOverlap(shown: ChatMessage[], incoming: ChatMessage[]): number {
+  const max = Math.min(shown.length, incoming.length);
+  for (let size = max; size > 0; size--) {
+    if (rangeEquals(incoming.slice(0, size), shown, shown.length - size)) return size;
+  }
+  return 0;
+}
+
+function withoutAdjacentDuplicatePrompt(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const message of messages) {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === "user" && message?.role === "user" && sameTranscriptRow(prev, message)) continue;
+    if (message) out.push(message);
+  }
+  return out.length === messages.length ? messages : out;
+}
+
+const ONE_SIDED_ROW_FIELDS = ["model", "reasoning", "thinking", "reasoning_items"] as const;
+
+function sameTranscriptRow(left: ChatMessage, right: ChatMessage): boolean {
+  if (left === right) return true;
+  const a = stableRow(left) as Record<string, unknown>;
+  const b = stableRow(right) as Record<string, unknown>;
+  // A painted reply has no model yet. The saved copy of that same reply does.
+  // Reasoning, thinking, and reasoning items arrive the same way.
+  // A value present on both sides still has to match. tool_calls, content, and role do not drop out.
+  const restA = { ...a };
+  const restB = { ...b };
+  for (const key of ONE_SIDED_ROW_FIELDS) {
+    if (rowFieldPresent(restA, key) === rowFieldPresent(restB, key)) continue;
+    delete restA[key];
+    delete restB[key];
+  }
+  return JSON.stringify(restA) === JSON.stringify(restB);
+}
+
+function rowFieldPresent(row: Record<string, unknown>, key: string): boolean {
+  const value = row[key];
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return value != null;
+}
+
+/** A full-list cut. Matching rows keep the paint; anything else is the save. */
+function keepPaintedSlice(paintedTail: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
+  return incoming.map((saved, index) => {
+    const painted = paintedTail[index];
+    if (!painted || !saved || !sameTranscriptRow(painted, saved)) return saved;
+    return copyOneSidedRowFields(painted, saved);
+  });
+}
+
+function copyOneSidedRowFields(painted: ChatMessage, saved: ChatMessage): ChatMessage {
+  const paintedRecord = painted as Record<string, unknown>;
+  const savedRecord = saved as Record<string, unknown>;
+  let next: ChatMessage | null = null;
+  for (const key of ONE_SIDED_ROW_FIELDS) {
+    if (rowFieldPresent(paintedRecord, key) || !rowFieldPresent(savedRecord, key)) continue;
+    if (!next) next = { ...painted };
+    (next as Record<string, unknown>)[key] = savedRecord[key];
+  }
+  return next ?? painted;
+}
+
+function stableRow(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableRow);
+  if (!value || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) {
+    if (key === "dataUrl" || key === "previewUrl") continue;
+    const child = record[key];
+    if (child === undefined) continue;
+    out[key] = stableRow(child);
+  }
+  return out;
+}
+
 function preferFinishedTranscript(live: ChatMessage[], stored: ChatMessage[]): ChatMessage[] {
+  // The open path left the prefix deferred. Mounting the database copy jumps
+  // the scroll, and a save index past the tail can have painted the prompt twice.
+  const tail = deferredTail(live, stored);
+  if (tail) return tail;
   if (promptCount(stored) !== promptCount(live)) {
     return promptCount(stored) > promptCount(live) ? stored : live;
   }

@@ -3,7 +3,7 @@ import { type Dispatch, type RefObject, type SetStateAction } from "react";
 /** Chats the user just stopped. Late tool events must not turn the stop button back on. */
 const stoppedChats = new Set<string>();
 import { nextTopSort } from "../lib/all-projects";
-import { completeTurn, resumeLocalTurn } from "../lib/agent";
+import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
 import { hostedTurnStaysOnServer, linkSendBlock } from "../lib/hosted";
@@ -12,7 +12,6 @@ import {
   conversationTitleFrom,
   systemPrompt,
   worktreeCheckoutFor,
-  folderName,
   newConversationId,
   nowIso,
   stampLatestTurnModel,
@@ -82,7 +81,7 @@ import {
 } from "../lib/subagent";
 import { screenHasTranscript, transcriptLoad } from "../lib/transcript-open";
 import { beginTurnClock, endTurnClock } from "../lib/turn-clock";
-import { isTodoTool, todoBadge, todosInLatestTurn } from "../lib/todo";
+import { isTodoTool } from "../lib/todo";
 import { getLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
 import { rememberSplitPane, splitPaneCache } from "../lib/split-pane";
 import {
@@ -1560,8 +1559,7 @@ async function runTurn(
     }
   }
   try {
-    const done = !hostedTurnStaysOnServer(remoteRef.current)
-      ? await resumeLocalTurn({
+    const done = await resumeLocalTurn({
           workspace: ws,
           conversationId: id,
           messages: next,
@@ -1578,165 +1576,7 @@ async function runTurn(
             if (event.usage) latestUsage = event.usage;
             applyDetachedEvent(id, ws, visible, event);
           },
-        })
-      : await completeTurn({
-      workspace: ws,
-      messages: next,
-      model: turnSettings.model,
-      effort: turnSettings.effort,
-      contextWindow: turnSettings.contextWindow || undefined,
-      serviceTier: openAiServiceTier(turnSettings.model),
-      allowSpawn: true,
-      mcpServers: mcpServersRef.current,
-      skills: skillsRef.current,
-      remote: remoteRef.current,
-      worktrees: worktreeListsFor(ws),
-      conversationId: id,
-      onDelta: (chunk) => {
-        const live = liveByChatRef.current.get(id);
-        const streamText = hideWorktreeName(`${live?.streamText ?? ""}` + chunk, id, ws);
-        rememberLive(id, { streamText });
-        if (visible()) setStreamText(streamText);
-      },
-      onReasoning: (text) => {
-        rememberLive(id, { streamReasoning: text });
-        if (visible()) setStreamReasoning(text);
-      },
-      onError: (err) => {
-        if (visible()) setFlash({ kind: "err", text: err });
-      },
-      onStatus: (text) => {
-        const activity = activityFromTurnStatus(text);
-        rememberLive(id, { activity });
-        markRunning(id, { activity });
-        if (visible()) setRunningActivity(activity);
-      },
-      confirmShell: (command) => confirmShell(command, id),
-      getPermission: () => permissionForChat(id),
-      plan: providerProfile(turnSettings.model).planMode
-        ? {
-            sessionId: id,
-            enabled: true,
-            getState: () => planForChat(id).state,
-            setState: async (state: PlanModeState, awaitingApproval: boolean) => {
-              const next = grokPlanFromPayload(await api.grokPlanSet(ws, id, state, awaitingApproval));
-              rememberPlan(id, next);
-            },
-            readContent: async () => {
-              const next = grokPlanFromPayload(await api.grokPlan(ws, id));
-              rememberPlan(id, { ...planForChat(id), content: next.content, found: next.found });
-              return next.content;
-            },
-            writePlan: (contents: string) => api.grokPlanWrite(ws, id, contents),
-            editPlan: (oldString: string, newString: string) => api.grokPlanEdit(ws, id, oldString, newString),
-            messages: () => liveByChatRef.current.get(id)?.messages ?? next,
-            confirm: (prompt) => confirmPlan(prompt, id),
-          }
-        : undefined,
-      priorPromptTokens: usageByChat[id]?.promptTokens,
-      compaction: latestCompaction,
-      onCompact: (state) => {
-        latestCompaction = state;
-        saveMessages(latestMessages);
-      },
-      onTool: (call) => {
-        if (isTodoTool(call.name)) {
-          const live = liveByChatRef.current.get(id);
-          const badge = todoBadge(todosInLatestTurn(live?.messages ?? next));
-          markRunning(id, { todo: badge && !badge.finished ? { done: badge.done, total: badge.total } : null });
-          return;
-        }
-        if (call.name === "run_command") {
-          const activity = activityFromToolCall(call);
-          rememberLive(id, { activity });
-          markRunning(id, { activity });
-          if (visible()) setRunningActivity(activity);
-          return;
-        }
-        if (call.name === "spawn_subagent") return;
-        const activity = activityFromToolCall(call);
-        const rows = [
-          ...(liveByChatRef.current.get(id)?.liveTools ?? []),
-          {
-            label: toolActivityLabel(call),
-            change: toolFileChange(call),
-            detail: toolDetail(call),
-            callId: call.id,
-          },
-        ];
-        rememberLive(id, { activity, liveTools: rows });
-        markRunning(id, { activity });
-        if (visible()) {
-          setRunningActivity(activity);
-          setLiveTools(rows);
-        }
-      },
-      onToolProgress: (callId, detail) => {
-        const rows = liveByChatRef.current.get(id)?.liveTools ?? [];
-        let changed = false;
-        const next = rows.map((row) => {
-          if (row.callId !== callId || row.detail === detail) return row;
-          changed = true;
-          return { ...row, detail };
         });
-        if (!changed) return;
-        rememberLive(id, { liveTools: next });
-        if (visible()) setLiveTools(next);
-      },
-      onSubagent: (event) => {
-        noteSubagent(id, ws, event, visible());
-      },
-      onUpdate: (nextMessages) => {
-        const stamped = withTurnModel(id, nextMessages);
-        saveMessages(stamped);
-        const kept = liveByChatRef.current.get(id)?.activity;
-        const last = nextMessages[nextMessages.length - 1];
-        const commandStillOpen =
-          last?.role === "assistant" && (last.tool_calls ?? []).some((call) => call.name === "run_command");
-        const activity =
-          commandStillOpen && kept?.kind === "tool" && kept.label.startsWith("Run ") ? kept : null;
-        const previous = liveByChatRef.current.get(id);
-        const covered = messagesShowStream(stamped, previous?.streamText ?? "", previous?.streamReasoning ?? "");
-        rememberLive(
-          id,
-          covered
-            ? { messages: stamped, streamText: "", streamReasoning: "", activity }
-            : { messages: stamped, activity },
-        );
-        const badge = todoBadge(todosInLatestTurn(stamped));
-        markRunning(id, {
-          activity,
-          ...(badge ? { todo: badge.finished ? null : { done: badge.done, total: badge.total } } : {}),
-        });
-        if (!visible()) return;
-        setMessages(stamped);
-        if (covered) {
-          setStreamText("");
-          setStreamReasoning("");
-        }
-        setRunningActivity(activity);
-      },
-      onRefresh: bumpFiles,
-      onUsage: (usage) => {
-        latestUsage = usage;
-        setUsageByChat((prev) => (sameChatUsage(prev[id], usage) ? prev : { ...prev, [id]: usage }));
-        void api
-          .usageRecord({
-            workspace_path: ws,
-            workspace_name: folderName(ws),
-            conversation_id: id,
-            conversation_title: conversationTitleFrom(liveByChatRef.current.get(id)?.messages ?? next),
-            model: turnSettings.model,
-            prompt_tokens: usage.promptTokens,
-            completion_tokens: usage.completionTokens,
-            total_tokens: usage.totalTokens,
-            duration_ms: Math.max(0, Date.now() - startedAt),
-          })
-          .then(() => setUsageTick((n) => n + 1))
-          .catch(() => undefined);
-      },
-      signal: ac.signal,
-    });
     // Close the epoch before the first await. A saved event queued behind the
     // persist must not paint a tool list over the reply.
     sealedEpoch.set(id, epoch);
@@ -1753,7 +1593,6 @@ async function runTurn(
         nowIso(),
       ),
     );
-    saveMessages(latestMessages, { flush: true });
     const covered = messagesShowStream(latestMessages, partial.text, partial.reasoning);
     rememberLive(
       id,

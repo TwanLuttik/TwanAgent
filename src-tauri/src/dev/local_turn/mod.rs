@@ -9,7 +9,7 @@ mod tools;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -89,6 +89,8 @@ struct LiveTurn {
     /// Shell processes this chat started. Stop kills them instead of waiting out the command.
     commands: Mutex<Vec<String>>,
     service_tier: String,
+    /// First transcript index not yet written. A fold sets this back to zero.
+    saved_len: AtomicUsize,
 }
 
 fn epoch_ms() -> u64 {
@@ -271,6 +273,7 @@ fn spawn_local_turn(app: &AppHandle, data_dir: &Path, workspace: &Path, request:
         child_streams: Mutex::new(Vec::new()),
         commands: Mutex::new(Vec::new()),
         service_tier: request.service_tier.trim().to_string(),
+        saved_len: AtomicUsize::new(0),
     });
     if let Ok(mut map) = turns().lock() {
         map.insert(id.clone(), live_turn.clone());
@@ -438,6 +441,169 @@ fn workspace_name(path: &str) -> String {
         .to_string()
 }
 
+pub(super) fn service_compaction(
+    state: &super::types::DevCompaction,
+) -> twanagent_service::compact::Compaction {
+    twanagent_service::compact::Compaction {
+        summary: state.summary.clone(),
+        through: state.through,
+    }
+}
+
+pub(super) fn dirty_index(stored: &[Value], transcript: &[Value]) -> usize {
+    // A shorter client list is not proof the prefix was removed. Rewriting
+    // from 0 would delete those rows.
+    if stored.len() > transcript.len() {
+        return stored.len();
+    }
+    if stored
+        .iter()
+        .zip(transcript.iter())
+        .all(|(left, right)| same_transcript_row(left, right))
+    {
+        stored.len()
+    } else {
+        0
+    }
+}
+
+/// The model and the database both see the stored prefix. A client list is
+/// accepted when it continues that prefix (the open tail, plus any new rows),
+/// even if a painted page has caught up to the stored length. A shorter or
+/// equal list that does not continue it keeps the stored rows.
+fn extend_with_stored_prefix(stored: &[Value], client: &[Value]) -> Vec<Value> {
+    if stored.is_empty() || shared_prefix_len(stored, client) == stored.len() {
+        return client.to_vec();
+    }
+    if let Some(cut) = stored_tail_cut(stored, client) {
+        let mut full = Vec::with_capacity(cut + client.len());
+        full.extend_from_slice(&stored[..cut]);
+        // Client rows keep dataUrl. The stored copies of this page do not.
+        full.extend_from_slice(client);
+        return full;
+    }
+    // Not a suffix. A shorter or equal client list must not be published as
+    // the whole transcript: that rewrites from 0 and deletes earlier rows.
+    if client.len() <= stored.len() {
+        if shared_prefix_len(stored, client) == client.len() {
+            return stored.to_vec();
+        }
+        // Keep every stored row and add only a last row that is not already
+        // the end of the database.
+        let mut full = stored.to_vec();
+        if let Some(row) = client.last() {
+            let already = stored
+                .last()
+                .is_some_and(|last| same_transcript_row(last, row));
+            if !already {
+                full.push(row.clone());
+            }
+        }
+        return full;
+    }
+    client.to_vec()
+}
+
+fn shared_prefix_len(stored: &[Value], client: &[Value]) -> usize {
+    stored
+        .iter()
+        .zip(client.iter())
+        .take_while(|(left, right)| same_transcript_row(left, right))
+        .count()
+}
+
+/// Start index of the longest stored suffix that is a prefix of `client`.
+/// The cut is always past 0. The client may be longer than `stored` when the
+/// painted tail has caught up and a tool-close row was appended.
+fn stored_tail_cut(stored: &[Value], client: &[Value]) -> Option<usize> {
+    if client.is_empty() || stored.len() < 2 {
+        return None;
+    }
+    let max_overlap = client.len().min(stored.len() - 1);
+    for overlap in (1..=max_overlap).rev() {
+        let start = stored.len() - overlap;
+        if stored[start..]
+            .iter()
+            .zip(client.iter())
+            .all(|(left, right)| same_transcript_row(left, right))
+        {
+            return Some(start);
+        }
+    }
+    None
+}
+
+/// Picture bytes are filled in on the client tail. Stored rows do not have them.
+fn same_transcript_row(left: &Value, right: &Value) -> bool {
+    left == right || row_without_image_urls(left) == row_without_image_urls(right)
+}
+
+fn row_without_image_urls(value: &Value) -> Value {
+    let mut copy = value.clone();
+    let Some(images) = copy.get_mut("images").and_then(Value::as_array_mut) else {
+        return copy;
+    };
+    for image in images {
+        if let Some(obj) = image.as_object_mut() {
+            obj.remove("dataUrl");
+            obj.remove("previewUrl");
+        }
+    }
+    copy
+}
+
+fn prepare_transcript(
+    live: &LiveTurn,
+    data_dir: &Path,
+    workspace: &str,
+    id: &str,
+    client: Vec<Value>,
+) -> Vec<Value> {
+    let stored = stored_messages(data_dir, workspace, id);
+    let transcript = extend_with_stored_prefix(&stored, &client);
+    live.saved_len
+        .store(dirty_index(&stored, &transcript), Ordering::Relaxed);
+    transcript
+}
+
+fn stored_messages(data_dir: &Path, workspace: &str, id: &str) -> Vec<Value> {
+    let dir = super::conv::conv_store_dir(data_dir, workspace);
+    crate::store::with_conn(&dir, |conn| crate::store::get_conversation(conn, id))
+        .map(|row| row.messages)
+        .unwrap_or_default()
+}
+
+fn publish(
+    app: &AppHandle,
+    data_dir: &Path,
+    workspace: &str,
+    id: &str,
+    live: &LiveTurn,
+    messages: &[Value],
+    usage: Option<&super::types::DevChatUsage>,
+    compaction: Option<&super::types::DevCompaction>,
+) {
+    let saved = live.saved_len.load(Ordering::Relaxed);
+    // `saved_len` past this list means the client did not send the prefix.
+    // Writing from the short length would delete it.
+    if saved > messages.len() {
+        return;
+    }
+    let from = saved.min(messages.len());
+    save(data_dir, workspace, id, messages, from, usage);
+    emit_saved(app, id, messages, from, usage, compaction);
+    live.saved_len.store(messages.len(), Ordering::Relaxed);
+}
+
+pub(super) fn dev_compaction(
+    state: twanagent_service::compact::Compaction,
+) -> super::types::DevCompaction {
+    super::types::DevCompaction {
+        summary: state.summary,
+        through: state.through,
+    }
+}
+
 fn save(
     data_dir: &Path,
     workspace: &str,
@@ -464,10 +630,16 @@ fn emit_saved(
     app: &AppHandle,
     id: &str,
     messages: &[Value],
+    from_index: usize,
     usage: Option<&super::types::DevChatUsage>,
     compaction: Option<&super::types::DevCompaction>,
 ) {
-    let mut conversation = json!({ "id": id, "messages": messages });
+    let from_index = from_index.min(messages.len());
+    let mut conversation = json!({
+        "id": id,
+        "messages": &messages[from_index..],
+        "from_index": from_index,
+    });
     if let Some(usage) = usage {
         conversation["context_usage"] = serde_json::to_value(usage).unwrap_or(Value::Null);
     }
@@ -575,7 +747,7 @@ fn round_is_empty(round: &Round) -> bool {
 /// An outage keeps the turn alive until the provider answers. Anything else here is tried once.
 /// Context-length errors are not included: those fold the transcript instead.
 fn retryable_model_error(error: &str) -> bool {
-    if super::compact::is_context_length_error(error) {
+    if twanagent_service::compact::is_context_length_error(error) {
         return false;
     }
     let text = error.to_lowercase();
@@ -605,6 +777,9 @@ fn retryable_model_error(error: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
     use super::*;
 
     #[test]
@@ -731,5 +906,226 @@ mod tests {
         assert_eq!(int_arg(&args, "offset"), Some(10));
         assert_eq!(int_arg(&args, "limit"), Some(51));
         assert_eq!(int_arg(&args, "missing"), None);
+    }
+
+    #[test]
+    fn a_shorter_client_tail_keeps_the_stored_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("proj");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let ws = workspace.to_str().unwrap();
+        let row = crate::dev::Conversation {
+            id: "tail".into(),
+            title: "Hello".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            kind: "chat".into(),
+            messages: vec![
+                json!({"role":"user","content":"one"}),
+                json!({"role":"assistant","content":"two"}),
+                json!({"role":"user","content":"three"}),
+                json!({"role":"assistant","content":"four"}),
+            ],
+            context_usage: None,
+            compaction: None,
+            journey_id: None,
+            sort_order: 0,
+            effort: None,
+            model: None,
+            models_used: Vec::new(),
+            context_window: None,
+            permission: None,
+            archived: false,
+        };
+        let store = crate::dev::conv::conv_store_dir(dir.path(), ws);
+        crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))
+            .unwrap();
+        let stored = stored_messages(dir.path(), ws, "tail");
+        assert_eq!(stored.len(), 4);
+        let mut client = stored[stored.len() - 2..].to_vec();
+        client.push(json!({"role":"user","content":"five"}));
+        assert_eq!(dirty_index(&stored, &client), stored.len());
+        let transcript = extend_with_stored_prefix(&stored, &client);
+        assert_eq!(transcript.len(), stored.len() + 1);
+        assert_eq!(transcript[0]["content"], "one");
+        assert_eq!(transcript[2]["content"], "three");
+        assert_eq!(dirty_index(&stored, &transcript), stored.len());
+        let live = LiveTurn {
+            workspace: workspace.clone(),
+            started_at: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            shell: Mutex::new(Vec::new()),
+            plan: Mutex::new(Vec::new()),
+            children: Mutex::new(Vec::new()),
+            child_streams: Mutex::new(Vec::new()),
+            commands: Mutex::new(Vec::new()),
+            service_tier: String::new(),
+            saved_len: AtomicUsize::new(0),
+        };
+        let prepared = prepare_transcript(&live, dir.path(), ws, "tail", client);
+        let from = live.saved_len.load(Ordering::Relaxed);
+        assert_eq!(from, stored.len());
+        assert_eq!(prepared.last().unwrap()["content"], "five");
+        save(dir.path(), ws, "tail", &prepared, from, None);
+        let loaded = stored_messages(dir.path(), ws, "tail");
+        assert_eq!(loaded.len(), 5);
+        assert_eq!(loaded[0]["content"], "one");
+        assert_eq!(loaded[1]["content"], "two");
+        assert_eq!(loaded[4]["content"], "five");
+    }
+
+    #[test]
+    fn a_client_tail_with_image_urls_stays_one_copy_and_keeps_the_pictures() {
+        let stored = vec![
+            json!({"role":"user","content":"one"}),
+            json!({"role":"assistant","content":"two"}),
+            json!({
+                "role":"user",
+                "content":"see",
+                "images":[{"name":"a.png","path":"/a.png"}]
+            }),
+            json!({"role":"assistant","content":"four"}),
+        ];
+        let client = vec![
+            json!({
+                "role":"user",
+                "content":"see",
+                "images":[{
+                    "name":"a.png",
+                    "path":"/a.png",
+                    "dataUrl":"data:image/png;base64,aaa",
+                    "previewUrl":"blob:1"
+                }]
+            }),
+            json!({"role":"assistant","content":"four"}),
+            json!({"role":"user","content":"five"}),
+        ];
+        let transcript = extend_with_stored_prefix(&stored, &client);
+        assert_eq!(transcript.len(), stored.len() + 1);
+        assert_eq!(transcript[0]["content"], "one");
+        assert_eq!(
+            transcript[2]["images"][0]["dataUrl"],
+            "data:image/png;base64,aaa"
+        );
+        assert_eq!(transcript.last().unwrap()["content"], "five");
+        assert_eq!(dirty_index(&stored, &transcript), stored.len());
+    }
+
+    #[test]
+    fn a_short_client_list_that_matches_neither_end_appends_only_the_new_row() {
+        let stored = vec![
+            json!({"role":"user","content":"one"}),
+            json!({"role":"assistant","content":"two"}),
+            json!({"role":"user","content":"three"}),
+            json!({"role":"assistant","content":"four"}),
+        ];
+        let client = vec![
+            json!({"role":"user","content":"nope"}),
+            json!({"role":"assistant","content":"nope"}),
+            json!({"role":"user","content":"five"}),
+        ];
+        let transcript = extend_with_stored_prefix(&stored, &client);
+        assert_eq!(transcript.len(), stored.len() + 1);
+        assert_eq!(transcript[0]["content"], "one");
+        assert_eq!(transcript[3]["content"], "four");
+        assert_eq!(transcript[4]["content"], "five");
+
+        let already = vec![
+            json!({"role":"user","content":"nope"}),
+            json!({"role":"assistant","content":"four"}),
+        ];
+        let kept = extend_with_stored_prefix(&stored, &already);
+        assert_eq!(kept.len(), stored.len());
+        assert_eq!(kept[0]["content"], "one");
+        assert_eq!(kept[3]["content"], "four");
+    }
+
+    #[test]
+    fn a_shorter_client_prefix_with_image_urls_does_not_drop_stored_rows() {
+        let stored = vec![
+            json!({
+                "role":"user",
+                "content":"see",
+                "images":[{"name":"a.png","path":"/a.png"}]
+            }),
+            json!({"role":"assistant","content":"two"}),
+            json!({"role":"user","content":"three"}),
+            json!({"role":"assistant","content":"four"}),
+        ];
+        let client = vec![
+            json!({
+                "role":"user",
+                "content":"see",
+                "images":[{
+                    "name":"a.png",
+                    "path":"/a.png",
+                    "dataUrl":"data:image/png;base64,aaa",
+                    "previewUrl":"blob:1"
+                }]
+            }),
+            json!({"role":"assistant","content":"two"}),
+        ];
+        let transcript = extend_with_stored_prefix(&stored, &client);
+        assert_eq!(transcript.len(), stored.len());
+        assert_eq!(transcript[0]["content"], "see");
+        assert!(transcript[0]["images"][0].get("dataUrl").is_none());
+        assert_eq!(transcript[3]["content"], "four");
+    }
+
+    #[test]
+    fn an_equal_length_painted_tail_keeps_the_stored_prefix() {
+        let mut stored: Vec<Value> = (0..49)
+            .map(|i| {
+                json!({
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "content": format!("m{i}"),
+                })
+            })
+            .collect();
+        stored[48]["images"] = json!([{"name":"a.png","path":"/a.png"}]);
+        let mut client = stored[stored.len() - 48..].to_vec();
+        client[47]["images"][0]["dataUrl"] = json!("data:image/png;base64,aaa");
+        client[47]["images"][0]["previewUrl"] = json!("blob:1");
+        client.push(json!({"role":"user","content":"new prompt"}));
+        assert_eq!(client.len(), 49);
+        assert_eq!(stored.len(), 49);
+        assert_ne!(client[0]["content"], stored[0]["content"]);
+
+        let transcript = extend_with_stored_prefix(&stored, &client);
+        assert_eq!(transcript.len(), 50);
+        assert_eq!(transcript[0]["content"], "m0");
+        assert_eq!(
+            transcript[48]["images"][0]["dataUrl"],
+            "data:image/png;base64,aaa"
+        );
+        assert_eq!(transcript.last().unwrap()["content"], "new prompt");
+        assert_eq!(dirty_index(&stored, &transcript), stored.len());
+
+        let mut longer = client.clone();
+        longer.push(json!({
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": "Error: the command did not finish."
+        }));
+        assert_eq!(longer.len(), stored.len() + 1);
+        let restored = extend_with_stored_prefix(&stored, &longer);
+        assert_eq!(restored.len(), 51);
+        assert_eq!(restored[0]["content"], "m0");
+        assert_eq!(
+            restored[48]["images"][0]["dataUrl"],
+            "data:image/png;base64,aaa"
+        );
+        assert_eq!(restored[49]["content"], "new prompt");
+        assert_eq!(restored[50]["role"], "tool");
+        assert_eq!(dirty_index(&stored, &restored), stored.len());
+
+        let mut unrelated = vec![json!({"role":"user","content":"nope"}); 48];
+        unrelated.push(json!({"role":"user","content":"fresh"}));
+        assert_eq!(unrelated.len(), stored.len());
+        let kept = extend_with_stored_prefix(&stored, &unrelated);
+        assert_eq!(kept[0]["content"], "m0");
+        assert_eq!(kept[48]["content"], "m48");
+        assert_eq!(kept.last().unwrap()["content"], "fresh");
+        assert_eq!(dirty_index(&stored, &kept), stored.len());
     }
 }

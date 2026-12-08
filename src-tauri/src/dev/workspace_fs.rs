@@ -274,6 +274,7 @@ impl RemoteFiles {
                 .filter(|(_, dir)| !dir)
                 .map(|(path, _)| path.clone())
                 .collect(),
+            unchanged: false,
         })
     }
 

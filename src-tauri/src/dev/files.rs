@@ -87,6 +87,7 @@ pub fn tree_snapshot(workspace: &Path) -> Result<TreeSnapshot> {
             .iter()
             .filter_map(|row| row.strip_prefix("f\t").map(str::to_string))
             .collect(),
+        unchanged: false,
     };
     if let Ok(mut cache) = tree_cache().lock() {
         cache.insert(
@@ -884,6 +885,7 @@ fn group_tree(layout: &super::group::GroupLayout) -> Result<TreeSnapshot> {
             .iter()
             .filter_map(|row| row.strip_prefix("f\t").map(str::to_string))
             .collect(),
+        unchanged: false,
     })
 }
 

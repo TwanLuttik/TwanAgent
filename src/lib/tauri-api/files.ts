@@ -13,11 +13,11 @@ export function listDir(workspace: string, path = ""): Promise<Entry[]> {
   return invoke("dev_list_dir", { workspace, path });
 }
 
-export type TreeSnapshot = { signature: string; dirs: string[]; files?: string[] };
+export type TreeSnapshot = { signature: string; dirs: string[]; files?: string[]; unchanged?: boolean };
 
 /** File and folder paths, hashed. Unchanged when only file contents change. Works for remote projects. */
-export function treeSignature(workspace: string): Promise<TreeSnapshot> {
-  return invoke("dev_tree_signature", { workspace });
+export function treeSignature(workspace: string, known = ""): Promise<TreeSnapshot> {
+  return invoke("dev_tree_signature", { workspace, known: known || null });
 }
 
 export function readFile(

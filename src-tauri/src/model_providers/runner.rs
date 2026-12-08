@@ -7,8 +7,8 @@ use tauri::{AppHandle, Emitter};
 use tokio::time::timeout;
 
 use super::event::{
-    apply_thinking, apply_tool, finished_thinking, finished_tools, StreamPiece,
-    ThinkingAccum, ToolAccum,
+    apply_thinking, apply_tool, finished_thinking, finished_tools, StreamPiece, ThinkingAccum,
+    ToolAccum,
 };
 use crate::dev::types::{DevChatEvent, DevChatUsage};
 use crate::error::{Error, Result};

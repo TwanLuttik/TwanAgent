@@ -20,6 +20,7 @@ const HEAVY_DIRS: &[&str] = &[
     "dist",
     "build",
     ".git",
+    "worktrees",
     "__pycache__",
     ".next",
     ".turbo",
@@ -365,6 +366,12 @@ mod tests {
             "export const answer = 1;\n",
         )
         .unwrap();
+        fs::create_dir_all(dir.path().join("worktrees/copy")).unwrap();
+        fs::write(
+            dir.path().join("worktrees/copy/app.ts"),
+            "export const answer = 7;\n",
+        )
+        .unwrap();
         fs::write(dir.path().join("README.md"), "# Demo\n").unwrap();
         dir
     }
@@ -383,6 +390,7 @@ mod tests {
         .unwrap();
         assert!(text.contains("src/app.ts:1:"), "{text}");
         assert!(!text.contains("node_modules"));
+        assert!(!text.contains("worktrees"));
         assert!(!text.contains("note.md"));
         let none = grep(
             dir.path(),
@@ -424,6 +432,7 @@ mod tests {
         .unwrap();
         assert!(text.contains("src/app.ts"));
         assert!(!text.contains("node_modules"));
+        assert!(!text.contains("worktrees"));
         assert!(!text.contains("README.md"));
         let none = glob(
             dir.path(),

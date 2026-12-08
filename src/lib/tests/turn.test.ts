@@ -18,9 +18,7 @@ import {
   enqueuePending,
   isEmptyCompletion,
   activityFromTurnStatus,
-  isRetryableChatError,
-  isTransientProviderError,
-  providerRetryPauseMs,
+  mergeSavedTranscript,
   providerRetryStatus,
   isProviderRetryStatus,
   markUnseenFinished,
@@ -163,6 +161,294 @@ describe("liveTurnMessages", () => {
     assert.deepEqual(transcriptKeepingLiveTurn(diskWithReply, [], true), diskWithReply);
     assert.deepEqual(transcriptKeepingLiveTurn(diskWithReply, undefined, true), diskWithReply);
     assert.deepEqual(transcriptKeepingLiveTurn(disk, live, false), disk);
+    const placeholder = [{ role: "assistant" as const, content: "" }];
+    assert.deepEqual(transcriptKeepingLiveTurn(diskWithReply, placeholder, true), diskWithReply);
+  });
+
+  it("appends a suffix save and keeps the reply already painted", () => {
+    const shown = [
+      { role: "user" as const, content: "go" },
+      {
+        role: "assistant" as const,
+        content: "working",
+        tool_calls: [{ id: "1", name: "read_file", arguments: "{}" }],
+      },
+      { role: "assistant" as const, content: "done" },
+    ];
+    const suffix = [{ role: "tool" as const, tool_call_id: "1", content: "file body" }];
+    const merged = mergeSavedTranscript(shown, suffix, 2);
+    assert.equal(merged[0]?.content, "go");
+    assert.equal(merged.some((message) => message.role === "tool" && message.content === "file body"), true);
+    assert.equal(merged.some((message) => message.role === "assistant" && message.content === "done"), true);
+    assert.equal(mergeSavedTranscript(shown, [], 2), shown);
+  });
+
+  it("does not apply a full-transcript save index to a painted tail", () => {
+    const image = {
+      id: "1",
+      path: "/a.png",
+      name: "a.png",
+      mime: "image/png",
+      width: 1,
+      height: 1,
+      resized: false,
+    };
+    const shown = [
+      { role: "user" as const, content: "three" },
+      { role: "assistant" as const, content: "four" },
+      {
+        role: "user" as const,
+        content: "see this",
+        images: [{ ...image, dataUrl: "data:image/png;base64,aaa", previewUrl: "blob:1" }],
+      },
+    ];
+    const saved = [
+      { role: "user" as const, content: "see this", images: [image] },
+      { role: "tool" as const, tool_call_id: "1", content: "file body" },
+    ];
+    const merged = mergeSavedTranscript(shown, saved, 80);
+    assert.deepEqual(
+      merged.filter((message) => message.role === "user").map((message) => message.content),
+      ["three", "see this"],
+    );
+    assert.equal(merged.at(-1)?.content, "file body");
+    assert.equal(merged.find((message) => message.content === "see this")?.images?.[0]?.dataUrl, "data:image/png;base64,aaa");
+  });
+
+  it("does not paint a suffix prompt twice when the save index falls inside the painted tail", () => {
+    const old = Array.from({ length: 48 }, (_, index) => ({
+      role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `old-${index}`,
+    }));
+    const prompt = { role: "user" as const, content: "new prompt" };
+    const assistant = { role: "assistant" as const, content: "reply" };
+    const shown = [...old, prompt, assistant];
+    const incoming = [prompt, { ...assistant, model: "grok" }];
+    const merged = mergeSavedTranscript(shown, incoming, 49);
+    assert.equal(merged.length, 50);
+    assert.equal(merged.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(merged.filter((message) => message.content === "reply").length, 1);
+    assert.equal(merged[0]?.content, "old-0");
+
+    const storedPrefix = Array.from({ length: 49 }, (_, index) => ({
+      role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `stored-${index}`,
+    }));
+    const full = [...storedPrefix, prompt, assistant];
+    const kept = mergeSavedTranscript(full, incoming, 49);
+    assert.equal(kept.length, 51);
+    assert.equal(kept.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(kept[0]?.content, "stored-0");
+
+    const doubled = [...old, prompt, prompt, assistant];
+    const stored = [
+      { role: "user" as const, content: "kept-on-disk" },
+      ...old,
+      prompt,
+      { ...assistant, model: "grok" },
+    ];
+    const finished = mergeFinishedTranscript(doubled, stored);
+    assert.equal(finished.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(finished[0]?.content, "old-0");
+    assert.equal(finished.some((message) => message.content === "kept-on-disk"), false);
+    assert.equal(finished.at(-1)?.content, "reply");
+
+    const differentModel = mergeSavedTranscript(
+      [prompt, { ...assistant, model: "grok" }],
+      [prompt, { ...assistant, model: "other" }],
+      10,
+    );
+    assert.equal(differentModel.filter((message) => message.role === "assistant").length, 2);
+  });
+
+  it("aligns a saved suffix when the reply only adds reasoning or a tool row", () => {
+    const old = Array.from({ length: 48 }, (_, index) => ({
+      role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `old-${index}`,
+    }));
+    const prompt = { role: "user" as const, content: "new prompt" };
+    const assistant = { role: "assistant" as const, content: "reply" };
+    const shown = [...old, prompt, assistant];
+
+    const withReasoning = mergeSavedTranscript(
+      shown,
+      [prompt, { ...assistant, model: "grok", reasoning: "thought" }],
+      49,
+    );
+    assert.equal(withReasoning.length, 50);
+    assert.equal(withReasoning.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(withReasoning.filter((message) => message.content === "reply").length, 1);
+    assert.equal(withReasoning.find((message) => message.content === "reply")?.reasoning, undefined);
+
+    const withThinking = mergeSavedTranscript(
+      shown,
+      [prompt, { ...assistant, thinking: [{ type: "thinking", thinking: "x", signature: "s" }] }],
+      49,
+    );
+    assert.equal(withThinking.length, 50);
+    assert.equal(withThinking.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(withThinking.find((message) => message.content === "reply")?.thinking, undefined);
+
+    const withItems = mergeSavedTranscript(
+      shown,
+      [prompt, { ...assistant, reasoning_items: [{ id: "r1" }] }],
+      49,
+    );
+    assert.equal(withItems.length, 50);
+    assert.equal(withItems.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(withItems.find((message) => message.content === "reply")?.reasoning_items, undefined);
+
+    const withTool = mergeSavedTranscript(
+      shown,
+      [
+        prompt,
+        { role: "tool" as const, tool_call_id: "1", content: "Error: the command did not finish." },
+        { ...assistant, model: "grok" },
+      ],
+      49,
+    );
+    assert.equal(withTool.length, 51);
+    assert.deepEqual(
+      withTool.slice(-3).map((message) => message.role),
+      ["user", "tool", "assistant"],
+    );
+    assert.equal(withTool.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(
+      withTool.filter((message) => message.role === "tool" && message.content === "Error: the command did not finish.").length,
+      1,
+    );
+    assert.equal(withTool.filter((message) => message.content === "reply").length, 1);
+
+    const calls = [{ id: "1", name: "read_file", arguments: "{}" }];
+    const withCalls = mergeSavedTranscript(
+      [...old, prompt, { ...assistant, tool_calls: calls }],
+      [prompt, { ...assistant, model: "grok" }],
+      49,
+    );
+    assert.equal(withCalls.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(withCalls.some((message) => (message.tool_calls?.length ?? 0) > 0), true);
+    assert.equal(
+      withCalls.some((message) => message.role === "assistant" && message.content === "reply" && !message.tool_calls),
+      true,
+    );
+
+    const differentReasoning = mergeSavedTranscript(
+      [prompt, { ...assistant, reasoning: "one" }],
+      [prompt, { ...assistant, reasoning: "two" }],
+      10,
+    );
+    assert.equal(differentReasoning.filter((message) => message.role === "assistant").length, 2);
+    const differentThinking = mergeSavedTranscript(
+      [prompt, { ...assistant, thinking: [{ type: "thinking", thinking: "a", signature: "s" }] }],
+      [prompt, { ...assistant, thinking: [{ type: "thinking", thinking: "b", signature: "s" }] }],
+      10,
+    );
+    assert.equal(differentThinking.filter((message) => message.role === "assistant").length, 2);
+  });
+
+  it("keeps the painted tail and its picture when the saved reply only adds reasoning", () => {
+    const image = {
+      id: "1",
+      path: "/a.png",
+      name: "a.png",
+      mime: "image/png",
+      width: 1,
+      height: 1,
+      resized: false,
+    };
+    const old = Array.from({ length: 48 }, (_, index) => ({
+      role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `old-${index}`,
+    }));
+    const assistant = { role: "assistant" as const, content: "reply" };
+    const live = [
+      ...old,
+      {
+        role: "user" as const,
+        content: "new prompt",
+        images: [{ ...image, dataUrl: "data:image/png;base64,aaa", previewUrl: "blob:1" }],
+      },
+      assistant,
+    ];
+    const stored = [
+      { role: "user" as const, content: "kept-on-disk" },
+      ...old,
+      { role: "user" as const, content: "new prompt", images: [image] },
+      { ...assistant, model: "grok", reasoning: "thought" },
+    ];
+    const finished = mergeFinishedTranscript(live, stored);
+    assert.equal(finished[0]?.content, "old-0");
+    assert.equal(finished.some((message) => message.content === "kept-on-disk"), false);
+    assert.equal(finished.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(
+      finished.find((message) => message.content === "new prompt")?.images?.[0]?.dataUrl,
+      "data:image/png;base64,aaa",
+    );
+    assert.equal(finished.filter((message) => message.content === "reply").length, 1);
+  });
+
+  it("does not replay a repeated prompt that the painted head already overlaps", () => {
+    const prompt = { role: "user" as const, content: "new prompt" };
+    const merged = mergeSavedTranscript(
+      [prompt, prompt],
+      [prompt, prompt, { role: "assistant" as const, content: "reply", model: "grok" }],
+      5,
+    );
+    assert.equal(merged.length, 3);
+    assert.deepEqual(
+      merged.map((message) => message.content),
+      ["new prompt", "new prompt", "reply"],
+    );
+
+    const paintedReply = { role: "assistant" as const, content: "reply" };
+    const savedReply = { ...paintedReply, model: "grok", reasoning: "thought" };
+    const again = mergeSavedTranscript(
+      [prompt, paintedReply, prompt, paintedReply],
+      [prompt, savedReply, prompt, savedReply],
+      10,
+    );
+    assert.equal(again.length, 4);
+    assert.deepEqual(
+      again.map((message) => message.content),
+      ["new prompt", "reply", "new prompt", "reply"],
+    );
+  });
+
+  it("keeps painted image urls when a full-list slice matches the saved prompt", () => {
+    const image = {
+      id: "1",
+      path: "/a.png",
+      name: "a.png",
+      mime: "image/png",
+      width: 1,
+      height: 1,
+      resized: false,
+    };
+    const stored = Array.from({ length: 49 }, (_, index) => ({
+      role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `stored-${index}`,
+    }));
+    const prompt = {
+      role: "user" as const,
+      content: "new prompt",
+      images: [{ ...image, dataUrl: "data:image/png;base64,aaa", previewUrl: "blob:1" }],
+    };
+    const assistant = { role: "assistant" as const, content: "reply" };
+    const merged = mergeSavedTranscript(
+      [...stored, prompt, assistant],
+      [
+        { role: "user" as const, content: "new prompt", images: [image] },
+        { ...assistant, model: "grok" },
+      ],
+      49,
+    );
+    assert.equal(merged.length, 51);
+    assert.equal(merged.filter((message) => message.content === "new prompt").length, 1);
+    assert.equal(merged[0]?.content, "stored-0");
+    const kept = merged.find((message) => message.content === "new prompt")?.images?.[0];
+    assert.equal(kept?.dataUrl, "data:image/png;base64,aaa");
+    assert.equal(kept?.previewUrl, "blob:1");
+    assert.equal(merged.find((message) => message.content === "reply")?.model, "grok");
   });
 
   it("does not let a shorter hosted transcript replace the prompt already on screen", () => {
@@ -262,31 +548,8 @@ describe("per-conversation drafts", () => {
   });
 });
 
-describe("isRetryableChatError", () => {
-  it("retries transport and server failures, not stop or auth", () => {
-    assert.equal(isRetryableChatError("xAI request failed: error sending request"), true);
-    assert.equal(isRetryableChatError("xAI error 429: rate limited"), true);
-    assert.equal(isRetryableChatError("xAI error 503: unavailable"), true);
-    assert.equal(isRetryableChatError("error decoding response body"), true);
-    assert.equal(isRetryableChatError("Stopped."), false);
-    assert.equal(isRetryableChatError("Grok CLI login expired. Run grok login."), false);
-    assert.equal(isRetryableChatError("xAI rejected the API key."), false);
-  });
-});
-
-describe("isTransientProviderError", () => {
-  it("holds a grok outage so the turn can wait for the provider", () => {
-    const grok =
-      "xAI request failed: Service temporarily unavailable. The model did not respond to this request.";
-    assert.equal(isTransientProviderError(grok), true);
-    assert.equal(isTransientProviderError("xAI error 503: unavailable"), true);
-    assert.equal(isTransientProviderError("xAI request failed: error sending request"), true);
-    assert.equal(isTransientProviderError("error decoding response body"), false);
-    assert.equal(isTransientProviderError("Stopped."), false);
-    assert.equal(isTransientProviderError("xAI rejected the API key."), false);
-    assert.equal(providerRetryPauseMs(0), 2000);
-    assert.equal(providerRetryPauseMs(3), 16000);
-    assert.equal(providerRetryPauseMs(9), 30000);
+describe("providerRetryStatus", () => {
+  it("labels a provider outage the same way the Rust turn does", () => {
     assert.equal(providerRetryStatus(1), "The model is unavailable. Retry 1…");
     assert.equal(providerRetryStatus(4), "The model is unavailable. Retry 4…");
     assert.equal(providerRetryStatus(0), "The model is unavailable. Retry 1…");
@@ -591,6 +854,74 @@ describe("commitPartialReply", () => {
       mergeHostedTranscript(longer, withAnswer).some((message) => message.content === "The header is fixed."),
       true,
     );
+  });
+
+  it("keeps a painted tail when the finish reload still has the deferred prefix", () => {
+    const image = {
+      id: "1",
+      path: "/a.png",
+      name: "a.png",
+      mime: "image/png",
+      width: 1,
+      height: 1,
+      resized: false,
+    };
+    const tail = [
+      { role: "user" as const, content: "three" },
+      { role: "assistant" as const, content: "four" },
+      {
+        role: "user" as const,
+        content: "five",
+        images: [{ ...image, dataUrl: "data:image/png;base64,aaa", previewUrl: "blob:1" }],
+      },
+    ];
+    const stored = [
+      { role: "user" as const, content: "one" },
+      { role: "assistant" as const, content: "two" },
+      ...tail.slice(0, 2),
+      { role: "user" as const, content: "five", images: [image] },
+      { role: "assistant" as const, content: "done" },
+    ];
+    const merged = mergeFinishedTranscript(tail, stored);
+    assert.deepEqual(
+      merged.map((message) => message.content),
+      ["three", "four", "five", "done"],
+    );
+    assert.equal(merged.find((message) => message.content === "five")?.images?.[0]?.dataUrl, "data:image/png;base64,aaa");
+  });
+
+  it("does not keep a duplicated tail when the database has one copy of the turn", () => {
+    const tail = [
+      { role: "user" as const, content: "three" },
+      { role: "assistant" as const, content: "four" },
+    ];
+    const turn = [
+      { role: "user" as const, content: "five" },
+      { role: "tool" as const, tool_call_id: "1", content: "file" },
+      { role: "assistant" as const, content: "done" },
+    ];
+    const stored = [{ role: "assistant" as const, content: "older" }, ...tail, ...turn];
+    const duplicated = [...tail, turn[0]!, ...turn];
+    const merged = mergeFinishedTranscript(duplicated, stored);
+    assert.deepEqual(
+      merged.filter((message) => message.role === "user").map((message) => message.content),
+      ["three", "five"],
+    );
+    assert.equal(merged[0]?.content, "three");
+    assert.equal(merged.some((message) => message.content === "older"), false);
+    assert.equal(merged.some((message) => message.role === "tool" && message.content === "file"), true);
+    assert.equal(merged.at(-1)?.content, "done");
+  });
+
+  it("still takes the stored ending when the screen already has the prefix", () => {
+    const live = [
+      { role: "user" as const, content: "one" },
+      { role: "assistant" as const, content: "two" },
+    ];
+    const stored = [...live, { role: "user" as const, content: "three" }, { role: "assistant" as const, content: "four" }];
+    const merged = mergeFinishedTranscript(live, stored);
+    assert.equal(merged[0]?.content, "one");
+    assert.equal(merged.at(-1)?.content, "four");
   });
 
   it("keeps a later reply when the longer list only has the narration the other list also has", () => {

@@ -83,9 +83,7 @@ pub fn replay_frames(data_dir: &Path, conversation_id: &str) -> Vec<LiveFrame> {
     {
         return Vec::new();
     }
-    crate::live::read_since(data_dir, conversation_id, 0)
-        .map(|(frames, _)| frames)
-        .unwrap_or_default()
+    crate::live::replay(data_dir, conversation_id).unwrap_or_default()
 }
 
 fn frame_json(frame: &LiveFrame) -> Option<String> {

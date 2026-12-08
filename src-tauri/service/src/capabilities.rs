@@ -436,12 +436,14 @@ fn prepare_with(
                         .chars()
                         .take(400)
                         .collect::<String>();
-                    let schema = tool
-                        .get("inputSchema")
-                        .or_else(|| tool.get("parameters"))
-                        .filter(|value| value.is_object())
-                        .cloned()
-                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+                    let schema = cap_mcp_schema(
+                        &tool
+                            .get("inputSchema")
+                            .or_else(|| tool.get("parameters"))
+                            .filter(|value| value.is_object())
+                            .cloned()
+                            .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+                    );
                     caps.tools.push(McpTool {
                         exposed,
                         remote: remote.to_string(),
@@ -560,7 +562,11 @@ impl Capabilities {
                     if skill.description.is_empty() {
                         skill.name.clone()
                     } else {
-                        format!("{} ({})", skill.name, one_line(&skill.description))
+                        format!(
+                            "{} ({})",
+                            skill.name,
+                            clip(&one_line(&skill.description), 160)
+                        )
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1586,6 +1592,40 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Property descriptions are hints. Required names and types stay so a call still validates.
+fn cap_mcp_schema(schema: &Value) -> Value {
+    let mut schema = schema.clone();
+    let Some(props) = schema
+        .get_mut("properties")
+        .and_then(|value| value.as_object_mut())
+    else {
+        return schema;
+    };
+    for prop in props.values_mut() {
+        let Some(obj) = prop.as_object_mut() else {
+            continue;
+        };
+        if let Some(text) = obj.get("description").and_then(Value::as_str) {
+            if text.chars().count() > 80 {
+                obj.insert("description".into(), Value::String(clip(text, 80)));
+            }
+        }
+    }
+    if schema.to_string().len() > 4096 {
+        if let Some(props) = schema
+            .get_mut("properties")
+            .and_then(|value| value.as_object_mut())
+        {
+            for prop in props.values_mut() {
+                if let Some(obj) = prop.as_object_mut() {
+                    obj.remove("description");
+                }
+            }
+        }
+    }
+    schema
+}
+
 fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -1654,6 +1694,45 @@ mod tests {
         assert!(block.contains("load_skill"));
         assert!(block.contains("commit (Create conventional commits.)"));
         assert!(block.contains("1 disabled"));
+    }
+
+    #[test]
+    fn skill_prompt_clips_the_description_and_load_keeps_the_body() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let long = "word ".repeat(80);
+        fs::create_dir_all(root.path().join(".grok/skills/long")).unwrap();
+        fs::write(
+            root.path().join(".grok/skills/long/SKILL.md"),
+            format!("---\nname: long\ndescription: {long}\n---\n\nFULL INSTRUCTIONS STAY\n"),
+        )
+        .unwrap();
+        let caps = discover(root.path(), home.path());
+        let block = caps.prompt_block();
+        assert!(block.contains("long ("));
+        assert!(block.len() < long.len() + 80, "{block}");
+        assert!(!block.contains(&long));
+        let loaded = caps.invoke_skill("long");
+        assert!(loaded.contains("FULL INSTRUCTIONS STAY"), "{loaded}");
+    }
+
+    #[test]
+    fn mcp_schema_keeps_required_and_clips_property_descriptions() {
+        let long = "d".repeat(200);
+        let schema = cap_mcp_schema(&json!({
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": { "type": "string", "description": long }
+            }
+        }));
+        assert_eq!(schema["required"][0], "path");
+        assert_eq!(schema["properties"]["path"]["type"], "string");
+        let description = schema["properties"]["path"]["description"]
+            .as_str()
+            .unwrap();
+        assert_eq!(description.chars().count(), 80);
+        assert!(!description.contains(&long));
     }
 
     #[test]

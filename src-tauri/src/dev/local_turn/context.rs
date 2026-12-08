@@ -50,26 +50,17 @@ pub(super) fn build_prompt(
     } else {
         format!("{base}\n{block}")
     };
-    let context = super::super::compact::messages_for_context(transcript, compaction);
+    let held = compaction.map(super::service_compaction);
+    let context = twanagent_service::compact::messages_for_context(transcript, held.as_ref());
     let mut messages = vec![json!({ "role": "system", "content": base })];
-    messages.extend(super::super::compact::api_messages(&context));
+    messages.extend(twanagent_service::compact::api_messages(&context));
     messages
 }
 
-pub(super) enum Fit {
-    Ready,
-    Stopped,
-    TooBig,
-}
-
-enum FoldStep {
-    Folded,
-    None,
-    Stopped,
-}
+pub(super) use twanagent_service::{Fit, FoldStep};
 
 pub(super) fn context_failure_text(message: &str) -> &str {
-    if super::super::compact::is_context_length_error(message) {
+    if twanagent_service::compact::is_context_length_error(message) {
         CONTEXT_LIMIT_MESSAGE
     } else {
         message
@@ -115,16 +106,10 @@ pub(super) fn fit_prompt(
     if stopped(live) || stopped_flag(cancel) {
         return Fit::Stopped;
     }
-    let window = twanagent_service::registry::budget_window(window, model);
-    let measured = super::super::compact::prompt_with_reserve(
-        *prompt_tokens,
-        twanagent_service::registry::output_reserve(model),
-    );
-    let can_fold = super::super::compact::plan_fold(transcript, compaction.as_ref()).is_some();
-    match super::super::compact::budget_action(measured, window, can_fold) {
-        super::super::compact::BudgetAction::Send => Fit::Ready,
-        super::super::compact::BudgetAction::Stop => Fit::TooBig,
-        super::super::compact::BudgetAction::Fold { times } => match fold_up_to(
+    let held = compaction.as_ref().map(super::service_compaction);
+    let can_fold = twanagent_service::compact::plan_fold(transcript, held.as_ref()).is_some();
+    twanagent_service::budget_fit(model, window, *prompt_tokens, can_fold, |times| {
+        fold_up_to(
             app,
             data_dir,
             workspace,
@@ -140,18 +125,8 @@ pub(super) fn fit_prompt(
             prompt_tokens,
             child_id,
             times,
-        ) {
-            FoldStep::Folded => Fit::Ready,
-            FoldStep::Stopped => Fit::Stopped,
-            FoldStep::None => {
-                if super::super::compact::prompt_exceeds_window(measured, window) {
-                    Fit::TooBig
-                } else {
-                    Fit::Ready
-                }
-            }
-        },
-    }
+        )
+    })
 }
 
 pub(super) fn recover_overflow(
@@ -172,30 +147,25 @@ pub(super) fn recover_overflow(
     message: &str,
     child_id: Option<&str>,
 ) -> bool {
-    if *overflow_retries >= 1 || !super::super::compact::is_context_length_error(message) {
-        return false;
-    }
-    *overflow_retries = overflow_retries.saturating_add(1);
-    match fold_up_to(
-        app,
-        data_dir,
-        workspace,
-        workspace_key,
-        id,
-        model,
-        effort,
-        window,
-        cancel,
-        live,
-        transcript,
-        compaction,
-        prompt_tokens,
-        child_id,
-        4,
-    ) {
-        FoldStep::Folded => true,
-        FoldStep::None | FoldStep::Stopped => false,
-    }
+    twanagent_service::budget_recover(overflow_retries, message, || {
+        fold_up_to(
+            app,
+            data_dir,
+            workspace,
+            workspace_key,
+            id,
+            model,
+            effort,
+            window,
+            cancel,
+            live,
+            transcript,
+            compaction,
+            prompt_tokens,
+            child_id,
+            4,
+        )
+    })
 }
 
 fn fold_up_to(
@@ -215,37 +185,28 @@ fn fold_up_to(
     child_id: Option<&str>,
     times: u8,
 ) -> FoldStep {
-    let mut folded = false;
-    for _ in 0..times {
-        if stopped(live) || stopped_flag(cancel) {
-            return FoldStep::Stopped;
-        }
-        match fold_once(
-            app,
-            data_dir,
-            workspace,
-            workspace_key,
-            id,
-            model,
-            effort,
-            window,
-            cancel,
-            live,
-            transcript,
-            compaction,
-            prompt_tokens,
-            child_id,
-        ) {
-            FoldStep::Folded => folded = true,
-            FoldStep::None => break,
-            FoldStep::Stopped => return FoldStep::Stopped,
-        }
-    }
-    if folded {
-        FoldStep::Folded
-    } else {
-        FoldStep::None
-    }
+    twanagent_service::fold_steps(
+        times,
+        || stopped(live) || stopped_flag(cancel),
+        || {
+            fold_once(
+                app,
+                data_dir,
+                workspace,
+                workspace_key,
+                id,
+                model,
+                effort,
+                window,
+                cancel,
+                live,
+                transcript,
+                compaction,
+                prompt_tokens,
+                child_id,
+            )
+        },
+    )
 }
 
 fn fold_once(
@@ -264,7 +225,8 @@ fn fold_once(
     prompt_tokens: &mut u64,
     child_id: Option<&str>,
 ) -> FoldStep {
-    let Some(plan) = super::super::compact::plan_fold(transcript, compaction.as_ref()) else {
+    let held = compaction.as_ref().map(super::service_compaction);
+    let Some(plan) = twanagent_service::compact::plan_fold(transcript, held.as_ref()) else {
         return FoldStep::None;
     };
     if stopped(live) || stopped_flag(cancel) {
@@ -289,7 +251,7 @@ fn fold_once(
         model,
         effort,
         window,
-        super::super::compact::compaction_prompt(&plan.older, &plan.previous_summary),
+        twanagent_service::compact::compaction_prompt(&plan.older, &plan.previous_summary),
         cancel,
         None,
         true,
@@ -326,18 +288,20 @@ fn fold_once(
     } else {
         round.reasoning.trim().to_string()
     };
-    let Some(next) = super::super::compact::commit_fold(transcript, &summary, plan.through) else {
+    let Some(next) = twanagent_service::compact::commit_fold(transcript, &summary, plan.through)
+    else {
         return FoldStep::None;
     };
     // The summary request is not the size of the next prompt.
     *prompt_tokens = 0;
-    *compaction = Some(next);
+    *compaction = Some(super::dev_compaction(next));
     if let Some(state) = compaction.as_ref() {
         persist_fold(
             app,
             data_dir,
             workspace_key,
             id,
+            live,
             transcript,
             state,
             child_id,
@@ -352,6 +316,7 @@ fn persist_fold(
     data_dir: &Path,
     workspace_key: &str,
     id: &str,
+    live: &super::LiveTurn,
     transcript: &[Value],
     compaction: &super::super::types::DevCompaction,
     child_id: Option<&str>,
@@ -373,12 +338,17 @@ fn persist_fold(
         cache_read_tokens: 0,
         cache_creation_tokens: 0,
     };
+    // The notice is inserted in the middle, so every later row shifts.
+    live.saved_len
+        .store(0, std::sync::atomic::Ordering::Relaxed);
     save(data_dir, workspace_key, id, transcript, 0, Some(&cleared));
     let dir = super::super::conv::conv_store_dir(data_dir, workspace_key);
     let _ = crate::store::with_conn(&dir, |conn| {
         crate::store::set_conversation_compaction(conn, id, compaction)
     });
-    emit_saved(app, id, transcript, Some(&cleared), Some(compaction));
+    emit_saved(app, id, transcript, 0, Some(&cleared), Some(compaction));
+    live.saved_len
+        .store(transcript.len(), std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -446,8 +416,10 @@ mod tests {
             json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "4", "name": "read_file", "arguments": "{}" }] }),
             json!({ "role": "tool", "tool_call_id": "4", "content": "last-file" }),
         ];
-        let state =
-            crate::dev::compact::commit_fold(&mut stored, "Read the first files.", 5).unwrap();
+        let state = super::super::dev_compaction(
+            twanagent_service::compact::commit_fold(&mut stored, "Read the first files.", 5)
+                .unwrap(),
+        );
         let prompt = build_prompt(
             Path::new("workspace"),
             &stored,

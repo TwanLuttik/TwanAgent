@@ -676,7 +676,11 @@ pub fn fold_usage(
         if !cache_creation_known {
             total = total.saturating_add(prev_cache_creation);
         }
-        if total == 0 { prev_prompt } else { total }
+        if total == 0 {
+            prev_prompt
+        } else {
+            total
+        }
     };
     (prompt, completion, cache_read, cache_creation)
 }
@@ -795,7 +799,9 @@ pub fn parse_sse_data(data: &str) -> Option<SseEvent> {
 }
 
 fn is_context_stop(reason: &str) -> bool {
-    reason.trim().eq_ignore_ascii_case("model_context_window_exceeded")
+    reason
+        .trim()
+        .eq_ignore_ascii_case("model_context_window_exceeded")
 }
 
 fn sse_error_message(json: &Value) -> String {
@@ -1050,7 +1056,9 @@ mod tests {
         let err = parse_sse_data(
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 10 tokens > 8 maximum"}}"#,
         );
-        assert!(matches!(err, Some(SseEvent::Failed(message)) if message.contains("prompt is too long")));
+        assert!(
+            matches!(err, Some(SseEvent::Failed(message)) if message.contains("prompt is too long"))
+        );
         let stop = parse_sse_data(
             r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"},"usage":{"output_tokens":1}}"#,
         );

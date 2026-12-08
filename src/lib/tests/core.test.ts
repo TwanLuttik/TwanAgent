@@ -1807,9 +1807,9 @@ describe("withSystem", () => {
   it("describes the selected permission mode", () => {
     assert.match(String(systemPrompt("/tmp/app", "approve-all").content), /without asking/);
     assert.match(String(systemPrompt("/tmp/app", "read-only").content), /Read-only/);
-    assert.match(String(systemPrompt("/tmp/app", "ask").content), /todo_write/);
-    assert.match(String(systemPrompt("/tmp/app", "ask").content), /web_search/);
-    assert.match(String(systemPrompt("/tmp/app", "ask").content), /call grep for contents and glob for paths/);
+    assert.match(String(systemPrompt("/tmp/app", "ask").content), /Prefer edit_file/);
+    assert.doesNotMatch(String(systemPrompt("/tmp/app", "ask").content), /todo_write/);
+    assert.doesNotMatch(String(systemPrompt("/tmp/app", "ask").content), /call grep for contents/);
     assert.match(String(systemPrompt("/tmp/app", "ask", undefined, undefined, undefined, undefined, "grok-4.6", "Plan mode is Active.").content), /Plan mode is Active/);
     assert.doesNotMatch(String(systemPrompt("/tmp/app", "ask").content), /Plan mode is/);
     assert.match(String(systemPrompt("/tmp/app", "ask").content), /You are a coding agent in TwanAgent/);

@@ -342,8 +342,16 @@ mod tests {
 
     #[test]
     fn a_dated_snapshot_follows_its_family() {
-        let catalog = vec![model("claude-sonnet-4-5", "Claude Sonnet 4.5", Some(200_000))];
-        let live = vec![model("claude-sonnet-4-5-20250929", "Claude Sonnet 4.5", None)];
+        let catalog = vec![model(
+            "claude-sonnet-4-5",
+            "Claude Sonnet 4.5",
+            Some(200_000),
+        )];
+        let live = vec![model(
+            "claude-sonnet-4-5-20250929",
+            "Claude Sonnet 4.5",
+            None,
+        )];
         let merged = merge_over_catalog(catalog, live);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].id, "claude-sonnet-4-5");
@@ -388,8 +396,13 @@ mod tests {
                 Fetched::Rows(vec![model("a", "A live", None)])
             }
         };
-        let first = provider_models(&path, "test-provider", vec![model("a", "A", Some(10))], fetch)
-            .await;
+        let first = provider_models(
+            &path,
+            "test-provider",
+            vec![model("a", "A", Some(10))],
+            fetch,
+        )
+        .await;
         assert_eq!(calls(&counter), 1);
         assert_eq!(first[0].name, "A live");
         // The second call reads the stored rows and does not ask the provider.
@@ -401,8 +414,13 @@ mod tests {
                 Fetched::Rows(vec![model("a", "A again", None)])
             }
         };
-        let second = provider_models(&path, "test-provider", vec![model("a", "A", Some(10))], fetch)
-            .await;
+        let second = provider_models(
+            &path,
+            "test-provider",
+            vec![model("a", "A", Some(10))],
+            fetch,
+        )
+        .await;
         assert_eq!(calls(&counter), 1);
         assert_eq!(second[0].name, "A live");
     }
@@ -442,8 +460,13 @@ mod tests {
                 Fetched::Rows(vec![model("a", "A", None)])
             }
         };
-        let rows = provider_models(&path, "test-provider", vec![model("a", "A", Some(10))], fetch)
-            .await;
+        let rows = provider_models(
+            &path,
+            "test-provider",
+            vec![model("a", "A", Some(10))],
+            fetch,
+        )
+        .await;
         assert_eq!(calls(&counter), 1);
         assert_eq!(rows[0].id, "a");
     }
@@ -455,14 +478,19 @@ mod tests {
         let counter = counter();
         let make = |counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
                     path: std::path::PathBuf| async move {
-            provider_models(&path, "test-provider", vec![model("a", "A", Some(10))], move || {
-                let counter = counter.clone();
-                async move {
-                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    Fetched::Rows(vec![model("a", "A live", None)])
-                }
-            })
+            provider_models(
+                &path,
+                "test-provider",
+                vec![model("a", "A", Some(10))],
+                move || {
+                    let counter = counter.clone();
+                    async move {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        Fetched::Rows(vec![model("a", "A live", None)])
+                    }
+                },
+            )
             .await
         };
         let (first, second) = tokio::join!(
@@ -507,7 +535,13 @@ mod tests {
                 Fetched::Rows(vec![model("a", "A", None)])
             }
         };
-        provider_models(&path, "test-provider", vec![model("a", "A", Some(10))], fetch).await;
+        provider_models(
+            &path,
+            "test-provider",
+            vec![model("a", "A", Some(10))],
+            fetch,
+        )
+        .await;
         assert_eq!(calls(&counter), 1);
     }
 
@@ -524,7 +558,13 @@ mod tests {
                 Fetched::Rows(vec![model("a", "A live", None)])
             }
         };
-        provider_models(&path, "test-provider", vec![model("a", "A", Some(10))], fetch).await;
+        provider_models(
+            &path,
+            "test-provider",
+            vec![model("a", "A", Some(10))],
+            fetch,
+        )
+        .await;
         assert_eq!(calls(&counter), 1);
         forget_catalog(&path, "test-provider");
         assert!(read_catalog(&path, "test-provider").is_none());
@@ -536,8 +576,13 @@ mod tests {
                 Fetched::Rows(vec![model("a", "A again", None)])
             }
         };
-        let rows = provider_models(&path, "test-provider", vec![model("a", "A", Some(10))], fetch)
-            .await;
+        let rows = provider_models(
+            &path,
+            "test-provider",
+            vec![model("a", "A", Some(10))],
+            fetch,
+        )
+        .await;
         assert_eq!(calls(&counter), 2);
         assert_eq!(rows[0].name, "A again");
     }

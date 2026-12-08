@@ -1,17 +1,17 @@
-//! Decide when a hosted turn must shrink its prompt, and build the shrunk prompt.
-//! The desktop loop keeps the same rules in its own crate. A turn on this machine uses these.
+//! Decide when a turn must shrink its prompt, and build the provider copy.
+//! The desktop loop calls these. The stored transcript is not rewritten here.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct Compaction {
+pub struct Compaction {
     pub summary: String,
     pub through: u64,
 }
 
-pub(crate) const AUTO_COMPACT_PERCENT: u64 = 80;
-pub(crate) const COMPACTION_EVENT_TEXT: &str = "Conversation compacted";
+pub const AUTO_COMPACT_PERCENT: u64 = 80;
+pub const COMPACTION_EVENT_TEXT: &str = "Conversation compacted";
 const SUMMARY_TAG: &str = "compaction_summary";
 const FAILURE_PREFIX: &str = "Couldn't continue: ";
 const TRANSCRIPT_CAP: usize = 80_000;
@@ -28,7 +28,7 @@ Reply with the summary only. Do not mention that you are summarizing.";
 const COMPACT_NOTICE: &str = "Your conversation was summarized due to context constraints. Here is the summary of the conversation so far:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BudgetAction {
+pub enum BudgetAction {
     Send,
     /// Summarize this many times before the next model call.
     Fold {
@@ -38,23 +38,23 @@ pub(crate) enum BudgetAction {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct FoldPlan {
+pub struct FoldPlan {
     pub older: Vec<Value>,
     pub through: usize,
     pub previous_summary: String,
 }
 
-pub(crate) fn should_auto_compact(prompt_tokens: u64, window: u64) -> bool {
+pub fn should_auto_compact(prompt_tokens: u64, window: u64) -> bool {
     prompt_tokens > 0
         && window > 0
         && prompt_tokens >= window.saturating_mul(AUTO_COMPACT_PERCENT) / 100
 }
 
-pub(crate) fn prompt_exceeds_window(prompt_tokens: u64, window: u64) -> bool {
+pub fn prompt_exceeds_window(prompt_tokens: u64, window: u64) -> bool {
     window > 0 && prompt_tokens > 0 && prompt_tokens >= window
 }
 
-pub(crate) fn is_context_length_error(error: &str) -> bool {
+pub fn is_context_length_error(error: &str) -> bool {
     let text = error.to_lowercase();
     if text.is_empty() || text.contains("stopped") {
         return false;
@@ -77,7 +77,7 @@ pub(crate) fn is_context_length_error(error: &str) -> bool {
 /// Tokens the next request will occupy. A measured prompt plus the output the provider
 /// reserves. Zero means this turn has not measured a prompt yet, so the reserve alone
 /// must not fold an empty chat.
-pub(crate) fn prompt_with_reserve(prompt_tokens: u64, reserve: u64) -> u64 {
+pub fn prompt_with_reserve(prompt_tokens: u64, reserve: u64) -> u64 {
     if prompt_tokens == 0 || reserve == 0 {
         prompt_tokens
     } else {
@@ -86,7 +86,7 @@ pub(crate) fn prompt_with_reserve(prompt_tokens: u64, reserve: u64) -> u64 {
 }
 
 /// `prompt_tokens` is the previous request. Zero means this turn has not measured a prompt yet.
-pub(crate) fn budget_action(prompt_tokens: u64, window: u64, can_fold: bool) -> BudgetAction {
+pub fn budget_action(prompt_tokens: u64, window: u64, can_fold: bool) -> BudgetAction {
     if !prompt_exceeds_window(prompt_tokens, window) && !should_auto_compact(prompt_tokens, window)
     {
         return BudgetAction::Send;
@@ -105,7 +105,7 @@ pub(crate) fn budget_action(prompt_tokens: u64, window: u64, can_fold: bool) -> 
     }
 }
 
-pub(crate) fn plan_fold(stored: &[Value], current: Option<&Compaction>) -> Option<FoldPlan> {
+pub fn plan_fold(stored: &[Value], current: Option<&Compaction>) -> Option<FoldPlan> {
     let source = messages_for_context(stored, current);
     let cut = shrink_cut(&source);
     if cut == 0 || cut >= source.len() {
@@ -146,11 +146,7 @@ pub(crate) fn plan_fold(stored: &[Value], current: Option<&Compaction>) -> Optio
     })
 }
 
-pub(crate) fn commit_fold(
-    stored: &mut Vec<Value>,
-    summary: &str,
-    through: usize,
-) -> Option<Compaction> {
+pub fn commit_fold(stored: &mut Vec<Value>, summary: &str, through: usize) -> Option<Compaction> {
     let summary = summary.trim();
     if summary.is_empty() || through == 0 || through >= stored.len() {
         return None;
@@ -162,7 +158,7 @@ pub(crate) fn commit_fold(
     })
 }
 
-pub(crate) fn messages_for_context(stored: &[Value], current: Option<&Compaction>) -> Vec<Value> {
+pub fn messages_for_context(stored: &[Value], current: Option<&Compaction>) -> Vec<Value> {
     let Some(current) = current else {
         return stored.to_vec();
     };
@@ -178,11 +174,33 @@ pub(crate) fn messages_for_context(stored: &[Value], current: Option<&Compaction
 }
 
 /// Messages the provider should see. Reasoning stays on the transcript and is not sent again.
-pub(crate) fn api_messages(context: &[Value]) -> Vec<Value> {
-    context.iter().filter_map(api_message).collect()
+/// Stored rows stay intact. This copy shortens old tool bodies, old write arguments, and old images.
+pub fn api_messages(context: &[Value]) -> Vec<Value> {
+    let latest_assistant = context.iter().rposition(|msg| role(msg) == "assistant");
+    let latest_tool_ids = context
+        .iter()
+        .rposition(|msg| role(msg) == "assistant" && has_tool_calls(msg))
+        .map(|index| tool_call_ids(&context[index]))
+        .unwrap_or_default();
+    let latest_user = context.iter().rposition(|msg| role(msg) == "user");
+    let latest_image_user = context
+        .iter()
+        .rposition(|msg| role(msg) == "user" && has_images(msg));
+    context
+        .iter()
+        .enumerate()
+        .filter_map(|(index, msg)| {
+            api_message(
+                msg,
+                latest_assistant == Some(index),
+                &latest_tool_ids,
+                keeps_images(index, latest_user, latest_image_user),
+            )
+        })
+        .collect()
 }
 
-pub(crate) fn compaction_prompt(older: &[Value], previous: &str) -> Vec<Value> {
+pub fn compaction_prompt(older: &[Value], previous: &str) -> Vec<Value> {
     let transcript = render_transcript(older);
     let previous = previous.trim();
     let content = if previous.is_empty() {
@@ -289,7 +307,140 @@ fn is_failure(msg: &Value) -> bool {
         || content_str(msg).starts_with(FAILURE_PREFIX)
 }
 
-fn api_message(msg: &Value) -> Option<Value> {
+const TOOL_COPY_HEAD: usize = 400;
+
+fn tool_call_ids(msg: &Value) -> Vec<String> {
+    msg.get("tool_calls")
+        .and_then(Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|call| call.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn has_images(msg: &Value) -> bool {
+    msg.get("images")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| !rows.is_empty())
+}
+
+fn keeps_images(
+    index: usize,
+    latest_user: Option<usize>,
+    latest_image_user: Option<usize>,
+) -> bool {
+    latest_user == Some(index) || latest_image_user == Some(index)
+}
+
+fn elide_tool_body(text: &str) -> String {
+    let count = text.chars().count();
+    if count <= TOOL_COPY_HEAD {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(TOOL_COPY_HEAD).collect();
+    let omitted = count - TOOL_COPY_HEAD;
+    match path_in_text(text).filter(|path| !head.contains(path.as_str())) {
+        Some(path) => format!("{head}\n{path}\n[{omitted} characters omitted]"),
+        None => format!("{head}\n[{omitted} characters omitted]"),
+    }
+}
+
+fn path_in_text(text: &str) -> Option<String> {
+    if let Some(rest) = text.split("\"path\"").nth(1) {
+        let rest = rest.trim_start().trim_start_matches(':').trim_start();
+        if let Some(quoted) = rest.strip_prefix('"') {
+            if let Some(end) = quoted.find('"') {
+                let path = &quoted[..end];
+                if !path.is_empty() {
+                    return Some(path.to_string());
+                }
+            }
+        }
+    }
+    for token in text.split_whitespace() {
+        let token = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}'
+            )
+        });
+        if (token.contains('/') || token.contains('\\')) && token.len() < 300 {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+fn elide_write_args(name: &str, arguments: &str) -> String {
+    if name != "write_file" && name != "edit_file" {
+        return arguments.to_string();
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(arguments) else {
+        return arguments.to_string();
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return arguments.to_string();
+    };
+    for key in ["contents", "old_string", "new_string"] {
+        if let Some(text) = obj.get(key).and_then(Value::as_str) {
+            let marker = format!("[{} characters]", text.chars().count());
+            obj.insert(key.to_string(), Value::String(marker));
+        }
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| arguments.to_string())
+}
+
+fn elide_tool_calls(calls: Value) -> Value {
+    let Some(rows) = calls.as_array() else {
+        return calls;
+    };
+    Value::Array(
+        rows.iter()
+            .map(|call| {
+                let mut next = call.clone();
+                let name = call.get("name").and_then(Value::as_str).unwrap_or("");
+                if let Some(arguments) = call.get("arguments").and_then(Value::as_str) {
+                    if let Some(obj) = next.as_object_mut() {
+                        obj.insert(
+                            "arguments".into(),
+                            Value::String(elide_write_args(name, arguments)),
+                        );
+                    }
+                }
+                next
+            })
+            .collect(),
+    )
+}
+
+fn filename_note(msg: &Value) -> String {
+    let text = content_str(msg);
+    let extra: Vec<String> = image_names(msg)
+        .into_iter()
+        .map(|name| format!("[image: {name}]"))
+        .filter(|line| !text.contains(line.as_str()))
+        .collect();
+    if extra.is_empty() {
+        text
+    } else {
+        let lines = extra.join("\n");
+        if text.is_empty() {
+            lines
+        } else {
+            format!("{text}\n{lines}")
+        }
+    }
+}
+
+fn api_message(
+    msg: &Value,
+    latest_assistant: bool,
+    latest_tool_ids: &[String],
+    keep_images: bool,
+) -> Option<Value> {
     if is_compaction_event(msg) || is_failure(msg) {
         return None;
     }
@@ -298,23 +449,42 @@ fn api_message(msg: &Value) -> Option<Value> {
     }
     match role(msg) {
         "system" => None,
-        "tool" => Some(json!({
-            "role": "tool",
-            "tool_call_id": msg.get("tool_call_id").and_then(Value::as_str).unwrap_or(""),
-            "content": msg.get("content").cloned().unwrap_or_else(|| Value::String(String::new())),
-        })),
+        "tool" => {
+            let id = msg
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let raw = content_str(msg);
+            let content = if latest_tool_ids.iter().any(|kept| kept == id) {
+                raw
+            } else {
+                elide_tool_body(&raw)
+            };
+            Some(json!({
+                "role": "tool",
+                "tool_call_id": id,
+                "content": content,
+            }))
+        }
         "user" => {
-            let mut out = json!({
-                "role": "user",
-                "content": msg.get("content").cloned().unwrap_or_else(|| Value::String(String::new())),
-            });
-            if let Some(images) = msg
-                .get("images")
-                .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
-            {
-                out["images"] = images.clone();
+            if keep_images {
+                let mut out = json!({
+                    "role": "user",
+                    "content": msg.get("content").cloned().unwrap_or_else(|| Value::String(String::new())),
+                });
+                if let Some(images) = msg
+                    .get("images")
+                    .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
+                {
+                    out["images"] = images.clone();
+                }
+                Some(out)
+            } else {
+                Some(json!({
+                    "role": "user",
+                    "content": filename_note(msg),
+                }))
             }
-            Some(out)
         }
         "assistant" => {
             let calls = msg
@@ -340,6 +510,11 @@ fn api_message(msg: &Value) -> Option<Value> {
                 out.insert("content".into(), Value::String(text));
             }
             if let Some(calls) = calls {
+                let calls = if latest_assistant {
+                    calls
+                } else {
+                    elide_tool_calls(calls)
+                };
                 out.insert("tool_calls".into(), calls);
             }
             if let Some(thinking) = thinking {
@@ -654,5 +829,77 @@ mod tests {
         assert!(text.contains('…'));
         assert!(!text.contains(&long));
         assert!(text.contains("Reply with the summary only"));
+    }
+
+    #[test]
+    fn provider_copy_keeps_the_latest_tool_round_and_drops_old_bulk() {
+        let long = "x".repeat(900);
+        let old_args = serde_json::json!({
+            "path": "src/old.rs",
+            "contents": "a".repeat(50),
+            "old_string": "before",
+            "new_string": "after"
+        })
+        .to_string();
+        let new_args = serde_json::json!({
+            "path": "src/new.rs",
+            "contents": "fresh file"
+        })
+        .to_string();
+        let messages = vec![
+            json!({
+                "role": "user",
+                "content": "look",
+                "images": [{ "name": "old.png", "dataUrl": "data:image/png;base64,aaaa" }]
+            }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "thinking": [{ "text": "looked at the old file" }],
+                "reasoning_items": [{ "type": "reasoning", "text": "keep this" }],
+                "tool_calls": [{ "id": "w1", "name": "write_file", "arguments": old_args }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "w1", "content": format!("wrote src/old.rs\n{long}") }),
+            json!({
+                "role": "user",
+                "content": "again",
+                "images": [{ "name": "new.png", "dataUrl": "data:image/png;base64,bbbb" }]
+            }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "id": "w2", "name": "write_file", "arguments": new_args }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "w2", "content": format!("wrote src/new.rs\n{long}") }),
+        ];
+        let api = api_messages(&messages);
+        let old_tool = api.iter().find(|msg| msg["tool_call_id"] == "w1").unwrap();
+        let new_tool = api.iter().find(|msg| msg["tool_call_id"] == "w2").unwrap();
+        let old_body = old_tool["content"].as_str().unwrap();
+        let new_body = new_tool["content"].as_str().unwrap();
+        assert!(old_body.len() < long.len());
+        assert!(old_body.contains("src/old.rs"));
+        assert!(old_body.contains("omitted"));
+        assert!(new_body.contains(&long));
+        let old_call = api
+            .iter()
+            .find(|msg| msg["tool_calls"][0]["id"].as_str() == Some("w1"))
+            .unwrap();
+        let new_call = api
+            .iter()
+            .find(|msg| msg["tool_calls"][0]["id"].as_str() == Some("w2"))
+            .unwrap();
+        let old_arguments = old_call["tool_calls"][0]["arguments"].as_str().unwrap();
+        let new_arguments = new_call["tool_calls"][0]["arguments"].as_str().unwrap();
+        assert!(!old_arguments.contains(&"a".repeat(50)));
+        assert!(old_arguments.contains("src/old.rs"));
+        assert!(old_arguments.contains("characters"));
+        assert!(new_arguments.contains("fresh file"));
+        let rendered = serde_json::to_string(&api).unwrap();
+        assert!(!rendered.contains("data:image/png;base64,aaaa"));
+        assert!(rendered.contains("old.png"));
+        assert!(rendered.contains("data:image/png;base64,bbbb"));
+        assert_eq!(old_call["thinking"][0]["text"], "looked at the old file");
+        assert_eq!(old_call["reasoning_items"][0]["text"], "keep this");
     }
 }

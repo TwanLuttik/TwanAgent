@@ -332,27 +332,33 @@ pub async fn dev_get_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_save_conversation(
+pub async fn dev_save_conversation(
     state: State<'_, AppState>,
     workspace: String,
     conversation: Conversation,
 ) -> Result<Conversation> {
-    let dir = conv_store_dir(&state.data_dir, &workspace);
-    store::with_conn(&dir, |conn| store::save_conversation(conn, &conversation))?;
-    remember_saved_conversation(&state, &workspace, &conversation);
-    // Hand back the place the database kept. The payload's sort_order is often the default zero.
-    let mut conversation = conversation;
-    if let Ok(summary) = store::with_conn(&dir, |conn| {
-        store::conversation_summary(conn, &conversation.id)
-    }) {
-        conversation.sort_order = summary.sort_order;
-        conversation.journey_id = summary.journey_id;
-        conversation.archived = summary.archived;
-        if !summary.models_used.is_empty() {
-            conversation.models_used = summary.models_used;
+    let data_dir = state.data_dir.clone();
+    let saved_workspace = workspace.clone();
+    let saved = crate::dev::commands::off_main(move || {
+        let dir = conv_store_dir(&data_dir, &workspace);
+        store::with_conn(&dir, |conn| store::save_conversation(conn, &conversation))?;
+        // Hand back the place the database kept. The payload's sort_order is often the default zero.
+        let mut conversation = conversation;
+        if let Ok(summary) = store::with_conn(&dir, |conn| {
+            store::conversation_summary(conn, &conversation.id)
+        }) {
+            conversation.sort_order = summary.sort_order;
+            conversation.journey_id = summary.journey_id;
+            conversation.archived = summary.archived;
+            if !summary.models_used.is_empty() {
+                conversation.models_used = summary.models_used;
+            }
         }
-    }
-    Ok(conversation)
+        Ok(conversation)
+    })
+    .await?;
+    remember_saved_conversation(&state, &saved_workspace, &saved);
+    Ok(saved)
 }
 
 #[cfg(test)]

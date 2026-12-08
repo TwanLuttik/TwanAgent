@@ -5,6 +5,22 @@ function clause(count: number, one: string, many: string): string {
   return count === 1 ? one : many.replace("%", String(count));
 }
 
+/** Words shared by the summary line and the hover row. `%` is the count. */
+const COUNT_CLAUSE: Record<string, readonly [one: string, many: string]> = {
+  Read: ["read 1 file", "read % files"],
+  Edit: ["edited 1 file", "edited % files"],
+  Write: ["created 1 file", "created % files"],
+  Search: ["searched code 1 time", "searched code % times"],
+  Find: ["found 1 pattern", "found % patterns"],
+  $: ["ran 1 command", "ran % commands"],
+};
+
+function namedClause(type: string, count: number): string | null {
+  const row = COUNT_CLAUSE[type];
+  if (!row) return null;
+  return clause(count, row[0], row[1]);
+}
+
 function sentence(parts: string[]): string {
   if (parts.length === 0) return "";
   const [first, ...rest] = parts;
@@ -57,11 +73,11 @@ export function finishedToolLine(labels: readonly string[]): string {
     else if (label.trim()) other += 1;
   }
   const parts: string[] = [];
-  if (reads) parts.push(clause(reads, "read 1 file", "read % files"));
-  if (edits) parts.push(clause(edits, "edited 1 file", "edited % files"));
-  if (creates) parts.push(clause(creates, "created 1 file", "created % files"));
-  if (searches) parts.push(clause(searches, "searched code 1 time", "searched code % times"));
-  if (commands) parts.push(clause(commands, "ran 1 command", "ran % commands"));
+  if (reads) parts.push(namedClause("Read", reads)!);
+  if (edits) parts.push(namedClause("Edit", edits)!);
+  if (creates) parts.push(namedClause("Write", creates)!);
+  if (searches) parts.push(namedClause("Search", searches)!);
+  if (commands) parts.push(namedClause("$", commands)!);
   if (other) parts.push(clause(other, "performed 1 other action", "performed % other actions"));
   return sentence(parts);
 }
@@ -144,6 +160,13 @@ export function finishedToolCounts(labels: readonly string[]): FinishedToolCount
       icon: toolTrailTypeIcon(type),
       detail: formatCountDetails(details.get(type) ?? []),
     }));
+}
+
+/** One row in the hover popup. Same words as the summary line above it. */
+export function finishedCountLine(row: Pick<FinishedToolCount, "type" | "title" | "count">): string {
+  const n = row.count;
+  const text = namedClause(row.type, n) ?? (n === 1 ? row.title : `${row.title} ${n}`);
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**

@@ -7,6 +7,13 @@ pub struct TreeSnapshot {
     /// Workspace-relative file paths from the same walk. Omitted by older snapshots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// The client already has this signature. The file list was not walked again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unchanged: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

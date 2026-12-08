@@ -1,7 +1,6 @@
 pub mod chat;
 pub(crate) mod cmd;
 pub mod commands;
-mod compact;
 pub mod conv;
 mod files;
 mod git;

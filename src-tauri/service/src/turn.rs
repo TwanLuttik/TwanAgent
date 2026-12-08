@@ -444,9 +444,12 @@ fn run_live_turn_with(
             } else {
                 round.text
             };
-            conversation
-                .messages
-                .push(assistant_message(&text, &round.reasoning_items, &model_name, None));
+            conversation.messages.push(assistant_message(
+                &text,
+                &round.reasoning_items,
+                &model_name,
+                None,
+            ));
             remember_compaction(&mut conversation, &compaction);
             conversation.updated_at = now();
             service.save_conversation(&conversation)?;
@@ -529,16 +532,81 @@ const TOOL_TEXT_CAP: usize = 24_000;
 const TOOL_TEXT_HEAD: usize = 20_000;
 const TOOL_TEXT_TAIL: usize = 2_000;
 
-enum Fit {
+pub enum Fit {
     Ready,
     Stopped,
     TooBig,
 }
 
-enum FoldStep {
+pub enum FoldStep {
     Folded,
     None,
     Stopped,
+}
+
+/// One copy of the compact-or-send decision. Callers still run the summary request.
+pub fn budget_fit(
+    model_name: &str,
+    window: u64,
+    prompt_tokens: u64,
+    can_fold: bool,
+    fold: impl FnOnce(u8) -> FoldStep,
+) -> Fit {
+    let window = crate::providers::registry::budget_window(window, model_name);
+    let measured = crate::compact::prompt_with_reserve(
+        prompt_tokens,
+        crate::providers::registry::output_reserve(model_name),
+    );
+    match crate::compact::budget_action(measured, window, can_fold) {
+        crate::compact::BudgetAction::Send => Fit::Ready,
+        crate::compact::BudgetAction::Stop => Fit::TooBig,
+        crate::compact::BudgetAction::Fold { times } => match fold(times) {
+            FoldStep::Folded => Fit::Ready,
+            FoldStep::Stopped => Fit::Stopped,
+            FoldStep::None => {
+                if crate::compact::prompt_exceeds_window(measured, window) {
+                    Fit::TooBig
+                } else {
+                    Fit::Ready
+                }
+            }
+        },
+    }
+}
+
+pub fn budget_recover(
+    overflow_retries: &mut u8,
+    message: &str,
+    fold: impl FnOnce() -> FoldStep,
+) -> bool {
+    if *overflow_retries >= 1 || !crate::compact::is_context_length_error(message) {
+        return false;
+    }
+    *overflow_retries = overflow_retries.saturating_add(1);
+    matches!(fold(), FoldStep::Folded)
+}
+
+pub fn fold_steps(
+    times: u8,
+    cancelled: impl Fn() -> bool,
+    mut once: impl FnMut() -> FoldStep,
+) -> FoldStep {
+    let mut folded = false;
+    for _ in 0..times {
+        if cancelled() {
+            return FoldStep::Stopped;
+        }
+        match once() {
+            FoldStep::Folded => folded = true,
+            FoldStep::None => break,
+            FoldStep::Stopped => return FoldStep::Stopped,
+        }
+    }
+    if folded {
+        FoldStep::Folded
+    } else {
+        FoldStep::None
+    }
 }
 
 fn model_id(request: &TurnRequest) -> &str {
@@ -763,16 +831,9 @@ fn fit_prompt(
     if cancelled(cancel) {
         return Fit::Stopped;
     }
-    let window = crate::providers::registry::budget_window(window, model_name);
-    let measured = crate::compact::prompt_with_reserve(
-        *prompt_tokens,
-        crate::providers::registry::output_reserve(model_name),
-    );
     let can_fold = crate::compact::plan_fold(&conversation.messages, compaction.as_ref()).is_some();
-    match crate::compact::budget_action(measured, window, can_fold) {
-        crate::compact::BudgetAction::Send => Fit::Ready,
-        crate::compact::BudgetAction::Stop => Fit::TooBig,
-        crate::compact::BudgetAction::Fold { times } => match fold_up_to(
+    budget_fit(model_name, window, *prompt_tokens, can_fold, |times| {
+        fold_up_to(
             service,
             model_name,
             cancel,
@@ -781,18 +842,8 @@ fn fit_prompt(
             compaction,
             prompt_tokens,
             times,
-        ) {
-            FoldStep::Folded => Fit::Ready,
-            FoldStep::Stopped => Fit::Stopped,
-            FoldStep::None => {
-                if crate::compact::prompt_exceeds_window(measured, window) {
-                    Fit::TooBig
-                } else {
-                    Fit::Ready
-                }
-            }
-        },
-    }
+        )
+    })
 }
 
 fn recover_overflow(
@@ -809,11 +860,7 @@ fn recover_overflow(
     overflow_retries: &mut u8,
     message: &str,
 ) -> bool {
-    if *overflow_retries >= 1 || !crate::compact::is_context_length_error(message) {
-        return false;
-    }
-    *overflow_retries = overflow_retries.saturating_add(1);
-    matches!(
+    budget_recover(overflow_retries, message, || {
         fold_up_to(
             service,
             model_name,
@@ -822,10 +869,9 @@ fn recover_overflow(
             conversation,
             compaction,
             prompt_tokens,
-            4
-        ),
-        FoldStep::Folded
-    )
+            4,
+        )
+    })
 }
 
 fn fold_up_to(
@@ -841,30 +887,21 @@ fn fold_up_to(
     prompt_tokens: &mut u64,
     times: u8,
 ) -> FoldStep {
-    let mut folded = false;
-    for _ in 0..times {
-        if cancelled(cancel) {
-            return FoldStep::Stopped;
-        }
-        match fold_once(
-            service,
-            model_name,
-            cancel,
-            complete,
-            conversation,
-            compaction,
-            prompt_tokens,
-        ) {
-            FoldStep::Folded => folded = true,
-            FoldStep::None => break,
-            FoldStep::Stopped => return FoldStep::Stopped,
-        }
-    }
-    if folded {
-        FoldStep::Folded
-    } else {
-        FoldStep::None
-    }
+    fold_steps(
+        times,
+        || cancelled(cancel),
+        || {
+            fold_once(
+                service,
+                model_name,
+                cancel,
+                complete,
+                conversation,
+                compaction,
+                prompt_tokens,
+            )
+        },
+    )
 }
 
 fn fold_once(

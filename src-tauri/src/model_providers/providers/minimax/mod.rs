@@ -171,7 +171,11 @@ pub fn parse_models_page(body: &str) -> Vec<DevModel> {
             name,
             efforts: efforts_for(id),
             // A known model keeps the window the catalog gives it.
-            context_window: if known.is_none() { family_window(id) } else { None },
+            context_window: if known.is_none() {
+                family_window(id)
+            } else {
+                None
+            },
             context_windows: Vec::new(),
             provider: PROVIDER_MINIMAX.into(),
             capabilities: Vec::new(),
@@ -235,11 +239,7 @@ pub async fn available_models(auth: &MinimaxAuth) -> Vec<DevModel> {
 /// One page of the models list. The API key goes in `x-api-key`; the `mmx`
 /// login goes in `Authorization`. Both are tried because the two logins are
 /// different credentials for the same account.
-async fn fetch_models_page(
-    client: &reqwest::Client,
-    url: &str,
-    token: &str,
-) -> Option<String> {
+async fn fetch_models_page(client: &reqwest::Client, url: &str, token: &str) -> Option<String> {
     let bearer = format!("Bearer {token}");
     let attempts = [("x-api-key", token), ("authorization", bearer.as_str())];
     for (header, value) in attempts {
@@ -268,7 +268,10 @@ async fn fetch_models_page(
 /// The catalog is the fallback. The live rows are merged over it, so a model
 /// that is not in the catalog still shows up and a catalog family never
 /// disappears.
-pub async fn catalog_models(data_dir: &std::path::Path, auth: Option<&MinimaxAuth>) -> Vec<DevModel> {
+pub async fn catalog_models(
+    data_dir: &std::path::Path,
+    auth: Option<&MinimaxAuth>,
+) -> Vec<DevModel> {
     let catalog = minimax_models();
     let Some(auth) = auth else {
         return catalog;
@@ -279,9 +282,7 @@ pub async fn catalog_models(data_dir: &std::path::Path, auth: Option<&MinimaxAut
         catalog,
         || async {
             match available_models(auth).await {
-                rows if !rows.is_empty() => {
-                    crate::model_providers::catalog::Fetched::Rows(rows)
-                }
+                rows if !rows.is_empty() => crate::model_providers::catalog::Fetched::Rows(rows),
                 _ => crate::model_providers::catalog::Fetched::Failed,
             }
         },
@@ -300,7 +301,9 @@ pub fn max_tokens_for(id: &str) -> u32 {
 
 pub fn context_window_for(id: &str) -> Option<u64> {
     let id = id.trim();
-    minimax_model(id).map(|row| row.2).or_else(|| family_window(id))
+    minimax_model(id)
+        .map(|row| row.2)
+        .or_else(|| family_window(id))
 }
 
 /// `{base}/anthropic/v1/messages`. Empty base uses the global host.
@@ -335,7 +338,9 @@ mod tests {
         );
         assert!(rows.iter().all(|row| row.provider == PROVIDER_MINIMAX));
         assert!(rows.iter().all(|row| row.context_window == Some(1_000_000)));
-        assert!(rows.iter().all(|row| row.capabilities.iter().any(|cap| cap == "vision")));
+        assert!(rows
+            .iter()
+            .all(|row| row.capabilities.iter().any(|cap| cap == "vision")));
         // Only M3 is priced in two tiers.
         assert!(rows[0].context_windows.is_empty());
         assert!(rows[1].context_windows.is_empty());
@@ -409,7 +414,9 @@ mod tests {
         assert_eq!(rows[1].name, "MiniMax M3.1 Flash");
         assert_eq!(rows[2].name, "MiniMax M3");
         assert!(rows.iter().all(|row| row.context_window == Some(1_000_000)));
-        assert!(rows.iter().all(|row| row.capabilities.iter().any(|cap| cap == "vision")));
+        assert!(rows
+            .iter()
+            .all(|row| row.capabilities.iter().any(|cap| cap == "vision")));
         assert_eq!(rows[2].context_windows, vec![512_000, 1_000_000]);
         // The retired family is gone, even though the API still lists it.
         assert!(!rows.iter().any(|row| row.id.starts_with("MiniMax-M2")));
@@ -454,10 +461,7 @@ mod tests {
             models_url("https://api.minimax.cn/"),
             "https://api.minimax.cn/anthropic/v1/models"
         );
-        assert_eq!(
-            models_url(""),
-            "https://api.minimax.io/anthropic/v1/models"
-        );
+        assert_eq!(models_url(""), "https://api.minimax.io/anthropic/v1/models");
     }
 
     #[test]

@@ -19,6 +19,10 @@ describe("planGitStatusRefresh", () => {
       planGitStatusRefresh({ activeKind: null, lastStatsAt: NOW, now: NOW }),
       { run: true, stats: false },
     );
+    assert.deepEqual(
+      planGitStatusRefresh({ activeKind: "files", lastStatsAt: null, lastNamesAt: NOW - 1000, now: NOW }),
+      { run: false, stats: false, delayMs: 29_000 },
+    );
   });
 
   it("loads line counts when git is active and no stats pass has run", () => {

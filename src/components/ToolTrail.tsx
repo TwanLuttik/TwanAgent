@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
 import {
@@ -10,7 +10,13 @@ import {
   type ToolTrailRow,
 } from "../lib/core";
 import { loadDesignV2, loadExpandEdits, subscribePrefs } from "../lib/prefs";
-import { collapsedToolRows, finishedToolCounts, finishedToolLine, type FinishedToolCount } from "../lib/tool-line";
+import {
+  collapsedToolRows,
+  finishedCountLine,
+  finishedToolCounts,
+  finishedToolLine,
+  type FinishedToolCount,
+} from "../lib/tool-line";
 import { lineDiffRows, type LineDiffPart, type LineDiffRow } from "../lib/line-diff";
 import { toolRevealNextAt, toolRevealSteps, toolRowsVisibleOnMount } from "../lib/tool-reveal";
 import { isSubagentLabel, subagentCardTitle, type SubagentRun } from "../lib/subagent";
@@ -131,7 +137,31 @@ function useStaggeredCount(total: number, signature: string, seen: number): numb
   return shown;
 }
 
-export function ToolTrail({
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameDetails(
+  a: readonly (ToolFileChange | null)[] | undefined,
+  b: readonly (ToolFileChange | null)[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (left === right) continue;
+    if (!left || !right) return false;
+    if (left.path !== right.path || left.additions !== right.additions || left.deletions !== right.deletions) return false;
+    if (!sameStrings(left.added, right.added) || !sameStrings(left.removed, right.removed)) return false;
+  }
+  return true;
+}
+
+export const ToolTrail = memo(function ToolTrail({
   labels,
   files: _files = [],
   details = [],
@@ -186,7 +216,19 @@ export function ToolTrail({
       trail={trail}
     />
   );
-}
+}, (prev, next) =>
+  prev.live === next.live &&
+  prev.conversationId === next.conversationId &&
+  prev.model === next.model &&
+  prev.modelName === next.modelName &&
+  prev.onOpen === next.onOpen &&
+  prev.runningOpenIds === next.runningOpenIds &&
+  prev.runs === next.runs &&
+  sameStrings(prev.labels, next.labels) &&
+  sameStrings(prev.commands, next.commands) &&
+  sameStrings(prev.openIds, next.openIds) &&
+  sameDetails(prev.details, next.details),
+);
 
 type SubagentTrail = {
   model: string;
@@ -307,6 +349,7 @@ function FinishedToolLine({
       <ToolCountPop
         id={popId}
         counts={counts}
+        diff={diff}
         anchor={anchor}
         open={pop && canPop}
         onMouseEnter={armShow}
@@ -316,9 +359,18 @@ function FinishedToolLine({
   );
 }
 
+function countOwnsDiff(row: FinishedToolCount, counts: FinishedToolCount[]): boolean {
+  const owner =
+    counts.find((item) => item.type === "Edit") ??
+    counts.find((item) => item.type === "Write") ??
+    counts[0];
+  return row.type === owner?.type;
+}
+
 function ToolCountPop({
   id,
   counts,
+  diff,
   anchor,
   open,
   onMouseEnter,
@@ -326,6 +378,7 @@ function ToolCountPop({
 }: {
   id: string;
   counts: FinishedToolCount[];
+  diff: LineChange;
   anchor: RefObject<HTMLButtonElement | null>;
   open: boolean;
   onMouseEnter: () => void;
@@ -361,7 +414,8 @@ function ToolCountPop({
     const update = () => {
       const rect = node.getBoundingClientRect();
       const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 48));
-      const above = window.innerHeight - rect.bottom < 52 && rect.top > 80;
+      const need = counts.length * 24 + 12;
+      const above = window.innerHeight - rect.bottom < need && rect.top > need + 16;
       const top = above ? rect.top - 6 : rect.bottom + 6;
       setPlace((current) =>
         current && current.left === left && current.top === top && current.above === above
@@ -379,6 +433,7 @@ function ToolCountPop({
   }, [held, counts.length, anchor]);
 
   if (!held || !place || counts.length === 0) return null;
+  const touched = diff.additions > 0 || diff.deletions > 0;
   const reduce = prefersReducedMotion();
   const shift = place.above ? 5 : -5;
   return createPortal(
@@ -387,7 +442,7 @@ function ToolCountPop({
       role="tooltip"
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
-      className="fixed z-50 flex w-max items-center gap-0.5 rounded-xl border border-line bg-panel/95 px-1.5 py-1.5 shadow-[0_16px_40px_-18px_rgb(0,0,0,0.7)] backdrop-blur-md"
+      className="fixed z-50 w-max rounded-md bg-canvas"
       style={{
         left: place.left,
         top: place.above ? undefined : place.top,
@@ -403,29 +458,22 @@ function ToolCountPop({
         if (!open) setHeld(false);
       }}
     >
-      {counts.map((row) => (
-        <ToolCountChip key={row.type} row={row} />
-      ))}
+      <div className="flex max-h-64 flex-col gap-1 overflow-y-auto rounded-md bg-wash px-1.5 py-0.5 text-left text-[13px] leading-5 text-ink">
+        {counts.map((row) => (
+          <div key={row.type} className="flex min-w-0 items-center gap-2">
+            <Symbol name={row.icon} className="size-3.5 shrink-0 text-ink" />
+            <span className="min-w-0 truncate">
+              {finishedCountLine(row)}
+              {row.detail ? <span className="text-muted"> {row.detail}</span> : null}
+            </span>
+            {touched && countOwnsDiff(row, counts) ? (
+              <LineChangeCounts additions={diff.additions} deletions={diff.deletions} />
+            ) : null}
+          </div>
+        ))}
+      </div>
     </div>,
     document.body,
-  );
-}
-
-const CHIP_EASE =
-  "duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
-
-function ToolCountChip({ row }: { row: FinishedToolCount }) {
-  return (
-    <span className={`group/chip flex min-w-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] leading-4 text-muted transition-colors ${CHIP_EASE} hover:bg-wash hover:text-ink`}>
-      <Symbol name={row.icon} className="size-3 shrink-0" />
-      <span className="shrink-0 tabular-nums">{row.count}</span>
-      <span
-        className={`inline-block min-w-0 max-w-0 overflow-hidden text-ellipsis whitespace-nowrap opacity-0 transition-[max-width,opacity] ${CHIP_EASE} group-hover/chip:max-w-56 group-hover/chip:opacity-100`}
-      >
-        <span className="pl-1.5 text-ink/90">{row.title}</span>
-        {row.detail ? <span className="pl-1.5 text-muted">{row.detail}</span> : null}
-      </span>
-    </span>
   );
 }
 

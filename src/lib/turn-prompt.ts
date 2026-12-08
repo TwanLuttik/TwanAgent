@@ -65,10 +65,6 @@ export function systemPrompt(
     content: `${who}
 Workspace: ${workspace}${placeBlock}
 ${permissionSystemLine(permission)}${planning ? `\n${planning}` : ""}
-For independent research, planning, or parallel work, call spawn_subagent. Each child has its own context and reports a summary when it finishes. Use explore to investigate, plan for implementation plans, and general-purpose when the child may edit files.
-For multi-step work, call todo_write to keep a short step list above the input. Update it as you go, including mid-turn. Keep at most one item in_progress.
-For current facts, news, docs, or anything that may have changed, call web_search instead of guessing. Cite the source URLs it returns.
-To find code, call grep for contents and glob for paths. Do not use the shell to search.
 Prefer edit_file for small changes. Don't commit unless asked. Be concise.${extra}`,
   };
 }

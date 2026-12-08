@@ -6,7 +6,7 @@
 
 pub mod capabilities;
 mod codec;
-mod compact;
+pub mod compact;
 mod error;
 mod files;
 mod keys;
@@ -17,7 +17,7 @@ mod realtime;
 mod search;
 mod session;
 mod store;
-mod tools;
+pub mod tools;
 mod turn;
 mod usage_log;
 
@@ -37,8 +37,9 @@ pub use search::{
 pub use session::serve;
 pub use store::{Conversation, ConversationSummary};
 pub use turn::{
-    bare_status_error, provider_retry_pause, provider_retry_status, transient_provider_error,
-    ModelStep, ScriptedModel, TurnRequest,
+    bare_status_error, budget_fit, budget_recover, fold_steps, provider_retry_pause,
+    provider_retry_status, transient_provider_error, Fit, FoldStep, ModelStep, ScriptedModel,
+    TurnRequest,
 };
 
 /// `twanagent-server --version` prints this. It is the service crate version, not the app version.

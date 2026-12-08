@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { collapsedToolRows, finishedToolCounts, finishedToolLine } from "../tool-line.ts";
+import { collapsedToolRows, finishedCountLine, finishedToolCounts, finishedToolLine } from "../tool-line.ts";
 
 describe("collapsedToolRows", () => {
   it("keeps only the latest tool call", () => {
@@ -69,6 +69,19 @@ describe("finishedToolLine", () => {
     assert.equal(finishedToolLine(["Find *.ts", "Search foo", "Subagent: look"]), "Searched code 2 times");
     assert.equal(finishedToolLine(["Subagent"]), "");
     assert.equal(finishedToolLine([]), "");
+  });
+});
+
+describe("finishedCountLine", () => {
+  it("uses the same words as the summary line", () => {
+    assert.equal(finishedCountLine({ type: "Read", title: "Read", count: 2 }), "Read 2 files");
+    assert.equal(finishedCountLine({ type: "Edit", title: "Edit", count: 21 }), "Edited 21 files");
+    assert.equal(finishedCountLine({ type: "Write", title: "New file", count: 1 }), "Created 1 file");
+    assert.equal(finishedCountLine({ type: "Search", title: "Search", count: 1 }), "Searched code 1 time");
+    assert.equal(finishedCountLine({ type: "Find", title: "Find", count: 3 }), "Found 3 patterns");
+    assert.equal(finishedCountLine({ type: "$", title: "Run", count: 1 }), "Ran 1 command");
+    assert.equal(finishedCountLine({ type: "Web", title: "Web search", count: 1 }), "Web search");
+    assert.equal(finishedCountLine({ type: "List", title: "List", count: 2 }), "List 2");
   });
 });
 

@@ -1064,6 +1064,9 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
           ) {
             setTranscriptPreview(id, tailMessages);
             setOpeningId("");
+            // The tail unblocks Send. The turn puts the stored prefix back
+            // before the model call, so this short list cannot delete it.
+            finishLoad?.(tailMessages);
           }
         }
       }
@@ -1112,7 +1115,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
     if (shown) shownMessages.current.set(id, shown);
     paintedChatsRef.current.add(id);
     const stillOpen = openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id);
-    // A full page is parsed off the click. Send already waits on finishLoad.
+    // A full page is parsed off the click. Send already settled on the tail.
     // Scroll-up commits this list before revealing, if it is back.
     if (stillOpen && tailWasPartial) {
       deferredBody.messages = shown ?? noticed;

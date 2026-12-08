@@ -12,9 +12,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
 
-const INLINE_MAX: usize = 100_000;
-const INLINE_HEAD: usize = 80_000;
-const INLINE_TAIL: usize = 8_000;
+const INLINE_MAX: usize = 24_000;
+const INLINE_HEAD: usize = 20_000;
+const INLINE_TAIL: usize = 2_000;
 const READ_MAX: u64 = 50 * 1024 * 1024;
 const PDF_DOCUMENT_MAX: usize = 24 * 1024 * 1024;
 

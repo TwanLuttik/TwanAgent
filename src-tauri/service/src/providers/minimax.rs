@@ -133,7 +133,10 @@ mod tests {
 
     #[test]
     fn the_preview_id_is_sent_as_the_current_one() {
-        assert_eq!(api_model_id("MiniMax-M3.1-Flash-Preview"), "MiniMax-M3.1-Flash");
+        assert_eq!(
+            api_model_id("MiniMax-M3.1-Flash-Preview"),
+            "MiniMax-M3.1-Flash"
+        );
         assert_eq!(api_model_id("MiniMax-M3"), "MiniMax-M3");
         assert_eq!(api_model_id(" MiniMax-M4 "), "MiniMax-M4");
         let body = to_minimax_body(

@@ -115,6 +115,7 @@ export const Workspace = memo(function Workspace({
   const refreshGen = useRef(0);
   const branchGen = useRef(0);
   const lastStatsAt = useRef<number | null>(null);
+  const lastNamesAt = useRef<number | null>(null);
   const statsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeKindRef = useRef<string | null>(null);
   const switchedToGitRef = useRef(false);
@@ -183,6 +184,7 @@ export const Workspace = memo(function Workspace({
     const plan = planGitStatusRefresh({
       activeKind,
       lastStatsAt: lastStatsAt.current,
+      lastNamesAt: lastNamesAt.current,
       now: Date.now(),
       switchedToGit,
     });
@@ -198,19 +200,26 @@ export const Workspace = memo(function Workspace({
     }
     const wantStats = plan.run && plan.stats;
     if (wantStats) lastStatsAt.current = Date.now();
+    // Closed git tab: names on a slow cadence. The file tree still lists.
+    const fetchGit = plan.run || activeKind === "git";
+    if (fetchGit && activeKind !== "git") lastNamesAt.current = Date.now();
     // Git and the file tree are independent. A missing remembered folder must
     // not throw away a status that already came back.
-    const ignoredResult = api.gitIgnored(workspace).catch(() => ({ repo: false, paths: [] as string[] }));
-    const gitResult = api.gitStatus(workspace, wantStats).then(
-      (rows) => ({ rows, missing: false }),
-      (err: unknown) => {
-        const text = String(err).toLowerCase();
-        if (text.includes("git: command not found") || text.includes("git: not found") || text.includes("git is not available")) {
-          return { rows: [] as GitChange[], missing: true };
-        }
-        throw err;
-      },
-    );
+    const ignoredResult = fetchGit
+      ? api.gitIgnored(workspace).catch(() => ({ repo: false, paths: [] as string[] }))
+      : Promise.resolve({ repo: false, paths: [] as string[] });
+    const gitResult = fetchGit
+      ? api.gitStatus(workspace, wantStats).then(
+          (rows) => ({ rows, missing: false }),
+          (err: unknown) => {
+            const text = String(err).toLowerCase();
+            if (text.includes("git: command not found") || text.includes("git: not found") || text.includes("git is not available")) {
+              return { rows: [] as GitChange[], missing: true };
+            }
+            throw err;
+          },
+        )
+      : Promise.resolve(null);
     const open = dirsToList(expanded, fileStructureDirs(workspace));
     const listed = await Promise.all(
       open.map(async (path) => {
@@ -556,7 +565,7 @@ export const Workspace = memo(function Workspace({
     try {
       const next = await api.gitSwitch(workspace, name);
       setBranches(next);
-      setChanges(await api.gitStatus(workspace));
+      setChanges(await api.gitStatus(workspace, true));
       setBranchError(null);
       onRefresh?.();
       void refreshBranches();
@@ -579,7 +588,7 @@ export const Workspace = memo(function Workspace({
     setGitBusy(true);
     try {
       await work();
-      setChanges(await api.gitStatus(workspace));
+      setChanges(await api.gitStatus(workspace, true));
       setBranchError(null);
       onRefresh?.();
       void refreshBranches();

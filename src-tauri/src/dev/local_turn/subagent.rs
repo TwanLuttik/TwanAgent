@@ -8,7 +8,7 @@ use tauri::AppHandle;
 use super::super::types::DevToolCall;
 use super::context::{context_failure_text, fit_prompt, recover_overflow, Fit};
 use super::drive::{run_tool, stream_round};
-use super::tools::{cap_tool_text, turn_tools};
+use super::tools::{cap_tool_text, tools_for_child};
 use super::{
     assistant_value, close_dangling, emit, hold_provider_outage, int_arg, live,
     normalize_permission, parse_args, record_round_usage, retryable_model_error, round_is_empty,
@@ -246,7 +246,7 @@ fn drive_subagent(
             }
         }
         let prompt = build_child_prompt(&transcript, compaction.as_ref(), &request.system);
-        let extra_tools = turn_tools(workspace, parent_id);
+        let extra_tools = tools_for_child(workspace, parent_id, child_type);
         let stream_id = format!("subagent:{child_id}");
         if let Some(turn) = live(parent_id) {
             if let Ok(mut streams) = turn.child_streams.lock() {
@@ -699,9 +699,10 @@ fn build_child_prompt(
     compaction: Option<&super::super::types::DevCompaction>,
     system: &str,
 ) -> Vec<Value> {
-    let context = super::super::compact::messages_for_context(transcript, compaction);
+    let held = compaction.map(super::service_compaction);
+    let context = twanagent_service::compact::messages_for_context(transcript, held.as_ref());
     let mut messages = vec![json!({ "role": "system", "content": system.trim() })];
-    messages.extend(super::super::compact::api_messages(&context));
+    messages.extend(twanagent_service::compact::api_messages(&context));
     messages
 }
 

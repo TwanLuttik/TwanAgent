@@ -215,7 +215,8 @@ fn apply_reply_series(conn: &Connection, rows: &mut [ConversationSummary]) -> Re
     let found = stmt.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
-    let mut grouped: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut grouped: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     for row in found {
         let (id, model) = row?;
         grouped.entry(id).or_default().push(model);
@@ -356,16 +357,38 @@ fn save_conversation_in(conn: &Connection, conversation: &Conversation) -> Resul
             ],
         )?;
     }
+    let next: Vec<String> = conversation
+        .messages
+        .iter()
+        .map(|message| message.to_string())
+        .collect();
+    let stored = message_bodies(conn, &conversation.id)?;
+    let mut from = 0usize;
+    while from < stored.len() && from < next.len() && stored[from] == next[from] {
+        from += 1;
+    }
     conn.execute(
-        "DELETE FROM messages WHERE conversation_id = ?1",
-        [&conversation.id],
+        "DELETE FROM messages WHERE conversation_id = ?1 AND sort_order >= ?2",
+        params![conversation.id, from as i64],
     )?;
     let mut stmt = conn
         .prepare("INSERT INTO messages (conversation_id, sort_order, body) VALUES (?1, ?2, ?3)")?;
-    for (index, message) in conversation.messages.iter().enumerate() {
-        stmt.execute(params![conversation.id, index as i64, message.to_string()])?;
+    for (index, body) in next.iter().enumerate().skip(from) {
+        stmt.execute(params![conversation.id, index as i64, body])?;
     }
     Ok(())
+}
+
+fn message_bodies(conn: &Connection, id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT body FROM messages WHERE conversation_id = ?1 ORDER BY sort_order ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([id], |row| row.get(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 pub fn delete_conversation(conn: &Connection, id: &str) -> Result<()> {
@@ -467,7 +490,11 @@ fn load_messages(conn: &Connection, id: &str) -> Result<Vec<Value>> {
     let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(serde_json::from_str(&row?)?);
+        let text = row?;
+        // One bad column must not drop the rest of the chat.
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            out.push(value);
+        }
     }
     Ok(out)
 }
@@ -561,5 +588,51 @@ mod tests {
         let listed = list_conversation_summaries(&conn).unwrap();
         let filled = listed.iter().find(|item| item.id == "c2").unwrap();
         assert_eq!(filled.models_used, summaries[0].models_used);
+    }
+
+    #[test]
+    fn suffix_save_keeps_prefix_row_ids_and_a_fold_rewrites_from_zero() {
+        let dir = tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        let mut row = chat("c1", "2026-01-01T00:00:00Z");
+        row.messages = vec![
+            serde_json::json!({"role":"user","content":"hi"}),
+            serde_json::json!({"role":"assistant","content":"one"}),
+        ];
+        save_conversation(&conn, &row).unwrap();
+        let before: Vec<i64> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM messages WHERE conversation_id = 'c1' ORDER BY sort_order")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect()
+        };
+        row.messages
+            .push(serde_json::json!({"role":"tool","tool_call_id":"t","content":"ok"}));
+        save_conversation(&conn, &row).unwrap();
+        let after: Vec<(i64, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, body FROM messages WHERE conversation_id = 'c1' ORDER BY sort_order",
+                )
+                .unwrap();
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect()
+        };
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0].0, before[0]);
+        assert_eq!(after[1].0, before[1]);
+        row.messages = vec![
+            serde_json::json!({"role":"system","content":"Conversation compacted"}),
+            serde_json::json!({"role":"user","content":"hi"}),
+        ];
+        save_conversation(&conn, &row).unwrap();
+        let folded = get_conversation(&conn, "c1").unwrap();
+        assert_eq!(folded.messages[0]["content"], "Conversation compacted");
+        assert_eq!(folded.messages.len(), 2);
     }
 }

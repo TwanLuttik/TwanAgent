@@ -12,13 +12,13 @@ use super::context::{
 use super::subagent::{emit_subagent, spawn_subagent};
 use super::tools::{
     ask_plan, cap_tool_text, capability_roots, commit_files, create_group_chat, git_target,
-    group_or_repo, json_ok, list_group_chats, read_group_chat, run_shell, search, todo_text,
-    turn_tools, update_journey,
+    group_or_repo, list_group_chats, read_group_chat, run_shell, search, todo_text, turn_tools,
+    update_journey,
 };
 use super::{
-    assistant_value, close_dangling, emit, emit_saved, fail, hold_provider_outage, int_arg,
-    keep_partial, normalize_permission, parse_args, record_round_usage, retryable_model_error,
-    round_is_empty, save, stopped, str_arg, LiveTurn, LocalTurnStart, ProviderHold,
+    assistant_value, close_dangling, emit, fail, hold_provider_outage, keep_partial,
+    normalize_permission, parse_args, publish, record_round_usage, retryable_model_error,
+    round_is_empty, stopped, str_arg, LiveTurn, LocalTurnStart, ProviderHold,
     CONTEXT_LIMIT_MESSAGE, EMPTY_REPLY,
 };
 use crate::error::{Error, Result};
@@ -84,8 +84,13 @@ pub(super) fn drive(
     let provider = crate::model_providers::registry::find(&model);
     let plan = crate::model_providers::registry::plan_mode(provider);
     let permission = normalize_permission(&request.permission);
-    let mut transcript = request.messages.clone();
-    let saved_len = 0usize;
+    let mut transcript = super::prepare_transcript(
+        live,
+        data_dir,
+        &request.workspace,
+        id,
+        request.messages.clone(),
+    );
     let (mut prompt_tokens, mut compaction, saved_window) =
         load_budget(data_dir, &request.workspace, id);
     let window = request
@@ -125,15 +130,16 @@ pub(super) fn drive(
             }
             Fit::TooBig => {
                 fail(app, id, &mut transcript, CONTEXT_LIMIT_MESSAGE);
-                save(
+                publish(
+                    app,
                     data_dir,
                     &request.workspace,
                     id,
+                    live,
                     &transcript,
-                    saved_len,
                     None,
+                    compaction.as_ref(),
                 );
-                emit_saved(app, id, &transcript, None, compaction.as_ref());
                 return;
             }
         }
@@ -187,30 +193,32 @@ pub(super) fn drive(
                     continue;
                 }
                 if stopped(live) {
-                    save(
+                    publish(
+                        app,
                         data_dir,
                         &request.workspace,
                         id,
+                        live,
                         &transcript,
-                        saved_len,
                         None,
+                        compaction.as_ref(),
                     );
-                    emit_saved(app, id, &transcript, None, compaction.as_ref());
                     emit(app, id, "stopped", None, None, None);
                     return;
                 }
                 match hold_provider_outage(app, id, &live.cancel, &mut outage_tries, &message) {
                     ProviderHold::Retry => continue,
                     ProviderHold::Stopped => {
-                        save(
+                        publish(
+                            app,
                             data_dir,
                             &request.workspace,
                             id,
+                            live,
                             &transcript,
-                            saved_len,
                             None,
+                            compaction.as_ref(),
                         );
-                        emit_saved(app, id, &transcript, None, compaction.as_ref());
                         emit(app, id, "stopped", None, None, None);
                         return;
                     }
@@ -222,15 +230,16 @@ pub(super) fn drive(
                 }
                 let text = context_failure_text(&message);
                 fail(app, id, &mut transcript, text);
-                save(
+                publish(
+                    app,
                     data_dir,
                     &request.workspace,
                     id,
+                    live,
                     &transcript,
-                    saved_len,
                     None,
+                    compaction.as_ref(),
                 );
-                emit_saved(app, id, &transcript, None, compaction.as_ref());
                 return;
             }
         };
@@ -243,17 +252,12 @@ pub(super) fn drive(
         );
         if stopped(live) || round.error.as_deref() == Some("Stopped.") {
             keep_partial(&mut transcript, &round, &model);
-            save(
+            publish(
+                app,
                 data_dir,
                 &request.workspace,
                 id,
-                &transcript,
-                saved_len,
-                round.usage.as_ref(),
-            );
-            emit_saved(
-                app,
-                id,
+                live,
                 &transcript,
                 round.usage.as_ref(),
                 compaction.as_ref(),
@@ -283,17 +287,12 @@ pub(super) fn drive(
                 continue;
             }
             if stopped(live) {
-                save(
+                publish(
+                    app,
                     data_dir,
                     &request.workspace,
                     id,
-                    &transcript,
-                    saved_len,
-                    round.usage.as_ref(),
-                );
-                emit_saved(
-                    app,
-                    id,
+                    live,
                     &transcript,
                     round.usage.as_ref(),
                     compaction.as_ref(),
@@ -304,17 +303,12 @@ pub(super) fn drive(
             match hold_provider_outage(app, id, &live.cancel, &mut outage_tries, &error) {
                 ProviderHold::Retry => continue,
                 ProviderHold::Stopped => {
-                    save(
+                    publish(
+                        app,
                         data_dir,
                         &request.workspace,
                         id,
-                        &transcript,
-                        saved_len,
-                        round.usage.as_ref(),
-                    );
-                    emit_saved(
-                        app,
-                        id,
+                        live,
                         &transcript,
                         round.usage.as_ref(),
                         compaction.as_ref(),
@@ -330,17 +324,12 @@ pub(super) fn drive(
             }
             let text = context_failure_text(&error);
             fail(app, id, &mut transcript, text);
-            save(
+            publish(
+                app,
                 data_dir,
                 &request.workspace,
                 id,
-                &transcript,
-                saved_len,
-                round.usage.as_ref(),
-            );
-            emit_saved(
-                app,
-                id,
+                live,
                 &transcript,
                 round.usage.as_ref(),
                 compaction.as_ref(),
@@ -378,17 +367,12 @@ pub(super) fn drive(
                     emit(app, id, "reply", Some(round.text.clone()), None, None);
                 }
             }
-            save(
+            publish(
+                app,
                 data_dir,
                 &request.workspace,
                 id,
-                &transcript,
-                saved_len,
-                round.usage.as_ref(),
-            );
-            emit_saved(
-                app,
-                id,
+                live,
                 &transcript,
                 round.usage.as_ref(),
                 compaction.as_ref(),
@@ -404,17 +388,12 @@ pub(super) fn drive(
             &round.reasoning_items,
             &model,
         ));
-        save(
+        publish(
+            app,
             data_dir,
             &request.workspace,
             id,
-            &transcript,
-            saved_len,
-            round.usage.as_ref(),
-        );
-        emit_saved(
-            app,
-            id,
+            live,
             &transcript,
             round.usage.as_ref(),
             compaction.as_ref(),
@@ -519,15 +498,16 @@ pub(super) fn drive(
                 "tool_call_id": call.id,
                 "content": stored,
             }));
-            save(
+            publish(
+                app,
                 data_dir,
                 &request.workspace,
                 id,
+                live,
                 &transcript,
-                saved_len,
                 None,
+                compaction.as_ref(),
             );
-            emit_saved(app, id, &transcript, None, compaction.as_ref());
         }
     }
 }
@@ -710,6 +690,156 @@ pub(super) fn stream_round(
     }
 }
 
+fn dispatch_file(workspace: &Path, permission: &str, name: &str, arguments: &str) -> String {
+    let args = parse_args(arguments);
+    let rel = str_arg(&args, "path");
+    // The chat already shows this shape. A missing folder is an empty list.
+    // Group roots are member aliases, not the symlinks in the group folder.
+    if name == "list_dir" {
+        return match super::super::files::list_dir(workspace, rel) {
+            Ok(rows) => {
+                serde_json::to_string_pretty(&rows).unwrap_or_else(|err| format!("Error: {err}"))
+            }
+            Err(err) => format!("Error: {err}"),
+        };
+    }
+    match super::super::group::hit(workspace, rel) {
+        Err(err) => format!("Error: {err}"),
+        Ok(None) => dispatch_at(workspace, permission, name, arguments),
+        Ok(Some(super::super::group::GroupHit::Root(layout))) => {
+            dispatch_group_root(permission, name, arguments, &layout)
+        }
+        Ok(Some(super::super::group::GroupHit::Member {
+            root,
+            rel: member_rel,
+            alias,
+        })) => {
+            if member_rel.is_empty() && matches!(name, "read_file" | "write_file" | "edit_file") {
+                return "Error: not a file".into();
+            }
+            let text = dispatch_at(&root, permission, name, &with_path(arguments, &member_rel));
+            prefix_member_text(&text, name, &alias, rel)
+        }
+    }
+}
+
+fn dispatch_at(root: &Path, permission: &str, name: &str, arguments: &str) -> String {
+    let files = twanagent_service::tools::LocalWorkspace {
+        root: root.to_path_buf(),
+    };
+    struct Allow;
+    impl twanagent_service::tools::ToolHost for Allow {
+        fn allow_shell(&self, _command: &str) -> bool {
+            true
+        }
+    }
+    match twanagent_service::tools::dispatch(&files, &Allow, permission, name, arguments) {
+        Ok(text) => text,
+        Err(err) => format!("Error: {err}"),
+    }
+}
+
+fn with_path(arguments: &str, path: &str) -> String {
+    let mut args: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert("path".to_string(), Value::String(path.to_string()));
+        if let Ok(text) = serde_json::to_string(&args) {
+            return text;
+        }
+    }
+    arguments.to_string()
+}
+
+fn prefix_member_text(text: &str, name: &str, alias: &str, original: &str) -> String {
+    if text.starts_with("Error:") {
+        return text.to_string();
+    }
+    match name {
+        "write_file" => format!("Wrote {original}"),
+        "edit_file" => format!("Edited {original}"),
+        "grep" | "glob" => prefix_search_lines(text, &format!("{alias}/")),
+        _ => text.to_string(),
+    }
+}
+
+fn prefix_search_lines(text: &str, prefix: &str) -> String {
+    if text.starts_with("No ") {
+        return text.to_string();
+    }
+    text.lines()
+        .map(|line| {
+            if line.starts_with('…') || line.starts_with("No ") {
+                line.to_string()
+            } else {
+                format!("{prefix}{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn dispatch_group_root(
+    permission: &str,
+    name: &str,
+    arguments: &str,
+    layout: &super::super::group::GroupLayout,
+) -> String {
+    if matches!(name, "read_file" | "write_file" | "edit_file") {
+        return "Error: not a file".into();
+    }
+    if !matches!(name, "grep" | "glob") {
+        return format!("Error: {name} is not available on a group");
+    }
+    let mut hits = Vec::new();
+    let mut truncated = false;
+    let mut empty = String::new();
+    for member in &layout.members {
+        if hits.len() >= 100 {
+            truncated = true;
+            break;
+        }
+        let text = dispatch_at(&member.path, permission, name, &with_path(arguments, ""));
+        if text.starts_with("Error:") {
+            return text;
+        }
+        if text.starts_with("No ") {
+            if empty.is_empty() {
+                empty = text;
+            }
+            continue;
+        }
+        for line in text.lines() {
+            if line.starts_with('…') {
+                truncated = true;
+                continue;
+            }
+            if line.starts_with("No ") {
+                continue;
+            }
+            if hits.len() >= 100 {
+                truncated = true;
+                break;
+            }
+            hits.push(format!("{}/{}", member.alias, line));
+        }
+    }
+    if hits.is_empty() {
+        return if empty.is_empty() {
+            "No files.".into()
+        } else {
+            empty
+        };
+    }
+    if name == "glob" {
+        hits.sort();
+    }
+    let mut text = hits.join("\n");
+    if truncated {
+        text.push_str("\n…results truncated");
+    }
+    text
+}
+
 pub(super) fn run_tool(
     app: &AppHandle,
     conversation_id: &str,
@@ -742,51 +872,19 @@ pub(super) fn run_tool(
     }
     let args = parse_args(&call.arguments);
     let result = match call.name.as_str() {
-        "list_dir" => json_ok(super::super::files::list_dir(
-            workspace,
-            str_arg(&args, "path"),
-        )),
-        "grep" => super::super::files::grep(
-            workspace,
-            str_arg(&args, "pattern"),
-            str_arg(&args, "path"),
-            str_arg(&args, "glob"),
-        ),
-        "glob" => {
-            super::super::files::glob(workspace, str_arg(&args, "pattern"), str_arg(&args, "path"))
+        "list_dir" | "grep" | "glob" | "read_file" | "write_file" | "edit_file" => {
+            return dispatch_file(workspace, permission, &call.name, &call.arguments);
         }
-        "read_file" => {
-            super::super::files::read_file(workspace, str_arg(&args, "path")).and_then(|text| {
-                twanagent_service::numbered_lines(
-                    &text,
-                    int_arg(&args, "offset"),
-                    int_arg(&args, "limit"),
-                )
-                .map_err(Error::from)
-            })
-        }
-        "write_file" => super::super::files::write_file(
-            workspace,
-            str_arg(&args, "path"),
-            str_arg(&args, "contents"),
-        )
-        .map(|_| format!("Wrote {}", str_arg(&args, "path"))),
-        "edit_file" => super::super::files::edit_file(
-            workspace,
-            str_arg(&args, "path"),
-            str_arg(&args, "old_string"),
-            str_arg(&args, "new_string"),
-        )
-        .map(|_| format!("Edited {}", str_arg(&args, "path"))),
         "git_status" => group_or_repo(
             workspace,
             |layout| {
-                super::super::group_git::status(layout, true)
+                // Names only. Numstat is for the git pane, not the model.
+                super::super::group_git::status(layout, false)
                     .and_then(|rows| serde_json::to_string_pretty(&rows).map_err(Error::from))
             },
             || {
                 git_target(workspace, data_dir).and_then(|target| {
-                    super::super::git::git_status_with(&target, true)
+                    super::super::git::git_status_with(&target, false)
                         .and_then(|rows| serde_json::to_string_pretty(&rows).map_err(Error::from))
                 })
             },
@@ -886,5 +984,73 @@ pub(super) fn run_tool(
     match result {
         Ok(text) => text,
         Err(err) => format!("Error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::dispatch_file;
+
+    #[test]
+    fn list_dir_keeps_the_json_shape_and_an_empty_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let listed = dispatch_file(dir.path(), "ask", "list_dir", r#"{"path":""}"#);
+        assert!(listed.contains("\"name\": \"a.txt\""), "{listed}");
+        assert!(listed.contains("\"kind\": \"file\""), "{listed}");
+        assert!(listed.contains("\"path\":"), "{listed}");
+        assert!(!listed.contains("file\t"), "{listed}");
+        let missing = dispatch_file(dir.path(), "ask", "list_dir", r#"{"path":"gone"}"#);
+        assert_eq!(missing, "[]");
+    }
+
+    #[test]
+    fn a_group_member_file_is_read_and_edited_outside_the_group_root() {
+        let projects = tempfile::tempdir().unwrap();
+        let api = projects.path().join("api");
+        let web = projects.path().join("web");
+        fs::create_dir_all(&api).unwrap();
+        fs::create_dir_all(&web).unwrap();
+        fs::write(api.join("hello.txt"), "hello from api\n").unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let groups = tempfile::tempdir().unwrap();
+        let row = crate::dev::group::create_group(
+            data.path(),
+            groups.path(),
+            "apps",
+            &[api.clone(), web.clone()],
+        )
+        .unwrap();
+        let root = PathBuf::from(row.path);
+        let listed = dispatch_file(&root, "ask", "list_dir", r#"{"path":""}"#);
+        assert!(listed.contains("\"name\": \"api\""), "{listed}");
+        assert!(listed.contains("\"kind\": \"dir\""), "{listed}");
+        assert!(!listed.contains("file\tapi"), "{listed}");
+        let read = dispatch_file(&root, "ask", "read_file", r#"{"path":"api/hello.txt"}"#);
+        assert_eq!(read, "hello from api\n");
+        let found = dispatch_file(&root, "ask", "grep", r#"{"pattern":"hello","path":"api"}"#);
+        assert!(found.contains("api/hello.txt"), "{found}");
+        let edited = dispatch_file(
+            &root,
+            "ask",
+            "edit_file",
+            r#"{"path":"api/hello.txt","old_string":"hello","new_string":"hi"}"#,
+        );
+        assert_eq!(edited, "Edited api/hello.txt");
+        assert_eq!(
+            fs::read_to_string(api.join("hello.txt")).unwrap(),
+            "hi from api\n"
+        );
+        let wrote = dispatch_file(
+            &root,
+            "ask",
+            "write_file",
+            r#"{"path":"api/new.txt","contents":"n"}"#,
+        );
+        assert_eq!(wrote, "Wrote api/new.txt");
+        assert_eq!(fs::read_to_string(api.join("new.txt")).unwrap(), "n");
     }
 }

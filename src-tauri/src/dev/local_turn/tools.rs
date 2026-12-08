@@ -213,6 +213,43 @@ pub(super) fn turn_tools(workspace: &Path, conversation_id: &str) -> Vec<Value> 
     tools
 }
 
+/// Explore and plan children do not see write, shell, plan, or todo tools.
+/// MCP tools the user enabled stay. The parent list is unchanged.
+pub(super) fn tools_for_child(
+    workspace: &Path,
+    conversation_id: &str,
+    child_type: &str,
+) -> Vec<Value> {
+    let tools = turn_tools(workspace, conversation_id);
+    if child_type != "explore" && child_type != "plan" {
+        return tools;
+    }
+    tools
+        .into_iter()
+        .filter(|tool| !child_omits(tool_name(tool)))
+        .collect()
+}
+
+fn tool_name(tool: &Value) -> &str {
+    tool.get("function")
+        .and_then(|row| row.get("name"))
+        .and_then(Value::as_str)
+        .or_else(|| tool.get("name").and_then(Value::as_str))
+        .unwrap_or("")
+}
+
+fn child_omits(name: &str) -> bool {
+    matches!(
+        name,
+        "write_file"
+            | "edit_file"
+            | "run_command"
+            | "todo_write"
+            | "enter_plan_mode"
+            | "exit_plan_mode"
+    )
+}
+
 pub(super) fn list_group_chats(
     data_dir: &Path,
     workspace: &Path,
@@ -455,10 +492,6 @@ pub(super) fn todo_text(arguments: &str) -> String {
     }
 }
 
-pub(super) fn json_ok<T: serde::Serialize>(result: Result<T>) -> Result<String> {
-    result.and_then(|value| serde_json::to_string_pretty(&value).map_err(Error::from))
-}
-
 const TOOL_TEXT_CAP: usize = 24_000;
 const TOOL_TEXT_HEAD: usize = 20_000;
 const TOOL_TEXT_TAIL: usize = 2_000;
@@ -583,5 +616,24 @@ mod tests {
         let text = read_group_chat(data.path(), project.path(), &key, &read_args).unwrap();
         assert!(text.contains("token check"), "{text}");
         assert!(!text.starts_with("api "), "{text}");
+    }
+
+    #[test]
+    fn explore_and_plan_drop_write_tools_and_keep_mcp() {
+        let tools = vec![
+            json!({"type":"function","function":{"name":"write_file"}}),
+            json!({"type":"function","function":{"name":"edit_file"}}),
+            json!({"type":"function","function":{"name":"run_command"}}),
+            json!({"type":"function","function":{"name":"todo_write"}}),
+            json!({"type":"function","function":{"name":"enter_plan_mode"}}),
+            json!({"type":"function","function":{"name":"read_file"}}),
+            json!({"name":"mcp__demo__ping"}),
+        ];
+        let kept: Vec<&str> = tools
+            .iter()
+            .filter(|tool| !child_omits(tool_name(tool)))
+            .map(|tool| tool_name(tool))
+            .collect();
+        assert_eq!(kept, vec!["read_file", "mcp__demo__ping"]);
     }
 }
