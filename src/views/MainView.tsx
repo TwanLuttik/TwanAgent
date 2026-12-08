@@ -82,7 +82,6 @@ import type { ConversationSummary } from "../lib/tauri";
 import { useApp } from "../state/app-state";
 import { emptyGrokPlan, planModeEngaged, type GrokPlan, type PlanDecision, type PlanPrompt } from "../lib/plan";
 import type { SubagentDockState, SubagentRecord } from "../lib/subagent";
-import { bindTurn } from "../hooks/useTurn";
 import { useLibrary, type RunTurn } from "../hooks/useLibrary";
 import { useCapabilities } from "../hooks/useCapabilities";
 import { markLiveLocalTurns, useChatSession, useLiveRef } from "../hooks/useChatSession";
@@ -324,18 +323,6 @@ export function MainView() {
     liveTools: [] as LiveToolRow[],
     activity: null as ConversationActivity | null,
   });
-  const liveByChatRef = useRef(
-    new Map<
-      string,
-      {
-        messages: ChatMessage[];
-        streamText: string;
-        streamReasoning: string;
-        liveTools: LiveToolRow[];
-        activity: ConversationActivity | null;
-      }
-    >(),
-  );
   const subagentsByChatRef = useRef(new Map<string, SubagentDockState>());
   const planByChatRef = useRef(new Map<string, GrokPlan>());
   const bumpPlan = useCallback(() => setPlanTick((n) => n + 1), []);
@@ -390,44 +377,6 @@ export function MainView() {
   const workspaceRef = useLiveRef(workspace);
   const openGeneration = useRef(0);
   const libraryRef = useRef<ReturnType<typeof useLibrary> | null>(null);
-  const reloadConversations = useChatSession({
-    hostedChats,
-    models,
-    setConversations,
-    setActiveId,
-    setMessages,
-    setUnseenFinished,
-    setSubagents,
-    setExpandedAgents,
-    setUsageByChat,
-    setCompactionByChat,
-    setOpeningId,
-    setRunningTurns,
-    setBusy,
-    turnsRef,
-    setModel,
-    setEffort,
-    setContextWindow,
-    setPermission,
-    workspaceRef,
-    conversationsRef,
-    activeIdRef,
-    modelRef,
-    effortRef,
-    contextWindowRef,
-    permissionRef,
-    runningWsRef,
-    runningIdRef,
-    sidebarLoadedForRef,
-    turnMessagesRef,
-    turnLiveRef,
-    liveByChatRef,
-    subagentsByChatRef,
-    stickToBottomRef,
-    holdEmptyChatRef,
-    libraryRef,
-    paintedChatsRef,
-  });
   const {
     recents,
     setRecents,
@@ -498,6 +447,119 @@ export function MainView() {
       window.removeEventListener("keydown", onKey);
     };
   }, []);
+
+  const runTurnRef = useRef<RunTurn>(async () => {});
+  const fileRefreshTimer = useRef(0);
+  const bumpFiles = useCallback(() => {
+    window.clearTimeout(fileRefreshTimer.current);
+    fileRefreshTimer.current = window.setTimeout(() => bumpFileRefresh(), 400);
+  }, []);
+  const {
+    reloadConversations,
+    liveByChatRef,
+    runTurn,
+    answerPlan,
+    answerShell,
+    pickModel,
+    pickEffort,
+    pickContextWindow,
+    pickPermission,
+    pickPlanMode,
+    addPromptImages,
+    addPromptImagePaths,
+    beginPendingEdit,
+    savePendingEdit,
+    closePendingEdit,
+    removePendingAt,
+    send,
+    stop,
+  } = useChatSession({
+    hostedChats,
+    models,
+    setConversations,
+    setActiveId,
+    setMessages,
+    setUnseenFinished,
+    setSubagents,
+    setExpandedAgents,
+    setUsageByChat,
+    setCompactionByChat,
+    setOpeningId,
+    setRunningTurns,
+    setBusy,
+    turnsRef,
+    setModel,
+    setEffort,
+    setContextWindow,
+    setPermission,
+    workspaceRef,
+    conversationsRef,
+    activeIdRef,
+    modelRef,
+    effortRef,
+    contextWindowRef,
+    permissionRef,
+    runningWsRef,
+    runningIdRef,
+    sidebarLoadedForRef,
+    turnMessagesRef,
+    turnLiveRef,
+    subagentsByChatRef,
+    stickToBottomRef,
+    holdEmptyChatRef,
+    libraryRef,
+    paintedChatsRef,
+    workspace,
+    activeId,
+    messages,
+    draft,
+    draftPastes,
+    draftsRef,
+    draftImagesRef,
+    promptImages,
+    mentionFiles,
+    mentionProjects,
+    busy,
+    runtime,
+    model,
+    effort,
+    contextWindow,
+    conversations,
+    usageByChat,
+    compactionByChat,
+    setFlash,
+    setDrafts,
+    setPastesByChat,
+    setDraftImages,
+    setPendingByChat,
+    setEditingPending,
+    setFolderOpen,
+    setRunningId,
+    setUsageTick,
+    setShellQueue,
+    setPlanQueue,
+    setTurnStartedAt,
+    setStreamText,
+    setStreamReasoning,
+    setLiveTools,
+    setRunningActivity,
+    abortRef,
+    deletedIdsRef,
+    mcpServersRef,
+    skillsRef,
+    remoteRef,
+    remoteKnownRef,
+    linkReadyRef,
+    planByChatRef,
+    viewingChatRef,
+    busyRef,
+    pendingRef,
+    editingRef,
+    onPlanChange: bumpPlan,
+    bumpFiles,
+    sideChatIdRef,
+  });
+  runTurnRef.current = runTurn;
 
   holdEmptyChatRef.current = !activeId && messages.length === 0;
   useEffect(() => {
@@ -917,13 +979,6 @@ export function MainView() {
     handle.addEventListener("pointercancel", onUp);
   }, [sidebarWidth]);
 
-  const runTurnRef = useRef<RunTurn>(async () => {});
-  const fileRefreshTimer = useRef(0);
-  const bumpFiles = useCallback(() => {
-    window.clearTimeout(fileRefreshTimer.current);
-    fileRefreshTimer.current = window.setTimeout(() => bumpFileRefresh(), 400);
-  }, []);
-
   const library = useLibrary({
     workspace,
     conversations,
@@ -1036,89 +1091,6 @@ export function MainView() {
     hostedWatchRef.current = key;
     void library.watchHosted(workspace, activeId);
   }, [hostedChats, workspace, activeId, library]);
-  const turn = bindTurn({
-    workspace,
-    activeId,
-    messages,
-    draft,
-    draftPastes,
-    draftsRef,
-    draftImagesRef,
-    promptImages,
-    mentionFiles,
-    mentionProjects,
-    busy,
-    runtime,
-    model,
-    effort,
-    contextWindow,
-    models,
-    conversations,
-    usageByChat,
-    compactionByChat,
-    persist: library.persist,
-    setFlash,
-    setModel,
-    setEffort,
-    setContextWindow,
-    setPermission,
-    setDrafts,
-    setPastesByChat,
-    setDraftImages,
-    setPendingByChat,
-    setEditingPending,
-    setFolderOpen,
-    setActiveId,
-    setBusy,
-    setRunningId,
-    setRunningTurns,
-    setUnseenFinished,
-    viewingChatRef,
-    setMessages,
-    setConversations,
-    setTurnStartedAt,
-    setStreamText,
-    setStreamReasoning,
-    setLiveTools,
-    setRunningActivity,
-    setSubagents,
-    setExpandedAgents,
-    setUsageByChat,
-    setUsageTick,
-    bumpFiles,
-    adoptWorktreeName: (ws, branch) => void libraryRef.current?.adoptWorktreeName(ws, branch),
-    setShellQueue,
-    setPlanQueue,
-    planByChatRef,
-    onPlanChange: bumpPlan,
-    permissionRef,
-    modelRef,
-    effortRef,
-    contextWindowRef,
-    conversationsRef,
-    activeIdRef,
-    runningIdRef,
-    runningWsRef,
-    busyRef,
-    abortRef,
-    turnsRef,
-    pendingRef,
-    editingRef,
-    deletedIdsRef,
-    mcpServersRef,
-    skillsRef,
-    remoteRef,
-    remoteKnownRef,
-    linkReadyRef,
-    turnMessagesRef,
-    turnLiveRef,
-    liveByChatRef,
-    shownMessagesRef: library.shownMessages,
-    subagentsByChatRef,
-    stickToBottomRef,
-    sideChatIdRef,
-  });
-  runTurnRef.current = turn.runTurn;
   const {
     closeFileTab,
     openFolder,
@@ -1430,23 +1402,6 @@ export function MainView() {
     [openStrip.items, activeId, openChat],
   );
 
-  const {
-    answerPlan,
-    answerShell,
-    pickModel,
-    pickEffort,
-    pickContextWindow,
-    pickPermission,
-    pickPlanMode,
-    addPromptImages,
-    addPromptImagePaths,
-    beginPendingEdit,
-    savePendingEdit,
-    closePendingEdit,
-    removePendingAt,
-    send,
-    stop,
-  } = turn;
 
 
   const openWorkspaceFile = useCallback(

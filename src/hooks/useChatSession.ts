@@ -1,4 +1,5 @@
 import { useCallback, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { bindTurn, type TurnDeps } from "./useTurn";
 import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
 import { insertCompactionEvent } from "../lib/compact";
@@ -6,8 +7,8 @@ import { parseChatUsage, putChatUsage, type ChatUsage } from "../lib/context";
 import type { ChatMessage, ConversationActivity, LiveToolRow } from "../lib/core";
 import { clearLiveStream, setLiveStream } from "../lib/live-stream";
 import { isArchivedConversation, isLocalCloudDraft, isSameProject, preferredOpenConversation } from "../lib/all-projects";
-import { emptySubagentDock, type SubagentDockState } from "../lib/subagent";
-import { parsePermissionMode, type PermissionMode } from "../lib/permission";
+import { emptySubagentDock } from "../lib/subagent";
+import { parsePermissionMode } from "../lib/permission";
 import {
   loadContextWindow,
   loadConversation,
@@ -19,7 +20,6 @@ import {
 import { rememberTurnClock } from "../lib/turn-clock";
 import { clearUnseenFinished, composerSettingsForChat, hostedChatToOpen, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, rememberComposerChipChat, type RunningTurn } from "../lib/turn";
 import * as api from "../lib/tauri";
-import type { ConversationSummary, Runtime } from "../lib/tauri";
 
 type Update<T> = Dispatch<SetStateAction<T>>;
 
@@ -31,11 +31,30 @@ type LiveChat = {
   activity: ConversationActivity | null;
 };
 
+type TurnLibrary = {
+  persist: TurnDeps["persist"];
+  shownMessages: TurnDeps["shownMessagesRef"];
+  adoptWorktreeName?: TurnDeps["adoptWorktreeName"];
+  watchHosted?: (ws: string, id: string) => void;
+};
+
+type SessionInput = Omit<TurnDeps, "liveByChatRef" | "persist" | "shownMessagesRef" | "adoptWorktreeName"> & {
+  hostedChats: boolean;
+  setCompactionByChat: Update<Record<string, { summary: string; through: number }>>;
+  setOpeningId?: Update<string>;
+  workspaceRef: RefObject<string>;
+  sidebarLoadedForRef: RefObject<string>;
+  holdEmptyChatRef?: RefObject<boolean>;
+  paintedChatsRef?: RefObject<Set<string>>;
+  libraryRef: RefObject<TurnLibrary | null>;
+};
+
 /**
  * Loads the open project's chats and the chat on screen. A turn that is still
- * streaming wins over the copy saved on disk.
+ * streaming wins over the copy saved on disk. Owns the live-turn map and send/stop.
  */
-export function useChatSession({
+export function useChatSession(input: SessionInput) {
+  const {
   hostedChats,
   models,
   setConversations,
@@ -66,65 +85,36 @@ export function useChatSession({
   sidebarLoadedForRef,
   turnMessagesRef,
   turnLiveRef,
-  liveByChatRef,
   subagentsByChatRef,
   stickToBottomRef,
   holdEmptyChatRef,
   libraryRef,
   paintedChatsRef,
-}: {
-  hostedChats: boolean;
-  models: Runtime["models"];
-  setConversations: Update<ConversationSummary[]>;
-  setActiveId: Update<string>;
-  setMessages: Update<ChatMessage[]>;
-  setUnseenFinished: Update<ReadonlySet<string>>;
-  setSubagents: Update<ReturnType<typeof emptySubagentDock>["agents"]>;
-  setExpandedAgents: Update<Record<string, boolean>>;
-  setUsageByChat: Update<Record<string, ChatUsage>>;
-  setCompactionByChat: Update<Record<string, { summary: string; through: number }>>;
-  setOpeningId?: Update<string>;
-  setRunningTurns?: Update<Record<string, RunningTurn>>;
-  setBusy?: Update<boolean>;
-  setModel: Update<string>;
-  setEffort: Update<string>;
-  setContextWindow: Update<number>;
-  setPermission: Update<PermissionMode>;
-  workspaceRef: RefObject<string>;
-  conversationsRef: RefObject<ConversationSummary[]>;
-  activeIdRef: RefObject<string>;
-  modelRef: RefObject<string>;
-  effortRef: RefObject<string>;
-  contextWindowRef: RefObject<number>;
-  permissionRef: RefObject<PermissionMode>;
-  runningWsRef: RefObject<string>;
-  runningIdRef: RefObject<string>;
-  turnsRef?: RefObject<Map<string, AbortController>>;
-  sidebarLoadedForRef: RefObject<string>;
-  turnMessagesRef: RefObject<ChatMessage[] | null>;
-  turnLiveRef: RefObject<{
-    streamText: string;
-    streamReasoning: string;
-    liveTools: LiveToolRow[];
-    activity: ConversationActivity | null;
-  }>;
-  liveByChatRef: RefObject<Map<string, LiveChat>>;
-  subagentsByChatRef: RefObject<Map<string, SubagentDockState>>;
-  stickToBottomRef: RefObject<boolean>;
-  holdEmptyChatRef?: RefObject<boolean>;
-  /** Chats already painted. A project switch must not read their transcript again. */
-  paintedChatsRef?: RefObject<Set<string>>;
-  libraryRef: RefObject<{
-    persist: (
-      next: ChatMessage[],
-      id: string,
-      ws?: string,
-      usage?: ChatUsage,
-      compaction?: { summary: string; through: number } | null,
-    ) => Promise<void>;
-    watchHosted?: (ws: string, id: string) => void;
-  } | null>;
-}) {
+} = input;
+  const liveByChatRef = useRef(new Map<string, LiveChat>());
+  // The library ref is filled later in the same render. Turns read it when they send.
+  const shownMessagesRef: TurnDeps["shownMessagesRef"] = {
+    get current() {
+      const shown = libraryRef.current?.shownMessages.current;
+      if (!shown) throw new Error("chat library is not ready");
+      return shown;
+    },
+    set current(value) {
+      const shown = libraryRef.current?.shownMessages;
+      if (!shown) throw new Error("chat library is not ready");
+      shown.current = value;
+    },
+  };
+  const turn = bindTurn({
+    ...input,
+    liveByChatRef,
+    persist: (next, id, ws, usage, compaction, options) =>
+      libraryRef.current?.persist(next, id, ws, usage, compaction, options) ?? Promise.resolve(),
+    shownMessagesRef,
+    adoptWorktreeName: (ws, branch) => {
+      libraryRef.current?.adoptWorktreeName?.(ws, branch);
+    },
+  });
   const cachePaintedForRef = useRef("");
   const rejoinedRef = useRef(new Map<string, AbortController>());
   const markedRef = useRef(new Set<string>());
@@ -471,7 +461,7 @@ export function useChatSession({
     ],
   );
 
-  return reloadConversations;
+  return { reloadConversations, liveByChatRef, ...turn };
 }
 
 /**
