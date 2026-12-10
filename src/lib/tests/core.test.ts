@@ -504,7 +504,13 @@ describe("tool helpers", () => {
       { label: "List 2 directories", change: null, detail: "" },
     ]);
     assert.deepEqual(foldToolTrailRows(["Search answer", "Search parse"], [], ["answer src", "parse"]), [
-      { label: "Search 2 times", change: null, detail: "answer src\nparse" },
+      { label: "Search 2 times · answer, parse", change: null, detail: "answer src\nparse" },
+    ]);
+    assert.deepEqual(foldToolTrailRows(["Search custody"], [], ["custody src"]), [
+      { label: "Search custody", change: null, detail: "custody src" },
+    ]);
+    assert.deepEqual(foldToolTrailRows(["Search custody", "Search custody", "Search parse"]), [
+      { label: "Search 3 times · custody, parse", change: null, detail: "" },
     ]);
   });
 

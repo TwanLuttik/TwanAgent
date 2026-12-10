@@ -9,7 +9,7 @@ pub enum ProviderId {
 }
 
 /// Window to compact against. A chosen size wins. Otherwise the catalog default.
-/// xAI has no catalog default here: the chat's own choice is the window.
+/// Grok 4 is 500k. A chat that never picked a window still compacts against that.
 pub fn budget_window(chosen: u64, model: &str) -> u64 {
     if chosen > 0 {
         chosen
@@ -33,7 +33,40 @@ fn catalog_window(model: &str) -> Option<u64> {
         ProviderId::Anthropic => super::anthropic::context_window_for(model),
         ProviderId::Minimax => super::minimax::context_window_for(model),
         ProviderId::OpenAi => super::openai::context_window_for(model),
-        ProviderId::Xai => None,
+        ProviderId::Xai => xai_context_window(model),
+    }
+}
+
+/// Grok 4.x accepts 500k tokens. Older or unknown xAI ids have no catalog window.
+fn xai_context_window(model: &str) -> Option<u64> {
+    let id = model.trim().to_ascii_lowercase();
+    if id.starts_with("grok-4") {
+        Some(500_000)
+    } else {
+        None
+    }
+}
+
+/// Prompt size where this model starts billing the long-context rate.
+/// Grok 4 doubles input, cache, and output at 200k, well below its 500k window.
+pub fn long_context_from(model: &str) -> Option<u64> {
+    let id = model.trim().to_ascii_lowercase();
+    if find(model) == ProviderId::Xai && id.starts_with("grok-4") {
+        Some(200_000)
+    } else {
+        None
+    }
+}
+
+/// Fold once the prompt hits the cheaper of the long-context price and 80% of the window.
+/// A zero result means "do not fold early".
+pub fn compact_at(model: &str, window: u64) -> u64 {
+    let price = long_context_from(model).unwrap_or(0);
+    let portion = window.saturating_mul(80) / 100;
+    match (price, portion) {
+        (0, portion) => portion,
+        (price, 0) => price,
+        (price, portion) => price.min(portion),
     }
 }
 
@@ -131,7 +164,14 @@ mod tests {
         assert_eq!(budget_window(0, "MiniMax-M2.7"), 204_800);
         assert_eq!(budget_window(0, "claude-haiku-4-5"), 200_000);
         assert_eq!(budget_window(0, "claude-opus-4-8"), 1_000_000);
-        assert_eq!(budget_window(0, "grok-4.6"), 0);
+        assert_eq!(budget_window(0, "grok-4.6"), 500_000);
+        assert_eq!(budget_window(0, "grok-4.7"), 500_000);
+        assert_eq!(budget_window(0, "grok-3"), 0);
+        assert_eq!(long_context_from("grok-4.7"), Some(200_000));
+        assert_eq!(long_context_from("claude-haiku-4-5"), None);
+        assert_eq!(compact_at("grok-4.7", 500_000), 200_000);
+        assert_eq!(compact_at("grok-4.7", 32_000), 25_600);
+        assert_eq!(compact_at("MiniMax-M3", 1_000_000), 800_000);
         assert_eq!(output_reserve("MiniMax-M4"), 131_072);
         assert_eq!(output_reserve("MiniMax-M3"), 128_000);
         assert_eq!(output_reserve("claude-sonnet-4-6"), 64_000);

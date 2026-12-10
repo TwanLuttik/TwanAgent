@@ -153,6 +153,13 @@ pub fn prompt_block(conversation_id: &str) -> String {
     with_caps(conversation_id, |caps| caps.prompt_block())
 }
 
+/// Per-turn MCP status. This changes when a server connects or an error string
+/// changes, so it is appended after the transcript. Putting it in the system
+/// prompt rewrites the cached prefix and the whole conversation is billed again.
+pub fn turn_note(conversation_id: &str) -> String {
+    with_caps(conversation_id, |caps| caps.turn_note())
+}
+
 pub fn tool_defs(conversation_id: &str) -> Vec<Value> {
     with_caps(conversation_id, |caps| caps.mcp_tool_defs())
 }
@@ -539,32 +546,36 @@ impl Capabilities {
                 "Call load_skill with a skill name to read its instructions before following it. Enabled: {names}.{disabled}"
             ));
         }
-        if !self.connected.is_empty() || !self.failed.is_empty() || !self.disabled_mcp.is_empty() {
-            let mut parts = Vec::new();
-            if !self.connected.is_empty() {
-                parts.push(format!("connected {}", self.connected.join(", ")));
-            }
-            if !self.failed.is_empty() {
-                let failed = self
-                    .failed
-                    .iter()
-                    .map(|(name, err)| format!("{name} ({err})"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                parts.push(format!("failed {failed}"));
-            }
-            if !self.disabled_mcp.is_empty() {
-                parts.push(format!("disabled {}", self.disabled_mcp.join(", ")));
-            }
-            if self.omitted_tools > 0 {
-                parts.push(format!("{} tools left out", self.omitted_tools));
-            }
-            lines.push(format!(
-                "MCP tools are named mcp__server__tool. This turn: {}.",
-                parts.join(". ")
-            ));
-        }
         lines.join("\n")
+    }
+
+    fn turn_note(&self) -> String {
+        if self.connected.is_empty() && self.failed.is_empty() && self.disabled_mcp.is_empty() {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        if !self.connected.is_empty() {
+            parts.push(format!("connected {}", self.connected.join(", ")));
+        }
+        if !self.failed.is_empty() {
+            let failed = self
+                .failed
+                .iter()
+                .map(|(name, err)| format!("{name} ({err})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("failed {failed}"));
+        }
+        if !self.disabled_mcp.is_empty() {
+            parts.push(format!("disabled {}", self.disabled_mcp.join(", ")));
+        }
+        if self.omitted_tools > 0 {
+            parts.push(format!("{} tools left out", self.omitted_tools));
+        }
+        format!(
+            "Server status, not a new request. MCP tools are named mcp__server__tool. This turn: {}.",
+            parts.join(". ")
+        )
     }
 
     fn mcp_tool_defs(&self) -> Vec<Value> {

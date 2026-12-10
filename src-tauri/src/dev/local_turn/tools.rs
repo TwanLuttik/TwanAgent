@@ -42,6 +42,9 @@ pub(super) fn run_shell(
     if !allowed {
         return Ok("User skipped this command.".into());
     }
+    if let Err(err) = twanagent_service::refuse_shell_file_edit(command) {
+        return Err(Error::Other(err.to_string()));
+    }
     if stopped_flag(&live.cancel) {
         return Ok("Skipped: stopped.".into());
     }
@@ -635,5 +638,22 @@ mod tests {
             .map(|tool| tool_name(tool))
             .collect();
         assert_eq!(kept, vec!["read_file", "mcp__demo__ping"]);
+    }
+}
+
+#[cfg(test)]
+mod shell_guard_tests {
+    #[test]
+    fn the_agent_shell_uses_the_shared_file_edit_guard() {
+        let source = include_str!("tools.rs");
+        assert!(
+            source.contains("refuse_shell_file_edit"),
+            "desktop run_shell must refuse file rewrites for every model"
+        );
+        let err = twanagent_service::refuse_shell_file_edit(
+            "python3 - << 'PY'\nfrom pathlib import Path\np = Path(\"a.ts\")\np.write_text(\"x\")\nPY\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("edit_file"));
     }
 }

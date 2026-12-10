@@ -277,6 +277,18 @@ pub fn to_messages_body_with_images(
         if blocks.is_empty() {
             continue;
         }
+        // Claude rejects two user turns in a row. A per-turn status note is
+        // appended after the transcript, and tool results are already a user
+        // turn, so fold the text into the open user turn.
+        if let Some(last) = out.last_mut() {
+            if last.get("role").and_then(|item| item.as_str()) == Some("user") {
+                if let Some(content) = last.get_mut("content").and_then(|item| item.as_array_mut())
+                {
+                    content.extend(blocks);
+                    continue;
+                }
+            }
+        }
         out.push(serde_json::json!({ "role": "user", "content": blocks }));
     }
     let shaped = reshape_tools(tools);
@@ -901,6 +913,47 @@ mod tests {
         assert_eq!(body["messages"][1]["content"][0]["type"], "tool_result");
         assert_eq!(body["tools"][0]["name"], "read_file");
         assert!(body["tools"][0].get("function").is_none());
+    }
+
+    #[test]
+    fn a_status_note_after_the_user_or_a_tool_stays_one_user_turn() {
+        let after_user = to_messages_body(
+            &serde_json::json!([
+                { "role": "user", "content": "fix the parser" },
+                { "role": "user", "content": "Server status, not a new request." }
+            ]),
+            "claude-sonnet-4-6",
+            None,
+            &serde_json::json!([]),
+        );
+        assert_eq!(after_user["messages"].as_array().map(|rows| rows.len()), Some(1));
+        assert_eq!(after_user["messages"][0]["role"], "user");
+        assert_eq!(after_user["messages"][0]["content"][0]["text"], "fix the parser");
+        assert_eq!(
+            after_user["messages"][0]["content"][1]["text"],
+            "Server status, not a new request."
+        );
+
+        let after_tool = to_messages_body(
+            &serde_json::json!([
+                { "role": "user", "content": "fix the parser" },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{ "id": "call-1", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}" }]
+                },
+                { "role": "tool", "tool_call_id": "call-1", "content": "fn main() {}" },
+                { "role": "user", "content": "Server status, not a new request." }
+            ]),
+            "claude-sonnet-4-6",
+            None,
+            &serde_json::json!([]),
+        );
+        let messages = after_tool["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+        assert_eq!(messages[2]["content"][1]["text"], "Server status, not a new request.");
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub(super) fn build_prompt(
             ""
         };
         format!(
-            "You are a coding agent in TwanAgent ({model}).\nWorkspace: {}\n{perm}{plan_line}\nPrefer edit_file for small changes. Don't commit unless asked. Be concise.",
+            "You are a coding agent in TwanAgent ({model}).\nWorkspace: {}\n{perm}{plan_line}\nEdit files only with edit_file or write_file. Never change file contents from the shell. Don't commit unless asked. Be concise.",
             workspace.display()
         )
     } else {
@@ -54,6 +54,11 @@ pub(super) fn build_prompt(
     let context = twanagent_service::compact::messages_for_context(transcript, held.as_ref());
     let mut messages = vec![json!({ "role": "system", "content": base })];
     messages.extend(twanagent_service::compact::api_messages(&context));
+    // After the transcript. A change here does not rewrite the cached prefix.
+    let note = twanagent_service::capabilities::turn_note(conversation_id);
+    if !note.is_empty() {
+        messages.push(json!({ "role": "user", "content": note }));
+    }
     messages
 }
 
@@ -354,6 +359,27 @@ fn persist_fold(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_prompt_forbids_shell_file_edits_for_every_model() {
+        let prompt = build_prompt(
+            Path::new("workspace"),
+            &[],
+            None,
+            "",
+            "approve-all",
+            "any-model",
+            false,
+            "chat",
+        );
+        let text = prompt[0]["content"].as_str().unwrap();
+        assert!(text.contains("edit_file"), "{text}");
+        assert!(text.contains("write_file"), "{text}");
+        assert!(
+            text.contains("Never change file contents from the shell"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn the_next_round_starts_from_the_stored_prompt_and_summary() {

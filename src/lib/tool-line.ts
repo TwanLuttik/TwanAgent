@@ -169,23 +169,28 @@ export function finishedCountLine(row: Pick<FinishedToolCount, "type" | "title" 
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** How many of the latest calls stay on screen while a turn is still running. */
+export const LIVE_TOOL_PREVIEW = 3;
+
 /**
- * Design V2 keeps one tool line, the latest call, so the text can change in place.
- * Subagent cards stay. Each one opens a chat.
+ * Design V2 keeps the latest few tool lines while a turn is running, so the
+ * call in progress stays on screen without the whole trail. Subagent cards stay.
+ * Each one opens a chat.
  */
 export function collapsedToolRows<T extends { label: string }>(rows: readonly T[]): T[] {
-  let latest = -1;
-  for (let i = rows.length - 1; i >= 0; i--) {
+  const keep = new Set<number>();
+  let kept = 0;
+  for (let i = rows.length - 1; i >= 0 && kept < LIVE_TOOL_PREVIEW; i--) {
     if (!isSubagentLabel(rows[i]?.label ?? "")) {
-      latest = i;
-      break;
+      keep.add(i);
+      kept += 1;
     }
   }
-  const kept: T[] = [];
+  const out: T[] = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) continue;
-    if (isSubagentLabel(row.label) || i === latest) kept.push(row);
+    if (isSubagentLabel(row.label) || keep.has(i)) out.push(row);
   }
-  return kept;
+  return out;
 }

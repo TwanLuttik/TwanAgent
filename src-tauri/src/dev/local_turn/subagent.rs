@@ -643,7 +643,7 @@ fn subagent_system(
         format!("\nJourney knowledge:\n{}", knowledge.trim())
     };
     format!(
-        "{who}\nWorkspace: {workspace}\nTask: {description}\n{limits}\n{}\nBe concise. End with a clear summary of findings or work done.{knowledge_block}",
+        "{who}\nWorkspace: {workspace}\nTask: {description}\n{limits}\n{}\nEdit files only with edit_file or write_file. Never change file contents from the shell. Be concise. End with a clear summary of findings or work done.{knowledge_block}",
         permission_system_line(permission)
     )
 }

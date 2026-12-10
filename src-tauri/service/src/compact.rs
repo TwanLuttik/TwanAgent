@@ -86,22 +86,34 @@ pub fn prompt_with_reserve(prompt_tokens: u64, reserve: u64) -> u64 {
 }
 
 /// `prompt_tokens` is the previous request. Zero means this turn has not measured a prompt yet.
-pub fn budget_action(prompt_tokens: u64, window: u64, can_fold: bool) -> BudgetAction {
-    if !prompt_exceeds_window(prompt_tokens, window) && !should_auto_compact(prompt_tokens, window)
-    {
+/// `fold_at` folds one step early (the long-context price). Zero leaves only the 80% window rule.
+/// Crossing the hard window still folds harder, or stops when folding is not possible.
+pub fn budget_action(
+    prompt_tokens: u64,
+    window: u64,
+    fold_at: u64,
+    can_fold: bool,
+) -> BudgetAction {
+    if prompt_tokens == 0 {
         return BudgetAction::Send;
     }
-    if prompt_exceeds_window(prompt_tokens, window) {
-        return if can_fold {
-            BudgetAction::Fold { times: 4 }
-        } else {
+    let over_window = prompt_exceeds_window(prompt_tokens, window);
+    let over_fold =
+        (fold_at > 0 && prompt_tokens >= fold_at) || should_auto_compact(prompt_tokens, window);
+    if !over_window && !over_fold {
+        return BudgetAction::Send;
+    }
+    if !can_fold {
+        return if over_window {
             BudgetAction::Stop
+        } else {
+            BudgetAction::Send
         };
     }
-    if can_fold {
-        BudgetAction::Fold { times: 1 }
+    if over_window {
+        BudgetAction::Fold { times: 4 }
     } else {
-        BudgetAction::Send
+        BudgetAction::Fold { times: 1 }
     }
 }
 
@@ -173,30 +185,18 @@ pub fn messages_for_context(stored: &[Value], current: Option<&Compaction>) -> V
     out
 }
 
-/// Messages the provider should see. Reasoning stays on the transcript and is not sent again.
-/// Stored rows stay intact. This copy shortens old tool bodies, old write arguments, and old images.
+/// Messages the provider should see.
+///
+/// Stored rows stay intact. Old tool bodies and images are sent again unchanged:
+/// xAI's prompt cache is a prefix, and editing an earlier message drops the hit
+/// back to the system prompt. Old `write_file` / `edit_file` arguments are still
+/// dropped so a "[N characters]" note is not copied into the next edit.
 pub fn api_messages(context: &[Value]) -> Vec<Value> {
     let latest_assistant = context.iter().rposition(|msg| role(msg) == "assistant");
-    let latest_tool_ids = context
-        .iter()
-        .rposition(|msg| role(msg) == "assistant" && has_tool_calls(msg))
-        .map(|index| tool_call_ids(&context[index]))
-        .unwrap_or_default();
-    let latest_user = context.iter().rposition(|msg| role(msg) == "user");
-    let latest_image_user = context
-        .iter()
-        .rposition(|msg| role(msg) == "user" && has_images(msg));
     context
         .iter()
         .enumerate()
-        .filter_map(|(index, msg)| {
-            api_message(
-                msg,
-                latest_assistant == Some(index),
-                &latest_tool_ids,
-                keeps_images(index, latest_user, latest_image_user),
-            )
-        })
+        .filter_map(|(index, msg)| api_message(msg, latest_assistant == Some(index)))
         .collect()
 }
 
@@ -307,73 +307,6 @@ fn is_failure(msg: &Value) -> bool {
         || content_str(msg).starts_with(FAILURE_PREFIX)
 }
 
-const TOOL_COPY_HEAD: usize = 400;
-
-fn tool_call_ids(msg: &Value) -> Vec<String> {
-    msg.get("tool_calls")
-        .and_then(Value::as_array)
-        .map(|calls| {
-            calls
-                .iter()
-                .filter_map(|call| call.get("id").and_then(Value::as_str).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn has_images(msg: &Value) -> bool {
-    msg.get("images")
-        .and_then(Value::as_array)
-        .is_some_and(|rows| !rows.is_empty())
-}
-
-fn keeps_images(
-    index: usize,
-    latest_user: Option<usize>,
-    latest_image_user: Option<usize>,
-) -> bool {
-    latest_user == Some(index) || latest_image_user == Some(index)
-}
-
-fn elide_tool_body(text: &str) -> String {
-    let count = text.chars().count();
-    if count <= TOOL_COPY_HEAD {
-        return text.to_string();
-    }
-    let head: String = text.chars().take(TOOL_COPY_HEAD).collect();
-    let omitted = count - TOOL_COPY_HEAD;
-    match path_in_text(text).filter(|path| !head.contains(path.as_str())) {
-        Some(path) => format!("{head}\n{path}\n[{omitted} characters omitted]"),
-        None => format!("{head}\n[{omitted} characters omitted]"),
-    }
-}
-
-fn path_in_text(text: &str) -> Option<String> {
-    if let Some(rest) = text.split("\"path\"").nth(1) {
-        let rest = rest.trim_start().trim_start_matches(':').trim_start();
-        if let Some(quoted) = rest.strip_prefix('"') {
-            if let Some(end) = quoted.find('"') {
-                let path = &quoted[..end];
-                if !path.is_empty() {
-                    return Some(path.to_string());
-                }
-            }
-        }
-    }
-    for token in text.split_whitespace() {
-        let token = token.trim_matches(|c: char| {
-            matches!(
-                c,
-                ',' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}'
-            )
-        });
-        if (token.contains('/') || token.contains('\\')) && token.len() < 300 {
-            return Some(token.to_string());
-        }
-    }
-    None
-}
-
 fn elide_write_args(name: &str, arguments: &str) -> String {
     if name != "write_file" && name != "edit_file" {
         return arguments.to_string();
@@ -384,12 +317,19 @@ fn elide_write_args(name: &str, arguments: &str) -> String {
     let Some(obj) = value.as_object_mut() else {
         return arguments.to_string();
     };
+    // A "[N characters]" marker sits in the same field the model must fill with
+    // source text, so later turns copy it into a real edit and the edit fails.
+    // Drop the body instead. The path stays so the model still knows which file.
+    let mut dropped = false;
     for key in ["contents", "old_string", "new_string"] {
-        if let Some(text) = obj.get(key).and_then(Value::as_str) {
-            let marker = format!("[{} characters]", text.chars().count());
-            obj.insert(key.to_string(), Value::String(marker));
+        if obj.remove(key).is_some() {
+            dropped = true;
         }
     }
+    if !dropped {
+        return arguments.to_string();
+    }
+    obj.insert("omitted".to_string(), Value::Bool(true));
     serde_json::to_string(&value).unwrap_or_else(|_| arguments.to_string())
 }
 
@@ -416,31 +356,7 @@ fn elide_tool_calls(calls: Value) -> Value {
     )
 }
 
-fn filename_note(msg: &Value) -> String {
-    let text = content_str(msg);
-    let extra: Vec<String> = image_names(msg)
-        .into_iter()
-        .map(|name| format!("[image: {name}]"))
-        .filter(|line| !text.contains(line.as_str()))
-        .collect();
-    if extra.is_empty() {
-        text
-    } else {
-        let lines = extra.join("\n");
-        if text.is_empty() {
-            lines
-        } else {
-            format!("{text}\n{lines}")
-        }
-    }
-}
-
-fn api_message(
-    msg: &Value,
-    latest_assistant: bool,
-    latest_tool_ids: &[String],
-    keep_images: bool,
-) -> Option<Value> {
+fn api_message(msg: &Value, latest_assistant: bool) -> Option<Value> {
     if is_compaction_event(msg) || is_failure(msg) {
         return None;
     }
@@ -454,37 +370,27 @@ fn api_message(
                 .get("tool_call_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let raw = content_str(msg);
-            let content = if latest_tool_ids.iter().any(|kept| kept == id) {
-                raw
-            } else {
-                elide_tool_body(&raw)
-            };
             Some(json!({
                 "role": "tool",
                 "tool_call_id": id,
-                "content": content,
+                "content": content_str(msg),
             }))
         }
         "user" => {
-            if keep_images {
-                let mut out = json!({
-                    "role": "user",
-                    "content": msg.get("content").cloned().unwrap_or_else(|| Value::String(String::new())),
-                });
-                if let Some(images) = msg
-                    .get("images")
-                    .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
-                {
-                    out["images"] = images.clone();
-                }
-                Some(out)
-            } else {
-                Some(json!({
-                    "role": "user",
-                    "content": filename_note(msg),
-                }))
+            let mut out = json!({
+                "role": "user",
+                "content": msg
+                    .get("content")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(String::new())),
+            });
+            if let Some(images) = msg
+                .get("images")
+                .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
+            {
+                out["images"] = images.clone();
             }
+            Some(out)
         }
         "assistant" => {
             let calls = msg
@@ -735,7 +641,7 @@ mod tests {
             window
         ));
         assert_eq!(
-            budget_action(prompt_with_reserve(400_000, 128_000), window, true),
+            budget_action(prompt_with_reserve(400_000, 128_000), window, 0, true),
             BudgetAction::Fold { times: 4 }
         );
     }
@@ -745,16 +651,24 @@ mod tests {
         assert!(should_auto_compact(400_000, 500_000));
         assert!(!should_auto_compact(399_999, 500_000));
         assert_eq!(
-            budget_action(400_000, 500_000, true),
+            budget_action(400_000, 500_000, 0, true),
             BudgetAction::Fold { times: 1 }
         );
-        assert_eq!(budget_action(399_999, 500_000, true), BudgetAction::Send);
+        assert_eq!(budget_action(399_999, 500_000, 0, true), BudgetAction::Send);
         assert_eq!(
-            budget_action(500_333, 500_000, true),
+            budget_action(500_333, 500_000, 0, true),
             BudgetAction::Fold { times: 4 }
         );
-        assert_eq!(budget_action(500_333, 500_000, false), BudgetAction::Stop);
-        assert_eq!(budget_action(0, 500_000, true), BudgetAction::Send);
+        assert_eq!(budget_action(500_333, 500_000, 0, false), BudgetAction::Stop);
+        assert_eq!(budget_action(0, 500_000, 0, true), BudgetAction::Send);
+        // Grok's long-context price starts at 200k, below 80% of the 500k window.
+        assert_eq!(
+            budget_action(200_000, 500_000, 200_000, true),
+            BudgetAction::Fold { times: 1 }
+        );
+        assert_eq!(budget_action(199_999, 500_000, 200_000, true), BudgetAction::Send);
+        assert_eq!(budget_action(200_000, 500_000, 200_000, false), BudgetAction::Send);
+        assert_eq!(budget_action(500_000, 500_000, 200_000, false), BudgetAction::Stop);
     }
 
     #[test]
@@ -877,9 +791,7 @@ mod tests {
         let new_tool = api.iter().find(|msg| msg["tool_call_id"] == "w2").unwrap();
         let old_body = old_tool["content"].as_str().unwrap();
         let new_body = new_tool["content"].as_str().unwrap();
-        assert!(old_body.len() < long.len());
-        assert!(old_body.contains("src/old.rs"));
-        assert!(old_body.contains("omitted"));
+        assert!(old_body.contains(&long), "old tool text stays so the cache prefix matches");
         assert!(new_body.contains(&long));
         let old_call = api
             .iter()
@@ -893,13 +805,68 @@ mod tests {
         let new_arguments = new_call["tool_calls"][0]["arguments"].as_str().unwrap();
         assert!(!old_arguments.contains(&"a".repeat(50)));
         assert!(old_arguments.contains("src/old.rs"));
-        assert!(old_arguments.contains("characters"));
+        assert!(old_arguments.contains("\"omitted\":true"));
+        assert!(!old_arguments.contains("characters]"));
         assert!(new_arguments.contains("fresh file"));
         let rendered = serde_json::to_string(&api).unwrap();
-        assert!(!rendered.contains("data:image/png;base64,aaaa"));
+        assert!(rendered.contains("data:image/png;base64,aaaa"));
         assert!(rendered.contains("old.png"));
         assert!(rendered.contains("data:image/png;base64,bbbb"));
         assert_eq!(old_call["thinking"][0]["text"], "looked at the old file");
         assert_eq!(old_call["reasoning_items"][0]["text"], "keep this");
+    }
+
+    #[test]
+    fn history_does_not_give_a_model_a_copyable_edit() {
+        let edit_args = serde_json::json!({
+            "path": "src/admin.rs",
+            "old_string": "fn checked_in() {}\n",
+            "new_string": "fn checked_in() { let _ = 1; }\n",
+        })
+        .to_string();
+        let write_args = serde_json::json!({
+            "path": "src/note.rs",
+            "contents": "real file body\n",
+        })
+        .to_string();
+        let shell_args = serde_json::json!({
+            "command": "echo hello",
+            "description": "Say hello",
+        })
+        .to_string();
+        let messages = vec![
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    { "id": "e1", "name": "edit_file", "arguments": edit_args },
+                    { "id": "w1", "name": "write_file", "arguments": write_args },
+                    { "id": "s1", "name": "run_command", "arguments": shell_args },
+                ]
+            }),
+            json!({ "role": "tool", "tool_call_id": "e1", "content": "edited" }),
+            json!({ "role": "tool", "tool_call_id": "w1", "content": "wrote" }),
+            json!({ "role": "tool", "tool_call_id": "s1", "content": "hello" }),
+            json!({ "role": "assistant", "content": "done" }),
+        ];
+        let api = api_messages(&messages);
+        let calls = api[0]["tool_calls"].as_array().unwrap();
+        for call in calls {
+            let name = call["name"].as_str().unwrap();
+            let arguments = call["arguments"].as_str().unwrap();
+            if name == "run_command" {
+                assert!(arguments.contains("echo hello"), "{arguments}");
+                continue;
+            }
+            let parsed: Value = serde_json::from_str(arguments).unwrap();
+            assert!(parsed.get("old_string").is_none(), "{name} {arguments}");
+            assert!(parsed.get("new_string").is_none(), "{name} {arguments}");
+            assert!(parsed.get("contents").is_none(), "{name} {arguments}");
+            assert!(parsed.get("path").is_some(), "{name} {arguments}");
+            assert_eq!(parsed["omitted"], true, "{name} {arguments}");
+            assert!(!arguments.contains("fn checked_in"), "{arguments}");
+            assert!(!arguments.contains("real file body"), "{arguments}");
+            assert!(!arguments.contains("characters]"), "{arguments}");
+        }
     }
 }

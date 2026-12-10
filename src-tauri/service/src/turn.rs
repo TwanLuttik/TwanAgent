@@ -557,7 +557,8 @@ pub fn budget_fit(
         prompt_tokens,
         crate::providers::registry::output_reserve(model_name),
     );
-    match crate::compact::budget_action(measured, window, can_fold) {
+    let fold_at = crate::providers::registry::compact_at(model_name, window);
+    match crate::compact::budget_action(measured, window, fold_at, can_fold) {
         crate::compact::BudgetAction::Send => Fit::Ready,
         crate::compact::BudgetAction::Stop => Fit::TooBig,
         crate::compact::BudgetAction::Fold { times } => match fold(times) {
@@ -1252,7 +1253,6 @@ mod tests {
         let workspace = LocalWorkspace {
             root: project.clone(),
         };
-        let marker = project.join("ran.txt");
         let host_result = {
             let ask = {
                 let shell = gate.shell.clone();
@@ -1272,12 +1272,12 @@ mod tests {
                 &host,
                 "ask",
                 "run_command",
-                &format!(r#"{{"command":"echo ran > {}"}}"#, marker.display()),
+                r#"{"command":"echo ran"}"#,
             )
             .unwrap()
         };
         assert!(!host_result.contains("skipped"), "{host_result}");
-        assert!(marker.exists(), "the approved command did not run");
+        assert!(host_result.contains("ran"), "{host_result}");
     }
 
     #[test]

@@ -477,6 +477,12 @@ function ToolCountPop({
   );
 }
 
+function plainToolCount(rows: readonly { label: string }[]): number {
+  let count = 0;
+  for (const row of rows) if (!isSubagentLabel(row.label)) count += 1;
+  return count;
+}
+
 function ToolTrailRows({
   rows,
   summary = "",
@@ -499,11 +505,16 @@ function ToolTrailRows({
   const designV2 = useDesignV2();
   const [open, setOpen] = useState(false);
   const doneSummary = designV2 && !spinningLast ? summary : "";
+  const running = designV2 && !doneSummary;
+  const preview = collapsedToolRows(rows);
+  const hiddenEarlier = running ? Math.max(0, plainToolCount(rows) - plainToolCount(preview)) : 0;
   const shown = !designV2
     ? rows
     : doneSummary
-      ? collapsedToolRows(rows).filter((row) => isSubagentLabel(row.label))
-      : collapsedToolRows(rows);
+      ? preview.filter((row) => isSubagentLabel(row.label))
+      : open
+        ? rows
+        : preview;
   const latest = rows[rows.length - 1];
   return (
     <div className="mb-3" aria-label="Tool activity">
@@ -539,11 +550,23 @@ function ToolTrailRows({
           </ToolCallBody>
         ) : null}
         <div className={doneSummary && shown.length ? "mt-1" : undefined}>
+          {hiddenEarlier > 0 ? (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={open ? "Show the latest tool calls" : `Show ${hiddenEarlier} earlier tool calls`}
+              onClick={() => setOpen((value) => !value)}
+              className="flex items-center gap-2 py-0.5 text-left text-[13px] leading-5 text-muted/80 hover:text-ink"
+            >
+              <Symbol name={open ? "chevron.down" : "chevron.right"} className="size-3 shrink-0" />
+              <span>{open ? "Show latest" : `${hiddenEarlier} earlier`}</span>
+            </button>
+          ) : null}
         {shown.map((row, i) => {
           const lineOnly = designV2 && !isSubagentLabel(row.label);
           return (
             <motion.div
-              key={lineOnly ? "tool-line" : `${row.label}-${i}`}
+              key={lineOnly ? `tool-${rows.indexOf(row)}` : `${row.label}-${i}`}
               initial={!lineOnly && i >= animateFrom ? { opacity: 0, y: 6 } : false}
               animate={{ opacity: 1, y: 0 }}
               transition={REVEAL}

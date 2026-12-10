@@ -231,17 +231,15 @@ mod tests {
         let workspace = LocalWorkspace {
             root: dir.path().to_path_buf(),
         };
-        let marker = dir.path().join("ran.txt");
         let result = dispatch(
             &workspace,
             &Skip,
             "ask",
             "run_command",
-            &format!(r#"{{"command":"echo ran > {}"}}"#, marker.display()),
+            r#"{"command":"echo ran"}"#,
         )
         .unwrap();
         assert_eq!(result, "User skipped this command.");
-        assert!(!marker.exists());
     }
 
     #[test]
@@ -322,6 +320,72 @@ mod tests {
         assert_eq!(
             tool_status("read_file", r#"{"path":"src.rs"}"#),
             "Reading src.rs"
+        );
+    }
+
+    #[test]
+    fn any_model_dispatch_rejects_placeholder_edits_and_shell_rewrites() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ticket.rs"), "fn checked_in() {}\n").unwrap();
+        struct Allow;
+        impl ToolHost for Allow {
+            fn allow_shell(&self, _command: &str) -> bool {
+                true
+            }
+        }
+        let workspace = LocalWorkspace {
+            root: dir.path().to_path_buf(),
+        };
+        let edit = dispatch(
+            &workspace,
+            &Allow,
+            "approve-all",
+            "edit_file",
+            r#"{"path":"ticket.rs","old_string":"[16 characters]","new_string":"fn checked_in() { true }\n"}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(edit.contains("history placeholder"), "{edit}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ticket.rs")).unwrap(),
+            "fn checked_in() {}\n"
+        );
+        let write = dispatch(
+            &workspace,
+            &Allow,
+            "approve-all",
+            "write_file",
+            r#"{"path":"fresh.rs","contents":"[163 characters]"}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(write.contains("history placeholder"), "{write}");
+        assert!(!dir.path().join("fresh.rs").exists());
+        let shell = dispatch(
+            &workspace,
+            &Allow,
+            "approve-all",
+            "run_command",
+            r#"{"command":"python3 -c 'open(\"ticket.rs\",\"w\").write(\"x\")'","description":"rewrite"}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(shell.contains("edit_file"), "{shell}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ticket.rs")).unwrap(),
+            "fn checked_in() {}\n"
+        );
+        dispatch(
+            &workspace,
+            &Allow,
+            "approve-all",
+            "edit_file",
+            r#"{"path":"ticket.rs","old_string":"fn checked_in() {}\n","new_string":"fn checked_in() { true }\n"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ticket.rs")).unwrap(),
+            "fn checked_in() { true }\n"
         );
     }
 }

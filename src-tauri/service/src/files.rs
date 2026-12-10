@@ -103,7 +103,271 @@ pub fn numbered_lines(text: &str, offset: Option<u32>, limit: Option<u32>) -> Re
     Ok(out)
 }
 
+fn is_history_placeholder(value: &str) -> bool {
+    let text = value.trim();
+    let Some(rest) = text.strip_prefix('[') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(" characters]") else {
+        return false;
+    };
+    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Shell commands that rewrite file contents. Every model shares this gate, so a
+/// Python `write_text`, an in-place `sed`, or a redirect cannot stand in for edit_file.
+pub fn refuse_shell_file_edit(command: &str) -> Result<()> {
+    if command_rewrites_files(command) {
+        return Err(Error::Other(
+            "run_command cannot edit files. Use edit_file for changes or write_file to create a file.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn command_rewrites_files(command: &str) -> bool {
+    writes_file_api(command) || inplace_editor(command) || {
+        let cleaned = strip_quoted_and_heredocs(command);
+        has_file_redirect(&cleaned) || tee_writes_a_file(&cleaned)
+    }
+}
+
+fn writes_file_api(command: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "write_text(",
+        "write_bytes(",
+        ".write(",
+        "writeFile(",
+        "writeFileSync(",
+        "writeTextFile(",
+        "File.write(",
+    ];
+    NEEDLES.iter().any(|needle| command.contains(needle)) || opens_for_writing(command)
+}
+
+fn opens_for_writing(command: &str) -> bool {
+    if !command.contains("open(") {
+        return false;
+    }
+    const MODES: &[&str] = &[
+        "\"w\"", "\"w+\"", "\"wb\"", "\"a\"", "\"a+\"", "\"ab\"", "\"x\"", "'w'", "'w+'", "'wb'",
+        "'a'", "'a+'", "'ab'", "'x'",
+    ];
+    MODES.iter().any(|mode| command.contains(mode))
+}
+
+fn inplace_editor(command: &str) -> bool {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    for (i, token) in tokens.iter().enumerate() {
+        let bare = token.rsplit('/').next().unwrap_or(token);
+        if bare != "sed" && bare != "perl" && bare != "ruby" {
+            continue;
+        }
+        for later in tokens.iter().skip(i + 1).take(6) {
+            if later.starts_with('|')
+                || later.starts_with(';')
+                || later.starts_with("&&")
+                || later.starts_with("||")
+            {
+                break;
+            }
+            if is_inplace_flag(later) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_inplace_flag(flag: &str) -> bool {
+    let flag = flag.trim_matches(|c| c == '\'' || c == '"');
+    if flag == "--in-place" || flag.starts_with("--in-place=") {
+        return true;
+    }
+    if !flag.starts_with('-') || flag.starts_with("--") {
+        return false;
+    }
+    let body = flag[1..].split('.').next().unwrap_or("");
+    !body.is_empty() && body.chars().all(|c| c.is_ascii_alphabetic()) && body.contains('i')
+}
+
+fn tee_writes_a_file(cleaned: &str) -> bool {
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    for (i, token) in tokens.iter().enumerate() {
+        let bare = token.rsplit('/').next().unwrap_or(token);
+        if bare != "tee" {
+            continue;
+        }
+        for later in tokens.iter().skip(i + 1) {
+            if later.starts_with('-') {
+                continue;
+            }
+            if later.starts_with('|') || *later == "&&" || *later == "||" || *later == ";" {
+                break;
+            }
+            if *later == "/dev/null" {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn has_file_redirect(cleaned: &str) -> bool {
+    let bytes = cleaned.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'>' {
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
+            i += 2;
+            continue;
+        }
+        if i > 0 && (bytes[i - 1] == b'-' || bytes[i - 1] == b'=') {
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i + 1] == b'&' {
+            i += 2;
+            continue;
+        }
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'>' || bytes[j] == b'|') {
+            j += 1;
+        }
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() {
+            return true;
+        }
+        let rest = &cleaned[j..];
+        let target = rest
+            .split(|c: char| c.is_whitespace() || c == ';' || c == '|' || c == '&' || c == ')')
+            .next()
+            .unwrap_or("");
+        if target.is_empty() || target == "/dev/null" || target.chars().all(|c| c.is_ascii_digit())
+        {
+            i = j.max(i + 1);
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn strip_quoted_and_heredocs(command: &str) -> String {
+    let chars: Vec<char> = command.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\'' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '\'' {
+                    i += 1;
+                }
+                if i < chars.len() {
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            '"' => {
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\\' {
+                        i = (i + 2).min(chars.len());
+                        continue;
+                    }
+                    if chars[i] == '"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            '<' if i + 1 < chars.len() && chars[i + 1] == '<' => {
+                if i + 2 < chars.len() && chars[i + 2] == '<' {
+                    out.push('<');
+                    out.push('<');
+                    out.push('<');
+                    i += 3;
+                    continue;
+                }
+                i += 2;
+                if i < chars.len() && chars[i] == '-' {
+                    i += 1;
+                }
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+                let quoted = i < chars.len() && (chars[i] == '\'' || chars[i] == '"');
+                let quote = if quoted { chars[i] } else { '\0' };
+                if quoted {
+                    i += 1;
+                }
+                let mut delim = String::new();
+                if quoted {
+                    while i < chars.len() && chars[i] != quote {
+                        delim.push(chars[i]);
+                        i += 1;
+                    }
+                    if i < chars.len() {
+                        i += 1;
+                    }
+                } else {
+                    while i < chars.len() && !chars[i].is_whitespace() {
+                        delim.push(chars[i]);
+                        i += 1;
+                    }
+                }
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == '\n' {
+                    i += 1;
+                }
+                if !delim.is_empty() {
+                    let rest: String = chars[i..].iter().collect();
+                    if let Some(pos) = heredoc_end(&rest, &delim) {
+                        i += pos;
+                    } else {
+                        i = chars.len();
+                    }
+                }
+                out.push(' ');
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn heredoc_end(rest: &str, delim: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\n', '\r']).trim();
+        if trimmed == delim {
+            return Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    None
+}
+
 pub fn write_file(workspace: &Path, rel: &str, contents: &str) -> Result<()> {
+    if is_history_placeholder(contents) {
+        return Err(Error::Other(
+            "contents is a history placeholder, not file text. Call write_file with the real file contents.".into(),
+        ));
+    }
     if contents.len() > WRITE_LIMIT {
         return Err(Error::Other(format!(
             "write is larger than {WRITE_LIMIT} bytes"
@@ -119,7 +383,19 @@ pub fn write_file(workspace: &Path, rel: &str, contents: &str) -> Result<()> {
 
 pub fn edit_file(workspace: &Path, rel: &str, old: &str, new: &str) -> Result<()> {
     if old.is_empty() {
-        return Err(Error::Other("old_string is empty".into()));
+        return Err(Error::Other(
+            "old_string is empty. Send the exact text from the file; do not replay an omitted history record.".into(),
+        ));
+    }
+    if is_history_placeholder(old) {
+        return Err(Error::Other(
+            "old_string is a history placeholder, not file text. Read the file and call edit_file with the real text. Do not copy omitted history, and do not edit the file from the shell.".into(),
+        ));
+    }
+    if is_history_placeholder(new) {
+        return Err(Error::Other(
+            "new_string is a history placeholder, not file text. Call edit_file with the real replacement.".into(),
+        ));
     }
     let current = read_file(workspace, rel)?;
     let matches = current.matches(old).count();
@@ -158,6 +434,7 @@ pub fn run_command(workspace: &Path, command: &str) -> Result<String> {
     if trimmed.is_empty() {
         return Err(Error::Other("command is empty".into()));
     }
+    refuse_shell_file_edit(trimmed)?;
     let cancel = COMMAND_CANCEL.with(|slot| slot.take());
     let outcome = run_command_timed(workspace, trimmed, cancel.as_ref(), COMMAND_TIMEOUT);
     COMMAND_CANCEL.with(|slot| slot.set(cancel));
@@ -455,6 +732,126 @@ mod tests {
         assert!(err
             .to_string()
             .contains("offset is past the end of the file (60 lines)"));
+    }
+
+    #[test]
+    fn a_history_placeholder_is_not_file_text() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("ticket.rs"), "fn checked_in() {}\n").unwrap();
+
+        let edit = edit_file(
+            root.path(),
+            "ticket.rs",
+            "[16 characters]",
+            "fn checked_in() { let _ = 1; }\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(edit.contains("history placeholder"), "{edit}");
+        assert!(edit.contains("edit_file"), "{edit}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("ticket.rs")).unwrap(),
+            "fn checked_in() {}\n"
+        );
+
+        let replacement = edit_file(
+            root.path(),
+            "ticket.rs",
+            "fn checked_in() {}\n",
+            "[16 characters]",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(replacement.contains("history placeholder"), "{replacement}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("ticket.rs")).unwrap(),
+            "fn checked_in() {}\n"
+        );
+
+        let write = write_file(root.path(), "migration.sql", "[163 characters]")
+            .unwrap_err()
+            .to_string();
+        assert!(write.contains("history placeholder"), "{write}");
+        assert!(write.contains("write_file"), "{write}");
+        assert!(!root.path().join("migration.sql").exists());
+
+        edit_file(
+            root.path(),
+            "ticket.rs",
+            "fn checked_in() {}\n",
+            "fn checked_in() { true }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("ticket.rs")).unwrap(),
+            "fn checked_in() { true }\n"
+        );
+    }
+
+    #[test]
+    fn the_shell_cannot_rewrite_a_file_for_any_model() {
+        let refused = [
+            "python3 - << 'PY'\nfrom pathlib import Path\np = Path('a.ts')\np.write_text(text)\nPY\n",
+            "python3 -c 'open(\"a.txt\",\"w\").write(\"x\")'",
+            "python3 -c 'Path(\"a.ts\").write_bytes(b\"x\")'",
+            "node -e 'fs.writeFileSync(\"a\",\"b\")'",
+            "ruby -e 'File.write(\"a\",\"b\")'",
+            "sed -i 's/a/b/' file.txt",
+            "sed -i.bak 's/a/b/' file.txt",
+            "sed --in-place 's/a/b/' file.txt",
+            "perl -pi -e 's/a/b/' file.txt",
+            "ruby -i -pe 'gsub(/a/,\"b\")' file.txt",
+            "echo hi > out.txt",
+            "echo hi >out.txt",
+            "echo hi >> out.txt",
+            "echo hi 2> err.txt",
+            "echo hi &> out.txt",
+            "echo hi | tee out.txt",
+            "echo hi | tee -a out.txt",
+        ];
+        for command in refused {
+            let err = refuse_shell_file_edit(command).unwrap_err().to_string();
+            assert!(
+                err.contains("edit_file") && err.contains("write_file"),
+                "{command}: {err}"
+            );
+        }
+
+        let allowed = [
+            "echo hello",
+            "ls 2>&1",
+            "echo hi > /dev/null",
+            "echo hi &> /dev/null",
+            "sed 's/a/b/' file.txt",
+            "perl -pe 's/a/b/' file.txt",
+            "python3 -c 'print(1 > 0)'",
+            "python3 - << 'PY'\nprint(1 > 0)\nPY\n",
+            "echo \"a > b\"",
+            "git status",
+            "cargo test",
+            "foo >= 1",
+            "a -> b",
+            "a => b",
+        ];
+        for command in allowed {
+            refuse_shell_file_edit(command).unwrap_or_else(|err| panic!("{command}: {err}"));
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("ticket.rs"), "fn checked_in() {}\n").unwrap();
+        let err = run_command(
+            root.path(),
+            "python3 - << 'PY'\nfrom pathlib import Path\np = Path('ticket.rs')\ntext = p.read_text()\np.write_text(text.replace('checked_in', 'void'))\nPY\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("edit_file"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("ticket.rs")).unwrap(),
+            "fn checked_in() {}\n"
+        );
+        let ok = run_command(root.path(), "echo hello").unwrap();
+        assert!(ok.contains("hello"), "{ok}");
     }
 }
 

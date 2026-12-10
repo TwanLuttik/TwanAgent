@@ -3,30 +3,59 @@ import { describe, it } from "node:test";
 import { collapsedToolRows, finishedCountLine, finishedToolCounts, finishedToolLine } from "../tool-line.ts";
 
 describe("collapsedToolRows", () => {
-  it("keeps only the latest tool call", () => {
-    const rows = [{ label: "Read README.md" }, { label: "Searched \\.env in e-platform" }, { label: "Edited app.ts" }];
-    assert.deepEqual(collapsedToolRows(rows), [{ label: "Edited app.ts" }]);
+  it("keeps the latest three tool calls", () => {
+    const rows = [
+      { label: "Read README.md" },
+      { label: "Searched \\.env in e-platform" },
+      { label: "Edited app.ts" },
+      { label: "Ran tests" },
+    ];
+    assert.deepEqual(collapsedToolRows(rows), [
+      { label: "Searched \\.env in e-platform" },
+      { label: "Edited app.ts" },
+      { label: "Ran tests" },
+    ]);
+  });
+
+  it("keeps a short trail whole", () => {
+    const rows = [{ label: "Read README.md" }, { label: "Edited app.ts" }];
+    assert.deepEqual(collapsedToolRows(rows), rows);
   });
 
   it("returns nothing when there are no calls", () => {
     assert.deepEqual(collapsedToolRows([]), []);
   });
 
-  it("keeps subagent cards and the latest other call", () => {
+  it("keeps subagent cards and the latest three other calls", () => {
     const rows = [
       { label: "Read README.md" },
       { label: "Subagent: Find the parser" },
-      { label: "Searched \\.env in e-platform" },
+      { label: "Searched src" },
+      { label: "Edited app.ts" },
+      { label: "Ran tests" },
     ];
     assert.deepEqual(collapsedToolRows(rows), [
       { label: "Subagent: Find the parser" },
-      { label: "Searched \\.env in e-platform" },
+      { label: "Searched src" },
+      { label: "Edited app.ts" },
+      { label: "Ran tests" },
     ]);
   });
 
-  it("leaves a trailing subagent after the one tool line", () => {
-    const rows = [{ label: "Read README.md" }, { label: "Edited app.ts" }, { label: "Subagent" }];
-    assert.deepEqual(collapsedToolRows(rows), [{ label: "Edited app.ts" }, { label: "Subagent" }]);
+  it("leaves a trailing subagent after the latest calls", () => {
+    const rows = [
+      { label: "Read README.md" },
+      { label: "Searched src" },
+      { label: "Edited app.ts" },
+      { label: "Ran tests" },
+      { label: "Subagent" },
+    ];
+    assert.deepEqual(collapsedToolRows(rows), [
+      { label: "Searched src" },
+      { label: "Edited app.ts" },
+      { label: "Ran tests" },
+      { label: "Subagent" },
+    ]);
   });
 });
 

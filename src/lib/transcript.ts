@@ -58,6 +58,29 @@ function trailGroup(label: string): "read" | "list" | "search" | "find" | "edit"
   return null;
 }
 
+/** Query from a search label, such as `custody` from `Search custody`. */
+function searchPattern(label: string): string {
+  return label.trim().replace(/^Search\s+/, "").trim();
+}
+
+/**
+ * One search keeps its query. A run shows the count and the queries,
+ * so "Search 2 times" still says what was searched.
+ */
+function searchFoldLabel(labels: string[]): string {
+  if (labels.length <= 1) return labels[0] ?? "Search";
+  const seen = new Set<string>();
+  const patterns: string[] = [];
+  for (const label of labels) {
+    const pattern = searchPattern(label);
+    if (!pattern || seen.has(pattern)) continue;
+    seen.add(pattern);
+    patterns.push(pattern);
+  }
+  const times = `Search ${labels.length} times`;
+  return patterns.length === 0 ? times : `${times} · ${patterns.join(", ")}`;
+}
+
 /** Path a file tool touched, so repeated calls on it can share one tree. */
 function trailFileKey(group: "read" | "list" | "search" | "find" | "edit", command: string, change: ToolFileChange | null): string {
   if (group === "edit") {
@@ -133,12 +156,14 @@ export function foldToolTrailRows(
               ? "List 1 directory"
               : `List ${count} directories`
             : group === "search"
-              ? count === 1
-                ? "Search 1 time"
-                : `Search ${count} times`
-              : count === 1
-                ? "Find 1 pattern"
-                : `Find ${count} patterns`,
+              ? searchFoldLabel(labels.slice(i, j))
+              : group === "find"
+                ? count === 1
+                  ? "Find 1 pattern"
+                  : `Find ${count} patterns`
+                : count === 1
+                  ? labels[0] ?? group
+                  : `${group} ${count} times`,
           null,
           paths.join("\n"),
         ),
