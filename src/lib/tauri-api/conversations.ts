@@ -17,6 +17,10 @@ export type ConversationSummary = {
   context_window?: number | null;
   permission?: string | null;
   archived?: boolean;
+  /** Persona text for a bot. Empty on a normal chat. */
+  instructions?: string;
+  /** Bot that owns this background task. Empty on a normal chat. */
+  parent_id?: string | null;
   /** Latest user or assistant line, flattened. Empty when the chat has none. */
   preview?: string;
 };
@@ -78,6 +82,8 @@ function summaryFromHosted(row: Record<string, unknown>): ConversationSummary {
     context_window: (row.context_window as number | null | undefined) ?? null,
     permission: (row.permission as string | null | undefined) ?? null,
     archived: Boolean(row.archived),
+    instructions: typeof row.instructions === "string" ? row.instructions : "",
+    parent_id: (row.parent_id as string | null | undefined) ?? null,
   };
 }
 

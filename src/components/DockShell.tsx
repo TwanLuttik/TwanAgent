@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Symbol } from "./Symbol";
+import { cardClass } from "./ui/styles";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const DURATION = 0.42;
@@ -77,8 +78,8 @@ export function DockShell({
       }}
       onAnimationComplete={settleClosed}
       style={{ maxWidth: "100%" }}
-      className={`pointer-events-auto origin-top-right overflow-hidden border border-line/35 bg-canvas ${
-        card ? "rounded-2xl shadow-card" : "rounded-full"
+      className={`pointer-events-auto origin-top-right ${
+        card ? cardClass : "overflow-hidden rounded-full border border-line/35 bg-canvas"
       }`}
     >
       <button

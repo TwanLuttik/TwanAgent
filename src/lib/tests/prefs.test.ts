@@ -11,6 +11,7 @@ import {
   loadSidebarWidth,
   loadSidebarCollapsed,
   loadSidebarFocus,
+  loadSidebarList,
   loadPaneCollapsed,
   loadDesignV2,
   loadExpandEdits,
@@ -35,6 +36,7 @@ import {
   saveSidebarWidth,
   saveSidebarCollapsed,
   saveSidebarFocus,
+  saveSidebarList,
   savePaneCollapsed,
   saveGitChangesView,
   pushRecentWorkspace,
@@ -161,6 +163,16 @@ describe("sidebar width", () => {
   it("clamps a stored value that is out of range", () => {
     localStorage.setItem("twanagent.sidebarWidth", "40");
     assert.equal(loadSidebarWidth(), SIDEBAR_MIN);
+  });
+
+  it("remembers threads or projects in the sidebar", () => {
+    assert.equal(loadSidebarList(), "threads");
+    saveSidebarList("projects");
+    assert.equal(loadSidebarList(), "projects");
+    saveSidebarList("threads");
+    assert.equal(loadSidebarList(), "threads");
+    localStorage.setItem("twanagent.sidebarList", "nope");
+    assert.equal(loadSidebarList(), "threads");
   });
 
   it("remembers when the sidebar or the right pane is collapsed", () => {

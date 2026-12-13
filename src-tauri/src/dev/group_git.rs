@@ -2,7 +2,7 @@
 //! Paths that cross the group boundary are `alias/file`.
 
 use super::git::{
-    git_commit, git_diff, git_discard, git_file_at, git_ignored, git_stage, git_status_with,
+    git_commit_paths, git_diff, git_discard, git_file_at, git_ignored, git_stage, git_status_with,
     git_unstage, GitIgnored, GitTarget,
 };
 use super::group::{GroupLayout, GroupPath};
@@ -94,7 +94,7 @@ pub fn commit_one(layout: &GroupLayout, message: &str, paths: &[String]) -> Resu
     let scoped = one_member(layout, paths)?;
     let target = GitTarget::local(&scoped.root)?;
     git_stage(&target, &scoped.paths)?;
-    git_commit(&target, message)
+    git_commit_paths(&target, message, &scoped.paths)
 }
 
 pub fn open_member_error() -> Error {
@@ -274,6 +274,47 @@ mod tests {
         assert!(after.iter().any(|row| row.path == "web/file.txt"));
         assert!(!after.iter().any(|row| row.path == "api/file.txt"));
         assert!(commit_one(&layout, "nope", &[]).is_err());
+        drop(api_keep);
+        drop(web_keep);
+    }
+
+    #[test]
+    fn commit_one_does_not_include_other_staged_paths() {
+        let data = temp_dir();
+        let projects = temp_dir();
+        let (api_keep, api) = repo("api");
+        let (web_keep, web) = repo("web");
+        fs::write(api.join("extra.txt"), "extra\n").unwrap();
+        git(&api, &["add", "extra.txt"]);
+        fs::write(api.join("ship.txt"), "ship\n").unwrap();
+        let created = create_group(
+            data.path(),
+            projects.path(),
+            "apps",
+            &[api.clone(), web.clone()],
+        )
+        .unwrap();
+        let layout = crate::dev::group::layout(std::path::Path::new(&created.path)).unwrap();
+        commit_one(&layout, "ship", &["api/ship.txt".into()]).unwrap();
+        let out = Command::new("git")
+            .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])
+            .current_dir(&api)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let names = String::from_utf8_lossy(&out.stdout);
+        assert!(names.lines().any(|line| line == "ship.txt"), "{names}");
+        assert!(!names.lines().any(|line| line == "extra.txt"), "{names}");
+        let rows = status(&layout, false).unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.path == "api/extra.txt" && row.staged),
+            "{rows:?}"
+        );
         drop(api_keep);
         drop(web_keep);
     }

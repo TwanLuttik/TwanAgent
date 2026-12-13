@@ -75,9 +75,7 @@ export function PermissionsPane({
                   role="radio"
                   aria-checked={on}
                   onClick={() => onMode(item.id)}
-                  className={`rounded-lg border px-2.5 py-2 text-left ${
-                    on ? "border-accent bg-canvas" : "border-line/70 hover:bg-wash"
-                  }`}
+                  className="settings-choice rounded-[8px] border px-3 py-2.5 text-left"
                 >
                   <span className="block text-[13px] font-medium text-ink">{item.label}</span>
                   <span className="mt-0.5 block text-[11px] leading-snug text-muted">{item.detail}</span>

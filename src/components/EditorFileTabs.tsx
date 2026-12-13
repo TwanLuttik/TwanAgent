@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { editorTabTitle, isAllDiffPath, isMcpEditorPath, isSkillEditorPath, type EditorState } from "../lib/editor";
 import { FileIcon } from "./FileIcon";
 import { Symbol } from "./Symbol";
+import { popoverClass } from "./ui/styles";
 
 export function EditorFileTabs({
   editor,
@@ -143,7 +144,7 @@ function EditorFileTab({
       {warnClose && tip ? (
         <div
           role="tooltip"
-          className="pointer-events-none fixed z-50 w-max max-w-[13rem] -translate-x-1/2 rounded-md border border-line bg-canvas px-2 py-1 text-[11px] leading-snug text-ink shadow-card"
+          className={`pointer-events-none fixed z-50 w-max max-w-[13rem] -translate-x-1/2 px-2 py-1 text-[11px] leading-snug text-ink ${popoverClass}`}
           style={{ left: tip.left, top: tip.top }}
         >
           Unsaved changes — click close again to discard

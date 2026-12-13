@@ -1,13 +1,12 @@
 #[cfg(any(target_os = "macos", test))]
 use std::collections::HashMap;
 use std::path::Path;
-#[cfg(any(target_os = "macos", test))]
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "macos")]
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
-};
+use security_framework::passwords::get_generic_password;
+#[cfg(all(target_os = "macos", any(not(debug_assertions), test)))]
+use security_framework::passwords::{delete_generic_password, set_generic_password};
 use serde::{Deserialize, Serialize};
 
 use crate::appdb;
@@ -90,6 +89,16 @@ pub fn delete_agent_token(server_id: &str) -> Result<()> {
     SystemKeychain
         .delete(&account)
         .map_err(|err| Error::Keychain(format!("could not delete the pairing token: {err}")))
+}
+
+/// A secret the keychain accepted must not also stay in sqlite. `None` means drop the column.
+pub fn secret_plaintext<'a>(keychain_saved: bool, value: &'a str) -> Option<&'a str> {
+    let value = value.trim();
+    if keychain_saved || value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 fn agent_token_account(server_id: &str) -> Result<String> {
@@ -204,35 +213,56 @@ pub struct SystemKeychain;
 /// Write a generic password and read it back. `keyring` can report success while the
 /// login keychain never stores the item, so the settings page keeps saying nothing is saved.
 fn write_account(service: &str, account: &str, value: &str) -> std::result::Result<(), String> {
-    #[cfg(target_os = "macos")]
-    set_generic_password(service, account, value.as_bytes()).map_err(|err| err.to_string())?;
-    #[cfg(windows)]
-    windows_entry(service, account)?
-        .set_password(value)
-        .map_err(|err| err.to_string())?;
-    #[cfg(not(any(target_os = "macos", windows)))]
-    return unsupported_keychain(service, account, Some(value));
-    // The verify read has to see the keychain, not a value remembered from before the write.
-    // Only macOS caches keychain reads. Windows reads the credential store directly.
-    #[cfg(target_os = "macos")]
-    forget_account(service, account);
-    #[cfg(any(target_os = "macos", windows))]
-    match read_account(service, account)? {
-        Some(stored) if stored == value => Ok(()),
-        Some(_) => Err("the keychain stored a different value".into()),
-        None => Err("the keychain did not keep the key".into()),
+    // A dev build is signed again on every run. Writing the login keychain asks
+    // for the password, and Allow does not survive the next signature.
+    #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+    {
+        return write_dev_account(service, account, value);
+    }
+    #[cfg(not(all(target_os = "macos", debug_assertions, not(test))))]
+    {
+        #[cfg(target_os = "macos")]
+        set_generic_password(service, account, value.as_bytes()).map_err(|err| err.to_string())?;
+        #[cfg(windows)]
+        windows_entry(service, account)?
+            .set_password(value)
+            .map_err(|err| err.to_string())?;
+        #[cfg(not(any(target_os = "macos", windows)))]
+        return unsupported_keychain(service, account, Some(value));
+        // The verify read has to see the keychain, not a value remembered from before the write.
+        // Only macOS caches keychain reads. Windows reads the credential store directly.
+        #[cfg(target_os = "macos")]
+        forget_account(service, account);
+        #[cfg(any(target_os = "macos", windows))]
+        match read_account(service, account)? {
+            Some(stored) if stored == value => Ok(()),
+            Some(_) => Err("the keychain stored a different value".into()),
+            None => Err("the keychain did not keep the key".into()),
+        }
     }
 }
 
 #[cfg(target_os = "macos")]
 fn remove_account(service: &str, account: &str) -> std::result::Result<(), String> {
-    let removed = match delete_generic_password(service, account) {
-        Ok(()) => Ok(()),
-        Err(err) if err.code() == -25300 => Ok(()),
-        Err(err) => Err(err.to_string()),
-    };
-    forget_account(service, account);
-    removed
+    #[cfg(all(debug_assertions, not(test)))]
+    {
+        let _turn = keychain_turn()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        dev_file_store(service, account, None)?;
+        forget_account(service, account);
+        return Ok(());
+    }
+    #[cfg(any(not(debug_assertions), test))]
+    {
+        let removed = match delete_generic_password(service, account) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == -25300 => Ok(()),
+            Err(err) => Err(err.to_string()),
+        };
+        forget_account(service, account);
+        removed
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -240,8 +270,124 @@ fn read_account(service: &str, account: &str) -> std::result::Result<Option<Stri
     if let Some(cached) = recall_account(service, account) {
         return cached;
     }
-    let read = read_account_uncached(service, account);
+    // One dialog at a time. Parallel startup reads used to stack a prompt per key.
+    let _turn = keychain_turn()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(cached) = recall_account(service, account) {
+        return cached;
+    }
+    let read = read_account_source(service, account);
     remember_account(service, account, &read);
+    read
+}
+
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn read_account_source(
+    service: &str,
+    account: &str,
+) -> std::result::Result<Option<String>, String> {
+    read_dev_account(service, account)
+}
+
+#[cfg(all(target_os = "macos", any(not(debug_assertions), test)))]
+fn read_account_source(
+    service: &str,
+    account: &str,
+) -> std::result::Result<Option<String>, String> {
+    read_account_uncached(service, account)
+}
+
+/// Debug builds keep secrets in the app data directory. The login keychain item
+/// `app.twanagent.desktop.dev` is only read once, to copy a value that was saved
+/// before this, and a missing item is remembered so the password dialog stops.
+
+#[cfg(target_os = "macos")]
+fn keychain_turn() -> &'static Mutex<()> {
+    static TURN: OnceLock<Mutex<()>> = OnceLock::new();
+    TURN.get_or_init(|| Mutex::new(()))
+}
+
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn write_dev_account(service: &str, account: &str, value: &str) -> std::result::Result<(), String> {
+    let _turn = keychain_turn()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    dev_file_store(service, account, Some(value))?;
+    forget_account(service, account);
+    drop(_turn);
+    match read_account(service, account)? {
+        Some(stored) if stored == value => Ok(()),
+        Some(_) => Err("the keychain stored a different value".into()),
+        None => Err("the keychain did not keep the key".into()),
+    }
+}
+
+/// What `security find-generic-password -w` means. A missing item is empty, not an error
+/// the caller should turn into a password dialog.
+fn password_from_security_output(
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> std::result::Result<Option<String>, String> {
+    if success {
+        let trimmed = stdout.trim();
+        return Ok(if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        });
+    }
+    let err = stderr.trim();
+    if err.contains("could not be found") {
+        return Ok(None);
+    }
+    if err.is_empty() {
+        return Err("the keychain did not return the item".into());
+    }
+    Err(err.to_string())
+}
+
+/// Read one login-keychain item without a per-build prompt. Debug builds are signed
+/// again on every run, and Security.framework asks each time.
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn read_security_cli(service: &str, account: &str) -> std::result::Result<Option<String>, String> {
+    let output = std::process::Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|err| err.to_string())?;
+    password_from_security_output(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn read_dev_account(service: &str, account: &str) -> std::result::Result<Option<String>, String> {
+    match dev_file_lookup(service, account)? {
+        DevHit::Value(value) => return Ok(Some(value)),
+        DevHit::Absent => return Ok(None),
+        DevHit::Unknown => {}
+    }
+    // Security.framework prompts on every new debug signature. `security` does not,
+    // so a hosted send can read the pairing token that is already in the login keychain.
+    let read = match read_security_cli(service, account) {
+        Ok(value) => Ok(value),
+        Err(_) => read_account_uncached(service, account),
+    };
+    match &read {
+        Ok(Some(value)) => {
+            let _ = dev_file_store(service, account, Some(value));
+        }
+        Ok(None) => {
+            let _ = dev_file_store(service, account, None);
+        }
+        Err(_) => {}
+    }
     read
 }
 
@@ -327,6 +473,117 @@ fn forget_account(service: &str, account: &str) {
     cache.remove(&account_cache_key(service, account));
 }
 
+#[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+#[derive(Debug, PartialEq, Eq)]
+enum DevHit {
+    Value(String),
+    Absent,
+    Unknown,
+}
+
+#[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+#[derive(Default, Serialize, Deserialize)]
+struct DevSecrets {
+    #[serde(default)]
+    values: HashMap<String, String>,
+    #[serde(default)]
+    absent: Vec<String>,
+}
+
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn dev_secrets_path() -> std::result::Result<std::path::PathBuf, String> {
+    let dir = crate::state::app_data_dir();
+    if dir.as_os_str().is_empty() {
+        return Err("app data directory is not ready".into());
+    }
+    Ok(dir.join("dev-secrets.json"))
+}
+
+#[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+fn load_dev_secrets(path: &Path) -> std::result::Result<DevSecrets, String> {
+    if !path.exists() {
+        return Ok(DevSecrets::default());
+    }
+    let data = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    if data.trim().is_empty() {
+        return Ok(DevSecrets::default());
+    }
+    serde_json::from_str(&data).map_err(|err| err.to_string())
+}
+
+#[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+fn save_dev_secrets(path: &Path, file: &DevSecrets) -> std::result::Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(file).map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| err.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path).map_err(|err| err.to_string())
+}
+
+#[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+fn lookup_dev_secret(
+    path: &Path,
+    service: &str,
+    account: &str,
+) -> std::result::Result<DevHit, String> {
+    let file = load_dev_secrets(path)?;
+    let key = account_cache_key(service, account);
+    if let Some(value) = file.values.get(&key) {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Ok(DevHit::Value(trimmed.to_string()));
+        }
+    }
+    if file.absent.iter().any(|item| item == &key) {
+        return Ok(DevHit::Absent);
+    }
+    Ok(DevHit::Unknown)
+}
+
+#[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+fn store_dev_secret(
+    path: &Path,
+    service: &str,
+    account: &str,
+    value: Option<&str>,
+) -> std::result::Result<(), String> {
+    let mut file = load_dev_secrets(path)?;
+    let key = account_cache_key(service, account);
+    file.absent.retain(|item| item != &key);
+    file.values.remove(&key);
+    match value.map(str::trim).filter(|item| !item.is_empty()) {
+        Some(value) => {
+            file.values.insert(key, value.to_string());
+        }
+        None => file.absent.push(key),
+    }
+    save_dev_secrets(path, &file)
+}
+
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn dev_file_lookup(service: &str, account: &str) -> std::result::Result<DevHit, String> {
+    lookup_dev_secret(&dev_secrets_path()?, service, account)
+}
+
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn dev_file_store(
+    service: &str,
+    account: &str,
+    value: Option<&str>,
+) -> std::result::Result<(), String> {
+    store_dev_secret(&dev_secrets_path()?, service, account, value)
+}
+
 // Select the native credential explicitly: production must never use keyring's mock fallback.
 #[cfg(windows)]
 fn windows_entry(service: &str, account: &str) -> std::result::Result<keyring::Entry, String> {
@@ -399,26 +656,38 @@ fn open_keys(data_dir: &Path) -> Result<rusqlite::Connection> {
     appdb::open(data_dir)
 }
 
-/// Keys saved before this table lived in the login keychain. Copy each one once, then drop the item.
-fn migrate_keychain_keys(conn: &rusqlite::Connection) {
-    for provider in PROVIDERS {
-        let already = appdb::get_provider_key(conn, provider).ok().flatten();
-        if already
-            .as_ref()
-            .is_some_and(|value| !value.trim().is_empty())
-        {
-            continue;
-        }
-        let Some(value) = read_keychain_provider(provider) else {
-            continue;
-        };
-        if appdb::set_provider_key(conn, provider, &value).is_ok() {
-            let _ = remove_account(keychain_service(), provider);
-            if cfg!(debug_assertions) {
-                let _ = remove_account(RELEASE_SERVICE, provider);
-            }
-        }
+fn login_keychain_for(data_dir: &Path, provider: &str) -> bool {
+    // Tests set the data dir to a temp folder, and some load `AppState` from one.
+    // Those must not write the developer's login keychain.
+    !cfg!(test) && PROVIDERS.contains(&provider) && data_dir == crate::state::app_data_dir()
+}
+
+fn lift_attempted(provider: &str) -> bool {
+    static TRIED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    let tried = TRIED.get_or_init(|| Mutex::new(Vec::new()));
+    let mut guard = tried.lock().unwrap_or_else(|err| err.into_inner());
+    if guard.iter().any(|name| name == provider) {
+        return true;
     }
+    guard.push(provider.to_string());
+    false
+}
+
+/// Move a plaintext provider key into the keychain once. Leave sqlite only when that write fails.
+fn lift_provider_key(conn: &rusqlite::Connection, provider: &str) -> Option<String> {
+    if lift_attempted(provider) {
+        return None;
+    }
+    let stored = appdb::get_provider_key(conn, provider).ok().flatten()?;
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if write_account(keychain_service(), provider, trimmed).is_ok() {
+        let _ = appdb::delete_provider_key(conn, provider);
+        return Some(trimmed.to_string());
+    }
+    Some(trimmed.to_string())
 }
 
 fn read_keychain_provider(provider: &str) -> Option<String> {
@@ -442,8 +711,14 @@ fn read_keychain_provider(provider: &str) -> Option<String> {
 
 fn stored_provider_key(data_dir: &Path, provider: &str) -> Option<String> {
     let conn = open_keys(data_dir).ok()?;
-    if data_dir == crate::state::app_data_dir() {
-        migrate_keychain_keys(&conn);
+    if login_keychain_for(data_dir, provider) {
+        if let Some(value) = read_keychain_provider(provider) {
+            let _ = appdb::delete_provider_key(&conn, provider);
+            return Some(value);
+        }
+        if let Some(value) = lift_provider_key(&conn, provider) {
+            return Some(value);
+        }
     }
     if provider == XAI_ACCOUNT {
         if let Some(leftover) = leftover_file_key(data_dir) {
@@ -467,6 +742,13 @@ fn write_provider_key(data_dir: &Path, provider: &str, key: &str) -> Result<()> 
     let trimmed = key.trim();
     if trimmed.is_empty() {
         appdb::delete_provider_key(&conn, provider)?;
+        if login_keychain_for(data_dir, provider) {
+            let _ = remove_account(keychain_service(), provider);
+        }
+    } else if login_keychain_for(data_dir, provider)
+        && write_account(keychain_service(), provider, trimmed).is_ok()
+    {
+        let _ = appdb::delete_provider_key(&conn, provider);
     } else {
         appdb::set_provider_key(&conn, provider, trimmed)?;
     }
@@ -588,6 +870,44 @@ pub fn resolve_openai_key_on_disk(data_dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod xai_key_tests {
     use super::*;
+
+    #[test]
+    fn a_keychain_save_does_not_keep_a_plaintext_copy() {
+        assert_eq!(secret_plaintext(true, "abc"), None);
+        assert_eq!(secret_plaintext(false, " abc "), Some("abc"));
+        assert_eq!(secret_plaintext(false, "  "), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_dev_secret_file_answers_without_asking_the_login_keychain_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dev-secrets.json");
+        let service = "app.twanagent.desktop.dev";
+        assert_eq!(
+            lookup_dev_secret(&path, service, "xai").unwrap(),
+            DevHit::Unknown
+        );
+        store_dev_secret(&path, service, "xai", Some("sk-dev")).unwrap();
+        assert_eq!(
+            lookup_dev_secret(&path, service, "xai").unwrap(),
+            DevHit::Value("sk-dev".into())
+        );
+        store_dev_secret(&path, service, "missing", None).unwrap();
+        assert_eq!(
+            lookup_dev_secret(&path, service, "missing").unwrap(),
+            DevHit::Absent
+        );
+        // A later save replaces the "not in the keychain" mark.
+        store_dev_secret(&path, service, "missing", Some("now-set")).unwrap();
+        assert_eq!(
+            lookup_dev_secret(&path, service, "missing").unwrap(),
+            DevHit::Value("now-set".into())
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     #[test]
     fn a_remembered_keychain_read_is_not_asked_again_until_it_is_forgotten() {
@@ -874,5 +1194,31 @@ mod xai_key_tests {
         let raw = std::fs::read_to_string(dir.path().join("secrets.json")).unwrap();
         assert!(!raw.contains("file-secret"), "{raw}");
         assert!(!raw.contains("db-secret"), "{raw}");
+    }
+
+    #[test]
+    fn security_cli_output_keeps_a_token_and_treats_a_miss_as_empty() {
+        assert_eq!(
+            password_from_security_output(true, "abc\n", "")
+                .unwrap()
+                .as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            password_from_security_output(true, "  \n", "").unwrap(),
+            None
+        );
+        assert_eq!(
+            password_from_security_output(
+                false,
+                "",
+                "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n",
+            )
+            .unwrap(),
+            None
+        );
+        assert!(
+            password_from_security_output(false, "", "User interaction is not allowed.").is_err()
+        );
     }
 }

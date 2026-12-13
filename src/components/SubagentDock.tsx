@@ -5,6 +5,7 @@ import { Symbol } from "./Symbol";
 import { foldToolTrailRows, liveTranscriptItems, toolTrailKind, toolTrailTypeIcon, type ToolTrailRow } from "../lib/core";
 import { subagentTypeLabel, type SubagentRecord } from "../lib/subagent";
 import { ThinkingTrace } from "./ThinkingTrace";
+import { cardClass } from "./ui/styles";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const DURATION = 0.32;
@@ -103,7 +104,7 @@ function SubagentChip({
         whileHover={{ scale: 1.03 }}
         transition={{ duration: DURATION, ease: EASE }}
         style={{ originX: 0.5, originY: 0.5 }}
-        className={`flex h-8 w-full items-center gap-2 rounded-full border px-3 text-left shadow-card ${
+        className={`flex h-8 w-full items-center gap-2 rounded-[8px] border px-2.5 text-left ${
           open ? "border-ink/25 bg-wash" : "border-line/55 bg-panel"
         }`}
       >
@@ -147,7 +148,7 @@ function SubagentWindow({ agent }: { agent: SubagentRecord }) {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={{ duration: DURATION, ease: EASE }}
-      className="pointer-events-auto w-full max-w-[32rem] overflow-hidden rounded-2xl border border-line/55 bg-panel shadow-card"
+      className={`pointer-events-auto w-full max-w-[32rem] ${cardClass}`}
     >
       <div
         ref={body}

@@ -22,6 +22,7 @@ import {
 import * as api from "../lib/tauri";
 import type { AgentServer, FolderSuggestion } from "../lib/tauri";
 import { Symbol } from "./Symbol";
+import { dialogPanelClass, iconButtonClass } from "./ui/styles";
 
 const MENU_EASE = [0.22, 1, 0.36, 1] as const;
 const LOCAL = "local";
@@ -387,7 +388,7 @@ export function FolderDialog({
         >
           <div className="absolute inset-0 bg-black/40" onClick={dismiss} />
           <motion.div
-            className="absolute inset-x-0 top-[16vh] mx-auto flex max-h-[min(520px,70vh)] w-[calc(100%-2rem)] max-w-[520px] flex-col overflow-hidden rounded-xl border border-line/25 bg-canvas shadow-card"
+            className={`absolute inset-x-0 top-[16vh] mx-auto flex max-h-[min(520px,70vh)] w-[calc(100%-2rem)] max-w-[520px] flex-col ${dialogPanelClass}`}
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 6 }}
@@ -652,7 +653,7 @@ function ServerPick({
           type="button"
           aria-label="Back"
           onClick={onClose}
-          className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
+          className={iconButtonClass}
         >
           <Symbol name="chevron.left" className="size-3.5" />
         </button>

@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { menuPanelClass } from "./ui/styles";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   DndContext,
@@ -22,6 +23,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS, type Transform } from "@dnd-kit/utilities";
+import { GridLoader } from "./GridLoader";
 import { AnchoredMenu } from "./ContextMenu";
 import { Symbol } from "./Symbol";
 import type { ConversationSummary } from "../lib/tauri";
@@ -459,15 +461,15 @@ const ConversationCard = memo(function ConversationCard({
   }`;
   return (
     <div
-      className={`group/chat relative z-0 flex items-center overflow-visible rounded-xl select-none transition-colors duration-150 ease-out motion-reduce:transition-none hover:z-10 ${
+      className={`group/chat relative z-0 flex items-center overflow-visible rounded-[6px] select-none transition-colors duration-150 ease-out motion-reduce:transition-none hover:z-10 ${
         overlay
-          ? "cursor-grabbing border border-transparent bg-canvas shadow-card"
+          ? "cursor-grabbing border border-transparent bg-panel shadow-[0_12px_32px_-16px_rgb(0_0_0/0.45)]"
           : placeholder
             ? "border border-transparent opacity-0"
             : unseen && !selected
               ? "border border-transparent bg-warn/15 hover:bg-warn/25"
               : selected
-                ? "border border-transparent bg-wash-strong"
+                ? "border border-transparent bg-select"
                 : "border border-transparent hover:bg-wash"
       }`}
     >
@@ -545,12 +547,9 @@ const ConversationCard = memo(function ConversationCard({
           ) : null}
         </span>
         {running ? (
-          <span
-            className={`mt-0.5 size-3.5 shrink-0 self-center animate-spin rounded-full border border-muted/55 border-t-transparent ${
-              onDelete && !overlay && !placeholder ? "group-hover/chat:opacity-0" : ""
-            }`}
-            aria-label={preview || "Loading"}
-          />
+          <span className={onDelete && !overlay && !placeholder ? "group-hover/chat:opacity-0" : ""}>
+            <GridLoader label={preview || "Loading"} />
+          </span>
         ) : null}
       </button>
       {onDelete && !overlay && !placeholder ? (
@@ -645,7 +644,7 @@ function SubagentCount({
               onMouseLeave={scheduleHide}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
-              className="fixed z-50 w-60 rounded-xl border border-line/60 bg-panel p-1 shadow-card"
+              className={`fixed z-50 w-60 ${menuPanelClass}`}
             >
               {runningAgents.map((agent) => (
                 <SubagentMenuItem
@@ -714,9 +713,7 @@ function SubagentMenuItem({
           <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted">{caption}</span>
         ) : null}
       </span>
-      {running ? (
-        <span className="mt-0.5 size-3.5 shrink-0 animate-spin rounded-full border border-muted/55 border-t-transparent" />
-      ) : null}
+      {running ? <GridLoader /> : null}
     </button>
   );
 }
@@ -805,9 +802,12 @@ function providerTone(model: string): string {
 export const ChatLogo = memo(function ChatLogo({
   model,
   modelsUsed,
+  tipSide = "right",
 }: {
   model?: string | null;
   modelsUsed?: readonly string[] | null;
+  /** Which side the name appears on. A mark at the right edge of a row tips left. */
+  tipSide?: "left" | "right";
 }) {
   const id = logoModel(model, modelsUsed);
   const profile = providerProfile(id);
@@ -818,16 +818,20 @@ export const ChatLogo = memo(function ChatLogo({
       data-colored=""
     >
       <Symbol name={profile.symbol} colored={profile.id === "minimax"} className="size-4" />
-      <ModelTip name={name} />
+      <ModelTip name={name} side={tipSide} />
     </span>
   );
 });
 
-function ModelTip({ name }: { name: string }) {
+function ModelTip({ name, side }: { name: string; side: "left" | "right" }) {
+  const place =
+    side === "left"
+      ? "top-1/2 right-full mr-1.5 -translate-y-1/2"
+      : "top-1/2 left-full ml-1.5 -translate-y-1/2";
   return (
     <span
       role="tooltip"
-      className="model-tip pointer-events-none absolute top-1/2 left-full z-50 ml-1.5 -translate-y-1/2 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/model:opacity-100"
+      className={`model-tip pointer-events-none absolute z-50 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/model:opacity-100 ${place}`}
     >
       {name}
     </span>

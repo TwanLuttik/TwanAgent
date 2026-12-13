@@ -9,6 +9,7 @@ import {
   sameSidebarConversationList,
   sidebarProjects,
   syncOpenProjectSidebar,
+  withRemoteServers,
   type ProjectChatGroup,
 } from "../lib/all-projects";
 import { projectKey } from "../lib/core";
@@ -95,16 +96,11 @@ export function useProjectIndex({
     void (async () => {
       try {
         const fromDisk = await api.listProjects();
-        let remoteMounts = new Set<string>();
-        try {
-          const remotes = await api.listRemoteProjects();
-          remoteMounts = new Set(remotes.map((row) => projectKey(row.mount_path)));
-        } catch {
-          remoteMounts = new Set();
-        }
-        const rows = sidebarProjects(fromDisk).map((row) =>
-          remoteMounts.has(projectKey(row.path)) ? { ...row, remote: true } : row,
-        );
+        const [remotes, machines] = await Promise.all([
+          api.listRemoteProjects().catch(() => []),
+          api.listMachines().catch(() => []),
+        ]);
+        const rows = withRemoteServers(sidebarProjects(fromDisk), remotes, machines);
         // One read of the index. Cached chats paint with their project instead of
         // staggering in after the names. A project the index does not know yet stays empty.
         let snapshot: Awaited<ReturnType<typeof api.sidebarSnapshot>> = [];

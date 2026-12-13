@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { motion, useReducedMotion } from "motion/react";
 import { Button } from "../../components/Button";
 import { Symbol } from "../../components/Symbol";
+import { dialogPanelClass, dialogScrimClass, IconButton, NavItem, SideNav, SideNavLabel } from "../../components/ui";
 import { useApp } from "../../state/app-state";
 import { useMain } from "../main/context";
 import { Group, Page } from "../settings/SettingsChrome";
@@ -47,7 +48,7 @@ export function DocsDialog() {
 
   return createPortal(
     <motion.div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45"
+      className={`fixed inset-0 z-[70] flex items-center justify-center ${dialogScrimClass}`}
       initial={{ opacity: 0 }}
       animate={{ opacity: showDocs ? 1 : 0 }}
       transition={{ duration, ease: EASE }}
@@ -62,22 +63,16 @@ export function DocsDialog() {
         aria-hidden={!showDocs}
         aria-label="Docs"
         tabIndex={-1}
-        className="relative flex h-[70%] w-[70%] min-h-0 min-w-0 overflow-hidden rounded-xl border border-line bg-canvas shadow-card outline-none"
+        className={`relative flex h-[70%] w-[70%] min-h-0 min-w-0 ${dialogPanelClass}`}
         initial={reduceMotion ? false : { y: 10, scale: 0.98 }}
         animate={showDocs ? { y: 0, scale: 1 } : { y: 8, scale: 0.98 }}
         transition={{ duration, ease: EASE }}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <DocsNav tab={tab} onTab={setTab} />
-        <button
-          type="button"
-          aria-label="Close docs"
-          title="Close"
-          onClick={() => close?.()}
-          className="absolute top-2 right-2 z-10 flex size-7 items-center justify-center rounded-[6px] text-muted hover:bg-wash hover:text-ink"
-        >
+        <IconButton label="Close docs" title="Close" onClick={() => close?.()} className="absolute top-2 right-2 z-10">
           <Symbol name="xmark" className="size-3.5" />
-        </button>
+        </IconButton>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-auto py-6 pr-12 pl-8">
             <div className="grid w-full max-w-[960px] gap-5">
@@ -93,33 +88,24 @@ export function DocsDialog() {
 
 function DocsNav({ tab, onTab }: { tab: DocTab; onTab: (id: DocTab) => void }) {
   return (
-    <nav className="flex w-52 shrink-0 flex-col overflow-auto border-r border-line/55 bg-sidebar px-2 py-3" aria-label="Docs">
+    <SideNav label="Docs">
       {DOC_TABS.map((opt, index) => {
         const on = tab === opt.id;
         const groupStart = index === 0 || DOC_TABS[index - 1]?.group !== opt.group;
         return (
-          <div key={opt.id} className={groupStart && index > 0 ? "mt-2" : undefined}>
-            {groupStart ? (
-              <div className="px-2 pt-1.5 pb-1 text-[10px] font-semibold tracking-[0.08em] text-muted uppercase">
-                {opt.group}
-              </div>
-            ) : null}
-            <button
-              type="button"
-              aria-current={on ? "page" : undefined}
-              title={opt.hint}
+          <div key={opt.id}>
+            {groupStart ? <SideNavLabel>{opt.group}</SideNavLabel> : null}
+            <NavItem
+              on={on}
+              hint={opt.hint}
+              label={opt.label}
               onClick={() => onTab(opt.id)}
-              className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] ${
-                on ? "bg-wash-strong text-ink" : "text-ink/85 hover:bg-wash"
-              }`}
-            >
-              <Symbol name={opt.icon} className={`size-4 shrink-0 ${on ? "text-ink" : "text-muted"}`} />
-              <span className="min-w-0 truncate">{opt.label}</span>
-            </button>
+              icon={<Symbol name={opt.icon} className={`size-4 shrink-0 ${on ? "text-ink" : "text-muted"}`} />}
+            />
           </div>
         );
       })}
-    </nav>
+    </SideNav>
   );
 }
 
@@ -178,7 +164,7 @@ function Command({ label, text, command }: { label: string; text: string; comman
       <div className="text-[13px] font-medium text-ink">{label}</div>
       <p className="mt-0.5 mb-2 text-[12px] leading-relaxed text-muted">{text}</p>
       <div className="flex items-center gap-2">
-        <code className="min-w-0 flex-1 overflow-x-auto rounded-lg bg-inset px-2.5 py-1.5 font-mono text-[12px] text-ink">
+        <code className="min-w-0 flex-1 overflow-x-auto rounded-[6px] border border-line bg-inset px-2.5 py-1.5 font-mono text-[12px] text-ink">
           {command}
         </code>
         <Button

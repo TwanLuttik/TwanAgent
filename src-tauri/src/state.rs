@@ -59,7 +59,11 @@ impl AppState {
             projects_root: location.root,
             legacy_projects_root: location.legacy,
             opened: Mutex::new(opened),
-            ssh_pool: Arc::new(Pool::new(Arc::new(LiveConnector))),
+            ssh_pool: {
+                let pool = Arc::new(Pool::new(Arc::new(LiveConnector)));
+                crate::remote::socket::install(pool.clone());
+                pool
+            },
             speech: SpeechEngine::new(),
             updates: UpdateGate::default(),
         }

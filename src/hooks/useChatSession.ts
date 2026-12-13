@@ -1,10 +1,12 @@
-import { useCallback, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { bindTurn, type TurnDeps } from "./useTurn";
 import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
 import { insertCompactionEvent } from "../lib/compact";
 import { parseChatUsage, putChatUsage, type ChatUsage } from "../lib/context";
 import type { ChatMessage, ConversationActivity, LiveToolRow } from "../lib/core";
+import { botHomeSnapshot } from "../lib/bot-homes";
+import { BOT_STATUS_PREFIX } from "../lib/bot-thread";
 import { clearLiveStream, setLiveStream } from "../lib/live-stream";
 import { isArchivedConversation, isLocalCloudDraft, isSameProject, preferredOpenConversation } from "../lib/all-projects";
 import { emptySubagentDock } from "../lib/subagent";
@@ -36,6 +38,10 @@ type TurnLibrary = {
   shownMessages: TurnDeps["shownMessagesRef"];
   adoptWorktreeName?: TurnDeps["adoptWorktreeName"];
   watchHosted?: (ws: string, id: string) => void;
+  /** Join every cloud chat so a relaunch can see a turn the server is still running. */
+  armHostedRuns?: (ws: string, ids: readonly string[]) => void;
+  /** The saved transcript arrived. Fold it against the open tail and keep the server's clock. */
+  noteHostedTranscript?: (id: string, messages: ChatMessage[], createdAt?: string) => void;
 };
 
 type SessionInput = Omit<TurnDeps, "liveByChatRef" | "persist" | "shownMessagesRef" | "adoptWorktreeName"> & {
@@ -45,6 +51,8 @@ type SessionInput = Omit<TurnDeps, "liveByChatRef" | "persist" | "shownMessagesR
   workspaceRef: RefObject<string>;
   sidebarLoadedForRef: RefObject<string>;
   holdEmptyChatRef?: RefObject<boolean>;
+  /** A composer project pick on a new chat. Skip opening the project's saved conversation. */
+  keepDraftProjectRef?: RefObject<boolean>;
   paintedChatsRef?: RefObject<Set<string>>;
   libraryRef: RefObject<TurnLibrary | null>;
 };
@@ -88,6 +96,7 @@ export function useChatSession(input: SessionInput) {
   subagentsByChatRef,
   stickToBottomRef,
   holdEmptyChatRef,
+  keepDraftProjectRef,
   libraryRef,
   paintedChatsRef,
 } = input;
@@ -118,6 +127,115 @@ export function useChatSession(input: SessionInput) {
   const cachePaintedForRef = useRef("");
   const rejoinedRef = useRef(new Map<string, AbortController>());
   const markedRef = useRef(new Set<string>());
+  const confirmShellRef = useRef(turn.confirmShell);
+  confirmShellRef.current = turn.confirmShell;
+  const screenMessagesRef = useRef(input.messages);
+  screenMessagesRef.current = input.messages;
+
+  useEffect(() => {
+    let gone = false;
+    const stops: (() => void)[] = [];
+    const chatById = (id: string) => conversationsRef.current.find((row) => row.id === id);
+    const shouldTakeShell = (id: string) => {
+      const row = chatById(id);
+      if (row?.parent_id?.trim()) return true;
+      if (row) return false;
+      return !turnsRef.current.has(id);
+    };
+    const sameTranscript = (left: ChatMessage[], right: ChatMessage[]) => {
+      if (left.length !== right.length) return false;
+      return left.every((row, index) => row.role === right[index]?.role && row.content === right[index]?.content);
+    };
+    const refreshBot = async (id: string) => {
+      if (chatById(id)?.kind !== "bot" || turnsRef.current.has(id)) return;
+      const ws = workspaceRef.current;
+      if (!ws) return;
+      try {
+        const full = await api.getConversation(ws, id);
+        if (gone || turnsRef.current.has(id)) return;
+        const stored = (full.messages as ChatMessage[]) ?? [];
+        const screen = activeIdRef.current === id ? screenMessagesRef.current : [];
+        const shown = shownMessagesRef.current.get(id) ?? [];
+        const base = shown.length >= screen.length ? shown : screen;
+        const hasNewNote = stored.some(
+          (row) =>
+            String(row.content ?? "").trim().startsWith(BOT_STATUS_PREFIX) &&
+            !base.some((kept) => kept.content === row.content),
+        );
+        if (!hasNewNote && stored.length <= base.length) return;
+        shownMessagesRef.current.set(id, stored);
+        const live = liveByChatRef.current.get(id);
+        if (live) {
+          liveByChatRef.current.set(id, { ...live, messages: stored, streamText: "", streamReasoning: "" });
+        }
+        if (activeIdRef.current === id && !sameTranscript(stored, screenMessagesRef.current)) {
+          setMessages(stored);
+          clearLiveStream();
+        }
+      } catch {
+        // The next open reads the note from disk.
+      }
+    };
+    void api.onChat((event) => {
+      if (gone) return;
+      const id = event.stream_id;
+      if (!id || turnsRef.current.has(id)) return;
+      if (event.kind === "shell_approval" && event.text) {
+        const command = event.text;
+        void confirmShellRef.current(command, id).then((ok) => {
+          void api.hostedShellAnswer(id, ok);
+        });
+        return;
+      }
+      const home = botHomeSnapshot().bots.find((row) => row.id === id);
+      if (!home) return;
+      if (event.kind === "delta" && event.text && activeIdRef.current === id) {
+        const text = event.text;
+        setLiveStream((prev) => ({ streamText: `${prev.streamText}${text}` }));
+        return;
+      }
+      if (event.kind === "done" || event.kind === "idle") {
+        void api.getBot(id, home.home).then((record) => {
+          if (gone || turnsRef.current.has(id)) return;
+          const stored = (record.messages as ChatMessage[]) ?? [];
+          if (activeIdRef.current === id && stored.length) {
+            setMessages(stored);
+            clearLiveStream();
+          }
+        }).catch(() => undefined);
+      }
+    }).then((stop) => {
+      if (gone) stop();
+      else stops.push(stop);
+    });
+    void api.onLocalTurn((event) => {
+      if (gone) return;
+      const id = event.stream_id;
+      if (!id) return;
+      if (event.kind === "shell" && event.text && shouldTakeShell(id)) {
+        const command = event.text;
+        void confirmShellRef.current(command, id).then((ok) => {
+          void api.localTurnShell(id, command, ok);
+        });
+        return;
+      }
+      if (chatById(id)?.kind !== "bot" || turnsRef.current.has(id)) return;
+      if (event.kind === "delta" && event.text && activeIdRef.current === id) {
+        const text = event.text;
+        setLiveStream((prev) => ({ streamText: `${prev.streamText}${text}` }));
+        return;
+      }
+      if (event.kind === "saved" || event.kind === "idle") void refreshBot(id);
+    }).then((stop) => {
+      if (gone) stop();
+      else stops.push(stop);
+    });
+    return () => {
+      gone = true;
+      for (const stop of stops) stop();
+    };
+    // shownMessagesRef is a fresh object each render. Its getters read libraryRef, which stays put.
+  }, [activeIdRef, conversationsRef, liveByChatRef, setMessages, turnsRef, workspaceRef]);
 
   const reloadConversations = useCallback(
     async (ws: string, preferId?: string) => {
@@ -175,7 +293,11 @@ export function useChatSession(input: SessionInput) {
       // it was opened from, even when the selector points the first prompt elsewhere.
       // A click on another project's chat saves that id first, so the hold must
       // not keep the empty screen once a conversation is waiting to open.
-      if (holdEmptyChatRef?.current && !preferId && !loadConversation(ws)) {
+      if (
+        holdEmptyChatRef?.current &&
+        !preferId &&
+        (keepDraftProjectRef?.current || !loadConversation(ws))
+      ) {
         return;
       }
       if (conversationsRef.current.length === 0 && rows.length > 0) {
@@ -243,6 +365,11 @@ export function useChatSession(input: SessionInput) {
             setBusy,
           },
         );
+      } else {
+        libraryRef.current?.armHostedRuns?.(
+          ws,
+          rows.filter((row) => !isArchivedConversation(row)).map((row) => row.id),
+        );
       }
       // A chat already on screen stays there. Reloading its transcript on every
       // project switch is the hitch that blocks the window. A chat from another
@@ -306,6 +433,9 @@ export function useChatSession(input: SessionInput) {
         full.compaction?.summary && full.compaction.through > 0
           ? insertCompactionEvent(transcript, full.compaction.through)
           : transcript;
+      if (hostedChats) {
+        libraryRef.current?.noteHostedTranscript?.(found.id, withNotice, found.created_at || full.created_at);
+      }
       const live = liveTurnMessages({
         workspace: ws,
         conversationId: found.id,
@@ -325,13 +455,13 @@ export function useChatSession(input: SessionInput) {
           full.compaction,
         );
       }
-      if (live) {
-        const cached = liveByChatRef.current.get(found.id);
+      const cachedLive = liveByChatRef.current.get(found.id);
+      if (live || cachedLive?.streamText || cachedLive?.streamReasoning || cachedLive?.activity) {
         setLiveStream({
-          streamText: cached?.streamText ?? turnLiveRef.current.streamText,
-          streamReasoning: cached?.streamReasoning ?? turnLiveRef.current.streamReasoning,
-          liveTools: cached?.liveTools ?? turnLiveRef.current.liveTools,
-          runningActivity: cached?.activity ?? turnLiveRef.current.activity,
+          streamText: cachedLive?.streamText ?? turnLiveRef.current.streamText,
+          streamReasoning: cachedLive?.streamReasoning ?? turnLiveRef.current.streamReasoning,
+          liveTools: cachedLive?.liveTools ?? turnLiveRef.current.liveTools,
+          runningActivity: cachedLive?.activity ?? turnLiveRef.current.activity,
         });
       } else {
         clearLiveStream();
@@ -456,6 +586,7 @@ export function useChatSession(input: SessionInput) {
       subagentsByChatRef,
       stickToBottomRef,
       holdEmptyChatRef,
+      keepDraftProjectRef,
       libraryRef,
       paintedChatsRef,
     ],

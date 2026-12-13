@@ -26,13 +26,13 @@ fn require_stdin(
         stdin,
         &mut |_| {},
     )?;
-    if made.timed_out {
-        return Err(Error::Other(format!(
-            "timed out talking to {}",
-            machine.host
-        )));
-    }
-    if made.exit_code.is_some_and(|code| code != 0) {
+    if !super::super::ssh::command_succeeded(made.exit_code, made.timed_out) {
+        if made.timed_out {
+            return Err(Error::Other(format!(
+                "timed out talking to {}",
+                machine.host
+            )));
+        }
         let detail = made.stderr.trim();
         return Err(Error::Other(if detail.is_empty() {
             format!("command failed on {}", machine.host)
@@ -43,7 +43,7 @@ fn require_stdin(
     Ok(made.stdout)
 }
 
-pub(super) fn agent_server_by_id(
+pub(crate) fn agent_server_by_id(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> Result<super::super::agent_server::AgentServer> {
@@ -77,12 +77,20 @@ fn status_for(
         return Ok(offline_status());
     }
     let machine = super::machine_for_server(work, server)?;
-    let stdout = super::require_exec(
+    let stdout = match super::require_exec(
         work,
         &machine,
         &super::super::agent_server::version_check_script(),
         20,
-    )?;
+    ) {
+        Ok(text) => text,
+        // Tailscale can accept the TCP check and then drop the login. That is still "down",
+        // not a failure of whatever other server the dialog is showing.
+        Err(err) if crate::remote::client::host_did_not_answer(&err.to_string()) => {
+            return Ok(offline_status());
+        }
+        Err(err) => return Err(err),
+    };
     let mut status = super::super::agent_server::parse_version_check(&stdout);
     // The offer is the file this Mac would copy, probed from `uname`. A crate that is newer
     // than its last build must not tell the row an update is ready.
@@ -115,9 +123,10 @@ fn status_for(
 }
 
 fn stored_token(conn: &rusqlite::Connection, server_id: &str) -> Result<String> {
-    // Pairing writes this column and the keychain. The column is enough, and reading
-    // the keychain first asks for the login password whenever this build's signature
-    // is not on the item yet.
+    if let Some(token) = keychain_pairing_token(server_id) {
+        let _ = super::super::agent_server::clear_server_token(conn, server_id);
+        return Ok(token);
+    }
     let token: Option<String> = conn
         .query_row(
             "SELECT token FROM agent_servers WHERE id = ?1",
@@ -127,16 +136,24 @@ fn stored_token(conn: &rusqlite::Connection, server_id: &str) -> Result<String> 
         .optional()?
         .flatten();
     if let Some(token) = token.filter(|value| super::super::agent_server::valid_token(value)) {
-        return Ok(token);
-    }
-    if let Some(token) = crate::secrets::get_agent_token(server_id) {
-        if super::super::agent_server::valid_token(&token) {
-            return Ok(token);
+        // The column is only the fallback from a keychain write that failed.
+        // Once the keychain accepts it, the plaintext copy is removed.
+        if !cfg!(test) && crate::secrets::set_agent_token(server_id, &token).is_ok() {
+            let _ = super::super::agent_server::clear_server_token(conn, server_id);
         }
+        return Ok(token);
     }
     Err(Error::Other(
         "Pair this server before sending a message.".into(),
     ))
+}
+
+fn keychain_pairing_token(server_id: &str) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    crate::secrets::get_agent_token(server_id)
+        .filter(|token| super::super::agent_server::valid_token(token))
 }
 
 fn token_hash_matches(hashes: &[String], token: &str) -> bool {
@@ -293,6 +310,9 @@ fn copy_binary(
         status.update = false;
         status.available.clear();
     }
+    // The file is new. The process that already has the socket is not, until it is replaced.
+    drop(session);
+    let _ = crate::remote::hosted::restart_resident(&work.ssh_pool, machine, secret.as_deref());
     Ok(status)
 }
 
@@ -311,13 +331,15 @@ fn write_token_mode(
     let token = super::super::agent_server::new_token();
     let script = super::super::agent_server::install_script(mode)?;
     let _ = require_stdin(work, machine, &script, token.as_bytes(), 20)?;
-    // The keychain is the copy this desktop uses. The column stays so a build that has not
-    // moved yet, and a keychain that refused the write, can still find it.
-    if crate::secrets::set_agent_token(server_id, &token).is_err() {
-        super::super::agent_server::set_server_token(&conn, server_id, &token)?;
-        return Ok(());
+    let keychain_saved = crate::secrets::set_agent_token(server_id, &token).is_ok();
+    match crate::secrets::secret_plaintext(keychain_saved, &token) {
+        Some(fallback) => {
+            super::super::agent_server::set_server_token(&conn, server_id, fallback)?;
+        }
+        None => {
+            super::super::agent_server::clear_server_token(&conn, server_id)?;
+        }
     }
-    super::super::agent_server::set_server_token(&conn, server_id, &token)?;
     Ok(())
 }
 
@@ -335,12 +357,16 @@ pub(super) fn provider_keys_on_server(
     if !super::machine_reachable(&machine.host, machine.port) {
         return Ok(saved);
     }
-    let stdout = super::require_exec(
+    // A failed login is not "this project is local". The last keys we stored still describe the machine.
+    let stdout = match super::require_exec(
         work,
         machine,
         super::super::agent_server::provider_keys_present_script(),
         15,
-    )?;
+    ) {
+        Ok(text) => text,
+        Err(_) => return Ok(saved),
+    };
     let names = super::super::agent_server::parse_provider_keys(Some(stdout.trim()));
     if let Some(server) = server {
         if names != saved {
@@ -429,6 +455,23 @@ pub struct ServerKeyReplaced {
 pub struct ServerStorage {
     pub bytes: u64,
     pub conversation_bytes: u64,
+}
+
+/// CPU, memory, and disk already stored on the server. `latest` is absent when
+/// that build does not record them yet.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ServerHost {
+    pub latest: Option<twanagent_service::host::HostSample>,
+    pub history: Vec<twanagent_service::host::HostSample>,
+}
+
+impl ServerHost {
+    fn empty() -> Self {
+        Self {
+            latest: None,
+            history: Vec::new(),
+        }
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -569,12 +612,18 @@ pub async fn dev_probe_agent_server(
         if !super::machine_reachable(&machine.host, machine.port) {
             return Ok(offline_status());
         }
-        let stdout = super::require_exec(
+        let stdout = match super::require_exec(
             &work,
             &machine,
             &super::super::agent_server::version_check_script(),
             20,
-        )?;
+        ) {
+            Ok(text) => text,
+            Err(err) if crate::remote::client::host_did_not_answer(&err.to_string()) => {
+                return Ok(offline_status());
+            }
+            Err(err) => return Err(err),
+        };
         Ok(super::super::agent_server::parse_version_check(&stdout))
     })
     .await
@@ -658,23 +707,30 @@ fn install_agent_server(
         &auth
     })?;
     let secret = secret.filter(|value| !value.trim().is_empty());
-    let method = if secret.is_none() {
-        config::auth_without_secret(method, key_path.as_deref())
-    } else {
-        method
-    };
     let conn = super::work_db(work)?;
     let port = port.unwrap_or(22);
+    let host_key = config::validate_host(&host).unwrap_or_else(|_| host.clone());
+    let machine_name = if port == 22 {
+        host_key.clone()
+    } else {
+        format!("{host_key}:{port}")
+    };
+    let existing = config::machine_by_host(&conn, &host_key, port)?
+        .or(config::machine_by_name(&conn, &machine_name)?);
+    let method = config::auth_for_update(
+        existing.as_ref(),
+        method,
+        key_path.as_deref(),
+        secret.is_some(),
+    );
+    let created = existing.is_none();
+    let keep_secret = secret.is_some() || existing.as_ref().is_some_and(|row| row.auth == method);
+    let previous_secret = existing.and_then(|row| row.secret_account);
     // The machine stays under its address. A friendly name is only the server label,
     // so two servers can both be called Office without one login replacing the other.
     // The machine name is also a lookup key. Reusing the bare host would retarget
     // a different port that was already saved under that name.
-    let machine_name = if port == 22 {
-        host.clone()
-    } else {
-        format!("{host}:{port}")
-    };
-    let machine = config::upsert_machine(
+    let machine = config::upsert_machine_keeping_secret(
         &conn,
         NewMachine {
             name: machine_name,
@@ -684,6 +740,7 @@ fn install_agent_server(
             auth: method,
             key_path,
         },
+        keep_secret,
     )?;
     if let Some(secret) = secret {
         let account = machine
@@ -691,15 +748,18 @@ fn install_agent_server(
             .clone()
             .ok_or_else(|| Error::Other("this login does not take a secret".into()))?;
         if let Err(err) = crate::secrets::set_ssh_secret(&account, &secret) {
-            let _ = config::delete_machine(&conn, &machine.id);
+            if created {
+                let _ = config::delete_machine(&conn, &machine.id);
+            }
             return Err(err);
+        }
+    } else if machine.secret_account.is_none() {
+        if let Some(account) = previous_secret {
+            let _ = crate::secrets::delete_ssh_secret(&account);
         }
     }
     let known = KnownHosts::load(&work.data_dir);
-    let trusted = known
-        .rows
-        .iter()
-        .any(|row| row.host == machine.host && row.port == machine.port);
+    let trusted = known.stored_host_is_trusted(&machine.host, machine.port);
     if !trusted {
         return Err(Error::Other(
             "Confirm the host key before installing on this server.".into(),
@@ -849,6 +909,157 @@ pub async fn dev_server_storage(
     .await
 }
 
+/// Read the samples the server process already stored, and keep the live socket.
+/// Later samples arrive as `dev-server-host` events. This does not measure the machine.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dev_server_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<super::ServerHost> {
+    let work = super::server_work(&state);
+    crate::state::run_blocking(move || server_host(&app, &work, &id)).await
+}
+
+fn server_host(app: &AppHandle, work: &ServerWork, id: &str) -> Result<super::ServerHost> {
+    let conn = super::work_db(work)?;
+    let server = agent_server_by_id(&conn, id)?;
+    if !server.paired || !super::machine_reachable(&server.host, server.port) {
+        return Ok(super::ServerHost::empty());
+    }
+    let machine = match super::machine_for_server(work, &server) {
+        Ok(machine) => machine,
+        Err(_) => return Ok(super::ServerHost::empty()),
+    };
+    let token = match crate::remote::hosted::server_token_for(&conn, id) {
+        Ok(token) => token,
+        Err(_) => return Ok(super::ServerHost::empty()),
+    };
+    drop(conn);
+    let secret = super::machine_secret(&machine);
+    spawn_host_watch(
+        app.clone(),
+        machine.clone(),
+        secret.clone(),
+        token.clone(),
+    );
+    match read_host(work, &machine, secret.as_deref(), &token) {
+        Ok(host) => Ok(host),
+        Err(err) if process_lacks_host_stats(&err.to_string()) => {
+            // The version on the card is the file. This reply is from the process that
+            // was already running, which still has the previous binary in memory.
+            let _ =
+                crate::remote::hosted::restart_resident(&work.ssh_pool, &machine, secret.as_deref());
+            // That connection closes when the process exits. Wait until the link drops it,
+            // or the retry is sent into the socket that just died.
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            match read_host(work, &machine, secret.as_deref(), &token) {
+                Ok(host) => Ok(host),
+                Err(err) if link_just_closed(&err.to_string()) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    Ok(read_host(work, &machine, secret.as_deref(), &token)
+                        .unwrap_or_else(|_| super::ServerHost::empty()))
+                }
+                _ => Ok(super::ServerHost::empty()),
+            }
+        }
+        Err(_) => Ok(super::ServerHost::empty()),
+    }
+}
+
+fn read_host(
+    work: &ServerWork,
+    machine: &Machine,
+    secret: Option<&str>,
+    token: &str,
+) -> Result<super::ServerHost> {
+    match crate::remote::hosted::exec_resident_frame(
+        &work.ssh_pool,
+        machine,
+        secret,
+        token,
+        "",
+        &twanagent_service::ClientFrame::HostStats,
+        12,
+    )? {
+        twanagent_service::ServerFrame::HostStats { latest, history } => {
+            Ok(super::ServerHost { latest, history })
+        }
+        _ => Err(Error::Other("the server reply was not host stats".into())),
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct ServerHostPush {
+    machine_id: String,
+    sample: twanagent_service::host::HostSample,
+}
+
+/// One watcher per machine. It stays up while the app does, and forwards each pushed sample.
+fn spawn_host_watch(app: AppHandle, machine: Machine, secret: Option<String>, token: String) {
+    static WATCHING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let watching = WATCHING.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    {
+        let mut guard = watching.lock().unwrap_or_else(|err| err.into_inner());
+        if !guard.insert(machine.id.clone()) {
+            return;
+        }
+    }
+    let _ = std::thread::Builder::new()
+        .name("twanagent-host-watch".into())
+        .spawn(move || {
+            let target = crate::remote::socket::Target {
+                machine: machine.clone(),
+                secret,
+                token,
+            };
+            let listen = crate::remote::socket::listen_host(&target);
+            loop {
+                match listen.recv_timeout(std::time::Duration::from_secs(30)) {
+                    Ok(incoming) => {
+                        let Some(sample) = crate::remote::socket::parse_host_push(&incoming.text)
+                        else {
+                            continue;
+                        };
+                        let _ = app.emit(
+                            "dev-server-host",
+                            ServerHostPush {
+                                machine_id: machine.id.clone(),
+                                sample,
+                            },
+                        );
+                        let _ = app.emit(
+                            "dev-live-socket",
+                            crate::dev::types::DevLiveSocketEvent {
+                                stream_id: machine.id.clone(),
+                                conversation_id: "host".into(),
+                                port: incoming.port,
+                                direction: "in".into(),
+                                text: incoming.text,
+                            },
+                        );
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+}
+
+/// The running process was started before this frame existed. The file may already be newer.
+fn process_lacks_host_stats(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("unknown variant") && lower.contains("host_stats")
+}
+
+fn link_just_closed(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("live socket closed")
+        || lower.contains("live socket is closed")
+        || lower.contains("did not answer")
+}
+
 fn server_storage(work: &ServerWork, machine: &Machine) -> Result<super::ServerStorage> {
     let script = "data=\"$HOME/.twanagent\"; \
 if [ -d \"$data\" ]; then du -sk \"$data\" | awk '{print $1}'; else echo 0; fi; \
@@ -920,4 +1131,259 @@ fn copy_provider_keys(
     let replaced = super::super::agent_server::parse_replaced_providers(&stdout);
     let names = super::super::agent_server::set_server_provider_keys(&conn, &id, &providers)?;
     Ok(keys_view_with(&names, &replaced))
+}
+
+/// One model CLI on the server. `update` is the newer release, or empty when it is current.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ServerCli {
+    pub id: String,
+    pub installed: bool,
+    pub version: String,
+    pub update: String,
+}
+
+const CLI_PATH: &str = "export PATH=\"$HOME/.grok/bin:$HOME/.local/bin:$HOME/.claude/local:$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"";
+
+const CLI_PROBE: &str = r#"
+one() {
+  id="$1"
+  cmd="$2"
+  bin=$(command -v "$cmd" 2>/dev/null || true)
+  if [ -z "$bin" ]; then
+    printf '%s\tmissing\n' "$id"
+    return
+  fi
+  line=$("$bin" --version 2>/dev/null | head -n 1 | tr '\t\r' '  ')
+  printf '%s\t%s\t%s\n' "$id" "$bin" "$line"
+}
+one xai grok
+one anthropic claude
+one minimax mmx
+"#;
+
+/// `id`, installed, and the version parsed from `program --version`. A missing binary is not installed.
+pub fn parse_cli_probe(text: &str) -> Vec<(String, bool, String)> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(id) = parts.next().map(str::trim).filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let path = parts.next().unwrap_or("").trim();
+        if path.is_empty() || path == "missing" {
+            rows.push((id.to_string(), false, String::new()));
+            continue;
+        }
+        let raw = parts.next().unwrap_or("").trim();
+        let version = crate::grok_cli::parse_cli_version(raw).unwrap_or_default();
+        rows.push((id.to_string(), true, version));
+    }
+    rows
+}
+
+fn cli_probe_script() -> String {
+    format!("{CLI_PATH}\n{CLI_PROBE}")
+}
+
+fn cli_update_script(provider: &str) -> Result<String> {
+    let (cmd, args) = match provider {
+        "xai" => ("grok", "update"),
+        "anthropic" => ("claude", "update"),
+        "minimax" => ("mmx", "update --non-interactive"),
+        _ => return Err(Error::Other(format!("{provider} has no CLI to update."))),
+    };
+    Ok(format!(
+        "{CLI_PATH}\nbin=$(command -v {cmd} 2>/dev/null || true)\nif [ -z \"$bin\" ]; then echo '{cmd} is not installed'; exit 1; fi\n\"$bin\" {args}\n"
+    ))
+}
+
+fn probe_server_clis(work: &ServerWork, machine: &Machine) -> Result<Vec<(String, bool, String)>> {
+    let stdout = super::require_exec(work, machine, &cli_probe_script(), 20)?;
+    Ok(parse_cli_probe(&stdout))
+}
+
+async fn cli_update_available(
+    data_dir: &std::path::Path,
+    server_id: &str,
+    provider: &str,
+    version: &str,
+) -> String {
+    if version.trim().is_empty() {
+        return String::new();
+    }
+    let key = format!("server.{server_id}.{provider}");
+    let row = match provider {
+        "xai" => {
+            crate::model_providers::cli_update::cached_update(
+                data_dir,
+                &key,
+                Some(version),
+                crate::model_providers::cli_update::grok_latest(),
+            )
+            .await
+        }
+        "anthropic" => {
+            crate::model_providers::cli_update::cached_update(
+                data_dir,
+                &key,
+                Some(version),
+                crate::model_providers::cli_update::claude_latest(),
+            )
+            .await
+        }
+        "minimax" => {
+            crate::model_providers::cli_update::cached_update(
+                data_dir,
+                &key,
+                Some(version),
+                crate::model_providers::cli_update::minimax_latest(),
+            )
+            .await
+        }
+        _ => return String::new(),
+    };
+    row.map(|found| found.available).unwrap_or_default()
+}
+
+async fn with_updates(
+    data_dir: &std::path::Path,
+    server_id: &str,
+    probed: Vec<(String, bool, String)>,
+) -> Vec<ServerCli> {
+    let mut rows = Vec::with_capacity(probed.len());
+    for (id, installed, version) in probed {
+        let update = if installed {
+            cli_update_available(data_dir, server_id, &id, &version).await
+        } else {
+            String::new()
+        };
+        rows.push(ServerCli {
+            id,
+            installed,
+            version,
+            update,
+        });
+    }
+    rows
+}
+
+/// Versions of the model CLIs on this server, and a newer release when one exists.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dev_server_clis(state: State<'_, AppState>, id: String) -> Result<Vec<ServerCli>> {
+    let work = super::server_work(&state);
+    let data_dir = state.data_dir.clone();
+    let server_id = id.clone();
+    let probed = crate::state::run_blocking(move || {
+        let conn = super::work_db(&work)?;
+        let server = agent_server_by_id(&conn, &id)?;
+        let machine = super::machine_for_server(&work, &server)?;
+        probe_server_clis(&work, &machine)
+    })
+    .await?;
+    Ok(with_updates(&data_dir, &server_id, probed).await)
+}
+
+/// Run that CLI's own updater on the server, then read the version that is there now.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dev_update_server_cli(
+    state: State<'_, AppState>,
+    id: String,
+    provider: String,
+) -> Result<ServerCli> {
+    let provider = provider.trim().to_string();
+    let script = cli_update_script(&provider)?;
+    let work = super::server_work(&state);
+    let data_dir = state.data_dir.clone();
+    let server_id = id.clone();
+    let provider_id = provider.clone();
+    crate::state::run_blocking({
+        let work = ServerWork {
+            data_dir: work.data_dir.clone(),
+            ssh_pool: work.ssh_pool.clone(),
+        };
+        let id = id.clone();
+        let script = script.clone();
+        move || {
+            let conn = super::work_db(&work)?;
+            let server = agent_server_by_id(&conn, &id)?;
+            let machine = super::machine_for_server(&work, &server)?;
+            let secret = super::machine_secret(&machine);
+            // A chat can hold the shared session for the whole turn. The updater gets its own.
+            let session = work.ssh_pool.fresh(&machine, secret.as_deref())?;
+            let made = session.exec_channel(&super::super::ssh::ExecRequest {
+                cwd: "/".into(),
+                command: script,
+                timeout_secs: 180,
+            })?;
+            if !super::super::ssh::command_succeeded(made.exit_code, made.timed_out) {
+                if made.timed_out {
+                    return Err(Error::Other(format!(
+                        "timed out updating the CLI on {}",
+                        machine.host
+                    )));
+                }
+                return Err(Error::Other(
+                    crate::model_providers::cli_update::update_output_tail(
+                        &made.stdout,
+                        &made.stderr,
+                    ),
+                ));
+            }
+            Ok(())
+        }
+    })
+    .await?;
+    crate::model_providers::cli_update::forget_cache(
+        &data_dir,
+        &format!("server.{server_id}.{provider_id}"),
+    );
+    let work = super::server_work(&state);
+    let probed = crate::state::run_blocking({
+        let id = server_id.clone();
+        move || {
+            let conn = super::work_db(&work)?;
+            let server = agent_server_by_id(&conn, &id)?;
+            let machine = super::machine_for_server(&work, &server)?;
+            probe_server_clis(&work, &machine)
+        }
+    })
+    .await?;
+    let rows = with_updates(&data_dir, &server_id, probed).await;
+    rows.into_iter()
+        .find(|row| row.id == provider)
+        .ok_or_else(|| Error::Other(format!("{provider} did not answer after the update")))
+}
+
+#[cfg(test)]
+mod cli_probe_tests {
+    use super::parse_cli_probe;
+
+    #[test]
+    fn reads_installed_versions_and_a_missing_cli() {
+        let text = "\
+xai\t/home/twan/.grok/bin/grok\tgrok 1.0.31 (abc)\n\
+anthropic\tmissing\n\
+minimax\t/usr/local/bin/mmx\t2.4.0\n";
+        assert_eq!(
+            parse_cli_probe(text),
+            vec![
+                ("xai".into(), true, "1.0.31".into()),
+                ("anthropic".into(), false, String::new()),
+                ("minimax".into(), true, "2.4.0".into()),
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod host_stats_tests {
+    use super::process_lacks_host_stats;
+
+    #[test]
+    fn an_unknown_host_stats_frame_means_the_running_process_is_old() {
+        let message = "unknown variant `host_stats`, expected `hello` or `list_conversations`";
+        assert!(process_lacks_host_stats(message));
+        assert!(!process_lacks_host_stats("the server did not answer"));
+        assert!(!process_lacks_host_stats("unknown variant `list_bots`"));
+    }
 }

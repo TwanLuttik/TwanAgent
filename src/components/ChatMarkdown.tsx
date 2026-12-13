@@ -64,22 +64,29 @@ const STREAM_PARSE_MS = 80;
 
 /**
  * While `live` is set, tokens arrive faster than markdown can be parsed.
- * Show the raw text immediately and parse once the stream pauses.
+ * Keep the last parsed snapshot on screen and refresh it on a short interval,
+ * so bold and lists stay formatted instead of flashing raw asterisks.
  */
-export const ChatMarkdown = memo(function ChatMarkdown({ text, live = false }: { text: string; live?: boolean }) {
+export const ChatMarkdown = memo(function ChatMarkdown({
+  text,
+  live = false,
+  className = "",
+}: {
+  text: string;
+  live?: boolean;
+  className?: string;
+}) {
   const shown = useSettledStream(text, live);
-  const parsing = !live || shown === text;
   const { workspace, onOpenFile } = useContext(FileLinkContext);
-  const candidates = useMemo(() => (parsing ? fileCandidates(shown) : []), [shown, parsing]);
+  const candidates = useMemo(() => fileCandidates(shown), [shown]);
   const existing = useExistingFiles(workspace, candidates);
   const components = useMemo(
     () => markdownComponents(existing, workspace, onOpenFile),
     [existing, workspace, onOpenFile],
   );
   if (!shown) return null;
-  if (live && shown !== text) return <StreamingPlain text={text} />;
   return (
-    <div className="text-[13px] leading-[1.65] text-ink/80 [overflow-wrap:break-word]">
+    <div className={`text-[13px] leading-[1.65] text-ink/80 [overflow-wrap:break-word] ${className}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={components}>
         {linkifyBareUrls(closeOpenFence(shown))}
       </Markdown>
@@ -87,27 +94,30 @@ export const ChatMarkdown = memo(function ChatMarkdown({ text, live = false }: {
   );
 });
 
-function StreamingPlain({ text }: { text: string }) {
-  return (
-    <div className="text-[13px] leading-[1.65] whitespace-pre-wrap text-ink/80 [overflow-wrap:break-word]">
-      {closeOpenFence(text)}
-    </div>
-  );
-}
-
 function useSettledStream(text: string, live: boolean): string {
   const [shown, setShown] = useState(text);
   const timer = useRef(0);
+  const latest = useRef(text);
+  latest.current = text;
   useEffect(() => {
     if (!live) {
       window.clearTimeout(timer.current);
+      timer.current = 0;
       setShown(text);
       return;
     }
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setShown(text), STREAM_PARSE_MS);
-    return () => window.clearTimeout(timer.current);
+    if (timer.current) return;
+    timer.current = window.setTimeout(() => {
+      timer.current = 0;
+      setShown(latest.current);
+    }, STREAM_PARSE_MS);
   }, [text, live]);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current);
+    },
+    [],
+  );
   return live ? shown : text;
 }
 

@@ -119,6 +119,20 @@ describe("liveTurnMessages", () => {
     );
   });
 
+  it("does not treat an empty live list as the saved transcript", () => {
+    assert.deepEqual(
+      liveTurnMessages({
+        workspace: "/app/beta",
+        conversationId: "chat-b",
+        runningWorkspace: "/app/beta",
+        runningId: "chat-b",
+        live,
+        liveByChat: new Map([["chat-b", { messages: [] }]]),
+      }),
+      live,
+    );
+  });
+
   it("keeps a chat's live transcript while another project is in front", () => {
     const alpha = [{ role: "assistant" as const, content: "alpha live" }];
     assert.deepEqual(

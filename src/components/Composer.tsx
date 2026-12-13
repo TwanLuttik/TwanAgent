@@ -33,11 +33,13 @@ import { CommandRunPill } from "./CommandRunPill";
 import { ContextUsageChip, ContextUsageReadout } from "./ContextUsageChip";
 import { PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
+import { composerShellClass } from "./ui/styles";
 import { TodoSteps } from "./TodoSteps";
 import { ChipSelect, MicSelect, PlanToggle, VoiceWave } from "./composer/ComposerChips";
 import { MentionField, MentionMenu, type MentionMenuRow } from "./composer/MentionField";
 import { ModelSelect, orderModels } from "./composer/ModelSelect";
 import { ProjectSelect } from "./composer/ProjectSelect";
+import { ServerSelect } from "./composer/ServerSelect";
 import { WorktreeBar } from "./composer/WorktreeBar";
 
 const TODO_EASE = [0.22, 1, 0.36, 1] as const;
@@ -58,6 +60,9 @@ export function Composer({
   projects = [],
   projectGroups = [],
   showProject = true,
+  showServer = false,
+  runServer = "",
+  onRunServer,
   onOpenProject,
   onOpenWorktree,
   worktreeLocked = false,
@@ -82,6 +87,7 @@ export function Composer({
   onPlanMode,
   autoFocus,
   compact,
+  tall = false,
   usage,
   usageWindow,
   images = [],
@@ -109,6 +115,10 @@ export function Composer({
   projectGroups?: ProjectGroupRow[];
   /** Hidden once the open chat already has messages. A saved chat cannot move projects. */
   showProject?: boolean;
+  /** Empty local chats can start on a paired server. Hidden once the chat has messages. */
+  showServer?: boolean;
+  runServer?: string;
+  onRunServer?: (id: string) => void;
   onOpenProject?: (path: string) => void;
   /** Switch the open folder to another checkout of the same repo. */
   onOpenWorktree?: (path: string) => void;
@@ -141,6 +151,8 @@ export function Composer({
   onPlanMode?: (mode: "off" | "pending" | "on") => void;
   autoFocus?: boolean;
   compact?: boolean;
+  /** Taller empty field. Only the new-chat composer uses this. */
+  tall?: boolean;
   usage?: ChatUsage | null;
   usageWindow?: number;
   images?: ChatImage[];
@@ -476,13 +488,15 @@ export function Composer({
       const lh = parseFloat(cs.lineHeight);
       const lineHeight = Number.isFinite(lh) && cs.lineHeight !== "normal" ? lh : fontSize * 1.625;
       const paddingY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const line = Number.isFinite(lineHeight) ? lineHeight : 0;
       if (remeasure) node.style.height = "0px";
       const next = textareaFitHeight({
         value: node.value,
         scrollHeight: node.scrollHeight,
-        lineHeight: Number.isFinite(lineHeight) ? lineHeight : 0,
+        lineHeight: line,
         paddingY,
-        max,
+        max: tall ? Math.max(max, Math.round(line * 3 + paddingY)) : max,
+        min: tall ? Math.round(line * 3 + paddingY) : 0,
       });
       const height = `${next}px`;
       if (node.style.height !== height) node.style.height = height;
@@ -500,7 +514,7 @@ export function Composer({
     });
     ro.observe(host);
     return () => ro.disconnect();
-  }, [draft, compact]);
+  }, [draft, compact, tall]);
 
   function placeMentionCursor(cursor: number) {
     setCursor(cursor);
@@ -613,9 +627,11 @@ export function Composer({
       ) : null}
       <div className="relative">
       <div
-        className={`relative border bg-panel transition-colors duration-200 ease-out focus-within:border-accent/30 ${
-          dragOver ? "border-accent/55" : "border-line/35"
-        } ${compact ? "rounded-2xl" : "rounded-[22px] shadow-card"}`}
+        className={`relative box-border border-0 bg-panel outline-none shadow-[inset_0_0_0_1px_var(--composer-edge)] [--composer-edge:color-mix(in_srgb,var(--color-line)_35%,transparent)] ${
+          dragOver
+            ? "[--composer-edge:color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
+            : "has-[[data-composer-input]:focus]:[--composer-edge:color-mix(in_srgb,var(--color-accent)_45%,transparent)]"
+        } ${composerShellClass}`}
         onDragEnter={onDragEnter}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
@@ -848,16 +864,23 @@ export function Composer({
         <ContextUsageReadout usage={usage} windowSize={usageWindow} expanded={usageHover} />
       ) : null}
       </div>
-      {onOpenWorktree ? (
-        <WorktreeBar
-          workspace={workspace}
-          suggested={suggestedWorktree}
-          onOpen={onOpenWorktree}
-          locked={worktreeLocked}
-          onCreate={onCreateWorktree}
-          onOpenPullRequest={onOpenPullRequest}
-          checkingOut={checkingOutPullRequest}
-        />
+      {onOpenWorktree || (showServer && onRunServer) ? (
+        <div className="mt-1 flex items-center gap-2 px-1">
+          <div className="min-w-0 flex-1">
+            {onOpenWorktree ? (
+              <WorktreeBar
+                workspace={workspace}
+                suggested={suggestedWorktree}
+                onOpen={onOpenWorktree}
+                locked={worktreeLocked}
+                onCreate={onCreateWorktree}
+                onOpenPullRequest={onOpenPullRequest}
+                checkingOut={checkingOutPullRequest}
+              />
+            ) : null}
+          </div>
+          {showServer && onRunServer ? <ServerSelect value={runServer} onChange={onRunServer} /> : null}
+        </div>
       ) : null}
     </form>
   );

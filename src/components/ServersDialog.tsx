@@ -1,10 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { selectedAfterReload, serverForAdd } from "../lib/server-add";
+import { statusErrorOnDialog } from "../lib/server-error";
+import {
+  forgetServerReach,
+  rememberServerStatus,
+  serverReachSnapshot,
+  shownInstall,
+  subscribeServerReach,
+} from "../lib/server-reach";
 import { Button } from "./Button";
 import * as api from "../lib/tauri";
-import type { AgentServer, HostPrompt, LanHost, RemoteProject, ServerInstallStatus, ServerProject, ServerProviderKeys, ServerStorage } from "../lib/tauri";
+import type { AgentServer, HostPrompt, LanHost, RemoteProject, ServerCli, ServerHost, ServerInstallStatus, ServerProject, ServerProviderKeys, ServerStorage } from "../lib/tauri";
 import { detectMcp, withMcpAuth, type DetectedMcpServer } from "../lib/mcp";
 import { useApp } from "../state/app-state";
 import { ConnectForm, InstallStep, KeysStep, PROVIDERS, type LocalKeys, type ProviderId } from "./servers/ConnectSteps";
+import { applyLiveSample, mergeHostPull } from "../lib/host-stats";
 import { ServerDetail, ServerRow, type CopyProgress, type InstallView } from "./servers/ServerDetail";
 
 type Step = "list" | "detail" | "connect" | "trust" | "install" | "keys";
@@ -45,14 +55,20 @@ export function ServersDialog({
 }) {
   const { setFlash } = useApp();
   const [step, setStep] = useState<Step>("list");
+  const stepRef = useRef(step);
+  stepRef.current = step;
   const [saved, setSaved] = useState<AgentServer[]>([]);
   const [projects, setProjects] = useState<RemoteProject[]>([]);
   const [liveProjects, setLiveProjects] = useState<Record<string, ServerProject[]>>({});
   const [projectsLoading, setProjectsLoading] = useState<Record<string, boolean>>({});
   const [openingPath, setOpeningPath] = useState<string | null>(null);
   const [storageById, setStorageById] = useState<Record<string, ServerStorage>>({});
+  const [hostById, setHostById] = useState<Record<string, ServerHost | null>>({});
+  const [hostPending, setHostPending] = useState<Record<string, boolean>>({});
   const [gitById, setGitById] = useState<Record<string, boolean | "checking">>({});
   const [keysById, setKeysById] = useState<Record<string, ServerProviderKeys>>({});
+  const [clisById, setClisById] = useState<Record<string, ServerCli[]>>({});
+  const [updatingCli, setUpdatingCli] = useState("");
   const [copyProviders, setCopyProviders] = useState<ProviderId[]>([]);
   const [localKeys, setLocalKeys] = useState<LocalKeys>(NO_LOCAL_KEYS);
   const [serverName, setServerName] = useState("");
@@ -68,9 +84,16 @@ export function ServersDialog({
   const [found, setFound] = useState<LanHost[]>([]);
   const [scanning, setScanning] = useState(false);
   const [installs, setInstalls] = useState<Record<string, InstallView>>({});
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+  const installsRef = useRef(installs);
+  installsRef.current = installs;
   const [copyById, setCopyById] = useState<Record<string, CopyProgress>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
   const [listReady, setListReady] = useState(false);
+  const reach = useSyncExternalStore(subscribeServerReach, serverReachSnapshot, serverReachSnapshot);
   const [probe, setProbe] = useState<ServerInstallStatus | "checking" | null>(null);
   const [syncMcp, setSyncMcp] = useState(false);
   const [mcpName, setMcpName] = useState("");
@@ -83,11 +106,18 @@ export function ServersDialog({
       .then((rows) => {
         setListReady(true);
         setSaved(rows);
-        setSelectedId((current) => (current && rows.some((row) => row.id === current) ? current : rows[0]?.id ?? null));
+        setSelectedId((current) => selectedAfterReload(stepRef.current, current, rows));
         // Each host answers on its own. Waiting in a line held the whole screen.
         for (const row of rows) {
+          if (serverReachSnapshot()[row.id]?.online) {
+            loadProjects(row.id);
+            if (row.paired) loadHost(row.id);
+          }
           void checkInstall(row.id).then((status) => {
-            if (status?.online) loadProjects(row.id);
+            if (status?.online) {
+              loadProjects(row.id);
+              if (row.paired && status.installed) loadHost(row.id);
+            }
           });
         }
       })
@@ -107,6 +137,49 @@ export function ServersDialog({
       .finally(() => setProjectsLoading((prev) => ({ ...prev, [id]: false })));
   }
 
+  function loadHost(id: string) {
+    setHostPending((prev) => (prev[id] === false ? prev : { ...prev, [id]: true }));
+    void api
+      .serverHost(id)
+      .then((row) => setHostById((prev) => ({ ...prev, [id]: mergeHostPull(row, prev[id]) })))
+      .catch(() => setHostById((prev) => (prev[id]?.live?.length ? prev : { ...prev, [id]: null })))
+      .finally(() => setHostPending((prev) => ({ ...prev, [id]: false })));
+  }
+
+  useEffect(() => {
+    let gone = false;
+    let unlisten: (() => void) | undefined;
+    void api
+      .onServerHost((event) => {
+        if (gone) return;
+        const row = savedRef.current.find((item) => item.machine_id === event.machine_id);
+        if (!row) return;
+        setHostById((prev) => ({ ...prev, [row.id]: applyLiveSample(prev[row.id], event.sample) }));
+        setHostPending((prev) => (prev[row.id] === false ? prev : { ...prev, [row.id]: false }));
+      })
+      .then((stop) => {
+        if (gone) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      for (const row of savedRef.current) {
+        const status = installsRef.current[row.id];
+        if (row.paired && status && typeof status !== "string" && status.online && status.installed) {
+          loadHost(row.id);
+        }
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   function loadStorage(id: string) {
     loadProjects(id);
     setGitById((prev) => ({ ...prev, [id]: "checking" }));
@@ -118,12 +191,17 @@ export function ServersDialog({
       .serverStorage(id)
       .then((row) => setStorageById((prev) => ({ ...prev, [id]: row })))
       .catch(() => undefined);
+    loadHost(id);
     void api
       .serverProviderKeys(id)
       .then((row) => {
         setKeysById((prev) => ({ ...prev, [id]: row }));
         setCopyProviders(PROVIDERS.filter((provider) => row[provider.id]).map((provider) => provider.id));
       })
+      .catch(() => undefined);
+    void api
+      .serverClis(id)
+      .then((rows) => setClisById((prev) => ({ ...prev, [id]: rows })))
       .catch(() => undefined);
   }
 
@@ -132,19 +210,26 @@ export function ServersDialog({
   }
 
   async function checkInstall(id: string): Promise<api.ServerInstallStatus | null> {
-    setInstalls((prev) => ({ ...prev, [id]: "checking" }));
-    setError(null);
+    setInstalls((prev) => {
+      if (prev[id] && prev[id] !== "checking") return prev;
+      if (serverReachSnapshot()[id]) return prev;
+      return { ...prev, [id]: "checking" };
+    });
     try {
       const status = await api.agentServerStatus(id);
+      rememberServerStatus(id, status);
       setInstalls((prev) => ({ ...prev, [id]: status }));
       return status;
     } catch (err) {
-      setInstalls((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setError(String(err));
+      // The install read failed. That is not the port check, so a live machine stays up.
+      const stillUp = serverReachSnapshot()[id]?.online === true;
+      setInstalls((prev) => ({
+        ...prev,
+        [id]: { installed: false, version: "", path: "", online: stillUp },
+      }));
+      // The list check runs for every saved server. Its failure must not appear under
+      // a different machine on the add screen.
+      if (statusErrorOnDialog(stepRef.current, selectedRef.current, id)) setError(String(err));
       return null;
     }
   }
@@ -155,6 +240,7 @@ export function ServersDialog({
     setError(null);
     try {
       const status = await api.installAgentBinary(row.id);
+      rememberServerStatus(row.id, status);
       setInstalls((prev) => ({ ...prev, [row.id]: status }));
     } catch (err) {
       setError(String(err));
@@ -288,7 +374,7 @@ export function ServersDialog({
         setProbe(null);
         return;
       }
-      await lookForProgram();
+      await lookForProgram(address, parsedPort);
     } catch (err) {
       setError(String(err));
       setProbe(null);
@@ -297,13 +383,15 @@ export function ServersDialog({
     }
   }
 
-  async function lookForProgram() {
-    const { address, parsedPort } = loginFields();
+  async function lookForProgram(address = host.trim(), parsedPort = Number(port)) {
+    setHost(address);
+    setPort(String(parsedPort));
     setProbe("checking");
     setStep("install");
     try {
       const status = await api.probeAgentServer(address, parsedPort);
       setProbe(status);
+      setError(null);
     } catch (err) {
       setProbe(null);
       setError(String(err));
@@ -347,9 +435,10 @@ export function ServersDialog({
     setBusy(true);
     setError(null);
     try {
-      const server = selectedId
-        ? saved.find((row) => row.id === selectedId) ?? (await rememberServer(address, login, parsedPort))
-        : await rememberServer(address, login, parsedPort);
+      // selectedId is whichever row the list opened. Adding must use the address
+      // on this form, or Continue lands on the server that was already saved.
+      const server = serverForAdd(saved, address, parsedPort) ?? (await rememberServer(address, login, parsedPort));
+      setSelectedId(server.id);
       if (copy && copyProviders.length) {
         const keys = await api.copyServerProviderKeys(server.id, copyProviders);
         setKeysById((prev) => ({ ...prev, [server.id]: keys }));
@@ -389,6 +478,7 @@ export function ServersDialog({
     try {
       await api.pairAgentServer(row.id);
       setSaved((rows) => rows.map((item) => (item.id === row.id ? { ...item, paired: true } : item)));
+      loadHost(row.id);
       if (copyProviders.length) {
         const keys = await api.copyServerProviderKeys(row.id, copyProviders);
         setKeysById((prev) => ({ ...prev, [row.id]: keys }));
@@ -414,6 +504,22 @@ export function ServersDialog({
         return;
       }
       setSaved((rows) => rows.filter((item) => item.id !== row.id));
+      forgetServerReach(row.id);
+      setInstalls((prev) => {
+        const next = { ...prev };
+        delete next[row.id];
+        return next;
+      });
+      setHostById((prev) => {
+        const next = { ...prev };
+        delete next[row.id];
+        return next;
+      });
+      setHostPending((prev) => {
+        const next = { ...prev };
+        delete next[row.id];
+        return next;
+      });
       setSelectedId(null);
       setStep("list");
     } catch (err) {
@@ -448,7 +554,7 @@ export function ServersDialog({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas">
       <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
-        <div className={`grid gap-4 ${step === "detail" ? "max-w-[760px]" : "max-w-[640px]"}`}>
+        <div className={`grid gap-4 ${step === "detail" ? "max-w-[760px]" : "max-w-[720px]"}`}>
           {step === "detail" && selected ? null : (
             <div>
               <h2 id="servers-title" className="m-0 text-[15px] font-semibold">
@@ -468,8 +574,11 @@ export function ServersDialog({
                   <ServerRow
                     key={row.id}
                     row={row}
-                    status={installs[row.id]}
+                    status={shownInstall(installs[row.id], reach[row.id])}
+                    reach={reach[row.id]?.online ?? null}
                     projects={(liveProjects[row.id] ?? projects.filter((project) => project.machine_id === row.machine_id)).length}
+                    host={hostById[row.id]}
+                    hostPending={hostPending[row.id] === true}
                     onOpen={() => {
                       setSelectedId(row.id);
                       setError(null);
@@ -480,7 +589,13 @@ export function ServersDialog({
                 ))
               )}
               <div className="flex justify-end pt-1">
-                <Button variant="primary" onClick={() => setStep("connect")}>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setError(null);
+                    setStep("connect");
+                  }}
+                >
                   Add server
                 </Button>
               </div>
@@ -489,7 +604,8 @@ export function ServersDialog({
           {step === "detail" && selected ? (
             <ServerDetail
               row={selected}
-              status={installs[selected.id]}
+              status={shownInstall(installs[selected.id], reach[selected.id])}
+              reach={reach[selected.id]?.online ?? null}
               projects={liveProjects[selected.id] ?? []}
               projectsLoading={projectsLoading[selected.id] ?? false}
               copy={copyById[selected.id] ?? null}
@@ -516,6 +632,7 @@ export function ServersDialog({
                   });
               }}
               storage={storageById[selected.id] ?? null}
+              host={hostById[selected.id]}
               git={gitById[selected.id] ?? "checking"}
               onInstallGit={() => {
                 setBusy(true);
@@ -528,6 +645,23 @@ export function ServersDialog({
               }}
               keys={keysById[selected.id] ?? null}
               localKeys={localKeys}
+              clis={clisById[selected.id] ?? null}
+              updatingCli={updatingCli}
+              onUpdateCli={(provider) => {
+                const serverId = selected.id;
+                setUpdatingCli(provider);
+                setError(null);
+                void api
+                  .updateServerCli(serverId, provider)
+                  .then((next) => {
+                    setClisById((prev) => ({
+                      ...prev,
+                      [serverId]: (prev[serverId] ?? []).map((row) => (row.id === next.id ? next : row)),
+                    }));
+                  })
+                  .catch((err) => setError(String(err)))
+                  .finally(() => setUpdatingCli(""));
+              }}
               busy={busy}
               onBack={() => setStep("list")}
               onInstall={() => void installBinary(selected)}

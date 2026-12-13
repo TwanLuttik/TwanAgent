@@ -5,6 +5,8 @@ import type { ChatImage } from "../lib/core";
 import { isFileAttachment, prettyFilePath } from "../lib/image";
 import { FileIcon } from "./FileIcon";
 import { Symbol } from "./Symbol";
+import { IconButton } from "./ui/button";
+import { useDialogMotion } from "./ui/dialog-motion";
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
@@ -100,6 +102,8 @@ function ImageLightbox({ image, onClose }: { image: ChatImage; onClose: () => vo
   const [zoom, setZoom] = useState(MIN_ZOOM);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  useDialogMotion(overlayRef, overlayRef);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -125,6 +129,8 @@ function ImageLightbox({ image, onClose }: { image: ChatImage; onClose: () => vo
 
   return createPortal(
     <div
+      ref={overlayRef}
+      data-dialog-panel
       role="dialog"
       aria-modal="true"
       aria-label={image.name || "Image"}
@@ -141,7 +147,7 @@ function ImageLightbox({ image, onClose }: { image: ChatImage; onClose: () => vo
             setZoom(MIN_ZOOM);
             setPan({ x: 0, y: 0 });
           }}
-          className="h-8 min-w-14 rounded-md bg-white/10 px-2 text-[12px] tabular-nums text-white hover:bg-white/20"
+          className="h-7 min-w-12 rounded-[6px] bg-white/10 px-2 text-[12px] tabular-nums text-white hover:bg-white/16"
           title="Actual size"
         >
           {Math.round(zoom * 100)}%
@@ -205,16 +211,14 @@ function LightboxButton({
   disabled?: boolean;
 }) {
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
+    <IconButton
+      label={label}
       disabled={disabled}
       onClick={onClick}
-      className="flex size-8 items-center justify-center rounded-md bg-white/10 text-white hover:bg-white/20 disabled:opacity-40"
+      className="bg-white/10 text-white hover:bg-white/16 hover:text-white"
     >
       <Symbol name={name} className="size-3.5" />
-    </button>
+    </IconButton>
   );
 }
 

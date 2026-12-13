@@ -1,20 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "../Button";
+import { searchFieldClass } from "../ui/styles";
 import { Symbol } from "../Symbol";
 import { formatTokenCount } from "../../lib/context";
 import type { DetectedMcpServer } from "../../lib/mcp";
-import type { AgentServer, ServerInstallStatus, ServerProject, ServerProviderKeys, ServerStorage } from "../../lib/tauri";
+import type { AgentServer, HostSample, ServerCli, ServerHost, ServerInstallStatus, ServerProject, ServerProviderKeys, ServerStorage } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
+import { GreenBar, GreenMeter, GreenSpark } from "../GreenMeter";
+import { seriesNote, sparkSeries, usedShare } from "../../lib/host-stats";
+import { formatUsage } from "../../lib/machine-card";
 import { formatBytes, formatUsd, rangeStartMs, serverUsage, type UsageEvent, type UsageRange } from "../../lib/usage";
+import { serverReachView } from "../../lib/server-reach";
 import { PROVIDERS, newerVersion, versionLabel, type LocalKeys, type ProviderId } from "./ConnectSteps";
 
 export type InstallView = ServerInstallStatus | "checking" | "copying";
 
 export type CopyProgress = { phase: string; sent: number; total: number };
 
-function reachOf(status: InstallView | undefined): { label: string; online: boolean | null } {
-  if (!status || status === "checking" || status === "copying") return { label: "Checking", online: null };
-  return status.online ? { label: "Up", online: true } : { label: "Down", online: false };
+function reachOf(status: InstallView | undefined, watched: boolean | null = null): { label: string; online: boolean | null } {
+  return serverReachView(status, watched);
 }
 
 function StatusDot({ online, title }: { online: boolean | null; title: string }) {
@@ -29,15 +33,23 @@ function StatusDot({ online, title }: { online: boolean | null; title: string })
 export function ServerRow({
   row,
   status,
+  reach = null,
   projects,
+  host,
+  hostPending = false,
   onOpen,
 }: {
   row: AgentServer;
   status: InstallView | undefined;
+  /** Last port check. Shown before the install read finishes. */
+  reach?: boolean | null;
   projects: number;
+  /** Null when this server has no stored samples. Omitted until the first read. */
+  host?: ServerHost | null;
+  hostPending?: boolean;
   onOpen: () => void;
 }) {
-  const { label, online } = reachOf(status);
+  const { label, online } = reachOf(status, reach);
   const known = status && typeof status !== "string" ? status : null;
   const address = `${row.user}@${row.host}${row.port === 22 ? "" : `:${row.port}`}`;
   const updateReady = Boolean(known?.online && known.installed && newerVersion(known));
@@ -48,44 +60,97 @@ export function ServerRow({
       : known.installed
         ? versionLabel(known)
         : "Not installed";
+  const canMeter = Boolean(online && known?.installed && row.paired);
+  const sample = host?.latest ?? null;
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-ink/20 bg-panel px-3 py-3 text-left hover:border-ink/40"
+      className="group flex w-full flex-col gap-3 rounded-2xl border border-line/80 bg-panel px-3.5 py-3 text-left transition-colors hover:border-ink/25"
     >
-      <span className="flex size-9 items-center justify-center rounded-full bg-inset text-accent">
-        <Symbol name="server.rack" className="size-4" />
-      </span>
-      <span className="min-w-0">
-        <span className="flex items-center gap-2">
-          <span className="truncate text-[13px] font-medium text-ink">{row.name}</span>
-          {online == null ? (
-            <span className="size-2 shrink-0 animate-pulse rounded-full bg-muted" title="Checking" />
-          ) : (
-            <StatusDot online={online} title={label} />
-          )}
-          <span className={`text-[11px] ${online ? "text-ok" : online == null ? "text-muted" : "text-err"}`}>
-            {online == null ? "Checking" : label}
-          </span>
+      <span className="flex items-start gap-3">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-inset text-accent">
+          <Symbol name="server.rack" className="size-4" />
         </span>
-        <span className="mt-0.5 block truncate text-[12px] text-muted">{address}</span>
-      </span>
-      <span className="flex items-center gap-3 text-[12px] text-muted">
-        {updateReady && known ? (
-          <span className="hidden items-center gap-1.5 sm:flex">
-            <span>{program}</span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-ok/15 px-1.5 py-0.5 font-medium text-ok">
-              {newerVersion(known)}
-            </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2">
+            <span className="truncate text-[13px] font-medium text-ink">{row.name}</span>
+            <StatusPill online={online} label={online == null ? "Checking" : label} />
           </span>
-        ) : program ? (
-          <span className="hidden sm:block">{program}</span>
-        ) : null}
-        <span>{projects === 1 ? "1 project" : `${projects} projects`}</span>
-        <Symbol name="chevron.right" className="size-3.5" />
+          <span className="mt-0.5 block truncate text-[12px] text-muted">{address}</span>
+          {program ? (
+            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-muted">
+              <span className="truncate">{program}</span>
+              {updateReady && known ? (
+                <span className="inline-flex shrink-0 items-center rounded-full bg-ok/15 px-1.5 py-0.5 text-[11px] font-medium text-ok">
+                  {newerVersion(known)}
+                </span>
+              ) : null}
+            </span>
+          ) : null}
+        </span>
+        <span className="flex shrink-0 items-center gap-2 pt-0.5 text-[12px] text-muted">
+          <span className="tabular-nums">{projects === 1 ? "1 project" : `${projects} projects`}</span>
+          <Symbol name="chevron.right" className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+        </span>
       </span>
+      {canMeter && sample ? (
+        <span className="border-t border-line/50 pt-2.5">
+          <HostMeters sample={sample} history={host ? sparkSeries(host) : []} />
+        </span>
+      ) : canMeter && hostPending ? (
+        <HostMetersSkeleton />
+      ) : canMeter && host === null ? (
+        <span className="border-t border-line/50 pt-2 text-[11px] text-muted">
+          CPU, memory, and disk show up after this server is updated.
+        </span>
+      ) : null}
     </button>
+  );
+}
+
+function StatusPill({ online, label }: { online: boolean | null; label: string }) {
+  const tone = online == null ? "text-muted" : online ? "text-ok" : "text-err";
+  const dot = online == null ? "animate-pulse bg-muted" : online ? "bg-ok" : "bg-err";
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-medium ${tone}`}>
+      <span className={`size-1.5 rounded-full ${dot}`} />
+      {label}
+    </span>
+  );
+}
+
+function HostMeters({ sample, history }: { sample: HostSample; history: HostSample[] }) {
+  const series = history.length > 0 ? history : [sample];
+  const cpu = series.map((row) => row.cpu_pct / 100);
+  const memorySeries = series.map((row) => usedShare(row.mem_used, row.mem_total));
+  const disk = usedShare(sample.disk_used, sample.disk_total);
+  return (
+    <span className="grid grid-cols-3 gap-4">
+      <GreenMeter label="CPU" value={`${sample.cpu_pct}%`} note={seriesNote(series)}>
+        <GreenSpark values={cpu} />
+      </GreenMeter>
+      <GreenMeter label="Memory" value={formatUsage(sample.mem_used, sample.mem_total)}>
+        <GreenSpark dotted values={memorySeries.length ? memorySeries : [usedShare(sample.mem_used, sample.mem_total)]} />
+      </GreenMeter>
+      <GreenMeter label="Disk" value={formatUsage(sample.disk_used, sample.disk_total)}>
+        <GreenBar share={disk} warn={disk >= 0.9} />
+      </GreenMeter>
+    </span>
+  );
+}
+
+function HostMetersSkeleton() {
+  return (
+    <span className="grid grid-cols-3 gap-3 border-t border-line/50 pt-2.5" aria-hidden>
+      {[0, 1, 2].map((item) => (
+        <span key={item} className="grid gap-1.5">
+          <span className="h-2 w-10 rounded-full bg-wash-strong" />
+          <span className="h-3 w-16 animate-pulse rounded-full bg-wash-strong" />
+          <span className="h-1 animate-pulse rounded-full bg-wash-strong" />
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -134,9 +199,13 @@ function setupHint(keys: ServerProviderKeys | null, localKeys: LocalKeys, git: b
   return parts.join(" ");
 }
 
-function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
+function Panel({ children, className = "", scroll = false }: { children: ReactNode; className?: string; scroll?: boolean }) {
   return (
-    <div className={`divide-y divide-line/50 overflow-hidden rounded-xl border border-line/45 bg-panel ${className}`}>
+    <div
+      className={`divide-y divide-line/50 rounded-xl border border-line/45 bg-panel ${
+        scroll ? "max-h-80 overflow-y-auto" : "overflow-hidden"
+      } ${className}`}
+    >
       {children}
     </div>
   );
@@ -299,11 +368,16 @@ export function ServerDetail({
   onCopyKeys,
   onInstallGit,
   onSyncCapabilities,
+  clis,
+  updatingCli = "",
+  onUpdateCli,
   mcpName,
   localMcp,
   onMcpName,
   mountPaths,
   onRename,
+  reach = null,
+  host = undefined,
 }: {
   row: AgentServer;
   status: InstallView | undefined;
@@ -327,29 +401,43 @@ export function ServerDetail({
   onCopyKeys: (id: ProviderId) => void;
   onInstallGit: () => void;
   onSyncCapabilities: () => void;
+  clis: ServerCli[] | null;
+  updatingCli?: string;
+  onUpdateCli: (id: ProviderId) => void;
   mcpName: string;
   localMcp: DetectedMcpServer[];
   onMcpName: (name: string) => void;
   /** Local folders whose chats run on this server. Usage is matched against these. */
   mountPaths: string[];
   onRename: (name: string) => Promise<void>;
+  /** Last port check. The header uses it before SSH reports a version. */
+  reach?: boolean | null;
+  /** Stored CPU, memory, and disk. Null when this server has none yet. */
+  host?: ServerHost | null;
 }) {
-  const { label, online } = reachOf(status);
+  const { label, online } = reachOf(status, reach);
   const copying = status === "copying";
   const known = status && typeof status !== "string" ? status : null;
   const installed = Boolean(known?.installed);
   const needsToken = Boolean(known && online && installed && !row.paired);
   const named = row.name.trim() !== "" && row.name.trim() !== row.host;
   const who = named ? `${row.user}@${row.host}${row.port === 22 ? "" : `:${row.port}`}` : row.user;
-  const version = !known ? "Checking…" : !known.online ? "Unreachable" : installed ? versionLabel(known) : "Not installed";
-  const nextVersion = known && installed ? newerVersion(known) : "";
-  const update = Boolean(known?.online && nextVersion);
+  const version =
+    online === false
+      ? "Unreachable"
+      : !known || online == null
+        ? "Checking…"
+        : installed
+          ? versionLabel(known)
+          : "Not installed";
+  const nextVersion = known && installed && online ? newerVersion(known) : "";
+  const update = Boolean(online && nextVersion);
   const protocolBehind = Boolean(
-    known?.online && installed && known.protocol && known.desktop_protocol && known.protocol < known.desktop_protocol,
+    online && installed && known?.protocol && known.desktop_protocol && known.protocol < known.desktop_protocol,
   );
   const place = placeOf(row.host);
-  const unreachable = known != null && !known.online;
-  const hint = known?.online && installed && !needsToken && !update && !protocolBehind ? setupHint(keys, localKeys, git) : "";
+  const unreachable = online === false;
+  const hint = online && installed && !needsToken && !update && !protocolBehind ? setupHint(keys, localKeys, git) : "";
   const recheck = (
     <Button size="sm" className="shrink-0" disabled={busy || copying} onClick={onRecheck}>
       {copying ? "Installing…" : status === "checking" ? "Checking…" : "Check again"}
@@ -442,9 +530,14 @@ export function ServerDetail({
             </p>
           </div>
         </div>
+        {host?.latest ? (
+          <div className="border-t border-line/40 px-3.5 py-3">
+            <HostMeters sample={host.latest} history={sparkSeries(host)} />
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-1.5 border-t border-line/40 px-3.5 py-2.5">
           <Chip tone={row.paired ? "ok" : needsToken ? "warn" : "muted"}>{row.paired ? "Paired" : "Not paired"}</Chip>
-          <Chip tone={installed ? "muted" : known?.online ? "warn" : "muted"}>{installed ? version : known?.online ? "Not installed" : version}</Chip>
+          <Chip tone={installed ? "muted" : online ? "warn" : "muted"}>{installed ? version : online ? "Not installed" : version}</Chip>
           {place ? <Chip>{place}</Chip> : null}
           <Chip tone={git === true ? "ok" : git === false ? "warn" : "muted"}>
             {git === "checking" ? "Checking git" : git ? "Git installed" : "Git missing"}
@@ -480,6 +573,9 @@ export function ServerDetail({
         onCopyKeys={onCopyKeys}
         onInstallGit={onInstallGit}
         onSync={onSyncCapabilities}
+        clis={clis}
+        updatingCli={updatingCli}
+        onUpdateCli={onUpdateCli}
       />
       <Details row={row} knownPath={known?.path} storage={storage} />
       <DangerZone busy={busy} unreachable={unreachable} onRotate={onRotate} onWipe={onWipe} onRemove={onRemove} />
@@ -527,11 +623,11 @@ function ProjectList({
             onChange={(ev) => setQuery(ev.target.value)}
             placeholder="Filter projects"
             aria-label="Filter projects"
-            className="h-8 w-full rounded-lg border border-line bg-canvas pr-2 pl-8 text-[13px] text-ink outline-none placeholder:text-muted focus:border-accent"
+            className={searchFieldClass}
           />
         </div>
       ) : null}
-      <Panel className={shown.length > 6 ? "max-h-80 overflow-auto" : ""}>
+      <Panel scroll={shown.length > 6}>
         {loading && projects.length === 0 ? (
           <p className="m-0 px-3.5 py-4 text-[12px] text-muted">Looking on the server…</p>
         ) : projects.length === 0 ? (
@@ -672,6 +768,14 @@ function keyState(
   return { text: "No key on this Mac", tone: "muted", action: null };
 }
 
+function cliLine(text: string, cli: ServerCli | null): string {
+  if (!cli) return text;
+  if (!cli.installed) return `${text} · CLI not installed`;
+  if (cli.update) return `${text} · CLI ${cli.version} · ${cli.update} is ready`;
+  if (cli.version) return `${text} · CLI ${cli.version}`;
+  return `${text} · CLI installed`;
+}
+
 function SetupSection({
   keys,
   localKeys,
@@ -684,6 +788,9 @@ function SetupSection({
   onCopyKeys,
   onInstallGit,
   onSync,
+  clis,
+  updatingCli,
+  onUpdateCli,
 }: {
   keys: ServerProviderKeys | null;
   localKeys: LocalKeys;
@@ -696,6 +803,9 @@ function SetupSection({
   onCopyKeys: (id: ProviderId) => void;
   onInstallGit: () => void;
   onSync: () => void;
+  clis: ServerCli[] | null;
+  updatingCli: string;
+  onUpdateCli: (id: ProviderId) => void;
 }) {
   return (
     <Section title="Keys and tools">
@@ -705,6 +815,8 @@ function SetupSection({
           const state = keyState(Boolean(keys?.[provider.id]), here, keys != null, localKeys[provider.id] != null);
           const action = online ? state.action : null;
           const tone = state.tone === "ok" ? "text-ok" : state.tone === "warn" ? "text-warn" : "text-muted";
+          const cli = clis?.find((row) => row.id === provider.id) ?? null;
+          const updating = updatingCli === provider.id;
           return (
             <div key={provider.id} className="flex items-center gap-3 px-3.5 py-2.5">
               <span className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${provider.mark}`}>
@@ -712,8 +824,20 @@ function SetupSection({
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-medium text-ink">{provider.label}</span>
-                <span className={`block truncate text-[12px] ${tone}`}>{state.text}</span>
+                <span className={`block truncate text-[12px] ${tone}`}>{cliLine(state.text, cli)}</span>
               </span>
+              {online && cli?.update ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="shrink-0"
+                  disabled={busy || updating}
+                  title={`Install ${cli.update} on this server`}
+                  onClick={() => onUpdateCli(provider.id)}
+                >
+                  {updating ? "Updating…" : "Update"}
+                </Button>
+              ) : null}
               {action ? (
                 <Button
                   size="sm"

@@ -1,35 +1,34 @@
 //! MiniMax round for a hosted turn. Same SSE events as Claude, with MiniMax's URL and output cap.
 
-use super::{failed, read_sse, Round};
-use crate::error::{Error, Result};
+use std::sync::atomic::AtomicBool;
+
+use super::{complete_sse, Posted, Round};
+use crate::error::Result;
 use crate::providers::minimax;
 
 pub(super) fn round(
-    client: &reqwest::blocking::Client,
     token: &str,
     model: &str,
     messages: &serde_json::Value,
     tools: &serde_json::Value,
+    cancel: Option<&AtomicBool>,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<Round> {
     let body = minimax::to_minimax_body(messages, model, tools, minimax::max_output_tokens(model));
-    let response = client
-        .post(minimax::messages_url(""))
-        .header("x-api-key", token)
-        .header(
-            "anthropic-version",
-            crate::providers::anthropic::ANTHROPIC_VERSION,
-        )
-        .header("content-type", "application/json")
-        .json(&body)
-        .send()
-        .map_err(|err| Error::Other(format!("MiniMax request failed: {err}")))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().unwrap_or_default();
-        return Ok(failed("MiniMax", status, &text));
-    }
-    read_sse(response, on_delta, super::anthropic::apply_line)
+    complete_sse(
+        Posted {
+            name: "MiniMax",
+            url: minimax::messages_url(""),
+            bearer: None,
+            api_key: Some(token.to_string()),
+            version: Some(crate::providers::anthropic::ANTHROPIC_VERSION),
+            accept: None,
+            body,
+        },
+        cancel,
+        on_delta,
+        super::anthropic::apply_line,
+    )
 }
 
 #[cfg(test)]
@@ -70,10 +69,27 @@ mod tests {
             &mut open,
         );
         let done = open.finish();
+        assert!(done.reasoning.is_empty());
         let usage = done.usage.expect("usage");
         assert_eq!(usage.prompt_tokens, 150);
         assert_eq!(usage.completion_tokens, 12);
         assert_eq!(usage.cache_read_tokens, 40);
+    }
+
+    #[test]
+    fn thinking_is_not_reply_text() {
+        let mut open = OpenRound::default();
+        let mut seen = Vec::new();
+        let mut buf = String::new();
+        super::super::push_sse(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"checking the map\"}}\n",
+            &mut buf,
+            &mut open,
+            &mut |text| seen.push(text.to_string()),
+            apply_line,
+        );
+        assert_eq!(seen, vec![super::super::THINKING_PING.to_string()]);
+        assert!(open.finish().text.is_empty());
     }
 
     #[test]

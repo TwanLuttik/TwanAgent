@@ -9,9 +9,12 @@ export function textareaFitHeight(input: {
   lineHeight: number;
   paddingY: number;
   max: number;
+  /** New-chat field. Empty stays this tall instead of collapsing to one line. */
+  min?: number;
 }): number {
   const empty = input.lineHeight + input.paddingY;
-  const raw = input.value === "" ? empty : Math.max(empty, input.scrollHeight);
+  const floor = Math.max(empty, input.min ?? 0);
+  const raw = input.value === "" ? floor : Math.max(floor, input.scrollHeight);
   if (!Number.isFinite(raw) || raw < 0) return 0;
   return Math.min(raw, input.max);
 }

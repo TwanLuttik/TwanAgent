@@ -1,9 +1,106 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { cloudSendWaiting, commitHostedConfigToggle, frameRunsToolsOnClient, hostedGrokConfigText, hostedPromptFrame, hostedTranscriptsToWarm, hostedTurnStaysOnServer, linkChatsOnServer, linkSendBlock, projectLink, runHostedTurn, runPool, type HostedEvent, type HostedServer } from "../hosted.ts";
+import { acceptHostedFrame, cloudSendWaiting, commitHostedConfigToggle, cutHostedTail, frameRunsToolsOnClient, hostedFollowSignal, hostedFrameKept, hostedGrokConfigText, hostedPromptFrame, hostedRejoinView, hostedRunningStartedAt, hostedTranscriptsToWarm, hostedTurnStaysOnServer, hostedTurnStopped, linkChatsOnServer, linkSendBlock, noteHostedEpoch, projectLink, runHostedTurn, runPool, type HostedEvent, type HostedServer } from "../hosted.ts";
 import { setMcpEnabledInToml } from "../mcp.ts";
 import { setSkillEnabledInToml } from "../skill.ts";
 import type { ChatMessage } from "../core.ts";
+
+describe("hosted follow after a relaunch", () => {
+  it("treats a live tail as still running and a socket close as not finished", () => {
+    assert.equal(hostedFollowSignal("delta"), "running");
+    assert.equal(hostedFollowSignal("status"), "running");
+    assert.equal(hostedFollowSignal("resume"), "running");
+    assert.equal(hostedFollowSignal("shell_approval"), "running");
+    assert.equal(hostedFollowSignal("start_task"), "running");
+    assert.equal(hostedFollowSignal("task_started"), "running");
+    assert.equal(hostedFollowSignal("done"), "settled");
+    assert.equal(hostedFollowSignal("error"), "settled");
+    assert.equal(hostedFollowSignal("idle"), "ignore");
+    assert.equal(hostedTurnStopped("Stopped"), true);
+    assert.equal(hostedTurnStopped("Running a command"), false);
+  });
+
+  it("drops the map stream once a new prompt starts", () => {
+    const id = "ping-replaces-map";
+    noteHostedEpoch(id, 4);
+    cutHostedTail(id);
+    assert.equal(hostedFrameKept(id, 4, "delta"), false);
+    assert.equal(acceptHostedFrame(id, 4, "error"), false);
+    assert.equal(hostedFrameKept(id, 0, "delta"), false);
+    assert.equal(hostedFrameKept(id, 0, "error"), true);
+    assert.equal(acceptHostedFrame(id, 5, "delta"), true);
+    assert.equal(hostedFrameKept(id, 5, "delta"), true);
+  });
+
+  it("keeps a quiet command and drops tokens the saved transcript already has", () => {
+    const saved = [
+      { role: "user" as const, content: "build the map" },
+      { role: "assistant" as const, content: "Rewriting the generator." },
+      { role: "tool" as const, content: "Wrote tools/gen-map.mjs" },
+    ];
+    const view = hostedRejoinView(saved, [
+      { kind: "delta", text: "Rewriting the generator." },
+      { kind: "status", text: "Running Regenerate map" },
+    ]);
+    assert.equal(view.running, true);
+    assert.equal(view.status, "Running Regenerate map");
+    assert.equal(view.streamText, "");
+    const resume = hostedRejoinView(saved, [
+      { kind: "resume", text: "Running Regenerate map", startedAt: 1_700_000_000_000, stream: "" },
+    ]);
+    assert.equal(resume.startedAt, 1_700_000_000_000);
+    assert.equal(resume.status, "Running Regenerate map");
+    assert.equal(resume.streamText, "");
+    const open = hostedRejoinView(saved, [
+      { kind: "status", text: "Running Regenerate map" },
+      { kind: "delta", text: "The map is valid." },
+    ]);
+    assert.equal(open.streamText, "The map is valid.");
+    const thought = hostedRejoinView([], [
+      { kind: "delta", text: "Let me fetch the libraries." },
+      { kind: "status", text: "Running Resolve URLs" },
+      { kind: "status", text: "Waiting for the model" },
+      { kind: "delta", text: "Two more." },
+    ]);
+    assert.equal(thought.streamReasoning, "Let me fetch the libraries.");
+    assert.equal(thought.streamText, "Two more.");
+    assert.equal(thought.status, "Waiting for the model");
+  });
+
+  it("uses the chat's creation time for a first prompt that is still running", () => {
+    const created = Date.parse("2026-12-12T19:42:25Z");
+    assert.equal(
+      hostedRunningStartedAt({
+        reported: 0,
+        remembered: created + 60_000,
+        createdAt: "2026-12-12T19:42:25Z",
+        userCount: 1,
+        now: created + 3 * 60 * 60_000,
+      }),
+      created,
+    );
+    assert.equal(
+      hostedRunningStartedAt({
+        reported: created + 5_000,
+        remembered: created,
+        createdAt: "2026-12-12T19:42:25Z",
+        userCount: 4,
+        now: created + 60_000,
+      }),
+      created + 5_000,
+    );
+    assert.equal(
+      hostedRunningStartedAt({
+        reported: 0,
+        remembered: 0,
+        createdAt: "2026-12-12T19:42:25Z",
+        userCount: 0,
+        now: created + 60_000,
+      }),
+      0,
+    );
+  });
+});
 
 describe("hosted turns", () => {
   it("sends the prompt and not a tool call", () => {

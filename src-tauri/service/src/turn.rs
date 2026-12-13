@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -20,6 +20,13 @@ pub struct TurnGate {
     pub shell: ShellWait,
     /// Set while ask mode is waiting. The session publishes this, then the turn waits.
     pub pending: Arc<Mutex<Option<(String, String)>>>,
+    /// The desktop's answer to one `start_task`. A nonce stops a late result filling the next wait.
+    task: Mutex<Option<ArmedTask>>,
+}
+
+struct ArmedTask {
+    nonce: u64,
+    wait: crate::bots::TaskWait,
 }
 
 impl TurnGate {
@@ -28,39 +35,99 @@ impl TurnGate {
             cancel: Arc::new(AtomicBool::new(false)),
             shell: ShellWait::new(),
             pending: Arc::new(Mutex::new(None)),
+            task: Mutex::new(None),
         }
+    }
+
+    /// Arm the one wait this turn can have. The nonce is what `start_task` echoes.
+    pub fn arm_task(&self) -> (u64, crate::bots::TaskWait) {
+        let nonce = NEXT_TASK_NONCE.fetch_add(1, Ordering::Relaxed);
+        let wait = crate::bots::TaskWait::new();
+        if let Ok(mut slot) = self.task.lock() {
+            *slot = Some(ArmedTask {
+                nonce,
+                wait: wait.clone(),
+            });
+        }
+        (nonce, wait)
+    }
+
+    /// `false` when nothing is waiting, or the nonce is from an older `start_task`.
+    pub fn answer_task(&self, nonce: u64, answer: crate::bots::TaskAnswer) -> bool {
+        let Ok(mut slot) = self.task.lock() else {
+            return false;
+        };
+        let Some(pending) = slot.as_ref() else {
+            return false;
+        };
+        if pending.nonce != nonce {
+            return false;
+        }
+        pending.wait.answer(answer);
+        *slot = None;
+        true
     }
 }
 
+static NEXT_TASK_NONCE: AtomicU64 = AtomicU64::new(1);
+
+struct ShellState {
+    /// Bumped by each `wait`. Zero before the first wait.
+    generation: u64,
+    /// `(generation, allow)` from the latest `answer`.
+    pending: Option<(u64, bool)>,
+}
+
 /// The desktop's answer to one `run_command` in ask mode.
+///
+/// `answer` has no nonce on the wire. A generation inside this wait stops a
+/// click from before the prompt, or after it timed out, from approving the next command.
 #[derive(Clone)]
 pub struct ShellWait {
-    slot: Arc<(Mutex<Option<bool>>, Condvar)>,
+    slot: Arc<(Mutex<ShellState>, Condvar)>,
 }
 
 impl ShellWait {
     pub fn new() -> Self {
         Self {
-            slot: Arc::new((Mutex::new(None), Condvar::new())),
+            slot: Arc::new((
+                Mutex::new(ShellState {
+                    generation: 0,
+                    pending: None,
+                }),
+                Condvar::new(),
+            )),
         }
     }
 
+    /// Apply to the wait that is in progress. A click before the first wait, or
+    /// after that wait already returned, is stored for the old generation and ignored.
     pub fn answer(&self, allow: bool) {
-        if let Ok(mut slot) = self.slot.0.lock() {
-            *slot = Some(allow);
+        if let Ok(mut state) = self.slot.0.lock() {
+            state.pending = Some((state.generation, allow));
         }
         self.slot.1.notify_all();
     }
 
     /// `None` when the wait was cancelled or the desktop never answered.
     pub fn wait(&self, cancel: &AtomicBool, timeout: Duration) -> Option<bool> {
-        let Ok(mut slot) = self.slot.0.lock() else {
+        let Ok(mut state) = self.slot.0.lock() else {
             return None;
         };
+        state.generation = state.generation.wrapping_add(1);
+        if state.generation == 0 {
+            state.generation = 1;
+        }
+        let generation = state.generation;
+        state.pending = None;
         let started = std::time::Instant::now();
         loop {
-            if let Some(allow) = slot.take() {
-                return Some(allow);
+            if let Some((gen, allow)) = state.pending {
+                if gen == generation {
+                    state.pending = None;
+                    return Some(allow);
+                }
+                state.pending = None;
             }
             if cancel.load(Ordering::Relaxed) {
                 return None;
@@ -72,9 +139,9 @@ impl ShellWait {
             let (next, _) = self
                 .slot
                 .1
-                .wait_timeout(slot, left.min(Duration::from_millis(200)))
+                .wait_timeout(state, left.min(Duration::from_millis(200)))
                 .unwrap_or_else(|err| err.into_inner());
-            slot = next;
+            state = next;
         }
     }
 }
@@ -98,6 +165,9 @@ pub struct TurnRequest {
     /// Ignored. The sidebar stack is the models that have replied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models_used: Vec<String>,
+    /// The conversation already has this prompt. The turn must not append it again.
+    #[serde(default)]
+    pub already_prompted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,9 +240,11 @@ pub fn run_scripted_turn(
         Err(err) => return Err(err),
     };
     remember_turn_models(&mut conversation, request);
-    conversation
-        .messages
-        .push(json!({ "role": "user", "content": prompt }));
+    if !request.already_prompted {
+        conversation
+            .messages
+            .push(json!({ "role": "user", "content": prompt }));
+    }
     if conversation.title.is_empty() || conversation.title == "New chat" {
         conversation.title = title_from(prompt);
     }
@@ -191,6 +263,7 @@ pub fn run_scripted_turn(
                 conversation.messages.push(assistant_message(
                     "",
                     &[],
+                    &[],
                     &request.model,
                     Some(json!([{ "id": id, "name": name, "arguments": arguments }])),
                 ));
@@ -202,9 +275,13 @@ pub fn run_scripted_turn(
                 }));
             }
             ModelStep::Text(text) => {
-                conversation
-                    .messages
-                    .push(assistant_message(&text, &[], &request.model, None));
+                conversation.messages.push(assistant_message(
+                    &text,
+                    &[],
+                    &[],
+                    &request.model,
+                    None,
+                ));
             }
         }
     }
@@ -249,9 +326,23 @@ pub fn run_live_turn_gated(
             allow
         }) as Arc<dyn Fn(&str, &str) -> bool + Send + Sync>
     });
-    let home = crate::capabilities::user_home();
-    let _session =
-        crate::capabilities::install(request.conversation_id.trim(), &service.project, &home);
+    let cancel = gate.map(|gate| gate.cancel.clone());
+    // Connect MCP only when a round is actually sent. A context stop must not
+    // open the home catalog or hold the turn on those servers.
+    let project = service.project.clone();
+    let conversation_id = request.conversation_id.clone();
+    let mut session = None;
+    let mut prepare = move || {
+        if session.is_some() {
+            return;
+        }
+        let home = crate::capabilities::user_home();
+        session = Some(crate::capabilities::install(
+            conversation_id.trim(),
+            &project,
+            &home,
+        ));
+    };
     run_live_turn_with(
         service,
         request,
@@ -263,12 +354,14 @@ pub fn run_live_turn_gated(
                 &request.effort,
                 &request.service_tier,
                 messages,
+                cancel.as_deref(),
                 on_delta,
             )
         },
         ask,
-        gate.map(|gate| gate.cancel.clone()),
+        cancel.clone(),
         on_event,
+        Some(&mut prepare),
     )
 }
 
@@ -283,6 +376,7 @@ fn run_live_turn_with(
     ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
     cancel: Option<Arc<AtomicBool>>,
     mut on_event: impl FnMut(TurnEvent),
+    mut prepare: Option<&mut dyn FnMut()>,
 ) -> Result<Conversation> {
     let prompt = request.prompt.trim();
     if prompt.is_empty() {
@@ -298,9 +392,11 @@ fn run_live_turn_with(
         Err(err) => return Err(err),
     };
     remember_turn_models(&mut conversation, request);
-    conversation
-        .messages
-        .push(json!({ "role": "user", "content": prompt }));
+    if !request.already_prompted {
+        conversation
+            .messages
+            .push(json!({ "role": "user", "content": prompt }));
+    }
     if conversation.title.is_empty() || conversation.title == "New chat" {
         conversation.title = title_from(prompt);
     }
@@ -345,15 +441,30 @@ fn run_live_turn_with(
             Fit::Stopped => return finish_cancelled(service, &mut conversation, &mut on_event),
             Fit::TooBig => return stop_for_context(service, &mut conversation, &mut on_event),
         }
+        if let Some(prepare) = prepare.as_mut() {
+            prepare();
+        }
         let context =
             crate::compact::messages_for_context(&conversation.messages, compaction.as_ref());
+        // The previous tool status stays on the live tail until the next frame.
+        // A model call that has not sent a token yet would otherwise keep saying
+        // "Running …" after that command already finished.
+        on_event(TurnEvent::Status("Waiting for the model".into()));
         let mut prompt = crate::compact::api_messages(&context);
         let block = crate::capabilities::prompt_block(request.conversation_id.trim());
         if !block.is_empty() {
             prompt.insert(0, json!({ "role": "system", "content": block }));
         }
         let mut saw_delta = false;
+        let mut noted_thinking = false;
         let round = match complete(&prompt, &mut |text| {
+            if text == crate::model::THINKING_PING {
+                if !noted_thinking {
+                    noted_thinking = true;
+                    on_event(TurnEvent::Status("Thinking".into()));
+                }
+                return;
+            }
             if !text.is_empty() {
                 saw_delta = true;
                 on_event(TurnEvent::Delta(text.to_string()));
@@ -447,6 +558,7 @@ fn run_live_turn_with(
             conversation.messages.push(assistant_message(
                 &text,
                 &round.reasoning_items,
+                &round.thinking,
                 &model_name,
                 None,
             ));
@@ -463,7 +575,13 @@ fn run_live_turn_with(
             .iter()
             .map(|call| json!({ "id": call.id, "name": call.name, "arguments": call.arguments }))
             .collect();
-        let mut message = assistant_message(&round.text, &round.reasoning_items, &model_name, None);
+        let mut message = assistant_message(
+            &round.text,
+            &round.reasoning_items,
+            &round.thinking,
+            &model_name,
+            None,
+        );
         message["tool_calls"] = serde_json::Value::Array(calls);
         conversation.messages.push(message);
         for call in &round.tool_calls {
@@ -478,7 +596,8 @@ fn run_live_turn_with(
                 }));
                 continue;
             }
-            on_event(TurnEvent::Status(tool_status(&call.name, &call.arguments)));
+            let status = tool_status(&call.name, &call.arguments);
+            on_event(TurnEvent::Status(status.clone()));
             if let Some(text) = crate::capabilities::call(
                 request.conversation_id.trim(),
                 &call.name,
@@ -491,13 +610,29 @@ fn run_live_turn_with(
                 }));
                 continue;
             }
-            let result = match dispatch(
-                workspace,
-                &host,
-                &request.permission,
-                &call.name,
-                &call.arguments,
-            ) {
+            let result = if call.name == "run_command" {
+                let mut note = |line: &str| {
+                    on_event(TurnEvent::Status(command_progress(&status, line)));
+                };
+                crate::files::with_command_note(&mut note, || {
+                    dispatch(
+                        workspace,
+                        &host,
+                        &request.permission,
+                        &call.name,
+                        &call.arguments,
+                    )
+                })
+            } else {
+                dispatch(
+                    workspace,
+                    &host,
+                    &request.permission,
+                    &call.name,
+                    &call.arguments,
+                )
+            };
+            let result = match result {
                 Ok(result) => result,
                 Err(err) => format!("Error: {err}"),
             };
@@ -521,7 +656,7 @@ fn run_live_turn_with(
 
 const CONTEXT_LIMIT_MESSAGE: &str =
     "This conversation is over the context size you chose. Start a new chat, or pick a larger context size.";
-const FAILURE_PREFIX: &str = "Couldn't continue: ";
+pub(crate) const FAILURE_PREFIX: &str = "Couldn't continue: ";
 /// Shown while a Grok (or other provider) outage is retried. The turn stays running.
 /// Shown while the turn waits out a provider outage. `retry` is 1 on the first try.
 pub fn provider_retry_status(retry: u32) -> String {
@@ -694,6 +829,7 @@ pub fn transient_provider_error(error: &str) -> bool {
         || text.contains("401")
         || text.contains("api key")
         || text.contains("login expired")
+        || text.contains("model stream timed out")
         || crate::compact::is_context_length_error(error)
     {
         return false;
@@ -813,7 +949,9 @@ fn stop_with_message(
     conversation.updated_at = now();
     service.save_conversation(conversation)?;
     on_event(TurnEvent::Error(message.to_string()));
-    Err(Error::Other(message.to_string()))
+    // The error is already on the transcript and the live tail. `Err` would make
+    // `submit_streaming` record that same failure a second time.
+    Ok(conversation.clone())
 }
 
 fn fit_prompt(
@@ -1003,20 +1141,33 @@ fn finish_cancelled(
     service.save_conversation(conversation)?;
     let mut shown = conversation.clone();
     shown.messages = public_messages(conversation);
-    on_event(TurnEvent::Error("Stopped.".into()));
-    let _ = shown;
-    Err(Error::Other("Stopped.".into()))
+    // Done, not an error. The client clears the running line and keeps this transcript.
+    on_event(TurnEvent::Done(shown));
+    Ok(conversation.clone())
+}
+
+fn command_progress(base: &str, line: &str) -> String {
+    let line = line.trim();
+    if line.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} — {line}")
+    }
 }
 
 fn assistant_message(
     text: &str,
     reasoning_items: &[serde_json::Value],
+    thinking: &[serde_json::Value],
     model: &str,
     tool_calls: Option<serde_json::Value>,
 ) -> serde_json::Value {
     let mut message = json!({ "role": "assistant", "content": text });
     if !reasoning_items.is_empty() {
         message["reasoning_items"] = serde_json::Value::Array(reasoning_items.to_vec());
+    }
+    if !thinking.is_empty() {
+        message["thinking"] = serde_json::Value::Array(thinking.to_vec());
     }
     if let Some(calls) = tool_calls {
         message["tool_calls"] = calls;
@@ -1089,6 +1240,8 @@ fn new_conversation(id: &str, prompt: &str, request: &TurnRequest) -> Conversati
         context_window: None,
         permission: blank(&request.permission),
         archived: false,
+        instructions: String::new(),
+        parent_id: None,
     }
 }
 
@@ -1192,6 +1345,7 @@ mod tests {
                     context_window: None,
                     service_tier: String::new(),
                     models_used: Vec::new(),
+                    already_prompted: false,
                 },
                 &ReadThenAnswer,
             )
@@ -1235,6 +1389,7 @@ mod tests {
                 context_window: None,
                 service_tier: String::new(),
                 models_used: Vec::new(),
+                already_prompted: false,
             },
             &Missing,
         );
@@ -1249,7 +1404,11 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         let _service = ProjectService::open(&project, root.path().join("store")).unwrap();
         let gate = TurnGate::new();
-        gate.shell.answer(true);
+        let answer = gate.shell.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            answer.answer(true);
+        });
         let workspace = LocalWorkspace {
             root: project.clone(),
         };
@@ -1297,6 +1456,7 @@ mod tests {
                     context_window: None,
                     service_tier: String::new(),
                     models_used: Vec::new(),
+                    already_prompted: false,
                 },
                 &DenyShellModel,
             )
@@ -1332,6 +1492,7 @@ mod tests {
                 context_window: None,
                 service_tier: String::new(),
                 models_used: Vec::new(),
+                already_prompted: false,
             },
             &LocalWorkspace { root: project },
             &mut |_messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
@@ -1352,6 +1513,7 @@ mod tests {
                         }),
                         reasoning: String::new(),
                         reasoning_items: Vec::new(),
+                        thinking: Vec::new(),
                     });
                 }
                 Ok(text_round("Still working."))
@@ -1359,6 +1521,7 @@ mod tests {
             None,
             None,
             |_| {},
+            None,
         )
         .unwrap();
         assert_eq!(calls, 25);
@@ -1414,6 +1577,8 @@ mod tests {
                 context_window: Some(window),
                 permission: Some("approve-all".into()),
                 archived: false,
+                instructions: String::new(),
+                parent_id: None,
             })
             .unwrap();
     }
@@ -1430,6 +1595,7 @@ mod tests {
             }),
             reasoning: String::new(),
             reasoning_items: Vec::new(),
+            thinking: Vec::new(),
         }
     }
 
@@ -1453,6 +1619,7 @@ mod tests {
                 context_window: Some(500_000),
                 service_tier: String::new(),
                 models_used: Vec::new(),
+                already_prompted: false,
             },
             &LocalWorkspace { root: project },
             &mut |messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
@@ -1466,6 +1633,7 @@ mod tests {
             None,
             None,
             |_| {},
+            None,
         )
         .unwrap();
         assert!(seen
@@ -1510,6 +1678,7 @@ mod tests {
                 context_window: Some(500_000),
                 service_tier: String::new(),
                 models_used: Vec::new(),
+                already_prompted: false,
             },
             &LocalWorkspace { root: project },
             &mut |messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
@@ -1526,6 +1695,7 @@ mod tests {
                         usage: None,
                         reasoning: String::new(),
                         reasoning_items: Vec::new(),
+                        thinking: Vec::new(),
                     });
                 }
                 assert!(!rendered.contains("first-file"), "{rendered}");
@@ -1534,6 +1704,7 @@ mod tests {
             None,
             None,
             |_| {},
+            None,
         )
         .unwrap();
         assert_eq!(real_calls, 2);
@@ -1564,7 +1735,8 @@ mod tests {
             500_000,
         );
         let mut calls = 0u8;
-        let err = run_live_turn_with(
+        let mut errors = Vec::new();
+        let saved = run_live_turn_with(
             &service,
             &TurnRequest {
                 conversation_id: "c1".into(),
@@ -1576,6 +1748,7 @@ mod tests {
                 context_window: Some(500_000),
                 service_tier: String::new(),
                 models_used: Vec::new(),
+                already_prompted: false,
             },
             &LocalWorkspace { root: project },
             &mut |_messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
@@ -1584,11 +1757,21 @@ mod tests {
             },
             None,
             None,
-            |_| {},
+            |event| {
+                if let TurnEvent::Error(message) = event {
+                    errors.push(message);
+                }
+            },
+            None,
         )
-        .unwrap_err();
+        .unwrap();
         assert_eq!(calls, 0);
-        assert!(err.to_string().contains("context size you chose"));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("context size you chose"), "{errors:?}");
+        assert!(saved
+            .messages
+            .iter()
+            .any(|msg| message_text(msg).starts_with(FAILURE_PREFIX) && msg["error"] == true));
     }
 
     #[test]
@@ -1608,6 +1791,10 @@ mod tests {
             "Grok CLI login expired. Run grok login."
         ));
         assert!(!transient_provider_error("xAI rejected the API key."));
+        assert!(!transient_provider_error("xAI model stream timed out"));
+        assert!(transient_provider_error(
+            "xAI request failed: operation timed out"
+        ));
         assert!(!transient_provider_error(
             "This model's maximum context length was exceeded (500000 tokens)"
         ));
@@ -1625,5 +1812,54 @@ mod tests {
             provider_retry_status(4),
             "The model is unavailable. Retry 4…"
         );
+    }
+
+    #[test]
+    fn assistant_messages_keep_signed_thinking_beside_reasoning() {
+        let message = assistant_message(
+            "hi",
+            &[json!({"type": "reasoning"})],
+            &[json!({
+                "type": "thinking",
+                "thinking": "plan",
+                "signature": "sig"
+            })],
+            "claude-sonnet-4-6",
+            None,
+        );
+        assert_eq!(message["content"], "hi");
+        assert_eq!(message["reasoning_items"][0]["type"], "reasoning");
+        assert_eq!(message["thinking"][0]["signature"], "sig");
+        assert_eq!(message["thinking"][0]["thinking"], "plan");
+    }
+
+    #[test]
+    fn an_answer_before_wait_does_not_approve() {
+        let wait = ShellWait::new();
+        let cancel = AtomicBool::new(false);
+        wait.answer(true);
+        assert_eq!(wait.wait(&cancel, Duration::from_millis(40)), None);
+    }
+
+    #[test]
+    fn an_answer_after_timeout_does_not_approve_the_next_wait() {
+        let wait = ShellWait::new();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(wait.wait(&cancel, Duration::from_millis(30)), None);
+        wait.answer(true);
+        assert_eq!(wait.wait(&cancel, Duration::from_millis(40)), None);
+    }
+
+    #[test]
+    fn a_matching_answer_during_wait_is_accepted() {
+        let wait = ShellWait::new();
+        let cancel = AtomicBool::new(false);
+        let other = wait.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            other.answer(true);
+        });
+        assert_eq!(wait.wait(&cancel, Duration::from_secs(2)), Some(true));
+        handle.join().unwrap();
     }
 }

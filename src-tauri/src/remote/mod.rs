@@ -7,7 +7,10 @@ pub mod exec;
 pub mod files;
 pub mod git;
 pub mod hosted;
+pub mod machine_card;
 pub mod mount;
+pub mod seed;
+pub mod socket;
 pub mod ssh;
 
 use std::path::Path;

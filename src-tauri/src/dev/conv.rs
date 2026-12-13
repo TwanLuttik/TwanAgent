@@ -93,14 +93,16 @@ pub(crate) fn load_conversations(data_dir: &Path, workspace: &str) -> Result<Vec
 
 /// Copy the rows the sidebar paints into app.db. The project database stays the source.
 fn remember_sidebar(state: &AppState, workspace: &str) {
-    let Ok(conn) = crate::appdb::open(&state.data_dir) else {
+    refresh_sidebar(&state.data_dir, workspace);
+}
+
+/// Rebuild one project's sidebar cache from its database.
+pub(crate) fn refresh_sidebar(data_dir: &Path, workspace: &str) {
+    let Ok(conn) = crate::appdb::open(data_dir) else {
         return;
     };
-    let conversations = load_summaries(&state.data_dir, workspace);
-    let journeys = store::with_conn(
-        &conv_store_dir(&state.data_dir, workspace),
-        store::list_journeys,
-    );
+    let conversations = load_summaries(data_dir, workspace);
+    let journeys = store::with_conn(&conv_store_dir(data_dir, workspace), store::list_journeys);
     let (Ok(conversations), Ok(journeys)) = (conversations, journeys) else {
         return;
     };
@@ -200,6 +202,8 @@ pub(crate) fn summary_from(c: Conversation) -> ConversationSummary {
         permission: c.permission.filter(|value| !value.trim().is_empty()),
         archived: c.archived,
         preview: last_line_from_messages(&c.messages),
+        instructions: c.instructions,
+        parent_id: c.parent_id.filter(|value| !value.trim().is_empty()),
     }
 }
 
@@ -621,6 +625,8 @@ mod tests {
                 context_window: None,
                 permission: None,
                 archived: false,
+                instructions: String::new(),
+                parent_id: None,
             }
         }
         let rows = vec![conv("a"), conv("b"), conv("c")];
@@ -658,6 +664,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived: false,
+            instructions: String::new(),
+            parent_id: None,
         };
         save_conversations(dir.path(), &ws, &[conv.clone()]).unwrap();
         let loaded = load_conversations(dir.path(), &ws).unwrap();
@@ -727,6 +735,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived: false,
+            instructions: String::new(),
+            parent_id: None,
         }
     }
 

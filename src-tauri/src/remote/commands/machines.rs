@@ -64,6 +64,17 @@ pub fn dev_list_machines(state: State<'_, AppState>) -> Result<Vec<Machine>> {
     config::list_machines(&conn)
 }
 
+/// Size and live usage for the cloud-machine hover card.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dev_machine_card(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+) -> Result<super::super::machine_card::MachineCard> {
+    let work = super::server_work(&state);
+    crate::state::run_blocking(move || super::super::machine_card::load(&work, &host, port)).await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_save_machine(
     state: State<'_, AppState>,
@@ -77,23 +88,33 @@ pub fn dev_save_machine(
 ) -> Result<Machine> {
     let method = AuthMethod::parse(&auth)?;
     let secret = secret.filter(|s| !s.trim().is_empty());
-    // An empty password means "use the key this Mac already has", not a missing password.
-    let method = if secret.is_none() {
-        config::auth_without_secret(method, key_path.as_deref())
-    } else {
-        method
-    };
     let conn = super::open_db(&state)?;
-    let machine = config::upsert_machine(
+    let port = port.unwrap_or(22);
+    let host_key = config::validate_host(&host).unwrap_or_else(|_| host.clone());
+    let existing = config::machine_by_host(&conn, &host_key, port)?
+        .or(config::machine_by_name(&conn, name.trim())?);
+    // An empty password on a new login means "use the key this Mac already has".
+    // On a saved login it means "keep the secret already stored".
+    let method = config::auth_for_update(
+        existing.as_ref(),
+        method,
+        key_path.as_deref(),
+        secret.is_some(),
+    );
+    let created = existing.is_none();
+    let previous_secret = existing.as_ref().and_then(|row| row.secret_account.clone());
+    let keep_secret = secret.is_some() || existing.as_ref().is_some_and(|row| row.auth == method);
+    let machine = config::upsert_machine_keeping_secret(
         &conn,
         NewMachine {
             name,
             user,
             host,
-            port: port.unwrap_or(22),
+            port,
             auth: method,
             key_path,
         },
+        keep_secret,
     )?;
     if let Some(secret) = secret {
         let account = machine
@@ -101,8 +122,15 @@ pub fn dev_save_machine(
             .clone()
             .ok_or_else(|| Error::Other("this login does not take a secret".into()))?;
         if let Err(err) = crate::secrets::set_ssh_secret(&account, &secret) {
-            let _ = config::delete_machine(&conn, &machine.id);
+            // A failed update must not delete the machine that already existed.
+            if created {
+                let _ = config::delete_machine(&conn, &machine.id);
+            }
             return Err(err);
+        }
+    } else if machine.secret_account.is_none() {
+        if let Some(account) = previous_secret {
+            let _ = crate::secrets::delete_ssh_secret(&account);
         }
     }
     Ok(machine)
@@ -198,18 +226,13 @@ pub fn dev_accept_host(
     if fingerprint.is_empty() {
         return Err(Error::Other("fingerprint is empty".into()));
     }
+    // The webview can only accept the key the server presents now, not a fingerprint it invented.
+    let probed = super::super::client::probe_host_key(&machine)?;
     let mut known = KnownHosts::load(&state.data_dir);
-    known.accept(KnownHost {
-        host: machine.host,
-        port: machine.port,
-        key_type: if key_type.trim().is_empty() {
-            "ssh-ed25519".into()
-        } else {
-            key_type.trim().to_string()
-        },
-        fingerprint: fingerprint.to_string(),
-    });
-    known.save(&state.data_dir)
+    super::super::ssh::accept_presented(&mut known, &probed, fingerprint, key_type.trim())?;
+    known.save(&state.data_dir)?;
+    let _ = super::super::client::pin_openssh_key(&state.data_dir, &machine, &probed);
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -269,11 +292,7 @@ pub async fn dev_create_remote_project(
 
 fn require_trusted_host(work: &ServerWork, machine: &config::Machine) -> Result<()> {
     let known = KnownHosts::load(&work.data_dir);
-    let trusted = known
-        .rows
-        .iter()
-        .any(|row| row.host == machine.host && row.port == machine.port);
-    if trusted {
+    if known.stored_host_is_trusted(&machine.host, machine.port) {
         return Ok(());
     }
     Err(Error::Other(
@@ -311,6 +330,75 @@ fn register_remote_project(
     let conn = super::open_db(&state)?;
     let _ = crate::appdb::add_project_named(&conn, &canon, Some(name));
     Ok(crate::dev::path_string(&canon))
+}
+
+/// Copy the open folder onto a paired server and open that copy as the project.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dev_seed_project_on_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace: String,
+    server_id: String,
+) -> Result<super::super::seed::SeededProject> {
+    let work = super::server_work(&state);
+    crate::state::run_blocking(move || {
+        let root = crate::dev::paths::expand_folder_path(&workspace)?;
+        if !root.is_dir() {
+            return Err(Error::Other("open a project folder first".into()));
+        }
+        let conn = super::work_db(&work)?;
+        let server = super::servers::agent_server_by_id(&conn, &server_id)?;
+        if !server.paired {
+            return Err(Error::Other(
+                "Pair this server before sending a message.".into(),
+            ));
+        }
+        let machine = super::machine_for_server(&work, &server)?;
+        require_trusted_host(&work, &machine)?;
+        let home = super::require_exec(&work, &machine, "printf %s \"$HOME\"", 15)?;
+        let home = home.trim();
+        if !home.starts_with('/') || home.contains('\n') {
+            return Err(Error::Other(
+                "could not read the home folder on that server".into(),
+            ));
+        }
+        let folder = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project");
+        let remote_path = super::super::seed::seed_remote_dir(home, folder)?;
+        let name = super::super::seed::seed_name(folder)?;
+        let bytes = super::super::seed::gzip_project(&root)?;
+        let command = super::super::seed::seed_extract_command(&remote_path)?;
+        let secret = super::machine_secret(&machine);
+        let session = work.ssh_pool.fresh(&machine, secret.as_deref())?;
+        let made = session.exec_with_stdin(
+            &super::super::ssh::ExecRequest {
+                cwd: "/".into(),
+                command,
+                timeout_secs: 600,
+            },
+            &bytes,
+            &mut |_| {},
+        )?;
+        if !super::super::ssh::command_succeeded(made.exit_code, made.timed_out) {
+            if made.timed_out {
+                return Err(Error::Other(format!(
+                    "timed out copying the project to {}",
+                    machine.host
+                )));
+            }
+            let detail = made.stderr.trim();
+            return Err(Error::Other(if detail.is_empty() {
+                format!("could not unpack the project on {}", machine.host)
+            } else {
+                detail.chars().take(240).collect()
+            }));
+        }
+        let workspace = register_remote_project(&app, &machine, &name, &remote_path)?;
+        Ok(super::super::seed::SeededProject { workspace, name })
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -408,26 +496,27 @@ pub struct WorkspaceRemote {
     pub paired: bool,
 }
 
-/// Up check, before any SSH login. Ping first, then the SSH port.
-/// A host that drops ICMP still counts as up when the port accepts a connection.
-/// Tailscale peers often do. DNS lookup has no timeout of its own, so the lookup is capped.
+/// Up check, before any SSH login. The SSH port is the signal.
+/// An address is connected directly. A name is resolved on another thread so a stuck
+/// resolver cannot hold the check. Ping is not used: Tailscale peers often drop it,
+/// and waiting for that echo made a live server look down for several seconds.
 pub fn machine_reachable(host: &str, port: u16) -> bool {
-    use std::net::ToSocketAddrs;
-    let host = host.trim().to_string();
+    let host = host.trim();
     if host.is_empty() || port == 0 {
         return false;
     }
-    let ping_host = host.clone();
-    let (ping_tx, ping_rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("twanagent-ping".into())
-        .spawn(move || {
-            let _ = ping_tx.send(host_answers_ping(&ping_host));
-        })
-        .ok();
-    let answered = ping_rx
-        .recv_timeout(std::time::Duration::from_millis(1500))
-        .unwrap_or(false);
+    let Some(addr) = reach_addr(host, port) else {
+        return false;
+    };
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(800)).is_ok()
+}
+
+fn reach_addr(host: &str, port: u16) -> Option<std::net::SocketAddr> {
+    if let Ok(addr) = format!("{host}:{port}").parse::<std::net::SocketAddr>() {
+        return Some(addr);
+    }
+    use std::net::ToSocketAddrs;
+    let host = host.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("twanagent-reach".into())
@@ -439,34 +528,35 @@ pub fn machine_reachable(host: &str, port: u16) -> bool {
             let _ = tx.send(found);
         })
         .ok();
-    let Ok(Some(addr)) = rx.recv_timeout(std::time::Duration::from_millis(1200)) else {
-        return false;
-    };
-    let port_open =
-        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(900)).is_ok();
-    // The port is the login. Ping only confirms the address is a live machine.
-    let _ = answered;
-    port_open
+    rx.recv_timeout(std::time::Duration::from_millis(800))
+        .ok()
+        .flatten()
 }
 
-/// One echo. Failure is not "down": many servers drop ICMP and still accept SSH.
-fn host_answers_ping(host: &str) -> bool {
-    let host = host.trim();
-    if host.is_empty() || host.contains([' ', '\n', '\'']) {
-        return false;
+#[cfg(test)]
+mod reach_tests {
+    use super::machine_reachable;
+
+    #[test]
+    fn an_open_port_is_up_without_waiting_on_ping() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let started = std::time::Instant::now();
+        assert!(machine_reachable("127.0.0.1", port));
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
     }
-    #[cfg(unix)]
-    {
-        std::process::Command::new("ping")
-            .args(["-c", "1", "-W", "1000", host])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+
+    #[test]
+    fn a_closed_port_is_down() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(!machine_reachable("127.0.0.1", port));
     }
-    #[cfg(not(unix))]
-    {
-        let _ = host;
-        false
+
+    #[test]
+    fn a_blank_host_is_down() {
+        assert!(!machine_reachable("  ", 22));
+        assert!(!machine_reachable("127.0.0.1", 0));
     }
 }

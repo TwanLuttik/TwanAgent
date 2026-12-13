@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccountForecastView } from "../components/AccountForecast";
 import { Symbol } from "../components/Symbol";
+import { menuSurfaceClass } from "../components/ui/styles";
 import { UsageRhythm } from "../components/UsageRhythm";
 import { accountFromUsage, forecastAccounts, forecastHeadline, historyPoints, type AccountUsageHistory } from "../lib/account-forecast";
 import { formatTokenCount } from "../lib/context";
@@ -160,27 +161,24 @@ export function UsageView({ onClose }: { onClose?: () => void } = {}) {
 
         {error ? <p className="m-0 text-[12px] text-err">{error}</p> : null}
 
-        <section className="grid items-end gap-6 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-          <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
-            <Headline label="Estimated spend" value={formatUsd(cost.usd)} />
-            <Headline label="Tokens" value={formatTokenCount(snap.totals.total)} />
-            {cloudProjects.length > 0 && cloudChats.length > 0 ? (
-              <Headline
-                label="Cloud context"
-                value={formatTokenCount(cloudTokens)}
-                hint={cloudHint(cloudProjects.length, cloudChats.length)}
-              />
-            ) : null}
-            <p className="mb-1 max-w-[28ch] text-[12px] leading-relaxed text-muted">
-              {snap.totals.total <= 0
-                ? "Nothing recorded in this range yet."
-                : `${activeDays} ${range === "24h" ? "hours" : "days"} with usage${
-                    snap.durationCount > 0 ? `, ${formatDuration(snap.avgDurationMs ?? 0)} a turn` : ""
-                  }. List price.`}
-            </p>
-          </div>
-          <SpendSplit share={providerRows(share)} total={cost.usd} />
-        </section>
+        <UsageSummary
+          spend={formatUsd(cost.usd)}
+          tokens={formatTokenCount(snap.totals.total)}
+          note={
+            snap.totals.total <= 0
+              ? "Nothing recorded in this range yet."
+              : `${activeDays} ${range === "24h" ? "hours" : "days"} with usage${
+                  snap.durationCount > 0 ? `, ${formatDuration(snap.avgDurationMs ?? 0)} a turn` : ""
+                }. List price.`
+          }
+          cloud={
+            cloudProjects.length > 0 && cloudChats.length > 0
+              ? { value: formatTokenCount(cloudTokens), hint: cloudHint(cloudProjects.length, cloudChats.length) }
+              : null
+          }
+          share={providerRows(share)}
+          total={cost.usd}
+        />
 
         <section>
           {snap.totals.total <= 0 ? (
@@ -224,7 +222,6 @@ export function UsageView({ onClose }: { onClose?: () => void } = {}) {
                 <UsageBranchRow
                   key={branch.id}
                   branch={branch}
-                  max={branches[0]?.total ?? 1}
                   total={snap.totals.total}
                   focusModel={focusModel}
                   onEnter={setFocusModel}
@@ -313,13 +310,73 @@ function AccountsPage({ events }: { events: UsageEvent[] }) {
   return <AccountForecastView rows={rows} headline={headline} nowMs={nowMs} history={history} />;
 }
 
-function Headline({ label, value, hint }: { label: string; value: string; hint?: string }) {
+/** Labels, figures, and the cost bar each sit on their own row so the baselines match. */
+function UsageSummary({
+  spend,
+  tokens,
+  note,
+  cloud,
+  share,
+  total,
+}: {
+  spend: string;
+  tokens: string;
+  note: string;
+  cloud: { value: string; hint: string } | null;
+  share: BreakdownRow[];
+  total: number;
+}) {
+  const parts = share.filter((row) => row.usd > 0);
+  const priced = parts.length > 0 && total > 0;
+  const end = cloud ? "sm:col-start-4" : "sm:col-start-3";
   return (
-    <div title={hint}>
-      <div className="text-[12px] text-muted">{label}</div>
-      <div className="mt-1 text-[26px] leading-none font-semibold tracking-tight tabular-nums">{value}</div>
-      {hint ? <div className="mt-1 text-[11px] text-muted/80">{hint}</div> : null}
-    </div>
+    <section
+      className={`grid grid-cols-1 items-center gap-x-8 gap-y-1 ${
+        cloud ? "sm:grid-cols-[auto_auto_auto_minmax(0,1fr)]" : "sm:grid-cols-[auto_auto_minmax(0,1fr)]"
+      }`}
+    >
+      <div className="text-[12px] leading-4 text-muted sm:col-start-1 sm:row-start-1">Estimated spend</div>
+      <div className="mt-1 text-[26px] leading-none font-semibold tracking-tight tabular-nums sm:col-start-1 sm:row-start-2 sm:mt-0">
+        {spend}
+      </div>
+      <div className="mt-4 text-[12px] leading-4 text-muted sm:col-start-2 sm:row-start-1 sm:mt-0">Tokens</div>
+      <div className="mt-1 text-[26px] leading-none font-semibold tracking-tight tabular-nums sm:col-start-2 sm:row-start-2 sm:mt-0">
+        {tokens}
+      </div>
+      {cloud ? (
+        <>
+          <div className="mt-4 text-[12px] leading-4 text-muted sm:col-start-3 sm:row-start-1 sm:mt-0">Cloud context</div>
+          <div
+            className="mt-1 text-[26px] leading-none font-semibold tracking-tight tabular-nums sm:col-start-3 sm:row-start-2 sm:mt-0"
+            title={cloud.hint}
+          >
+            {cloud.value}
+          </div>
+          <div className="mt-1 text-[12px] leading-4 text-muted/80 sm:col-start-3 sm:row-start-3 sm:mt-0 sm:self-baseline">
+            {cloud.hint}
+          </div>
+        </>
+      ) : null}
+      <div className={`${end} sm:row-start-2 sm:self-center max-sm:mt-4`}>
+        {priced ? (
+          <SpendBar parts={parts} />
+        ) : (
+          <p className="m-0 text-[12px] leading-4 text-muted sm:text-right">No priced usage in this range.</p>
+        )}
+      </div>
+      <p
+        className={`m-0 mt-1 max-w-[36ch] text-[12px] leading-4 text-muted sm:col-span-2 sm:col-start-1 sm:row-start-3 sm:mt-0 sm:max-w-none sm:self-baseline ${
+          cloud ? "" : "sm:whitespace-nowrap"
+        }`}
+      >
+        {note}
+      </p>
+      {priced ? (
+        <div className={`${end} sm:row-start-3 sm:self-baseline max-sm:mt-2`}>
+          <SpendLegend parts={parts} />
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -368,7 +425,7 @@ function ProjectMenu({
         <div
           role="listbox"
           aria-label="Project"
-          className="absolute top-full left-0 z-20 mt-1.5 max-h-72 w-max min-w-[14rem] max-w-[20rem] overflow-auto rounded-[10px] border border-line bg-canvas py-1 shadow-card"
+          className={`absolute top-full left-0 z-20 mt-1.5 max-h-72 w-max min-w-[14rem] max-w-[20rem] overflow-auto py-1 ${menuSurfaceClass}`}
         >
           <ProjectOption
             name="All projects"
@@ -412,37 +469,35 @@ function ProjectOption({ name, selected, onClick }: { name: string; selected: bo
   );
 }
 
-/** Cost share as a single stacked bar, with the dollar amount under each slice. */
-function SpendSplit({ share, total }: { share: BreakdownRow[]; total: number }) {
-  const parts = share.filter((row) => row.usd > 0);
-  if (parts.length === 0 || total <= 0) {
-    return (
-      <p className="m-0 text-[12px] text-muted sm:text-right">No priced usage in this range.</p>
-    );
-  }
+function SpendBar({ parts }: { parts: BreakdownRow[] }) {
   return (
-    <div className="grid content-end gap-2">
-      <div className="flex h-2 gap-0.5 overflow-hidden rounded-full">
-        {parts.map((row) => (
-          <div
-            key={row.model}
-            title={`${row.name} ${formatUsd(row.usd)}`}
-            style={{
-              width: `${Math.max(2, (row.usd / total) * 100)}%`,
-              background: PROVIDER_COLOR[row.model] ?? PROVIDER_COLOR.other,
-            }}
-          />
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1">
-        {parts.map((row) => (
-          <span key={row.model} className="flex items-baseline gap-1.5 text-[12px]">
-            <span className="size-1.5 translate-y-[-1px] rounded-full" style={{ background: PROVIDER_COLOR[row.model] ?? PROVIDER_COLOR.other }} />
-            <span className="text-muted">{row.name}</span>
-            <span className="tabular-nums">{formatUsd(row.usd)}</span>
-          </span>
-        ))}
-      </div>
+    <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full">
+      {parts.map((row) => (
+        <div
+          key={row.model}
+          title={`${row.name} ${formatUsd(row.usd)}`}
+          className="min-w-0.5"
+          style={{
+            flexGrow: row.usd,
+            flexBasis: 0,
+            background: PROVIDER_COLOR[row.model] ?? PROVIDER_COLOR.other,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function SpendLegend({ parts }: { parts: BreakdownRow[] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      {parts.map((row) => (
+        <span key={row.model} className="flex items-center gap-1.5 text-[12px] leading-4">
+          <span className="size-1.5 rounded-full" style={{ background: PROVIDER_COLOR[row.model] ?? PROVIDER_COLOR.other }} />
+          <span className="text-muted">{row.name}</span>
+          <span className="tabular-nums">{formatUsd(row.usd)}</span>
+        </span>
+      ))}
     </div>
   );
 }
@@ -504,98 +559,96 @@ function usageBranches(rows: BreakdownRow[]): UsageBranch[] {
 
 function UsageBranchRow({
   branch,
-  max,
   total,
   focusModel,
   onEnter,
   onLeave,
 }: {
   branch: UsageBranch;
-  max: number;
   total: number;
   focusModel: string | null;
   onEnter: (model: string) => void;
   onLeave: () => void;
 }) {
-  const width = max > 0 ? Math.max(2, (branch.total / max) * 100) : 0;
-  const color = PROVIDER_COLOR[branch.id] ?? PROVIDER_COLOR.other;
   const dimParent = focusModel != null && branch.children.every((row) => row.model !== focusModel);
   return (
-    <div className={`border-b border-line/25 py-3 transition-opacity last:border-b-0 ${dimParent ? "opacity-35" : ""}`}>
-      <div className="grid grid-cols-[minmax(0,1fr)_4.75rem] items-center gap-3">
-        <div className="min-w-0">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="flex min-w-0 items-center gap-2">
-              <ProviderMark model={branch.mark} />
-              <span className="min-w-0 truncate text-[13px] font-medium">{branch.name}</span>
-            </span>
-            <span className="shrink-0 text-[11px] tabular-nums text-muted">{usageShareLabel(branch.total, total)}</span>
+    <div className={`py-2 transition-opacity first:pt-0 last:pb-0 ${dimParent ? "opacity-35" : ""}`}>
+      <UsageLine
+        name={
+          <span className="flex min-w-0 items-center gap-2">
+            <ProviderMark model={branch.mark} />
+            <span className="min-w-0 truncate font-medium">{branch.name}</span>
+          </span>
+        }
+        share={usageShareLabel(branch.total, total)}
+        total={branch.total}
+        usd={branch.usd}
+        priced={branch.priced}
+        strong
+      />
+      {branch.children.map((row) => {
+        const dim = focusModel != null && focusModel !== row.model;
+        const server = row.server > 0 ? `${formatTokenCount(row.server)} on a server` : "";
+        return (
+          <div
+            key={row.model || "unknown"}
+            tabIndex={0}
+            onMouseEnter={() => onEnter(row.model)}
+            onMouseLeave={onLeave}
+            onFocus={() => onEnter(row.model)}
+            onBlur={onLeave}
+            className={`pl-6 outline-none transition-opacity ${dim ? "opacity-35" : ""}`}
+          >
+            <UsageLine
+              name={
+                <span className="flex min-w-0 items-baseline gap-2">
+                  <span className="min-w-0 truncate text-ink/80" title={row.name}>
+                    {row.name}
+                  </span>
+                  {server ? <span className="shrink-0 text-[11px] text-muted">{server}</span> : null}
+                </span>
+              }
+              share={usageShareLabel(row.total, total)}
+              total={row.total}
+              usd={row.usd}
+              priced={row.priced}
+            />
           </div>
-          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink/[0.06]">
-            <div className="h-full rounded-full" style={{ width: `${width}%`, background: color }} />
-          </div>
-        </div>
-        <UsageAmount total={branch.total} usd={branch.usd} priced={branch.priced} />
-      </div>
-      <div className="mt-1">
-        {branch.children.map((row, index) => {
-          const childWidth = branch.total > 0 ? Math.max(2, (row.total / branch.total) * 100) : 0;
-          const dim = focusModel != null && focusModel !== row.model;
-          const last = index === branch.children.length - 1;
-          return (
-            <div
-              key={row.model || "unknown"}
-              tabIndex={0}
-              onMouseEnter={() => onEnter(row.model)}
-              onMouseLeave={onLeave}
-              onFocus={() => onEnter(row.model)}
-              onBlur={onLeave}
-              className={`relative py-1.5 pl-6 outline-none transition-opacity ${dim ? "opacity-35" : ""}`}
-            >
-              <TreeGuide last={last} />
-              <div className="grid grid-cols-[minmax(0,1fr)_4.75rem] items-center gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="min-w-0 truncate text-[12px] text-ink/85" title={row.name}>{row.name}</span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-muted">{usageShareLabel(row.total, total)}</span>
-                  </div>
-                  <div className="mt-1 h-1 overflow-hidden rounded-full bg-ink/[0.06]">
-                    <div className="h-full rounded-full" style={{ width: `${childWidth}%`, background: color, opacity: 0.72 }} />
-                  </div>
-                  {row.server > 0 ? (
-                    <div className="mt-1 text-[11px] tabular-nums text-muted">{formatTokenCount(row.server)} on a server</div>
-                  ) : null}
-                </div>
-                <UsageAmount total={row.total} usd={row.usd} priced={row.priced} />
-              </div>
-            </div>
-          );
-        })}
-      </div>
+        );
+      })}
     </div>
   );
 }
 
-/** Rounded elbow into the model name. The stem stops at the last model. */
-function TreeGuide({ last }: { last: boolean }) {
+/** One line: name, share, tokens, cost. The numbers stay in columns so providers can be compared. */
+function UsageLine({
+  name,
+  share,
+  total,
+  usd,
+  priced,
+  strong = false,
+}: {
+  name: ReactNode;
+  share: string;
+  total: number;
+  usd: number;
+  priced: boolean;
+  strong?: boolean;
+}) {
   return (
-    <>
-      <span
-        aria-hidden
-        className="pointer-events-none absolute top-0 left-[7px] h-3.5 w-2.5 rounded-bl-[5px] border-b border-l border-line/50"
-      />
-      {last ? null : (
-        <span aria-hidden className="pointer-events-none absolute top-3.5 bottom-0 left-[7px] w-px bg-line/50" />
-      )}
-    </>
-  );
-}
-
-function UsageAmount({ total, usd, priced }: { total: number; usd: number; priced: boolean }) {
-  return (
-    <div className="text-right">
-      <div className="text-[13px] tabular-nums">{formatTokenCount(total)}</div>
-      <div className={`mt-0.5 text-[11px] tabular-nums ${priced ? "text-muted" : "text-muted/50"}`} title={priced ? undefined : "No list price"}>
+    <div
+      className={`grid grid-cols-[minmax(0,1fr)_3.25rem_4.25rem_4.75rem] items-baseline gap-x-3 py-0.5 ${
+        strong ? "text-[13px]" : "text-[12px]"
+      }`}
+    >
+      <div className="min-w-0">{name}</div>
+      <div className="text-right text-[11px] tabular-nums text-muted">{share}</div>
+      <div className="text-right tabular-nums">{formatTokenCount(total)}</div>
+      <div
+        className={`text-right text-[11px] tabular-nums ${priced ? "text-muted" : "text-muted/50"}`}
+        title={priced ? undefined : "No list price"}
+      >
         {priced ? formatUsd(usd) : "—"}
       </div>
     </div>

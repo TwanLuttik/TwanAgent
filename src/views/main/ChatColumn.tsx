@@ -1,9 +1,12 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { motion } from "motion/react";
 import { McpDock } from "../../components/McpDock";
 import { SkillDock } from "../../components/SkillDock";
 import { ConversationDocks } from "../../components/SubagentDock";
 import { ActivityStatus, ChatTranscript, DropImagesHint, PendingUserMessage } from "../../components/ChatTranscript";
+import { botHomeSnapshot, subscribeBotHomes, taskOpenPath } from "../../lib/bot-homes";
+import { isBotChat } from "../../lib/bot-thread";
+import { BotThread } from "./BotThread";
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { conversationActivityLabel } from "../../lib/core";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
@@ -17,7 +20,7 @@ import { rememberSplitPane } from "../../lib/split-pane";
 import { shellApprovalLabel } from "../../lib/permission";
 import { PlanApproval } from "../../components/PlanApproval";
 import { useLiveStream, useLiveStreamEmpty } from "../../lib/live-stream";
-import { useMain } from "./context";
+import { useMain, useSidebar } from "./context";
 import { SessionComposer } from "./SessionComposer";
 
 export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
@@ -44,6 +47,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     openingId,
     pendingPlan,
     pendingShell,
+    shellWaits,
     remoteWorkspace,
     queued,
     reauthMcpServer,
@@ -55,6 +59,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     skills,
     subagents,
     openChat,
+    openSidebarChat,
     send,
     bumpFiles,
     toggleMcpServer,
@@ -65,8 +70,15 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const activeRunning = chatHasRunningTurn(runningTurns, activeId);
   const subagentRuns = useMemo(() => subagentRunInfo(subagents, runningTurns), [subagents, runningTurns]);
   const subagentParent = useSubagentParentId(activeId);
-  const subagentTitle = conversations.find((row: { id: string; title?: string }) => row.id === activeId)?.title?.trim() || "Subagent";
+  const openRow = conversations.find((row: { id: string; title?: string; parent_id?: string | null; kind?: string | null }) => row.id === activeId);
+  const subagentTitle = openRow?.title?.trim() || "Subagent";
   const parentTitle = conversations.find((row: { id: string; title?: string }) => row.id === subagentParent)?.title?.trim() || "Chat";
+  const taskParentId = openRow?.parent_id?.trim() || "";
+  const taskParent = taskParentId
+    ? conversations.find(
+        (row: { id: string; title?: string; kind?: string | null }) => row.id === taskParentId && row.kind === "bot",
+      )
+    : null;
   const heldRef = useRef({ id: activeId, messages, model });
   const held = holdTranscript(heldRef.current, messages, activeId, model);
   heldRef.current = held;
@@ -84,10 +96,18 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const transcriptId = previewMessages ? activeId : held.id;
   const openChatRef = useRef(openChat);
   openChatRef.current = openChat;
+  const openSidebarChatRef = useRef(openSidebarChat);
+  openSidebarChatRef.current = openSidebarChat;
   const activeForOpen = useRef(activeId);
   activeForOpen.current = activeId;
   const onOpenConversation = useCallback((id: string) => {
     const current = activeForOpen.current;
+    const task = botHomeSnapshot().bots.find((row) => row.id === current)?.tasks.find((row) => row.id === id);
+    const project = task ? taskOpenPath(task) : "";
+    if (project) {
+      void openSidebarChatRef.current(project, id);
+      return;
+    }
     if (current && current !== id) rememberSubagentParent(id, current);
     void openChatRef.current(id);
   }, []);
@@ -136,13 +156,25 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
             </div>
           </div>
         ) : null}
+        {showingTranscript && taskParent && !subagentParent ? (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-canvas from-65% to-transparent pb-4">
+            <div className="mx-auto w-full min-w-0 max-w-[720px] px-6 pt-3">
+              <SubagentCrumb
+                parentTitle={taskParent.title?.trim() || "Bot"}
+                title={openRow?.title?.trim() || "Task"}
+                kind="Task"
+                onOpenParent={() => void openChat(taskParent.id)}
+              />
+            </div>
+          </div>
+        ) : null}
         <div
           ref={scroller}
           className="chat-scroll no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
         >
           <div
             key={showingTranscript ? transcriptId : activeId || "empty"}
-            className={`chat-switch relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && subagentParent ? "pt-14" : "pt-5"}`}
+            className={`chat-switch relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && (subagentParent || taskParent) ? "pt-14" : "pt-5"}`}
           >
             {showingTranscript ? (
               <LiveTranscript
@@ -164,6 +196,8 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                 scrollerRef={scroller}
                 pendingShell={Boolean(pendingShell)}
                 pendingPlan={Boolean(pendingPlan)}
+                shells={shellWaits}
+                onShell={(id, allow) => answerShell(allow, id)}
                 activity={runningTurns[transcriptId]?.activity}
                 startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}
                 onChooseOption={
@@ -381,6 +415,8 @@ export const LiveTranscript = memo(function LiveTranscript({
   scrollerRef,
   pendingShell,
   pendingPlan,
+  shells,
+  onShell,
   activity,
   startedAt,
   onChooseOption,
@@ -408,6 +444,8 @@ export const LiveTranscript = memo(function LiveTranscript({
   scrollerRef?: RefObject<HTMLDivElement | null>;
   pendingShell: boolean;
   pendingPlan: boolean;
+  shells?: readonly { chatId: string; command: string }[];
+  onShell?: (chatId: string, allow: boolean) => void;
   activity: Parameters<typeof conversationActivityLabel>[0];
   startedAt: number;
   onChooseOption?: (letter: string) => void;
@@ -417,6 +455,9 @@ export const LiveTranscript = memo(function LiveTranscript({
   runningActivity?: Parameters<typeof conversationActivityLabel>[0];
 }) {
   const live = useLiveStream();
+  const { allProjectGroups, conversations } = useSidebar();
+  const botHomes = useSyncExternalStore(subscribeBotHomes, botHomeSnapshot, botHomeSnapshot);
+  const bot = isBotChat(conversationId, conversations, allProjectGroups, botHomes.bots);
   const streamText = givenText ?? live.streamText;
   const streamReasoning = givenReasoning ?? live.streamReasoning;
   const liveTools = givenTools ?? live.liveTools;
@@ -424,30 +465,40 @@ export const LiveTranscript = memo(function LiveTranscript({
   const showEmpty = centeredWithoutStream && !streamText && !streamReasoning;
   return (
     <>
-      {showEmpty ? (
+      {showEmpty && !bot ? (
         <p className="m-0 text-center text-[13px] text-muted">
           Ask {providerProfile(model).agentName} to inspect, edit, or run something in this folder.
         </p>
       ) : null}
-      <ChatTranscript
-        messages={messages}
-        streamText={streamText}
-        streamReasoning={streamReasoning}
-        liveTools={liveTools}
-        busy={activeRunning}
-        conversationId={conversationId}
-        mentionFiles={mentionFiles}
-        model={model}
-        modelName={modelName}
-        models={models}
-        liveModel={liveModel}
-        subagents={subagents}
-        subagentRuns={subagentRuns}
-        onOpenConversation={onOpenConversation}
-        onLoadOlder={onLoadOlder}
-        scrollerRef={scrollerRef}
-        onChooseOption={pendingShell || pendingPlan ? undefined : onChooseOption}
-      />
+      {bot ? (
+        <BotThread
+          messages={messages}
+          streamText={streamText}
+          onOpenTask={onOpenConversation}
+          shells={shells}
+          onShell={onShell}
+        />
+      ) : (
+        <ChatTranscript
+          messages={messages}
+          streamText={streamText}
+          streamReasoning={streamReasoning}
+          liveTools={liveTools}
+          busy={activeRunning}
+          conversationId={conversationId}
+          mentionFiles={mentionFiles}
+          model={model}
+          modelName={modelName}
+          models={models}
+          liveModel={liveModel}
+          subagents={subagents}
+          subagentRuns={subagentRuns}
+          onOpenConversation={onOpenConversation}
+          onLoadOlder={onLoadOlder}
+          scrollerRef={scrollerRef}
+          onChooseOption={pendingShell || pendingPlan ? undefined : onChooseOption}
+        />
+      )}
       {transcriptPending && !activeRunning ? <ActivityStatus label="Loading…" /> : null}
       {activeRunning && !pendingShell && !pendingPlan && (
         <ActivityStatus

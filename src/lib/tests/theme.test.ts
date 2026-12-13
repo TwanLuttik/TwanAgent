@@ -177,6 +177,7 @@ describe("agents shell", () => {
     const next = themeForShell(JSON.stringify({ id: "midnight" }));
     assert.equal(next.migrated, false);
     assert.equal(next.selection.id, "midnight");
-    assert.equal(PRESETS.agents.canvas, "#191919");
+    assert.equal(PRESETS.agents.canvas, "#2c2a2e");
+    assert.equal(PRESETS.agents.sidebar, PRESETS.agents.canvas);
   });
 });

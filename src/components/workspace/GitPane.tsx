@@ -6,6 +6,7 @@ import { loadGitChangesView, saveGitChangesView, type GitChangesView } from "../
 import * as api from "../../lib/tauri";
 import type { GitBranchPullRequest, GitBranches, GitChange, GitCommit, GitIdentity, GitRepoSummary, GitWorktree } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
+import { menuSurfaceClass } from "../ui/styles";
 import { ActionsRow } from "./ActionsRow";
 import { BranchSwitch } from "./BranchSwitch";
 import { ChangeFileRow, ChangeTree, changeLabel } from "./GitChanges";
@@ -205,7 +206,7 @@ export function GitPane({
                 <div
                   role="menu"
                   aria-label="Git actions"
-                  className="absolute top-full right-0 z-20 mt-1 min-w-[148px] rounded-md border border-line bg-canvas py-1 shadow-card"
+                  className={`absolute top-full right-0 z-20 mt-1 min-w-[148px] py-1 ${menuSurfaceClass}`}
                 >
                   <GitMenuItem
                     label="Stash changes"

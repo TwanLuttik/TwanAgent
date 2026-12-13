@@ -182,7 +182,9 @@ pub unsafe fn set_maximized_async(
         // Just use the native zoom if resizable
         ns_window.zoom(None);
       } else {
-        // if it's not resizable, we set the frame directly
+        // A borderless window has no title bar, so it cannot zoom. Set the frame
+        // and display it. Skipping the display leaves the window clear: the
+        // process is running, but nothing is drawn.
         let new_rect = if maximized {
           let mtm = MainThreadMarker::new_unchecked();
           let screen = NSScreen::mainScreen(mtm).unwrap();
@@ -190,7 +192,7 @@ pub unsafe fn set_maximized_async(
         } else {
           shared_state_lock.saved_standard_frame()
         };
-        let _: () = msg_send![&*ns_window, setFrame:new_rect, display:NO, animate: YES];
+        let _: () = msg_send![&*ns_window, setFrame:new_rect, display:YES, animate: YES];
       }
 
       trace!("Unlocked shared state in `set_maximized`");

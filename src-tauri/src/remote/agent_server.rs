@@ -68,6 +68,15 @@ pub fn token_account(server_id: &str) -> String {
     format!("{TOKEN_PREFIX}{server_id}")
 }
 
+/// True when the login keychain holds this server's pairing token.
+/// Tests skip the keychain so a missing column does not prompt.
+fn keychain_has_pairing_token(server_id: &str) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    crate::secrets::get_agent_token(server_id).is_some_and(|token| valid_token(&token))
+}
+
 /// 32 random bytes, hex. Long enough that a guess is not the threat. SSH still has to land the install.
 pub fn new_token() -> String {
     let mut bytes = [0u8; 32];
@@ -648,7 +657,9 @@ pub fn list_servers(conn: &Connection, paired: impl Fn(&str) -> bool) -> Result<
     for row in rows {
         let (mut server, token) = row?;
         let stored = token.filter(|value| !value.trim().is_empty());
-        server.paired = stored.is_some() || paired(&token_account(&server.id));
+        server.paired = stored.is_some()
+            || paired(&token_account(&server.id))
+            || keychain_has_pairing_token(&server.id);
         out.push(server);
     }
     Ok(out)
@@ -683,6 +694,12 @@ pub fn set_server_token(conn: &Connection, id: &str, token: &str) -> Result<()> 
     Ok(())
 }
 
+/// Drop the plaintext pairing token. The keychain copy is the one this desktop uses.
+pub fn clear_server_token(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE agent_servers SET token = NULL WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 pub fn server_by_host(conn: &Connection, host: &str, port: u16) -> Result<Option<AgentServer>> {
     conn.query_row(
         "SELECT id, name, user, host, port, machine_id, installed_at, token
@@ -691,15 +708,17 @@ pub fn server_by_host(conn: &Connection, host: &str, port: u16) -> Result<Option
         |row| {
             let stored_port: i64 = row.get(4)?;
             let token: Option<String> = row.get(7)?;
+            let id: String = row.get(0)?;
+            let column = token.is_some_and(|value| !value.trim().is_empty());
             Ok(AgentServer {
-                id: row.get(0)?,
+                id: id.clone(),
                 name: row.get(1)?,
                 user: row.get(2)?,
                 host: row.get(3)?,
                 port: stored_port.clamp(0, u16::MAX as i64) as u16,
                 machine_id: row.get(5)?,
                 installed_at: row.get(6)?,
-                paired: token.is_some_and(|value| !value.trim().is_empty()),
+                paired: column || keychain_has_pairing_token(&id),
             })
         },
     )

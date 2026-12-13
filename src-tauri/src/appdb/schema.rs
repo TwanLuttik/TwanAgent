@@ -25,7 +25,32 @@ pub fn open(data_dir: &Path) -> Result<Connection> {
     } else {
         ensure_compat(&conn)?;
     }
+    restrict_db_files(data_dir)?;
     Ok(conn)
+}
+
+fn restrict_db_files(data_dir: &Path) -> Result<()> {
+    let db = db_path(data_dir);
+    for suffix in ["", "-wal", "-shm"] {
+        let path = PathBuf::from(format!("{}{suffix}", db.display()));
+        if path.exists() {
+            restrict_owner_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn restrict_owner_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 fn schema_ready(conn: &Connection) -> Result<bool> {
@@ -101,6 +126,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             archived INTEGER NOT NULL DEFAULT 0,
             preview TEXT NOT NULL DEFAULT '',
             models_used TEXT,
+            instructions TEXT NOT NULL DEFAULT '',
+            parent_id TEXT,
             PRIMARY KEY (project_path, id)
         );
         CREATE TABLE IF NOT EXISTS sidebar_journeys (
@@ -275,6 +302,18 @@ fn migrate_sidebar_cache(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if !column_exists(conn, "sidebar_conversations", "instructions")? {
+        conn.execute(
+            "ALTER TABLE sidebar_conversations ADD COLUMN instructions TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "sidebar_conversations", "parent_id")? {
+        conn.execute(
+            "ALTER TABLE sidebar_conversations ADD COLUMN parent_id TEXT",
+            [],
+        )?;
+    }
     if !column_exists(conn, "sidebar_conversations", "preview")? {
         conn.execute(
             "ALTER TABLE sidebar_conversations ADD COLUMN preview TEXT NOT NULL DEFAULT ''",
@@ -427,4 +466,32 @@ pub(super) fn now_iso() -> String {
 
 pub(super) fn path_key(path: &str) -> String {
     crate::paths::native_source(path).to_ascii_lowercase()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn app_db_files_are_owner_readable_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER)",
+            [],
+        )
+        .ok();
+        drop(conn);
+        let db = db_path(dir.path());
+        let mode = fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "app.db mode is {mode:o}");
+        for suffix in ["-wal", "-shm"] {
+            let side = PathBuf::from(format!("{}{suffix}", db.display()));
+            if side.exists() {
+                let mode = fs::metadata(&side).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{} mode is {mode:o}", side.display());
+            }
+        }
+    }
 }

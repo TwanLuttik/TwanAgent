@@ -44,6 +44,33 @@ pub(crate) fn streams() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
     STREAMS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Register the flag this round's request will read.
+pub(crate) fn claim_stream_flag(
+    map: &mut HashMap<String, Arc<AtomicBool>>,
+    id: &str,
+    cancel: Arc<AtomicBool>,
+) -> Arc<AtomicBool> {
+    // Insert this round's flag. Cloning the one already in the map reuses a
+    // cancelled previous round, so the new request is born stopped.
+    map.insert(id.to_string(), Arc::clone(&cancel));
+    cancel
+}
+
+/// Drop this call's registration when the round finishes.
+/// A newer round may have replaced the flag; leave that one in place.
+pub(crate) fn release_stream_flag(
+    map: &mut HashMap<String, Arc<AtomicBool>>,
+    id: &str,
+    flag: &Arc<AtomicBool>,
+) {
+    if map
+        .get(id)
+        .is_some_and(|current| Arc::ptr_eq(current, flag))
+    {
+        map.remove(id);
+    }
+}
+
 fn extra_tool_slot() -> &'static Mutex<HashMap<String, Vec<serde_json::Value>>> {
     static EXTRA: OnceLock<Mutex<HashMap<String, Vec<serde_json::Value>>>> = OnceLock::new();
     EXTRA.get_or_init(|| Mutex::new(HashMap::new()))
@@ -125,6 +152,7 @@ pub(crate) fn note_round_piece(stream_id: &str, kind: &str, text: &str) {
         thinking: None,
         reasoning_items: None,
         conversation: None,
+        epoch: 0,
     });
 }
 
@@ -169,10 +197,10 @@ pub async fn collect_chat_round(
     if let Ok(mut map) = round_slots().lock() {
         map.insert(stream_id.clone(), RoundSlot { tx });
     }
-    // Keep a flag Stop already set. A second click must not clear it by inserting a fresh false.
+    // Register this round's flag before the request. Stop must see that same Arc.
+    // Reusing a previous round's flag would start this request already cancelled.
     if let Ok(mut map) = streams().lock() {
-        let flag = map.get(&stream_id).cloned().unwrap_or(cancel);
-        map.insert(stream_id.clone(), flag);
+        claim_stream_flag(&mut map, &stream_id, cancel);
     }
     if let Ok(mut map) = extra_tool_slot().lock() {
         map.insert(stream_id.clone(), extra_tools);
@@ -446,8 +474,9 @@ pub async fn dev_chat_start(
         .and_then(|map| map.get(&stream_id).cloned())
         .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     if let Ok(mut map) = streams().lock() {
-        map.insert(stream_id.clone(), cancel.clone());
+        claim_stream_flag(&mut map, &stream_id, cancel.clone());
     }
+    let release_flag = Arc::clone(&cancel);
     let app2 = app.clone();
     let sid = stream_id.clone();
     tauri::async_runtime::spawn(async move {
@@ -529,12 +558,13 @@ pub async fn dev_chat_start(
                 thinking: None,
                 reasoning_items: None,
                 conversation: None,
+                epoch: 0,
             };
             publish_round(&event);
             let _ = app2.emit("dev-chat", event);
         }
         if let Ok(mut map) = streams().lock() {
-            map.remove(&stream_id);
+            release_stream_flag(&mut map, &stream_id, &release_flag);
         }
     });
     Ok(())
@@ -754,6 +784,7 @@ async fn stream_chat(
                         thinking: None,
                         reasoning_items: None,
                         conversation: None,
+                        epoch: 0,
                     },
                 );
             }
@@ -885,6 +916,38 @@ fn parse_usage(json: &serde_json::Value) -> Option<DevChatUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_round_does_not_reuse_a_cancelled_stream_flag() {
+        let mut map = HashMap::new();
+        let previous = Arc::new(AtomicBool::new(true));
+        map.insert("conv".into(), previous.clone());
+        let next = Arc::new(AtomicBool::new(false));
+        let claimed = claim_stream_flag(&mut map, "conv", next.clone());
+        assert!(
+            Arc::ptr_eq(&claimed, &next),
+            "new round must insert its own flag"
+        );
+        assert!(!claimed.load(Ordering::Relaxed));
+        release_stream_flag(&mut map, "conv", &previous);
+        assert!(
+            map.get("conv").is_some_and(|flag| Arc::ptr_eq(flag, &next)),
+            "finishing the old round must not drop the new flag"
+        );
+        release_stream_flag(&mut map, "conv", &next);
+        assert!(!map.contains_key("conv"));
+    }
+
+    #[test]
+    fn reclaiming_this_rounds_flag_does_not_clear_stop() {
+        let mut map = HashMap::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        claim_stream_flag(&mut map, "conv", flag.clone());
+        flag.store(true, Ordering::Relaxed);
+        let again = claim_stream_flag(&mut map, "conv", flag.clone());
+        assert!(again.load(Ordering::Relaxed));
+        assert!(Arc::ptr_eq(&again, &flag));
+    }
 
     #[test]
     fn stop_sets_the_flag_the_round_registered() {

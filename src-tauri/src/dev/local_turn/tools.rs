@@ -446,7 +446,7 @@ pub(super) fn commit_files(
     } else {
         super::super::git::git_stage(&target, &paths)?;
     }
-    let hash = super::super::git::git_commit(&target, str_arg(args, "message"))?;
+    let hash = super::super::git::git_commit_paths(&target, str_arg(args, "message"), &paths)?;
     Ok(format!("Committed {hash}"))
 }
 

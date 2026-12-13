@@ -18,6 +18,7 @@ import { isSameProject } from "../lib/all-projects";
 import * as api from "../lib/tauri";
 import { providerProfile } from "../lib/provider";
 import { isMacOS } from "./WindowButtons";
+import { dialogPanelClass, dialogScrimClass, optionOffClass, optionOnClass, optionRowClass } from "./ui/styles";
 import { FileIcon } from "./FileIcon";
 import { ProjectMark } from "./ProjectMark";
 import { Symbol } from "./Symbol";
@@ -225,7 +226,7 @@ export function CommandPalette() {
       {open ? (
     <motion.div
       key="command-palette"
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4"
+      className={`fixed inset-0 z-[80] flex items-center justify-center p-4 ${dialogScrimClass}`}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -236,7 +237,7 @@ export function CommandPalette() {
         role="dialog"
         aria-modal="true"
         aria-label="Jump to"
-        className="flex max-h-[min(32rem,70vh)] w-[min(36rem,100%)] flex-col overflow-hidden rounded-xl border border-line bg-canvas shadow-card"
+        className={`flex max-h-[min(32rem,70vh)] w-[min(36rem,100%)] flex-col ${dialogPanelClass}`}
         initial={reduceMotion ? false : { y: 8, scale: 0.98 }}
         animate={{ y: 0, scale: 1 }}
         exit={reduceMotion ? undefined : { y: 4, scale: 0.98 }}
@@ -293,9 +294,7 @@ export function CommandPalette() {
                     data-active={on ? "true" : "false"}
                     onMouseEnter={() => setActive(index)}
                     onClick={() => activate(item)}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ${
-                      on ? "bg-wash-strong" : "hover:bg-wash"
-                    }`}
+                    className={`${optionRowClass} ${on ? optionOnClass : optionOffClass}`}
                   >
                     <PaletteMark item={item} />
                     <span className="min-w-0 flex-1">

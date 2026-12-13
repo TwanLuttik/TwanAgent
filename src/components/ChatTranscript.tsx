@@ -5,6 +5,8 @@ import { ChatMarkdown } from "./ChatMarkdown";
 import { OptionSelector } from "./OptionSelector";
 import { FilePathTip, PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
+import { Button, IconButton } from "./ui/button";
+import { bubbleClass } from "./ui/styles";
 import { forgetSeenToolSignature, ToolTrail } from "./ToolTrail";
 import { CHAT_NEAR_BOTTOM_PX } from "../lib/chat-scroll";
 import { TRANSCRIPT_PAGE_MESSAGES, nextTranscriptLimit, scrollTopAfterPrepend, scrollerNeedsOlderPage, visibleTranscriptEnd } from "../lib/chat-window";
@@ -182,7 +184,7 @@ function UserBubble({
   if (!shown && !images?.length) return null;
   const clipped = Boolean(shown) && !open && overflow;
   return (
-    <div className="w-fit max-w-[min(100%,36rem)] rounded-2xl bg-inset px-3 py-2">
+    <div className={`w-fit max-w-[min(100%,36rem)] px-3 py-2 ${bubbleClass}`}>
       {images?.length ? (
         <div className={text ? "mb-2" : undefined}>
           <PromptImages images={images} />
@@ -210,13 +212,14 @@ function UserBubble({
         </div>
       ) : null}
       {shown && (overflow || open) ? (
-        <button
+        <Button
           type="button"
+          variant="link"
           onClick={() => setOpen((value) => !value)}
-          className="mt-1 text-[11px] text-muted hover:text-ink"
+          className="mt-1 h-auto text-[11px]"
         >
           {open ? "Show less" : "Show more"}
-        </button>
+        </Button>
       ) : null}
     </div>
   );
@@ -635,29 +638,17 @@ export function PendingUserMessage({
         <span className="text-[11px] font-medium text-muted/70">{editing ? "Editing" : "Pending"}</span>
         <div className="ml-auto flex items-center gap-0.5">
           {editing ? null : (
-            <button
-              type="button"
-              aria-label="Edit pending message"
-              title="Edit"
-              onClick={onEdit}
-              className="flex size-5 items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
-            >
+            <IconButton label="Edit pending message" title="Edit" size="sm" onClick={onEdit}>
               <Symbol name="pencil" className="size-2.5" />
-            </button>
+            </IconButton>
           )}
-          <button
-            type="button"
-            aria-label="Remove pending message"
-            title="Remove"
-            onClick={onRemove}
-            className="flex size-5 items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
-          >
+          <IconButton label="Remove pending message" title="Remove" size="sm" onClick={onRemove}>
             <Symbol name="xmark" className="size-2.5" />
-          </button>
+          </IconButton>
         </div>
       </div>
       {editing ? (
-        <div className="max-w-[min(100%,36rem)] rounded-2xl bg-inset px-3 py-2">
+        <div className={`max-w-[min(100%,36rem)] px-3 py-2 ${bubbleClass}`}>
           {images?.length ? (
             <div className="mb-2">
               <PromptImages images={images} />
@@ -681,21 +672,12 @@ export function PendingUserMessage({
             className="block w-full resize-none bg-transparent text-[13px] leading-relaxed outline-none"
           />
           <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              disabled={!canSave}
-              onClick={() => onSave(draft)}
-              className="rounded-md bg-accent px-2.5 py-1 text-[12px] font-medium text-on-accent disabled:opacity-50"
-            >
+            <Button type="button" size="sm" variant="primary" disabled={!canSave} onClick={() => onSave(draft)}>
               Save
-            </button>
-            <button
-              type="button"
-              onClick={onCancel}
-              className="rounded-md border border-line px-2.5 py-1 text-[12px]"
-            >
+            </Button>
+            <Button type="button" size="sm" onClick={onCancel}>
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       ) : (

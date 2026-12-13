@@ -192,6 +192,7 @@ impl<'a> StreamSession<'a> {
                         thinking: None,
                         reasoning_items: None,
                         conversation: None,
+                        epoch: 0,
                     });
                 }
             }
@@ -230,6 +231,7 @@ impl<'a> StreamSession<'a> {
                 Some(reasoning_items)
             },
             conversation: None,
+            epoch: 0,
         });
     }
 
@@ -253,6 +255,7 @@ impl<'a> StreamSession<'a> {
             thinking: None,
             reasoning_items: None,
             conversation: None,
+            epoch: 0,
         });
     }
 
@@ -273,6 +276,7 @@ impl<'a> StreamSession<'a> {
             thinking: None,
             reasoning_items: None,
             conversation: None,
+            epoch: 0,
         });
     }
 
@@ -294,6 +298,7 @@ impl<'a> StreamSession<'a> {
             thinking: None,
             reasoning_items: None,
             conversation: None,
+            epoch: 0,
         });
     }
 }
@@ -312,17 +317,38 @@ fn json_completion_body(raw: &str, saw_sse: bool) -> Option<&str> {
     }
 }
 
+struct FailureView {
+    saw_text: bool,
+    saw_reasoning: bool,
+    has_output: bool,
+}
+
+/// `Ok(true)` finishes the round. `Err` aborts it so tools do not run.
+fn absorb_failed(view: &FailureView, tools: &mut ToolAccum, message: String) -> Result<bool> {
+    // Reasoning and a partial tool call are not a reply. Only real text may finish the round,
+    // and that finish must not execute tool calls from the failed stream.
+    let _ = (view.saw_reasoning, view.has_output);
+    if view.saw_text {
+        tools.rows.clear();
+        Ok(true)
+    } else {
+        Err(Error::Other(message))
+    }
+}
+
 /// `Ok(true)` means the round should finish. A failure with no output is `Err`,
 /// so a provider error is not saved as an empty reply.
 fn absorb_piece(session: &mut StreamSession, piece: StreamPiece) -> Result<bool> {
     match piece {
-        StreamPiece::Failed(message) => {
-            if session.has_output() || session.saw_text() || session.saw_reasoning() {
-                Ok(true)
-            } else {
-                Err(Error::Other(message))
-            }
-        }
+        StreamPiece::Failed(message) => absorb_failed(
+            &FailureView {
+                saw_text: session.saw_text(),
+                saw_reasoning: session.saw_reasoning(),
+                has_output: session.has_output(),
+            },
+            &mut session.tools,
+            message,
+        ),
         StreamPiece::Stop => Ok(true),
         other => {
             session.push(other);
@@ -507,6 +533,50 @@ mod tests {
         assert_eq!(json_completion_body("{\"choices\":[]}", true), None);
         assert_eq!(json_completion_body("data: {\"choices\":[]}", false), None);
         assert_eq!(json_completion_body("", false), None);
+    }
+
+    #[test]
+    fn failure_after_reasoning_is_an_error() {
+        let mut tools = ToolAccum::default();
+        let err = absorb_failed(
+            &FailureView {
+                saw_text: false,
+                saw_reasoning: true,
+                has_output: true,
+            },
+            &mut tools,
+            "stream broke".into(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("stream broke"));
+    }
+
+    #[test]
+    fn failure_after_text_does_not_finish_with_a_tool_call() {
+        let mut tools = ToolAccum::default();
+        apply_tool(
+            &mut tools,
+            &StreamPiece::ToolStart {
+                index: 0,
+                id: "call_1".into(),
+                name: "run_command".into(),
+            },
+        );
+        let finish = absorb_failed(
+            &FailureView {
+                saw_text: true,
+                saw_reasoning: false,
+                has_output: true,
+            },
+            &mut tools,
+            "stream broke".into(),
+        )
+        .unwrap();
+        assert!(finish);
+        assert!(
+            finished_tools(&tools).is_empty(),
+            "a failed stream must not execute tool calls"
+        );
     }
 
     #[test]

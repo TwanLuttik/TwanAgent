@@ -133,18 +133,29 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
+/// Program and argv for opening a URL or path. Windows must not use `cmd /C`,
+/// because cmd splits on `&` inside OAuth query strings.
+pub(crate) fn open_command(os: &str, target: &str) -> (&'static str, Vec<String>) {
+    match os {
+        "macos" => ("open", vec![target.to_string()]),
+        // `cmd /C start` splits on `&`, which OAuth URLs contain. rundll32 does not.
+        "windows" => (
+            "rundll32",
+            vec!["url.dll,FileProtocolHandler".into(), target.to_string()],
+        ),
+        _ => ("xdg-open", vec![target.to_string()]),
+    }
+}
+
+pub(crate) fn open_with(target: &str) -> std::io::Result<std::process::ExitStatus> {
+    let (program, args) = open_command(std::env::consts::OS, target);
+    let mut command = std::process::Command::new(program);
+    command.hide_console_window();
+    command.args(args).status()
+}
+
 pub(crate) fn open_path(path: &Path) -> Result<()> {
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(path).status()
-    } else if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd")
-            .hide_console_window()
-            .args(["/C", "start", "", &path.to_string_lossy()])
-            .status()
-    } else {
-        std::process::Command::new("xdg-open").arg(path).status()
-    };
-    match status {
+    match open_with(&path.to_string_lossy()) {
         Ok(code) if code.success() => Ok(()),
         Ok(_) => Err(Error::Other("could not open the file".into())),
         Err(err) => Err(Error::Other(err.to_string())),
@@ -158,6 +169,28 @@ mod tests {
     use tempfile::tempdir;
 
     static LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn windows_open_argv_does_not_use_cmd_or_an_unquoted_ampersand_url() {
+        let url = "https://example.com/oauth?code=1&state=abc";
+        assert_eq!(open_command("macos", url).0, "open");
+        assert_eq!(open_command("linux", url).0, "xdg-open");
+        let (program, args) = open_command("windows", url);
+        assert_ne!(program, "cmd", "argv was {program} {args:?}");
+        assert!(
+            args.iter()
+                .all(|arg| arg != "cmd" && arg != "/C" && arg != "start"),
+            "{args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == url),
+            "the url must be one argv element, not a cmd script: {args:?}"
+        );
+        assert!(
+            program != "cmd" && args.iter().all(|arg| arg == url || !arg.contains('&')),
+            "unquoted & url must not be parsed by cmd: {program} {args:?}"
+        );
+    }
 
     #[test]
     fn rejects_bad_server_names() {

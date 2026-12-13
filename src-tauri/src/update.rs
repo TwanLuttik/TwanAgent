@@ -294,11 +294,7 @@ fn parse_asset(value: &serde_json::Value) -> Option<ReleaseAsset> {
     if bytes == 0 || bytes > MAX_ARCHIVE_BYTES {
         return None;
     }
-    let sha256 = value
-        .get("digest")
-        .and_then(|digest| digest.as_str())
-        .and_then(parse_sha256)
-        .unwrap_or_default();
+    let sha256 = parse_sha256(value.get("digest").and_then(|digest| digest.as_str())?)?;
     Some(ReleaseAsset {
         name,
         url,
@@ -753,6 +749,24 @@ mod tests {
         assert!(found.sha256.starts_with("bbbb"));
         assert!(pick_update(body, "1.0.0-beta.3").unwrap().is_none());
         assert!(pick_update(body, "2.0.0").unwrap().is_none());
+    }
+
+    #[test]
+    fn an_asset_without_a_digest_is_not_selected() {
+        let missing = serde_json::json!({
+            "name": "TwanAgent_1.0.0_universal.app.tar.gz",
+            "size": 20,
+            "browser_download_url": "https://github.com/TwanLuttik/TwanAgent/releases/download/v1.0.0/TwanAgent_1.0.0_universal.app.tar.gz"
+        });
+        assert!(parse_asset(&missing).is_none());
+        let present = serde_json::json!({
+            "name": "TwanAgent_1.0.0_universal.app.tar.gz",
+            "size": 20,
+            "browser_download_url": "https://github.com/TwanLuttik/TwanAgent/releases/download/v1.0.0/TwanAgent_1.0.0_universal.app.tar.gz",
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        });
+        let asset = parse_asset(&present).unwrap();
+        assert_eq!(asset.sha256, "a".repeat(64));
     }
 
     #[test]

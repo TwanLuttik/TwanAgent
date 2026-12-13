@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { MODEL_MENU_EASE } from "./composer/menuEase";
 import { menuMotionOrigin, placeMenu } from "../lib/menu-place";
 import { Symbol } from "./Symbol";
+import { menuItemClass, menuPanelClass } from "./ui/styles";
 
 const MENU_EASE = `cubic-bezier(${MODEL_MENU_EASE.join(", ")})`;
 const MENU_MS = 160;
@@ -26,6 +27,8 @@ export function AnchoredMenu({
   x,
   y,
   label,
+  className = "",
+  zIndex,
   onMouseEnter,
   onMouseLeave,
   children,
@@ -33,6 +36,8 @@ export function AnchoredMenu({
   x: number;
   y: number;
   label?: string;
+  className?: string;
+  zIndex?: number;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
   children: ReactNode;
@@ -113,12 +118,13 @@ export function AnchoredMenu({
       ref={ref}
       role="menu"
       aria-label={label}
-      className="fixed z-50 min-w-[168px] overflow-hidden rounded-xl border border-line bg-canvas p-1 shadow-card"
+      className={`fixed z-50 min-w-[180px] overflow-hidden ${menuPanelClass} ${className}`}
       style={{
         left: pos?.left ?? x,
         top: pos?.top ?? y,
         visibility: pos ? "visible" : "hidden",
         transformOrigin: pos ? `${pos.originX} ${pos.originY}` : "top left",
+        zIndex,
       }}
       onMouseDown={(ev) => ev.stopPropagation()}
       onMouseEnter={onMouseEnter}
@@ -130,8 +136,7 @@ export function AnchoredMenu({
   );
 }
 
-const ITEM =
-  "flex w-full items-center rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-wash disabled:cursor-default disabled:opacity-40";
+const ITEM = menuItemClass;
 
 export function MenuSeparator() {
   return <div role="separator" className="mx-1.5 my-1 h-px bg-line/50" />;

@@ -915,12 +915,19 @@ pub fn git_create_branch(target: &GitTarget, name: &str, checkout: bool) -> Resu
     if listed.branches.iter().any(|branch| branch == &name) {
         return Err(Error::Conflict(format!("{name} already exists")));
     }
-    if checkout {
-        git_run(target, &["switch", "-c", "--", &name])?;
-    } else {
-        git_run(target, &["branch", "--", &name])?;
-    }
+    let args = create_branch_args(checkout, &name);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_run(target, &refs)?;
     git_branches(target)
+}
+
+/// `git switch -c` takes the branch name as the next argument. `--` is not that name.
+fn create_branch_args(checkout: bool, name: &str) -> Vec<String> {
+    if checkout {
+        vec!["switch".into(), "-c".into(), name.into()]
+    } else {
+        vec!["branch".into(), "--".into(), name.into()]
+    }
 }
 
 pub fn git_diff(target: &GitTarget, rel: &str) -> Result<String> {
@@ -1032,6 +1039,11 @@ fn path_args(paths: &[String]) -> Result<Vec<String>> {
 }
 
 pub fn git_commit(target: &GitTarget, message: &str) -> Result<String> {
+    git_commit_paths(target, message, &[])
+}
+
+/// Commit the index, or only `paths` when the caller named them.
+pub fn git_commit_paths(target: &GitTarget, message: &str, paths: &[String]) -> Result<String> {
     let message = sanitize_commit_message(message)?;
     let rows = git_status_with(target, false)?;
     if !rows.iter().any(|row| row.staged) {
@@ -1046,8 +1058,19 @@ pub fn git_commit(target: &GitTarget, message: &str) -> Result<String> {
             "set a git name and email before committing".into(),
         ));
     }
-    git_run(target, &["commit", "-m", &message])?;
+    let args = commit_args(&message, paths);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_run(target, &refs)?;
     git_output(target, &["rev-parse", "--short", "HEAD"]).map(|s| s.trim().to_string())
+}
+
+fn commit_args(message: &str, paths: &[String]) -> Vec<String> {
+    let mut args = vec!["commit".into(), "-m".into(), message.into()];
+    if !paths.is_empty() {
+        args.push("--".into());
+        args.extend(paths.iter().cloned());
+    }
+    args
 }
 
 pub fn git_identity(target: &GitTarget) -> Result<GitIdentity> {
@@ -1420,6 +1443,80 @@ mod tests {
         assert_eq!(listed.current.as_deref(), Some("main"));
         let switched = git_switch(&local(dir.path()), "feature").unwrap();
         assert_eq!(switched.current.as_deref(), Some("feature"));
+    }
+
+    #[test]
+    fn checkout_create_does_not_put_dash_dash_between_create_and_the_name() {
+        let args = create_branch_args(true, "feature");
+        let create = args.iter().position(|arg| arg == "-c").expect("-c");
+        assert_eq!(
+            args.get(create + 1).map(String::as_str),
+            Some("feature"),
+            "git switch -c must not treat -- as the branch name: {args:?}"
+        );
+        assert_eq!(
+            create_branch_args(false, "feature"),
+            ["branch", "--", "feature"]
+        );
+    }
+
+    #[test]
+    fn git_create_branch_checks_out_the_new_branch() {
+        let dir = temp_ws();
+        init_repo(dir.path());
+        let created = git_create_branch(&local(dir.path()), "feature", true).unwrap();
+        assert_eq!(created.current.as_deref(), Some("feature"));
+        assert!(created.branches.iter().any(|branch| branch == "feature"));
+    }
+
+    #[test]
+    fn commit_args_include_dash_dash_and_the_named_paths() {
+        assert_eq!(
+            commit_args("ship only", &["ship.txt".into(), "notes/a.txt".into()]),
+            ["commit", "-m", "ship only", "--", "ship.txt", "notes/a.txt"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn commit_args_without_paths_commits_the_index() {
+        assert_eq!(
+            commit_args("ship only", &[]),
+            vec!["commit".to_string(), "-m".into(), "ship only".into()]
+        );
+    }
+
+    #[test]
+    fn commit_named_paths_does_not_record_other_staged_files() {
+        let dir = temp_ws();
+        init_repo(dir.path());
+        fs::write(dir.path().join("keep.txt"), "keep\n").unwrap();
+        fs::write(dir.path().join("ship.txt"), "ship\n").unwrap();
+        let target = local(dir.path());
+        git_stage(&target, &["keep.txt".into(), "ship.txt".into()]).unwrap();
+        git_commit_paths(&target, "ship only", &["ship.txt".into()]).unwrap();
+        let out = Command::new("git")
+            .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let names = String::from_utf8_lossy(&out.stdout);
+        assert!(names.lines().any(|line| line == "ship.txt"), "{names}");
+        assert!(!names.lines().any(|line| line == "keep.txt"), "{names}");
+        let status = git_status(&target).unwrap();
+        assert!(
+            status
+                .iter()
+                .any(|row| row.path == "keep.txt" && row.staged),
+            "{status:?}"
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Button } from "../Button";
+import { fieldClass } from "../ui/styles";
 import { Symbol } from "../Symbol";
 import type { DetectedMcpServer } from "../../lib/mcp";
 import type { KeyStatus, LanHost, ServerInstallStatus, ServerProviderKeys } from "../../lib/tauri";
@@ -139,7 +140,7 @@ export function ConnectForm({
           onChange={(ev) => onName(ev.target.value)}
           placeholder="Optional. Office, lab, the Mac mini"
           maxLength={80}
-          className="h-9 rounded-lg border border-line bg-canvas px-3 text-[13px] outline-none focus:border-accent"
+          className={fieldClass}
         />
       </Field>
       <Field label="Address">
@@ -148,7 +149,7 @@ export function ConnectForm({
           value={host}
           onChange={(ev) => onHost(ev.target.value)}
           placeholder="10.0.0.50"
-          className="h-9 rounded-lg border border-line bg-canvas px-3 text-[13px] outline-none focus:border-accent"
+          className={fieldClass}
         />
       </Field>
       <div className="grid grid-cols-[1fr_88px] gap-2">
@@ -156,14 +157,14 @@ export function ConnectForm({
           <input
             value={user}
             onChange={(ev) => onUser(ev.target.value)}
-            className="h-9 rounded-lg border border-line bg-canvas px-3 text-[13px] outline-none focus:border-accent"
+            className={fieldClass}
           />
         </Field>
         <Field label="Port">
           <input
             value={port}
             onChange={(ev) => onPort(ev.target.value.replace(/[^\d]/g, "").slice(0, 5))}
-            className="h-9 rounded-lg border border-line bg-canvas px-3 text-[13px] outline-none focus:border-accent"
+            className={fieldClass}
           />
         </Field>
       </div>
@@ -173,7 +174,7 @@ export function ConnectForm({
           value={password}
           onChange={(ev) => onPassword(ev.target.value)}
           placeholder={keyPath ? "Leave empty to use your key" : "Used once to install"}
-          className="h-9 rounded-lg border border-line bg-canvas px-3 text-[13px] outline-none focus:border-accent"
+          className={fieldClass}
         />
       </Field>
       <p className="m-0 text-[12px] text-muted">

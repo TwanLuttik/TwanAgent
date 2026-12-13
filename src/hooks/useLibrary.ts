@@ -1,4 +1,5 @@
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { botHomeSnapshot, publishBotHomes, upsertBotHome, withoutConversationIds } from "../lib/bot-homes";
 import { isMacOS } from "../components/WindowButtons";
 import { scrollChatToEnd } from "../lib/chat-scroll";
 import { TRANSCRIPT_PAGE_MESSAGES, cachedTranscript, cachedTranscriptIsLoaded, openedTranscriptIsCurrent, rememberShownTranscript, transcriptTailIsComplete } from "../lib/chat-window";
@@ -32,13 +33,15 @@ import { parseChatUsage, putChatUsage, usageToPersist, type ChatUsage } from "..
 import { displayProjectMentions, mentionProjectsNow } from "../lib/project-mention";
 import { closeEditorTab, emptyEditor, requestCloseEditorTab, selectChatTab, type EditorState } from "../lib/editor";
 import { insertCompactionEvent } from "../lib/compact";
+import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedFollowSignal, hostedRejoinView, hostedRunningStartedAt, hostedStatusIsTool, hostedTurnStopped, hostedTurnWasReplaced, registerHostedTailReset, type HostedTailFrame } from "../lib/hosted";
 import { persistableCompaction, persistableMessages } from "../lib/image";
+import { endTurnClock, rememberTurnClock, setTurnClock } from "../lib/turn-clock";
 import { forgetPaneWorkspace } from "../lib/pane-sessions";
 import { getLiveStream, setLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
 import { closeTabChat, focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache, type TabItem } from "../lib/split-pane";
 import { shellSessions } from "../lib/shell-terminal";
 
-import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, forgetUnsavedDraft, liveTurnMessages, mergeHostedTranscript, messagesShowStream, modelIdForPersist, rememberComposerChipChat, transcriptKeepingLiveTurn, turnModelForOpenedChat, type PendingMessage, type RunningTurn } from "../lib/turn";
+import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, forgetUnsavedDraft, liveTurnMessages, mergeHostedTranscript, messagesShowStream, modelIdForPersist, patchRunningTurn, rememberComposerChipChat, transcriptKeepingLiveTurn, turnModelForOpenedChat, type PendingMessage, type RunningTurn } from "../lib/turn";
 import { publishWorktreeList, worktreeForPath, worktreeListsFor } from "../lib/worktree";
 import { parsePermissionMode, type PermissionMode } from "../lib/permission";
 import { emptyGrokPlan, grokPlanFromPayload, planModeEngaged, type GrokPlan } from "../lib/plan";
@@ -101,6 +104,8 @@ export type LibraryDeps = {
   reloadConversations: (ws: string, preferId?: string) => Promise<void>;
   /** True while the open project keeps its chats on the paired server. */
   hostedChats: boolean;
+  /** Set when a new chat picks a project. The saved chat for that project must stay closed. */
+  keepDraftProjectRef: RefObject<boolean>;
   /** The project whose chat list is on screen. Cleared when the project changes. */
   sidebarLoadedForRef: RefObject<string>;
   runTurn: RunTurn;
@@ -149,6 +154,8 @@ export type LibraryDeps = {
   setMessages: Update<ChatMessage[]>;
   setActiveId: Update<string>;
   setRunningId: Update<string>;
+  setRunningTurns: Update<Record<string, RunningTurn>>;
+  setBusy: Update<boolean>;
   setEditor: Update<EditorState>;
   setDirtyFiles: Update<Record<string, boolean>>;
   setPendingClosePath: Update<string | null>;
@@ -187,10 +194,10 @@ export type LibraryDeps = {
 
 export function useLibrary(deps: LibraryDeps) {
   const {
-    workspace, conversations, allProjectGroups, messages, activeId, runningId, runningTurns, hostedChats,
+    workspace, conversations, allProjectGroups, messages, activeId, runningId, runningTurns, hostedChats, keepDraftProjectRef,
     pendingClosePath, dirtyFiles, usageByChat, compactionByChat, setCompactionByChat, model, effort, contextWindow, permission, models, defaultEffort, setModel, setEffort, setContextWindow, setPermission, openSettings, reloadConversations, scroller,
     runningWsRef, modelRef, activeIdRef, runningIdRef, abortRef, turnsRef, pendingRef, deletedIdsRef, turnMessagesRef, turnLiveRef, liveByChatRef, subagentsByChatRef, planByChatRef, onPlanChange, stickToBottomRef, conversationsRef, openGeneration, workspaceRef, sidebarLoadedForRef,
-    setWorkspace, setConversations, setAllProjectGroups, setMessages, setActiveId, setRunningId, setEditor,
+    setWorkspace, setConversations, setAllProjectGroups, setMessages, setActiveId, setRunningId, setRunningTurns, setBusy, setEditor,
     setDirtyFiles, setPendingClosePath, setFolderOpen, closeOverlays, dismissProjectSettings,
     setCollapsedProjects, setRecents, setDrafts, setPastesByChat, setDraftImages, setUsageByChat, setStreamText, setStreamReasoning, setLiveTools,
     setRunningActivity, setTurnStartedAt,
@@ -203,9 +210,53 @@ export function useLibrary(deps: LibraryDeps) {
 
   const hostedChatsRef = useRef(hostedChats);
   hostedChatsRef.current = hostedChats;
-  const followRef = useRef("");
-  const followChatRef = useRef("");
-  const followStopRef = useRef<(() => void) | null>(null);
+  const hostedWatchesRef = useRef(
+    new Map<string, { streamId: string; ws: string; stop: () => void; attempt: number }>(),
+  );
+  /** Rejoin controllers. A send in this window owns its own and must not be cleared from a follow. */
+  const rejoinedHostedRef = useRef(new Set<string>());
+  /** Stop was clicked. A late frame must not put the running mark back before the turn ends. */
+  const hostedHoldRef = useRef(new Set<string>());
+  /** Frames seen while rejoining, before they are folded into the open tail. */
+  const hostedCatchRef = useRef(
+    new Map<
+      string,
+      {
+        frames: HostedTailFrame[];
+        caughtUp: boolean;
+        painted: boolean;
+        /** Stream painted for the open tail. Tokens after this are still live. */
+        applied: string;
+        timer: number;
+        /** Epoch ms. A burst of replay frames must not delay the live tail forever. */
+        deadline: number;
+      }
+    >(),
+  );
+  /** When the server created the chat. The first turn's clock uses this after an app restart. */
+  const hostedCreatedRef = useRef(new Map<string, string>());
+  const stopAllHostedRef = useRef<() => void>(() => {});
+  useEffect(() => () => stopAllHostedRef.current(), []);
+  useEffect(() => {
+    registerHostedTailReset((chatId) => {
+      const box = hostedCatchRef.current.get(chatId);
+      if (box) window.clearTimeout(box.timer);
+      hostedCatchRef.current.delete(chatId);
+    });
+    return () => registerHostedTailReset(null);
+  }, []);
+  useEffect(() => {
+    let cancel = false;
+    void refreshBotHomes()
+      .then((listed) => {
+        if (cancel || listed.lifted.length === 0) return;
+        setAllProjectGroups((prev) => withoutConversationIds(prev, listed.lifted));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [setAllProjectGroups]);
   const persistGen = useRef(new Map<string, number>());
   const persistTrail = useRef<ReturnType<typeof createPersistQueue<PersistPayload>> | null>(null);
   const shownMessages = useRef(new Map<string, ChatMessage[]>());
@@ -278,6 +329,7 @@ useEffect(() => {
       const chat = event.conversation;
       if (!path || !chat?.id) return;
       expandProjectRef.current(path);
+      if (event.hosted) void ensureHostedWatch(path, chat.id);
       if (isSameProject(path, workspaceRef.current)) {
         setConversations((current) => {
           const next = prependProjectChat(current, chat);
@@ -406,6 +458,7 @@ function assignDraftProject(path: string) {
   if (!path || isSameProject(path, workspace)) return;
   // Remember the project for the first prompt only. Opening the folder, reloading
   // its chats, or swapping the composer would move the empty chat on screen.
+  keepDraftProjectRef.current = true;
   saveWorkspace(path);
   setRecents(pushRecentWorkspace(path));
   setWorkspace(path);
@@ -452,6 +505,7 @@ async function adoptWorktreeName(ws: string, branch: string) {
 }
 
 function applyWorkspace(path: string, preferId = "", name = "", remote = false) {
+  keepDraftProjectRef.current = false;
   const savedId = preferId || loadConversation(path);
   // Create, clone, and open all land here. The sidebar list is loaded once at
   // startup, so a folder that did not exist then never appears unless we add it now.
@@ -583,6 +637,84 @@ function forgetEmptyComposer() {
   setDraftImages(forgetUnsavedDraft);
 }
 
+async function refreshBotHomes() {
+  const listed = await api.listBots();
+  let machines = [{ id: "", name: "This Mac", ready: true }];
+  try {
+    const rows = await api.listBotMachines();
+    if (rows.length > 0) machines = rows;
+  } catch {
+    // This Mac still works when a server list does not.
+  }
+  publishBotHomes(listed.bots, machines);
+  return listed;
+}
+
+async function createBot(home: string, name: string, instructions: string) {
+  const title = name.trim();
+  const persona = instructions.trim();
+  if (!title || !persona) return;
+  try {
+    const row = await api.createBotHome(home, title, persona);
+    upsertBotHome(row);
+    await openBot(row.id);
+  } catch (e) {
+    setFlash({ kind: "err", text: String(e) });
+  }
+}
+
+async function openBot(id: string) {
+  if (!id) return;
+  closeOverlays();
+  stickToBottomRef.current = true;
+  setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+  const generation = ++openGeneration.current;
+  activeIdRef.current = id;
+  openingChatRef.current = id;
+  setOpeningId(id);
+  try {
+    const home = botHomeSnapshot().bots.find((row) => row.id === id)?.home ?? "";
+    const record = await api.getBot(id, home);
+    if (generation !== openGeneration.current) return;
+    const messages = Array.isArray(record.messages) ? (record.messages as ChatMessage[]) : [];
+    upsertBotHome(record);
+    setActiveId(id);
+    setMessages(messages);
+    setStreamText("");
+    setStreamReasoning("");
+    setLiveTools([]);
+    setRunningActivity(null);
+    setTurnStartedAt(0);
+    paintedChatsRef.current.add(id);
+    requestAnimationFrame(() => scrollChatToEnd(scroller.current, stickToBottomRef.current));
+  } catch (e) {
+    if (generation !== openGeneration.current) return;
+    setFlash({ kind: "err", text: String(e) });
+  } finally {
+    if (generation === openGeneration.current) {
+      openingChatRef.current = "";
+      setOpeningId("");
+    }
+  }
+}
+
+async function removeBot(id: string, home = "") {
+  if (!id) return;
+  const stored = home || botHomeSnapshot().bots.find((row) => row.id === id)?.home || "";
+  try {
+    await api.deleteBot(id, stored);
+  } catch (e) {
+    setFlash({ kind: "err", text: String(e) });
+    return;
+  }
+  const current = botHomeSnapshot();
+  publishBotHomes(
+    current.bots.filter((row) => row.id !== id),
+    current.machines,
+  );
+  if (activeIdRef.current === id) await startNewChat();
+}
+
 async function startNewChat() {
   closeOverlays();
   if (!runningWsRef.current) hideSubagents();
@@ -592,7 +724,6 @@ async function startNewChat() {
   activeIdRef.current = "";
   setActiveId("");
   setMessages([]);
-  stopHostedFollow();
   setStreamText("");
   setStreamReasoning("");
   setLiveTools([]);
@@ -853,6 +984,7 @@ async function refreshHostedTranscript(path: string, id: string, painted: ChatMe
   try {
     const full = await api.getHostedConversation(path, id);
     if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
+    noteHostedTranscript(id, painted, full.created_at);
     if (liveTurnHasRows(id)) return;
     const raw = (full.messages as ChatMessage[]) ?? [];
     const noticed =
@@ -861,6 +993,7 @@ async function refreshHostedTranscript(path: string, id: string, painted: ChatMe
         : raw;
     const current = shownMessages.current.get(id) ?? painted;
     const merged = mergeHostedTranscript(mergeHostedTranscript(painted, current), noticed);
+    noteHostedTranscript(id, merged.length ? merged : painted, full.created_at);
     if (merged === painted && merged === current) return;
     if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
     if (liveTurnHasRows(id)) return;
@@ -940,8 +1073,9 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
     return;
   }
   const openLive = liveByChatRef.current.get(id);
-  const parked = !openLive ? splitPaneCache(id) : null;
-  if (openLive) {
+  const parked = !openLive?.messages.length ? splitPaneCache(id) : null;
+  // An empty list is the follow socket opening, not the saved transcript.
+  if (openLive?.messages.length) {
     const turn = runningTurns[id];
     showOpenedChatSettings(id, rowForOpenedChat(id, path));
     setActiveId(id);
@@ -994,6 +1128,14 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   setLiveTools([]);
   setRunningActivity(null);
   setTurnStartedAt(0);
+  if (openLive && (openLive.streamText || openLive.streamReasoning || openLive.activity || openLive.liveTools.length)) {
+    setStreamText(openLive.streamText);
+    setStreamReasoning(openLive.streamReasoning);
+    setLiveTools(openLive.liveTools);
+    setRunningActivity(openLive.activity);
+    const started = runningTurns[id]?.startedAt ?? 0;
+    if (started > 0) setTurnStartedAt(started);
+  }
   showOpenedChatSettings(id, rowForOpenedChat(id, path));
   const cached = cachedTranscript(shownMessages.current, id, shownId.current, shownList.current);
   const painted = cached;
@@ -1001,6 +1143,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   if (paintedLoaded) {
     setMessages(painted);
     shownMessages.current.set(id, painted);
+    if (hostedChatsRef.current) noteHostedTranscript(id, painted, rowForOpenedChat(id, path)?.created_at);
     paintedChatsRef.current.add(id);
     // This chat was already on screen. Fetching it again on the click freezes the window.
     setActiveId(id);
@@ -1113,6 +1256,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
     // Store and paint only the merge, or the raw disk copy replaces it.
     const shown = transcriptAfterDiskRead(id, noticed);
     if (shown) shownMessages.current.set(id, shown);
+    if (hostedChatsRef.current && shown) noteHostedTranscript(id, shown, known?.created_at || full.created_at);
     paintedChatsRef.current.add(id);
     const stillOpen = openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id);
     // A full page is parsed off the click. Send already settled on the tail.
@@ -1260,34 +1404,246 @@ function focusVisibleSplitChat(id: string, fromId: string, shown: ChatMessage[],
   saveConversation(workspace, id);
 }
 
-function stopHostedFollow() {
-  followStopRef.current?.();
-  followStopRef.current = null;
-  if (followRef.current) void api.hostedUnfollow(followRef.current);
-  followRef.current = "";
-  followChatRef.current = "";
+function clearHostedCatch(id: string) {
+  const box = hostedCatchRef.current.get(id);
+  if (!box) return;
+  window.clearTimeout(box.timer);
+  hostedCatchRef.current.delete(id);
 }
 
-/** Join the open cloud chat. Frames arrive while it is on screen, including a turn already running. */
-async function watchHosted(ws: string, id: string) {
-  if (followChatRef.current === id && followRef.current) return;
-  stopHostedFollow();
-  followChatRef.current = id;
+function stopHostedWatch(id: string) {
+  clearHostedCatch(id);
+  const row = hostedWatchesRef.current.get(id);
+  if (!row) return;
+  hostedWatchesRef.current.delete(id);
+  row.stop();
+  void api.hostedUnfollow(row.streamId);
+}
+
+function stopHostedFollow() {
+  for (const id of [...hostedWatchesRef.current.keys()]) stopHostedWatch(id);
+}
+stopAllHostedRef.current = stopHostedFollow;
+
+/** A cloud turn this window did not start. Stop has to reach the server, and the badge has to clear when it ends. */
+function claimHostedRun(id: string, reported = 0) {
+  if (!id || hostedHoldRef.current.has(id)) return;
+  const rejoined = rejoinedHostedRef.current.has(id);
+  if (!turnsRef.current.has(id)) {
+    const ac = new AbortController();
+    rejoinedHostedRef.current.add(id);
+    ac.signal.addEventListener("abort", () => {
+      if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
+      rejoinedHostedRef.current.delete(id);
+      // A new prompt aborted this follow. The server stops the old turn itself.
+      if (hostedTurnWasReplaced(id)) return;
+      cutHostedTail(id);
+      hostedHoldRef.current.add(id);
+      void api.hostedCancel(id);
+    });
+    turnsRef.current.set(id, ac);
+    setBusy(true);
+  } else if (!rejoined) {
+    return;
+  }
+  const saved = shownMessages.current.get(id) ?? [];
+  const createdAt =
+    hostedCreatedRef.current.get(id) ||
+    conversationsRef.current.find((row) => row.id === id)?.created_at ||
+    "";
+  const userCount = saved.reduce((count, row) => count + (row.role === "user" ? 1 : 0), 0);
+  const stamp = hostedRunningStartedAt({
+    reported,
+    remembered: rememberTurnClock(id, 0),
+    createdAt,
+    userCount,
+    now: Date.now(),
+  });
+  const chosen = stamp > 0 ? setTurnClock(id, stamp) : 0;
+  setRunningTurns((prev) => patchRunningTurn(prev, id, chosen > 0 ? { startedAt: chosen } : {}));
+  if (shownId.current === id && runningIdRef.current !== id) {
+    setRunningId(id);
+    runningIdRef.current = id;
+  }
+  if (shownId.current === id && chosen > 0) setTurnStartedAt(chosen);
+}
+
+/** The saved transcript arrived. Fold the replay against it and keep the original start. */
+function noteHostedTranscript(id: string, messages: ChatMessage[], createdAt?: string) {
+  if (!id) return;
+  if (createdAt) hostedCreatedRef.current.set(id, createdAt);
+  const prev = shownMessages.current.get(id) ?? [];
+  if (messages.length && messages.length >= prev.length) shownMessages.current.set(id, messages);
+  const live = liveByChatRef.current.get(id);
+  if (live && messages.length && live.messages.length < messages.length) {
+    liveByChatRef.current.set(id, { ...live, messages });
+  }
+  settleHostedCatchUp(id);
+}
+
+function settleHostedCatchUp(id: string) {
+  const box = hostedCatchRef.current.get(id);
+  if (!box?.frames.length) return;
+  const saved = shownMessages.current.get(id) ?? [];
+  const view = hostedRejoinView(saved, box.frames);
+  if (!view.running) return;
+  claimHostedRun(id, view.startedAt);
+  const live = liveByChatRef.current.get(id);
+  const liveText = live?.streamText ?? "";
+  const applied = box.applied;
+  const continued = box.painted;
+  // Tokens that arrived after the snapshot stay. The snapshot itself does not.
+  const extra = continued && liveText.startsWith(applied) ? liveText.slice(applied.length) : "";
+  const streamText = view.streamText + extra;
+  const activity =
+    continued && extra && live?.activity
+      ? live.activity
+      : view.status
+        ? { kind: "tool" as const, label: view.status }
+        : (live?.activity ?? null);
+  box.applied = streamText;
+  box.painted = true;
+  const messages = live?.messages.length ? live.messages : saved;
+  const streamReasoning = view.streamReasoning || live?.streamReasoning || "";
+  liveByChatRef.current.set(id, {
+    messages,
+    streamText,
+    streamReasoning,
+    liveTools: live?.liveTools ?? [],
+    activity,
+  });
+  if (shownId.current === id) {
+    setStreamText(streamText);
+    setStreamReasoning(streamReasoning);
+    setRunningActivity(activity);
+  }
+}
+
+function releaseHostedRun(id: string) {
+  hostedHoldRef.current.delete(id);
+  if (!rejoinedHostedRef.current.delete(id)) return;
+  if (turnsRef.current.has(id)) turnsRef.current.delete(id);
+  endTurnClock(id);
+  setRunningTurns((prev) => {
+    if (!(id in prev)) return prev;
+    const next = { ...prev };
+    delete next[id];
+    return next;
+  });
+  setBusy(turnsRef.current.size > 0);
+  if (runningIdRef.current === id) {
+    runningIdRef.current = "";
+    setRunningId("");
+    setTurnStartedAt(0);
+  }
+}
+
+/**
+ * Join a cloud chat's live socket.
+ * A relaunch has no local turn, so a delta or status is what shows it is still running.
+ * `idle` is not the end: the socket also closes when this watch is replaced.
+ */
+function hostedFrameFromEvent(ev: { kind: string; text?: string | null; conversation?: unknown }): HostedTailFrame {
+  const extra = ev.conversation as { started_at?: number; stream?: string } | null | undefined;
+  const startedAt = Number(extra?.started_at ?? 0);
+  return {
+    kind: ev.kind,
+    text: ev.text,
+    startedAt: startedAt > 0 ? startedAt : undefined,
+    stream: typeof extra?.stream === "string" ? extra.stream : undefined,
+  };
+}
+
+/** The snapshot has not arrived yet. The timer starts on the first frame, not when SSH begins. */
+function beginHostedCatch(id: string) {
+  clearHostedCatch(id);
+  hostedCatchRef.current.set(id, {
+    frames: [],
+    caughtUp: false,
+    painted: false,
+    applied: "",
+    timer: 0,
+    deadline: 0,
+  });
+}
+
+function scheduleHostedCatch(id: string, soon = false) {
+  const box = hostedCatchRef.current.get(id);
+  if (!box || box.caughtUp) return;
+  const now = Date.now();
+  if (!box.deadline) box.deadline = now + (soon ? 80 : 400);
+  window.clearTimeout(box.timer);
+  const wait = Math.min(soon ? 30 : 60, Math.max(0, box.deadline - now));
+  box.timer = window.setTimeout(() => {
+    const current = hostedCatchRef.current.get(id);
+    if (!current || current.caughtUp) return;
+    current.caughtUp = true;
+    current.timer = 0;
+    settleHostedCatchUp(id);
+  }, wait);
+}
+
+async function ensureHostedWatch(ws: string, id: string, attempt = 0) {
+  if (!ws || !id) return;
+  const existing = hostedWatchesRef.current.get(id);
+  if (existing?.ws === ws && existing.attempt === attempt) return;
+  if (existing) stopHostedWatch(id);
+  beginHostedCatch(id);
   const streamId = crypto.randomUUID();
-  followRef.current = streamId;
+  hostedWatchesRef.current.set(id, { streamId, ws, stop: () => {}, attempt });
   let unlisten: (() => void) | undefined;
   try {
     unlisten = await api.onChat((ev) => {
-      if (ev.stream_id !== streamId || followRef.current !== streamId) return;
-      if (ev.kind === "delta" && ev.text) {
-        if (!turnsRef.current.has(id)) {
-          setRunningId(id);
-          runningIdRef.current = id;
-        }
+      if (ev.stream_id !== streamId || hostedWatchesRef.current.get(id)?.streamId !== streamId) return;
+      if (!acceptHostedFrame(id, ev.epoch, ev.kind)) return;
+      // Stop is a status, not a failure. Clear the command line now. The saved
+      // transcript arrives on the done frame that follows.
+      if (ev.kind === "status" && hostedTurnStopped(ev.text)) {
         const live = liveByChatRef.current.get(id);
-        const streamText = `${live?.streamText ?? ""}` + ev.text;
+        if (live) liveByChatRef.current.set(id, { ...live, activity: null });
+        if (shownId.current === id) setRunningActivity(null);
+        return;
+      }
+      const box = hostedCatchRef.current.get(id);
+      if (box && !box.caughtUp) {
+        if (ev.kind === "done" || ev.kind === "error") {
+          window.clearTimeout(box.timer);
+          box.timer = 0;
+          box.caughtUp = true;
+          box.frames = [];
+        } else if (
+          ev.kind === "delta" ||
+          ev.kind === "status" ||
+          ev.kind === "resume" ||
+          ev.kind === "shell_approval" ||
+          ev.kind === "start_task" ||
+          ev.kind === "task_started"
+        ) {
+          box.frames.push(hostedFrameFromEvent(ev));
+          scheduleHostedCatch(id, ev.kind === "resume");
+          return;
+        } else if (ev.kind === "idle") {
+          window.clearTimeout(box.timer);
+          box.timer = 0;
+          box.caughtUp = true;
+          settleHostedCatchUp(id);
+        }
+      }
+      const signal = hostedFollowSignal(ev.kind);
+      if (signal === "running") claimHostedRun(id);
+      else if (signal === "settled") releaseHostedRun(id);
+      const keptMessages = () => {
+        const live = liveByChatRef.current.get(id);
+        return live?.messages.length ? live.messages : (shownMessages.current.get(id) ?? []);
+      };
+      if (ev.kind === "delta" && ev.text) {
+        const live = liveByChatRef.current.get(id);
+        const saved = keptMessages();
+        // A chunk the transcript already shows is the replay, not a new reply.
+        let streamText = `${live?.streamText ?? ""}` + ev.text;
+        if (messagesShowStream(saved, streamText)) streamText = "";
         liveByChatRef.current.set(id, {
-          messages: live?.messages ?? [],
+          messages: saved,
           streamText,
           streamReasoning: live?.streamReasoning ?? "",
           liveTools: live?.liveTools ?? [],
@@ -1297,14 +1653,43 @@ async function watchHosted(ws: string, id: string) {
       } else if (ev.kind === "status" && ev.text) {
         const activity = { kind: "tool" as const, label: ev.text };
         const live = liveByChatRef.current.get(id);
+        const saved = keptMessages();
+        const prior = live?.streamText ?? "";
+        const streamText = prior && messagesShowStream(saved, prior) ? "" : prior;
+        const streamReasoning = hostedStatusIsTool(ev.text ?? "")
+          ? appendHostedThought(live?.streamReasoning ?? "", prior)
+          : (live?.streamReasoning ?? "");
+        const keptText = hostedStatusIsTool(ev.text ?? "") ? "" : streamText;
         liveByChatRef.current.set(id, {
-          messages: live?.messages ?? [],
-          streamText: live?.streamText ?? "",
+          messages: saved,
+          streamText: keptText,
+          streamReasoning,
+          liveTools: live?.liveTools ?? [],
+          activity,
+        });
+        if (shownId.current === id) {
+          setRunningActivity(activity);
+          if (keptText !== prior) setStreamText(keptText);
+          if (streamReasoning !== (live?.streamReasoning ?? "")) setStreamReasoning(streamReasoning);
+        }
+      } else if (ev.kind === "resume") {
+        const saved = shownMessages.current.get(id) ?? [];
+        const view = hostedRejoinView(saved, [hostedFrameFromEvent(ev)]);
+        if (!view.running) return;
+        claimHostedRun(id, view.startedAt);
+        const live = liveByChatRef.current.get(id);
+        const activity = view.status ? { kind: "tool" as const, label: view.status } : (live?.activity ?? null);
+        liveByChatRef.current.set(id, {
+          messages: live?.messages.length ? live.messages : saved,
+          streamText: view.streamText,
           streamReasoning: live?.streamReasoning ?? "",
           liveTools: live?.liveTools ?? [],
           activity,
         });
-        if (shownId.current === id) setRunningActivity(activity);
+        if (shownId.current === id) {
+          setStreamText(view.streamText);
+          setRunningActivity(activity);
+        }
       } else if (ev.kind === "done" && ev.conversation) {
         const incoming = (ev.conversation.messages as ChatMessage[]) ?? [];
         const live = liveByChatRef.current.get(id);
@@ -1336,23 +1721,49 @@ async function watchHosted(ws: string, id: string) {
           liveByChatRef.current.delete(id);
         }
       } else if (ev.kind === "idle" || ev.kind === "error") {
+        if (ev.kind === "error") {
+          const live = liveByChatRef.current.get(id);
+          if (live) liveByChatRef.current.set(id, { ...live, activity: null });
+        }
         if (shownId.current === id) setRunningActivity(null);
+        // The socket also closes when the tunnel blips. One more join; a live turn replays.
+        if (
+          ev.kind === "idle" &&
+          attempt < 1 &&
+          rejoinedHostedRef.current.has(id) &&
+          hostedWatchesRef.current.get(id)?.streamId === streamId
+        ) {
+          hostedWatchesRef.current.get(id)?.stop();
+          hostedWatchesRef.current.delete(id);
+          void ensureHostedWatch(ws, id, attempt + 1);
+        }
       }
     });
-    if (followRef.current !== streamId) {
+    const current = hostedWatchesRef.current.get(id);
+    if (!current || current.streamId !== streamId) {
       unlisten();
       return;
     }
-    followStopRef.current = unlisten;
+    current.stop = unlisten;
     await api.hostedFollow(ws, streamId, id);
   } catch {
     unlisten?.();
-    if (followRef.current === streamId) {
-      followStopRef.current = null;
-      followRef.current = "";
-      followChatRef.current = "";
-    }
+    if (hostedWatchesRef.current.get(id)?.streamId === streamId) hostedWatchesRef.current.delete(id);
   }
+}
+
+/** The open cloud chat. Frames paint here, including a turn that was already running. */
+function watchHosted(ws: string, id: string) {
+  void ensureHostedWatch(ws, id);
+}
+
+/** Every cloud chat in this project. A relaunch joins them so a quiet tool still counts as running. */
+function armHostedRuns(ws: string, ids: readonly string[]) {
+  const want = new Set(ids.filter(Boolean));
+  for (const [id, row] of hostedWatchesRef.current) {
+    if (row.ws !== ws || !want.has(id)) stopHostedWatch(id);
+  }
+  for (const id of want) void ensureHostedWatch(ws, id);
 }
 
 const finishEvents = new Map<string, { at: string; durationMs?: number | null }[]>();
@@ -1655,6 +2066,9 @@ async function reorderChats(fromId: string, toId: string, path = workspace) {
     applyWorkspace,
     assignDraftProject,
     startNewChat,
+    createBot,
+    openBot,
+    removeBot,
     openSidebarChat,
     openProjectFromSidebar,
     switchToProject,
@@ -1667,6 +2081,8 @@ async function reorderChats(fromId: string, toId: string, path = workspace) {
     removeChat,
     persist,
     watchHosted,
+    armHostedRuns,
+    noteHostedTranscript,
     reorderChats,
     shownMessages,
   };

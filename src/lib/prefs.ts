@@ -456,6 +456,18 @@ export function saveSidebarWidth(width: number): void {
 const SIDEBAR_COLLAPSED_KEY = "twanagent.sidebarCollapsed";
 const SIDEBAR_FOCUS_KEY = "twanagent.sidebarFocus";
 const SIDEBAR_CHAT_ORDER_KEY = "twanagent.sidebarChatOrder";
+const SIDEBAR_LIST_KEY = "twanagent.sidebarList";
+
+/** Threads is one list of chats. Projects is the folder tree. */
+export type SidebarList = "threads" | "projects";
+
+export function loadSidebarList(): SidebarList {
+  return localStorage.getItem(SIDEBAR_LIST_KEY) === "projects" ? "projects" : "threads";
+}
+
+export function saveSidebarList(list: SidebarList): void {
+  localStorage.setItem(SIDEBAR_LIST_KEY, list === "projects" ? "projects" : "threads");
+}
 
 /** Manual is the stored place. Finished is newest update first. */
 export function loadSidebarChatOrder(): SidebarChatOrder {

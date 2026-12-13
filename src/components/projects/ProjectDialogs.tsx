@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import * as api from "../../lib/tauri";
+import { Button } from "../Button";
+import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "../ui/dialog";
 import type { ProjectRemoval } from "../../lib/tauri";
 import { formatBytes } from "../../lib/usage";
 import { AnchoredMenu, MenuItem, MenuSeparator, MenuSubmenu } from "../ContextMenu";
@@ -111,21 +112,17 @@ export function DeleteProjectDialog({
   const hasWorktrees = count > 0 || (report?.worktrees ?? 0) > 0;
   const [mode, setMode] = useState<ProjectDeleteMode | null>(null);
   const chosen = mode === "worktrees" && !hasWorktrees ? null : mode;
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/20" onMouseDown={onCancel}>
+  return (
+    <Dialog label={`Remove ${name}`} onClose={onCancel} width="sm" zClass="z-50">
       <div
-        role="dialog"
-        aria-label={`Remove ${name}`}
-        className="w-[300px] rounded-lg border border-line bg-canvas p-3 shadow-card"
-        onMouseDown={(ev) => ev.stopPropagation()}
         onKeyDown={(ev) => {
           if (ev.key === "Enter" && chosen) onConfirm(chosen);
         }}
       >
-        <div className="text-[13px] font-medium text-ink">Remove {name}?</div>
-        <p className="mt-1 text-[12px] text-muted">
+        <DialogTitle>Remove {name}?</DialogTitle>
+        <DialogDescription>
           Choose what leaves the disk. The project folder stays unless you delete it.
-        </p>
+        </DialogDescription>
         <div className="mt-3 flex flex-col gap-0.5" role="radiogroup" aria-label="What to remove">
           {hasWorktrees ? (
             <DeleteChoice
@@ -156,26 +153,16 @@ export function DeleteProjectDialog({
             onClick={() => setMode("list")}
           />
         </div>
-        <div className="mt-3 flex items-center justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-[6px] px-2.5 py-1 text-[13px] text-muted hover:bg-wash hover:text-ink"
-          >
+        <DialogFooter>
+          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
             Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!chosen}
-            onClick={() => chosen && onConfirm(chosen)}
-            className="rounded-[6px] bg-err px-2.5 py-1 text-[13px] font-medium text-white hover:bg-err/90 disabled:bg-wash disabled:text-muted"
-          >
+          </Button>
+          <Button type="button" size="sm" variant="danger-fill" disabled={!chosen} onClick={() => chosen && onConfirm(chosen)}>
             Confirm
-          </button>
-        </div>
+          </Button>
+        </DialogFooter>
       </div>
-    </div>,
-    document.body,
+    </Dialog>
   );
 }
 
@@ -197,7 +184,7 @@ function DeleteChoice({
       aria-checked={selected}
       onClick={onClick}
       className={`flex items-start gap-2 rounded-[6px] px-2 py-1.5 text-left hover:bg-wash ${
-        selected ? "bg-wash" : ""
+        selected ? "bg-select" : ""
       }`}
     >
       <span

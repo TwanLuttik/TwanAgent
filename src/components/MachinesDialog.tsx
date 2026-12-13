@@ -1,7 +1,11 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "./Button";
 import { Symbol } from "./Symbol";
+import { IconButton } from "./ui/button";
+import { fieldClass } from "./ui/field";
+import { useDialogMotion } from "./ui/dialog-motion";
+import { dialogPanelClass, dialogScrimClass } from "./ui/styles";
 import * as api from "../lib/tauri";
 import type { HostPrompt, LanHost, Machine } from "../lib/tauri";
 
@@ -162,20 +166,24 @@ export function MachinesDialog({
     }
   }
 
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogMotion(overlayRef, panelRef);
+
   return (
     <div
-      className="fixed inset-0 z-40 flex items-start justify-center bg-black/40 px-4 pt-[14vh]"
+      ref={overlayRef}
+      className={`fixed inset-0 z-40 flex items-start justify-center px-4 pt-[14vh] ${dialogScrimClass}`}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget && !busy) onClose();
       }}
     >
       <motion.div
+        ref={panelRef}
+        data-dialog-panel
         role="dialog"
         aria-labelledby="machines-title"
-        className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-line bg-canvas shadow-card"
-        initial={{ opacity: 0, y: 10, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.18 }}
+        className={`w-full max-w-[440px] ${dialogPanelClass}`}
       >
         <div className="flex items-center justify-between px-4 pt-4">
           <div>
@@ -192,9 +200,9 @@ export function MachinesDialog({
                     : `${machine?.user}@${machine?.host}`}
             </p>
           </div>
-          <button type="button" className="text-muted hover:text-ink" onClick={onClose} aria-label="Close">
-            <Symbol name="xmark" className="size-4" />
-          </button>
+          <IconButton label="Close" onClick={onClose}>
+            <Symbol name="xmark" className="size-3.5" />
+          </IconButton>
         </div>
         <Radar step={step} count={hosts.length} />
         <div className="px-4 pb-4">
@@ -280,7 +288,7 @@ export function MachinesDialog({
                     value={manual}
                     onChange={(e) => setManual(e.target.value)}
                     placeholder="Or type an address"
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-[13px] outline-none focus:border-accent"
+                    className={`${fieldClass} min-w-0 flex-1`}
                   />
                   <Button type="submit" disabled={!manual.trim()}>
                     Use
@@ -305,7 +313,7 @@ export function MachinesDialog({
                   <input
                     value={user}
                     onChange={(e) => setUser(e.target.value)}
-                    className="h-9 rounded-lg border border-line px-3 text-[13px] outline-none focus:border-accent"
+                    className={fieldClass}
                   />
                 </label>
                 <label className="grid gap-1">
@@ -317,7 +325,7 @@ export function MachinesDialog({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={keyPath ? "Leave empty to use your key" : "Stored in the keychain"}
-                    className="h-9 rounded-lg border border-line px-3 text-[13px] outline-none focus:border-accent"
+                    className={fieldClass}
                   />
                 </label>
                 <div className="flex justify-between gap-2">
@@ -369,7 +377,7 @@ export function MachinesDialog({
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
                     placeholder="billing"
-                    className="h-9 rounded-lg border border-line px-3 text-[13px] outline-none focus:border-accent"
+                    className={fieldClass}
                   />
                 </label>
                 <p className="m-0 text-[12px] text-muted">Created in the home folder on this server.</p>

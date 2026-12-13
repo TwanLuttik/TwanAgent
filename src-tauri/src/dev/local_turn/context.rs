@@ -54,11 +54,6 @@ pub(super) fn build_prompt(
     let context = twanagent_service::compact::messages_for_context(transcript, held.as_ref());
     let mut messages = vec![json!({ "role": "system", "content": base })];
     messages.extend(twanagent_service::compact::api_messages(&context));
-    // After the transcript. A change here does not rewrite the cached prefix.
-    let note = twanagent_service::capabilities::turn_note(conversation_id);
-    if !note.is_empty() {
-        messages.push(json!({ "role": "user", "content": note }));
-    }
     messages
 }
 
@@ -413,6 +408,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived: false,
+            instructions: String::new(),
+            parent_id: None,
         };
         let store = crate::dev::conv::conv_store_dir(dir.path(), ws);
         crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))

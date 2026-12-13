@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "../../components/Button";
+import { useDialogMotion } from "../../components/ui/dialog-motion";
 import * as api from "../../lib/tauri";
 import type { SpeechModelStatus } from "../../lib/tauri";
 import {
@@ -18,7 +19,8 @@ import {
   type SpeechModelInfo,
 } from "../../lib/speech";
 import { useApp } from "../../state/app-state";
-import { fieldClass } from "./SettingsChrome";
+import { DialogDescription, DialogTitle, ListButton } from "../../components/ui";
+import { dialogPanelClass, dialogScrimClass, fieldClass } from "../../components/ui/styles";
 
 function speechRowStatus(models: SpeechModelInfo[], id: string): SpeechModelStatus {
   return models.find((row) => row.id === id)?.status ?? "missing";
@@ -214,6 +216,9 @@ export function VoiceModelDialog({
   onDownload: (id: string) => void;
 }) {
   const [picked, setPicked] = useState(currentId);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogMotion(overlayRef, panelRef);
   const status = speechRowStatus(models, picked);
   const active = speechRowDownloading(speechDownloadFrom(downloading, progress), picked);
   const ready = status === "ready";
@@ -230,35 +235,31 @@ export function VoiceModelDialog({
   }, [onClose]);
 
   return createPortal(
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-ink/25 p-6" onMouseDown={onClose}>
+    <div ref={overlayRef} className={`fixed inset-0 z-[75] flex items-center justify-center p-6 ${dialogScrimClass}`} onMouseDown={onClose}>
       <div
+        ref={panelRef}
+        data-dialog-panel
         role="dialog"
         aria-labelledby="voice-model-title"
-        className="grid w-full max-w-[420px] gap-3 rounded-xl border border-line bg-canvas p-4 shadow-card"
+        className={`grid w-full max-w-[420px] gap-3 p-4 ${dialogPanelClass}`}
         onMouseDown={(ev) => ev.stopPropagation()}
       >
         <div>
-          <h3 id="voice-model-title" className="m-0 text-[15px] font-semibold">
-            Add a voice model
-          </h3>
-          <p className="mt-1 mb-0 text-[12px] leading-relaxed text-muted">
-            Pick a free model. It downloads once and stays on this Mac.
-          </p>
+          <DialogTitle id="voice-model-title">Add a voice model</DialogTitle>
+          <DialogDescription>Pick a free model. It downloads once and stays on this Mac.</DialogDescription>
         </div>
         <div className="grid gap-1.5" role="listbox" aria-label="Voice models">
           {SPEECH_MODELS.map((model) => {
             const rowStatus = speechRowStatus(models, model.id);
             const on = picked === model.id;
             return (
-              <button
+              <ListButton
                 key={model.id}
-                type="button"
                 role="option"
                 aria-selected={on}
+                selected={on}
                 onClick={() => setPicked(model.id)}
-                className={`rounded-md border px-3 py-2 text-left ${
-                  on ? "border-accent bg-wash" : "border-line hover:bg-wash"
-                }`}
+                className="block py-2"
               >
                 <span className="flex items-baseline justify-between gap-3">
                   <span className="text-[13px] font-medium text-ink">{model.label}</span>
@@ -269,7 +270,7 @@ export function VoiceModelDialog({
                   {rowStatus === "ready" ? "Downloaded" : rowStatus === "partial" ? "Download incomplete" : "Not downloaded"}
                   {model.id === currentId ? " · In use" : ""}
                 </span>
-              </button>
+              </ListButton>
             );
           })}
         </div>

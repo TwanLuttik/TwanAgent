@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Composer } from "../../components/Composer";
 import { bumpFileRefresh } from "../../lib/file-structure";
 import * as api from "../../lib/tauri";
@@ -15,7 +15,7 @@ import {
 import { contextWindowForModel } from "../../lib/context";
 import { providerProfile, providerReadyFor } from "../../lib/provider";
 import { fileToBase64, imagesForChat, setImagesForChat } from "../../lib/image";
-import { folderName, type ChatImage } from "../../lib/core";
+import { folderName, projectKey, type ChatImage } from "../../lib/core";
 import { dictationFilename, insertTranscript } from "../../lib/speech";
 import { todosFromMessages } from "../../lib/todo";
 import { chatHasRunningTurn, composerSettingsForChat, draftForChat } from "../../lib/turn";
@@ -74,6 +74,7 @@ export const SessionComposer = memo(function SessionComposer({
   const projectGroups = useProjectGroups();
   const [creatingWorktree, setCreatingWorktree] = useState(false);
   const [checkingOut, setCheckingOut] = useState(0);
+  const [runServer, setRunServer] = useState("");
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   void worktreeTick;
   const boundId = chatId ?? activeId;
@@ -138,6 +139,14 @@ export const SessionComposer = memo(function SessionComposer({
   );
   const landing = placement === "landing";
   const projectOpen = !boundId || (focused && messages.length === 0);
+  const localProject =
+    Boolean(workspace) &&
+    !remoteWorkspace &&
+    !allProjectGroups.some((group) => projectKey(group.path) === projectKey(workspace) && group.remote);
+  const showServer = projectOpen && localProject;
+  useEffect(() => {
+    setRunServer("");
+  }, [workspace, boundId]);
   const profile = providerProfile(settings.model);
   const providerReady = providerReadyFor(settings.model, runtime?.providers, runtime?.ready).ready;
   const ask = `Ask ${profile.agentName}…`;
@@ -162,7 +171,7 @@ export const SessionComposer = memo(function SessionComposer({
       onDictateError={(message) => setFlash({ kind: "err", text: message })}
       draft={boundDraft}
       onDraft={writeDraft}
-      onSend={() => void send(boundId)}
+      onSend={() => void send(boundId, undefined, showServer ? runServer : "")}
       onStop={() => stop(boundId)}
       busy={chatHasRunningTurn(runningTurns, boundId)}
       ready={providerReady}
@@ -173,6 +182,9 @@ export const SessionComposer = memo(function SessionComposer({
       projects={allProjectGroups}
       projectGroups={projectGroups}
       showProject={projectOpen}
+      showServer={showServer}
+      runServer={runServer}
+      onRunServer={setRunServer}
       worktreeLocked={Boolean(boundId) && !projectOpen}
       showWorkspaceName={workspaceNameVisible(workspace, Boolean(boundId) && !projectOpen)}
       onOpenProject={(path) => {
@@ -208,6 +220,7 @@ export const SessionComposer = memo(function SessionComposer({
       onPlanMode={profile.planMode && focused ? pickPlanMode : undefined}
       autoFocus={landing}
       compact={!landing}
+      tall={!boundId || (focused && messages.length === 0)}
       usage={landing || !boundId ? undefined : usageByChat[boundId]}
       usageWindow={
         landing

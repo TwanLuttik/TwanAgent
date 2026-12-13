@@ -58,7 +58,7 @@ pub(super) fn push_skill_dir(
     rows.sort_by_key(|entry| entry.file_name());
     for entry in rows {
         let skill = entry.path().join("SKILL.md");
-        if skill.is_file() {
+        if skill.is_file() && skill_file_inside(&skill) {
             out.push((skill, origin));
         }
     }
@@ -83,13 +83,32 @@ pub(super) fn push_command_dir(
         if path.is_file()
             && name.to_ascii_lowercase().ends_with(".md")
             && !name.eq_ignore_ascii_case("readme.md")
+            && skill_file_inside(&path)
         {
             out.push((path, origin));
         }
     }
 }
 
+/// The file must stay inside its skill directory after symlinks are resolved.
+/// On macOS both sides are canonical (`/var` and `/private/var` are the same).
+pub(super) fn skill_file_inside(path: &Path) -> bool {
+    let Some(root) = path.parent() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let Ok(file) = path.canonicalize() else {
+        return false;
+    };
+    file.starts_with(root)
+}
+
 pub(super) fn read_skill(path: &Path) -> Option<Skill> {
+    if !skill_file_inside(path) {
+        return None;
+    }
     let text = fs::read_to_string(path).ok()?;
     if text.trim().is_empty() {
         return None;

@@ -2,18 +2,20 @@
 
 use serde_json::Value;
 
-use super::{failed, read_sse, OpenRound, Round};
-use crate::error::{Error, Result};
+use std::sync::atomic::AtomicBool;
+
+use super::{complete_sse, OpenRound, Posted, Round};
+use crate::error::Result;
 use crate::providers::openai::{self, SseEvent};
 
 pub(super) fn round(
-    client: &reqwest::blocking::Client,
     token: &str,
     model: &str,
     effort: &str,
     service_tier: &str,
     messages: &Value,
     tools: &Value,
+    cancel: Option<&AtomicBool>,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<Round> {
     let effort = effort.trim();
@@ -26,20 +28,20 @@ pub(super) fn round(
     if let Some(tier) = openai::service_tier_for(model, service_tier) {
         body["service_tier"] = Value::String(tier.to_string());
     }
-    let response = client
-        .post(openai::RESPONSES_URL)
-        .bearer_auth(token)
-        .header("content-type", "application/json")
-        .header("accept", "text/event-stream")
-        .json(&body)
-        .send()
-        .map_err(|err| Error::Other(format!("OpenAI request failed: {err}")))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().unwrap_or_default();
-        return Ok(failed("OpenAI", status, &text));
-    }
-    read_sse(response, on_delta, apply_line)
+    complete_sse(
+        Posted {
+            name: "OpenAI",
+            url: openai::RESPONSES_URL.to_string(),
+            bearer: Some(token.to_string()),
+            api_key: None,
+            version: None,
+            accept: Some("text/event-stream"),
+            body,
+        },
+        cancel,
+        on_delta,
+        apply_line,
+    )
 }
 
 pub(super) fn apply_line(data: &str, open: &mut OpenRound) {

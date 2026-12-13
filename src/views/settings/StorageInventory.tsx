@@ -100,7 +100,7 @@ export function StorageInventory() {
   const cloudChats = (cloud ?? []).reduce((sum, row) => sum + (row.chats ?? 0), 0);
   return (
     <div className="grid gap-5">
-      <div className="grid grid-cols-3 divide-x divide-line/55 overflow-hidden rounded-xl border border-line/45 bg-panel">
+      <div className="settings-card grid grid-cols-3 divide-x overflow-hidden rounded-[10px] border">
         <CountTile label="Projects" value={local == null ? "—" : String(local.length)} />
         <CountTile label="Chats" value={local == null ? "—" : String(chats)} />
         <CountTile label="Worktrees" value={local == null ? "—" : String(worktrees)} />
@@ -172,7 +172,7 @@ function StorageGroup<T>({
         <h3 className="m-0 text-[11px] font-semibold tracking-[0.08em] text-muted uppercase">{title}</h3>
         {note ? <div className="text-[11px] text-muted">{note}</div> : null}
       </div>
-      <div className="divide-y divide-line/55 overflow-hidden rounded-xl border border-line/45 bg-panel">
+      <div className="settings-card divide-y overflow-hidden rounded-[10px] border">
         {!rows || rows.length === 0 ? <p className="m-0 px-3.5 py-3 text-[12px] text-muted">{empty}</p> : rows.map(render)}
       </div>
     </section>

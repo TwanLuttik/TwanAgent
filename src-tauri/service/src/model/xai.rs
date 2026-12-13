@@ -2,33 +2,36 @@
 
 use serde_json::Value;
 
-use super::{failed, read_sse, OpenRound, Round};
-use crate::error::{Error, Result};
+use std::sync::atomic::AtomicBool;
+
+use super::{complete_sse, OpenRound, Posted, Round};
+use crate::error::Result;
 use crate::providers::xai::{self, ToolFragment};
 
 pub(super) fn round(
-    client: &reqwest::blocking::Client,
     token: &str,
     model: &str,
     effort: &str,
     messages: &Value,
     tools: &Value,
+    cancel: Option<&AtomicBool>,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<Round> {
     let body = xai::chat_body(model, Some(effort), messages, tools);
-    let response = client
-        .post(xai::endpoint(false))
-        .bearer_auth(token)
-        .header("content-type", "application/json")
-        .json(&body)
-        .send()
-        .map_err(|err| Error::Other(format!("xAI request failed: {err}")))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().unwrap_or_default();
-        return Ok(failed("xAI", status, &text));
-    }
-    read_sse(response, on_delta, apply_line)
+    complete_sse(
+        Posted {
+            name: "xAI",
+            url: xai::endpoint(false).to_string(),
+            bearer: Some(token.to_string()),
+            api_key: None,
+            version: None,
+            accept: None,
+            body,
+        },
+        cancel,
+        on_delta,
+        apply_line,
+    )
 }
 
 fn apply_line(data: &str, open: &mut OpenRound) {

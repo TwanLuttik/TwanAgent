@@ -16,7 +16,6 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::process::WindowlessCommand;
 
 use super::mcp::mcp_name_ok;
 
@@ -465,16 +464,7 @@ fn write_page(stream: &mut TcpStream, title: &str, body: &str) {
 }
 
 fn open_browser(url: &str) -> Result<()> {
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).status()
-    } else if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd")
-            .hide_console_window()
-            .args(["/C", "start", "", url])
-            .status()
-    } else {
-        std::process::Command::new("xdg-open").arg(url).status()
-    };
+    let status = super::mcp::open_with(url);
     match status {
         Ok(code) if code.success() => Ok(()),
         Ok(_) => Err(Error::Other(format!(

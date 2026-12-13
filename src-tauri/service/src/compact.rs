@@ -193,11 +193,39 @@ pub fn messages_for_context(stored: &[Value], current: Option<&Compaction>) -> V
 /// dropped so a "[N characters]" note is not copied into the next edit.
 pub fn api_messages(context: &[Value]) -> Vec<Value> {
     let latest_assistant = context.iter().rposition(|msg| role(msg) == "assistant");
-    context
+    let mut out: Vec<Value> = context
         .iter()
         .enumerate()
         .filter_map(|(index, msg)| api_message(msg, latest_assistant == Some(index)))
-        .collect()
+        .collect();
+    remind_latest_request(&mut out);
+    out
+}
+
+const LATEST_REQUEST: &str = "This is a new request. Answer it. Do not continue an earlier task, and do not call tools for an earlier task, unless this message asks you to.";
+
+/// A user message ends the previous task. The reminder is only on the provider
+/// copy, and only while that message is still the last one. A later tool round
+/// is part of answering it, so the reminder is not repeated there.
+fn remind_latest_request(messages: &mut [Value]) {
+    let Some(last) = messages.last_mut() else {
+        return;
+    };
+    if role(last) != "user" {
+        return;
+    }
+    let Some(text) = last.get("content").and_then(Value::as_str) else {
+        return;
+    };
+    if text.contains("This is a new request.") {
+        return;
+    }
+    let joined = if text.trim().is_empty() {
+        LATEST_REQUEST.to_string()
+    } else {
+        format!("{text}\n\n{LATEST_REQUEST}")
+    };
+    last["content"] = Value::String(joined);
 }
 
 pub fn compaction_prompt(older: &[Value], previous: &str) -> Vec<Value> {
@@ -659,16 +687,28 @@ mod tests {
             budget_action(500_333, 500_000, 0, true),
             BudgetAction::Fold { times: 4 }
         );
-        assert_eq!(budget_action(500_333, 500_000, 0, false), BudgetAction::Stop);
+        assert_eq!(
+            budget_action(500_333, 500_000, 0, false),
+            BudgetAction::Stop
+        );
         assert_eq!(budget_action(0, 500_000, 0, true), BudgetAction::Send);
         // Grok's long-context price starts at 200k, below 80% of the 500k window.
         assert_eq!(
             budget_action(200_000, 500_000, 200_000, true),
             BudgetAction::Fold { times: 1 }
         );
-        assert_eq!(budget_action(199_999, 500_000, 200_000, true), BudgetAction::Send);
-        assert_eq!(budget_action(200_000, 500_000, 200_000, false), BudgetAction::Send);
-        assert_eq!(budget_action(500_000, 500_000, 200_000, false), BudgetAction::Stop);
+        assert_eq!(
+            budget_action(199_999, 500_000, 200_000, true),
+            BudgetAction::Send
+        );
+        assert_eq!(
+            budget_action(200_000, 500_000, 200_000, false),
+            BudgetAction::Send
+        );
+        assert_eq!(
+            budget_action(500_000, 500_000, 200_000, false),
+            BudgetAction::Stop
+        );
     }
 
     #[test]
@@ -791,7 +831,10 @@ mod tests {
         let new_tool = api.iter().find(|msg| msg["tool_call_id"] == "w2").unwrap();
         let old_body = old_tool["content"].as_str().unwrap();
         let new_body = new_tool["content"].as_str().unwrap();
-        assert!(old_body.contains(&long), "old tool text stays so the cache prefix matches");
+        assert!(
+            old_body.contains(&long),
+            "old tool text stays so the cache prefix matches"
+        );
         assert!(new_body.contains(&long));
         let old_call = api
             .iter()
@@ -868,5 +911,39 @@ mod tests {
             assert!(!arguments.contains("real file body"), "{arguments}");
             assert!(!arguments.contains("characters]"), "{arguments}");
         }
+    }
+
+    #[test]
+    fn a_new_user_message_does_not_read_as_continue_the_old_task() {
+        let messages = vec![
+            json!({
+                "role": "assistant",
+                "content": "Let me rewrite the generator.",
+                "tool_calls": [{ "id": "w", "name": "write_file", "arguments": "{}" }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "w", "content": "Wrote tools/gen-map.mjs" }),
+            json!({ "role": "user", "content": "ping" }),
+        ];
+        let api = api_messages(&messages);
+        let text = api.last().unwrap()["content"].as_str().unwrap();
+        assert!(text.starts_with("ping\n"), "{text}");
+        assert!(text.contains("Do not continue an earlier task"), "{text}");
+
+        let follow_up = vec![
+            json!({ "role": "user", "content": "ping" }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "id": "c", "name": "run_command", "arguments": "{}" }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "c", "content": "ok" }),
+        ];
+        let api = api_messages(&follow_up);
+        assert_eq!(api[0]["content"], "ping");
+        assert!(!api
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Do not continue an earlier task"));
     }
 }

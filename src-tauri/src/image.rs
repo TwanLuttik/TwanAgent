@@ -77,6 +77,7 @@ pub fn copy_space_corner_image(data_dir: &Path, source: &str) -> Result<Prepared
     if !meta.is_file() {
         return Err(Error::Other("image file not found".into()));
     }
+    refuse_app_data_source(data_dir, &path)?;
     if meta.len() > MAX_SOURCE_BYTES {
         return Err(Error::Other("image is too large".into()));
     }
@@ -306,6 +307,7 @@ pub fn prepare_file_from_path(
     if !meta.is_file() {
         return Err(Error::Other("file not found".into()));
     }
+    refuse_app_data_source(data_dir, &path)?;
     if meta.len() > MAX_SOURCE_BYTES {
         return Err(Error::Other("file is too large".into()));
     }
@@ -329,6 +331,7 @@ pub fn stage_dropped_path(
     if !meta.is_file() {
         return Err(Error::Other("file not found".into()));
     }
+    refuse_app_data_source(data_dir, &path)?;
     if meta.len() > MAX_SOURCE_BYTES {
         return Err(Error::Other("file is too large".into()));
     }
@@ -616,11 +619,34 @@ pub fn prepare_image_from_path(
     if !meta.is_file() {
         return Err(Error::Other("image file not found".into()));
     }
+    refuse_app_data_source(data_dir, &path)?;
     if meta.len() > MAX_SOURCE_BYTES {
         return Err(Error::Other("image is too large".into()));
     }
     let bytes = fs::read(&path)?;
     prepare_image(data_dir, &bytes, &name, conversation_id)
+}
+
+/// A drop that already lives in app data would copy secrets such as `app.db` into attachments.
+fn refuse_app_data_source(data_dir: &Path, source: &Path) -> Result<()> {
+    let root = data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| data_dir.to_path_buf());
+    let resolved = source
+        .canonicalize()
+        .unwrap_or_else(|_| source.to_path_buf());
+    // A path under app data is refused even when canonicalize fails. A link
+    // whose target is app data is refused after it is resolved.
+    if source.starts_with(data_dir)
+        || source.starts_with(&root)
+        || resolved.starts_with(&root)
+        || resolved.starts_with(data_dir)
+    {
+        return Err(Error::Other(
+            "refusing a file from the app data folder".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn resolve_attachment(data_dir: &Path, path: &str) -> Result<PathBuf> {
@@ -819,7 +845,8 @@ mod tests {
     #[test]
     fn prepares_from_a_dropped_file_path() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("drop.png");
+        let src_dir = tempdir().unwrap();
+        let src = src_dir.path().join("drop.png");
         fs::write(&src, png_bytes(16, 12, 255)).unwrap();
         let out = prepare_image_from_path(dir.path(), src.to_str().unwrap(), Some("c1")).unwrap();
         assert_eq!(out.name, "drop.png");
@@ -879,7 +906,8 @@ mod tests {
     #[test]
     fn stages_a_picture_before_it_is_decoded() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("shot.png");
+        let src_dir = tempdir().unwrap();
+        let src = src_dir.path().join("shot.png");
         let bytes = png_bytes(80, 40, 255);
         fs::write(&src, &bytes).unwrap();
         let staged = stage_dropped_path(dir.path(), src.to_str().unwrap(), Some("c")).unwrap();
@@ -896,7 +924,8 @@ mod tests {
     #[test]
     fn a_wide_staged_picture_is_resized_and_the_staged_copy_is_removed() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("wide.png");
+        let src_dir = tempdir().unwrap();
+        let src = src_dir.path().join("wide.png");
         fs::write(&src, png_bytes(3000, 1000, 255)).unwrap();
         let staged = stage_dropped_path(dir.path(), src.to_str().unwrap(), None).unwrap();
         let done = finalize_staged_image(dir.path(), &staged.path).unwrap();
@@ -921,9 +950,42 @@ mod tests {
     }
 
     #[test]
+    fn a_file_inside_app_data_is_not_copied() {
+        let dir = tempdir().unwrap();
+        let secret = dir.path().join("app.db");
+        fs::write(&secret, b"secret").unwrap();
+        let err = prepare_file_from_path(dir.path(), secret.to_str().unwrap(), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("app data") || err.contains("data folder") || err.contains("refusing"),
+            "{err}"
+        );
+        assert!(
+            attachments_dir(dir.path()).read_dir().is_err() || {
+                let mut empty = true;
+                if let Ok(read) = attachments_dir(dir.path()).read_dir() {
+                    empty = read.count() == 0;
+                }
+                empty
+            }
+        );
+        let outside = tempdir().unwrap();
+        let src = outside.path().join("plan.pdf");
+        fs::write(&src, b"%PDF-1.1\n").unwrap();
+        let out = prepare_file_from_path(dir.path(), src.to_str().unwrap(), None).unwrap();
+        assert_eq!(out.name, "plan.pdf");
+        assert_eq!(fs::read(&out.path).unwrap(), b"%PDF-1.1\n");
+        let staged_secret = dir.path().join("shot.png");
+        fs::write(&staged_secret, b"png").unwrap();
+        assert!(stage_dropped_path(dir.path(), staged_secret.to_str().unwrap(), None).is_err());
+    }
+
+    #[test]
     fn copies_a_dropped_file_and_refuses_a_folder() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("plan.pdf");
+        let src_dir = tempdir().unwrap();
+        let src = src_dir.path().join("plan.pdf");
         fs::write(&src, b"%PDF-1.1\n").unwrap();
         let out = prepare_file_from_path(dir.path(), src.to_str().unwrap(), None).unwrap();
         assert_eq!(out.name, "plan.pdf");
@@ -991,7 +1053,8 @@ mod tests {
     #[test]
     fn prepares_heic_from_a_dropped_path() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("drop.heif");
+        let src_dir = tempdir().unwrap();
+        let src = src_dir.path().join("drop.heif");
         fs::write(&src, crate::heic::heic_via_sips(&png_bytes(16, 12, 255))).unwrap();
         let out = prepare_image_from_path(dir.path(), src.to_str().unwrap(), None).unwrap();
         assert_eq!(out.name, "drop.heif");

@@ -7,6 +7,7 @@ import { loadFileHoverCard, subscribePrefs } from "../lib/prefs";
 import * as api from "../lib/tauri";
 import type { FilePreview } from "../lib/tauri";
 import { FileIcon } from "./FileIcon";
+import { popoverClass } from "./ui/styles";
 
 const SHOW_DELAY = 260;
 const HIDE_DELAY = 140;
@@ -133,7 +134,7 @@ export function FileHoverCard({
         ? createPortal(
             <div
               role="tooltip"
-              className="fixed z-50 w-[280px] overflow-hidden rounded-lg border border-line bg-canvas shadow-card"
+              className={`fixed z-50 w-[280px] overflow-hidden ${popoverClass}`}
               style={{
                 left: pos.left,
                 top: pos.top,

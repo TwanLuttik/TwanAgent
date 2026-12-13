@@ -17,6 +17,7 @@ export type PaletteConversation = {
   archived?: boolean;
   kind?: string;
   model?: string | null;
+  parent_id?: string | null;
 };
 
 export type PaletteGroup = {
@@ -196,7 +197,7 @@ function collectChats(groups: PaletteGroup[]): ChatRow[] {
     if (!group.path) continue;
     const project = group.name.trim() || folderName(group.path);
     for (const row of group.conversations) {
-      if (!row.id || row.kind === "subagent") continue;
+      if (!row.id || row.kind === "subagent" || row.kind === "bot" || row.parent_id?.trim()) continue;
       if (!byId.has(row.id)) order.push(row.id);
       const title = (row.title || "New chat").trim() || "New chat";
       byId.set(row.id, {

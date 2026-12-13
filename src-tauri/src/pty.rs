@@ -252,7 +252,10 @@ fn spawn_remote_pty(
     let conn = crate::appdb::open(&state.data_dir)?;
     let machine = crate::remote::config::machine_by_id(&conn, &project.machine_id)?
         .ok_or_else(|| Error::NotFound("machine not found".into()))?;
-    let target = format!("{}@{}", machine.user, machine.host);
+    let user = crate::remote::config::validate_user(&machine.user)?;
+    let host = crate::remote::config::validate_host(&machine.host)?;
+    let (ssh_user, ssh_host) = crate::remote::config::ssh_login(&user, &host);
+    let known = crate::remote::ssh::ensure_openssh_known_hosts(&state.data_dir)?;
     let remote = format!(
         "mkdir -p {dir} && cd {dir} && exec ${{SHELL:-/bin/bash}} -l",
         dir = crate::remote::ssh::shell_single_quote(&project.remote_path)
@@ -261,11 +264,20 @@ fn spawn_remote_pty(
     cmd.arg("-tt");
     cmd.arg("-p");
     cmd.arg(machine.port.to_string());
-    if let Some(key) = machine.key_path.as_deref().filter(|key| !key.is_empty()) {
+    for arg in crate::remote::ssh::strict_host_key_args(&known) {
+        cmd.arg(arg);
+    }
+    if let Some(key) = machine
+        .key_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty() && !key.starts_with('-'))
+    {
         cmd.arg("-i");
         cmd.arg(key);
     }
-    cmd.arg(target);
+    cmd.arg("--");
+    cmd.arg(format!("{ssh_user}@{ssh_host}"));
     cmd.arg(remote);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");

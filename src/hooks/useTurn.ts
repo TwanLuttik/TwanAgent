@@ -3,10 +3,12 @@ import { type Dispatch, type RefObject, type SetStateAction } from "react";
 /** Chats the user just stopped. Late tool events must not turn the stop button back on. */
 const stoppedChats = new Set<string>();
 import { nextTopSort } from "../lib/all-projects";
+import { botHomeSnapshot, upsertBotHome } from "../lib/bot-homes";
 import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
-import { hostedTurnStaysOnServer, linkSendBlock } from "../lib/hosted";
+import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedStatusIsTool, hostedTurnStaysOnServer, hostedTurnStopped, hostedTurnWasReplaced, linkSendBlock, replaceHostedTurn } from "../lib/hosted";
+import { seedOnSend } from "../lib/seed-server";
 import {
   activityFromToolCall,
   conversationTitleFrom,
@@ -199,6 +201,8 @@ export type TurnDeps = {
   setUsageByChat: Update<Record<string, ChatUsage>>;
   setUsageTick: Update<number>;
   bumpFiles: () => void;
+  /** Opens the server copy after the first prompt uploads this folder. */
+  openSeededProjectRef?: RefObject<((path: string, name: string) => void) | null>;
   /** Rename the open linked worktree once a reply names a branch. */
   adoptWorktreeName?: (ws: string, branch: string) => void;
   setShellQueue: Update<ShellRequest[]>;
@@ -259,6 +263,7 @@ export function bindTurn(deps: TurnDeps) {
     setStreamText, setStreamReasoning, setLiveTools, setRunningActivity, setSubagents, setExpandedAgents, setUsageByChat, setUsageTick, bumpFiles, adoptWorktreeName,
     setShellQueue, setPlanQueue, planByChatRef, onPlanChange, permissionRef, modelRef, effortRef, contextWindowRef, conversationsRef, activeIdRef, runningIdRef, runningWsRef, busyRef, abortRef, turnsRef, pendingRef, editingRef,
     deletedIdsRef, mcpServersRef, skillsRef, remoteRef, remoteKnownRef, linkReadyRef, turnMessagesRef, turnLiveRef, liveByChatRef, shownMessagesRef, sideChatIdRef, subagentsByChatRef, stickToBottomRef, viewingChatRef,
+    openSeededProjectRef,
   } = deps;
 
 function systemForDetached(ws: string, id: string, settings: { model: string; permission: string }): string {
@@ -395,6 +400,9 @@ function applyDetachedEvent(
     return;
   }
   if (event.kind === "shell" && event.text) {
+    // A background task asks on the bot row. That listener owns the answer.
+    const parent = conversationsRef.current.find((row) => row.id === id)?.parent_id?.trim();
+    if (parent) return;
     const command = event.text;
     void confirmShell(command, id).then((ok) => {
       void api.localTurnShell(id, command, ok);
@@ -444,8 +452,7 @@ function confirmShell(command: string, chatId = activeIdRef.current): Promise<bo
   return new Promise((resolve) => setShellQueue((q) => [...q, { chatId, command, resolve }]));
 }
 
-function answerShell(ok: boolean) {
-  const chatId = activeIdRef.current;
+function answerShell(ok: boolean, chatId = activeIdRef.current) {
   setShellQueue((q) => {
     const index = q.findIndex((item) => item.chatId === chatId);
     if (index < 0) return q;
@@ -1123,7 +1130,13 @@ async function continueWithPending(finishedId: string, ws: string, latestMessage
 }
 
 function flushPending(chatId: string) {
-  if (!workspace || !chatId || chatShouldQueue(turnsRef.current, chatId)) return;
+  if (!chatId || chatShouldQueue(turnsRef.current, chatId)) return;
+  const homeBot = botHomeSnapshot().bots.find((row) => row.id === chatId);
+  if (homeBot) {
+    void drainHomeBot(homeBot);
+    return;
+  }
+  if (!workspace) return;
   void continueWithPending(chatId, workspace, messages);
 }
 
@@ -1220,7 +1233,10 @@ function partialReply(id: string): { text: string; reasoning: string } {
   return { text: live?.streamText ?? "", reasoning: live?.streamReasoning ?? "" };
 }
 
-async function send(targetId = activeIdRef.current, textOverride?: string) {
+  let seeding = false;
+
+async function send(targetId = activeIdRef.current, textOverride?: string, runOnServerId?: string) {
+  if (seeding) return;
   const forced = typeof textOverride === "string" ? textOverride.trim() : "";
   const sendingSide = Boolean(targetId) && targetId !== activeIdRef.current;
   const imageKey = sendingSide ? targetId : activeIdRef.current;
@@ -1237,6 +1253,20 @@ async function send(targetId = activeIdRef.current, textOverride?: string) {
   const text = forced ? forced : expandProjectMentions(typed, mentionProjects).trim();
   const images = persistableImages(heldImages);
   if (!canSendPrompt(text, images)) return;
+  const homeBot = targetId ? botHomeSnapshot().bots.find((row) => row.id === targetId) : undefined;
+  if (homeBot) {
+    if (images.length) {
+      setFlash({ kind: "err", text: "A bot prompt is text only." });
+      return;
+    }
+    const signedIn = providerReadyFor(modelRef.current, runtime?.providers, runtime?.ready);
+    if (!signedIn.ready) {
+      setFlash({ kind: "err", text: signedIn.hint || "Sign in before sending." });
+      return;
+    }
+    await sendHomeBot(homeBot, text);
+    return;
+  }
   const blocked = linkSendBlock({
     hasWorkspace: Boolean(workspace),
     known: remoteKnownRef.current,
@@ -1270,6 +1300,35 @@ async function send(targetId = activeIdRef.current, textOverride?: string) {
     setFlash({ kind: "err", text: String(e) });
     return;
   }
+  let hostedCopy = false;
+  const fromWorkspace = ws;
+  const copyToServer = seedOnSend({
+    serverId: runOnServerId ?? "",
+    emptyChat: !targetId || (targetId === activeIdRef.current && messages.length === 0),
+    localProject: !hostedTurnStaysOnServer(remoteRef.current),
+    forcedText: Boolean(forced),
+  });
+  if (copyToServer && runOnServerId) {
+    seeding = true;
+    setBusy(true);
+    busyRef.current = true;
+    setFlash({ kind: "ok", text: "Copying this project to the server…" });
+    try {
+      const planted = await api.seedProjectOnServer(ws, runOnServerId);
+      ws = planted.workspace;
+      hostedCopy = true;
+      openSeededProjectRef?.current?.(planted.workspace, planted.name);
+      if (targetId) void api.deleteConversation(fromWorkspace, targetId).catch(() => undefined);
+      setFlash(null);
+    } catch (e) {
+      seeding = false;
+      busyRef.current = false;
+      setBusy(false);
+      setFlash({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    seeding = false;
+  }
   let id = targetId;
   let createdNew = false;
   if (!id) {
@@ -1295,12 +1354,13 @@ async function send(targetId = activeIdRef.current, textOverride?: string) {
     };
     // A paired cloud project creates the chat on the server from the prompt.
     // Writing the empty row locally is what shows a second "New chat".
-    if (!hostedTurnStaysOnServer(remoteRef.current)) {
+    if (!(hostedCopy || hostedTurnStaysOnServer(remoteRef.current))) {
       const saved = await api.saveConversation(ws, { ...created, messages: [] });
       // The database places a new chat above the list. The payload's zero is not that place.
       if (typeof saved.sort_order === "number") created = { ...created, sort_order: saved.sort_order };
     }
-    conversationsRef.current = [created, ...conversationsRef.current.filter((row) => row.id !== id)];
+    const carried = hostedCopy ? [] : conversationsRef.current;
+    conversationsRef.current = [created, ...carried.filter((row) => row.id !== id)];
     setConversations(conversationsRef.current);
     setActiveId(id);
     activeIdRef.current = id;
@@ -1341,11 +1401,15 @@ async function send(targetId = activeIdRef.current, textOverride?: string) {
   }
   if (onScreen) stickToBottomRef.current = true;
   if (!forced) clearPrompt(id);
-  if (chatShouldQueue(turnsRef.current, id)) {
+  // A cloud chat runs one turn at a time. Queueing behind it leaves the next
+  // message under the reply that is already on screen, including a turn that
+  // never finishes. Sending replaces that turn.
+  const hostedNow = hostedCopy || hostedTurnStaysOnServer(remoteRef.current);
+  if (!hostedNow && chatShouldQueue(turnsRef.current, id)) {
     setPending(enqueuePending(pendingRef.current, id, text, images));
     return;
   }
-  await runTurn(ws, id, [...history, userMessage(promptWithWorktreeName(text, history, id, ws), images)]);
+  await runTurn(ws, id, [...history, userMessage(promptWithWorktreeName(text, history, id, ws), images)], undefined, hostedCopy);
 }
 
 async function runTurn(
@@ -1353,14 +1417,17 @@ async function runTurn(
   id: string,
   next: ChatMessage[],
   after?: (done: ChatMessage[]) => Promise<void>,
+  hostedCopy = false,
 ) {
   const epoch = (turnEpoch.get(id) ?? 0) + 1;
   turnEpoch.set(id, epoch);
   sealedEpoch.delete(id);
+  if (hostedCopy || hostedTurnStaysOnServer(remoteRef.current)) cutHostedTail(id);
   rememberLive(id, { messages: next, streamText: "", streamReasoning: "", liveTools: [], activity: null });
   showLive(id);
   const ac = new AbortController();
   const previous = turnsRef.current.get(id);
+  if (previous && (hostedCopy || hostedTurnStaysOnServer(remoteRef.current))) replaceHostedTurn(id);
   previous?.abort();
   turnsRef.current.set(id, ac);
   busyRef.current = true;
@@ -1425,7 +1492,7 @@ async function runTurn(
     noteSentModel(id, turnSettings.model);
     markRunning(id, { model: turnSettings.model });
   }
-  if (hostedTurnStaysOnServer(remoteRef.current)) {
+  if (hostedCopy || hostedTurnStaysOnServer(remoteRef.current)) {
     const prompt = [...next].reverse().find((message) => message.role === "user");
     const text = expandImageTokens(String(prompt?.content ?? ""), prompt?.images ?? []).trim();
     if (!text) {
@@ -1438,6 +1505,12 @@ async function runTurn(
     let unlisten: (() => void) | undefined;
     let finishWait: (() => void) | undefined;
     const onAbort = () => {
+      // A newer prompt already owns the chat. Cancel would hit that turn.
+      if (turnEpoch.get(id) !== epoch) {
+        hostedTurnWasReplaced(id);
+        finishWait?.();
+        return;
+      }
       void api.hostedCancel(id);
       void api.hostedCancel(streamId);
       finishWait?.();
@@ -1453,23 +1526,53 @@ async function runTurn(
         const own = ev.stream_id === streamId;
         const followedDone = ev.kind === "done" && ev.conversation?.id === id;
         if (!own && !followedDone) return;
+        // Tokens from the turn this prompt replaced. They are not the reply.
+        if (!acceptHostedFrame(id, ev.epoch, ev.kind)) return;
         if (ev.kind === "delta" && ev.text && own) {
           const live = liveByChatRef.current.get(id);
           const streamText = `${live?.streamText ?? ""}` + ev.text;
           rememberLive(id, { streamText });
           if (visible()) setStreamText(streamText);
         } else if (ev.kind === "status" && own) {
+          if (hostedTurnStopped(ev.text)) {
+            rememberLive(id, { activity: null });
+            if (visible()) setRunningActivity(null);
+            return;
+          }
           const activity = activityFromTurnStatus(ev.text);
-          rememberLive(id, { activity });
+          const live = liveByChatRef.current.get(id);
+          const prior = live?.streamText ?? "";
+          const tool = hostedStatusIsTool(ev.text ?? "");
+          const streamReasoning = tool
+            ? appendHostedThought(live?.streamReasoning ?? "", prior)
+            : (live?.streamReasoning ?? "");
+          rememberLive(id, {
+            activity,
+            streamText: tool ? "" : prior,
+            streamReasoning,
+          });
           markRunning(id, { activity });
-          if (visible()) setRunningActivity(activity);
+          if (visible()) {
+            setRunningActivity(activity);
+            if (tool) {
+              setStreamText("");
+              setStreamReasoning(streamReasoning);
+            }
+          }
         } else if (ev.kind === "shell_approval" && ev.text && own) {
           const command = ev.text;
           void confirmShell(command, id).then((ok) => {
             void api.hostedShellAnswer(id, ok);
           });
         } else if (ev.kind === "error" && own) {
-          if (visible()) setFlash({ kind: "err", text: ev.text || "the server could not finish the turn" });
+          rememberLive(id, { activity: null });
+          // Stop ends the turn. It is not a failure the composer should toast.
+          if (visible()) {
+            setRunningActivity(null);
+            if (ev.text !== "Stopped.") {
+              setFlash({ kind: "err", text: ev.text || "the server could not finish the turn" });
+            }
+          }
           finishWait?.();
         } else if (ev.kind === "done") {
           const saved = ev.conversation;
@@ -1527,6 +1630,7 @@ async function runTurn(
     } finally {
       ac.signal.removeEventListener("abort", onAbort);
       unlisten?.();
+      if (turnEpoch.get(id) !== epoch) return;
       stoppedChats.delete(id);
       if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
       clearRunning(id);
@@ -1548,6 +1652,7 @@ async function runTurn(
         setRunningId("");
       }
     }
+    await continueWithPending(id, ws, latestMessages);
     return;
   }
   if (providerProfile(turnSettings.model).planMode && planForChat(id).state === "Pending") {
@@ -1688,12 +1793,120 @@ async function runTurn(
   await continueWithPending(id, ws, latestMessages);
 }
 
+async function sendHomeBot(bot: { id: string; home: string }, text: string) {
+  const id = bot.id;
+  if (chatShouldQueue(turnsRef.current, id)) {
+    setPending(enqueuePending(pendingRef.current, id, text, []));
+    return;
+  }
+  const liveMessages = liveByChatRef.current.get(id)?.messages;
+  const base =
+    liveMessages && liveMessages.length ? liveMessages : activeIdRef.current === id ? messages : [];
+  const next = [...base, userMessage(text, [])];
+  rememberLive(id, { messages: next, streamText: "", streamReasoning: "", liveTools: [], activity: null });
+  if (activeIdRef.current === id) {
+    stickToBottomRef.current = true;
+    setMessages(next);
+    setStreamText("");
+    setRunningActivity(null);
+  }
+  clearPrompt(id);
+  const ac = new AbortController();
+  turnsRef.current.get(id)?.abort();
+  turnsRef.current.set(id, ac);
+  busyRef.current = true;
+  setBusy(true);
+  const startedAt = Date.now();
+  startRunningTurn(id, startedAt);
+  if (activeIdRef.current === id) {
+    setRunningId(id);
+    runningIdRef.current = id;
+    abortRef.current = ac;
+    setTurnStartedAt(startedAt);
+  }
+  let unlisten: (() => void) | undefined;
+  let finishWait: (() => void) | undefined;
+  const finished = new Promise<void>((resolve) => {
+    finishWait = resolve;
+  });
+  const onAbort = () => {
+    void api.botCancel(id);
+    finishWait?.();
+  };
+  ac.signal.addEventListener("abort", onAbort);
+  try {
+    unlisten = await api.onChat((ev) => {
+      if (ev.stream_id !== id) return;
+      if (ev.kind === "delta" && ev.text) {
+        const live = liveByChatRef.current.get(id);
+        const streamText = `${live?.streamText ?? ""}` + ev.text;
+        rememberLive(id, { streamText });
+        if (activeIdRef.current === id) setStreamText(streamText);
+      } else if (ev.kind === "status") {
+        const activity = activityFromTurnStatus(ev.text);
+        rememberLive(id, { activity });
+        markRunning(id, { activity });
+        if (activeIdRef.current === id) setRunningActivity(activity);
+      } else if (ev.kind === "error" && activeIdRef.current === id) {
+        setFlash({ kind: "err", text: ev.text || "the bot could not finish" });
+      } else if (ev.kind === "done") {
+        const incoming = (ev.conversation?.messages as ChatMessage[] | undefined) ?? [];
+        if (incoming.length) {
+          rememberLive(id, { messages: incoming, streamText: "", streamReasoning: "", liveTools: [], activity: null });
+          if (activeIdRef.current === id) {
+            setMessages(incoming);
+            setStreamText("");
+            setRunningActivity(null);
+          }
+        }
+        void api.getBot(id, bot.home).then((record) => {
+          upsertBotHome(record);
+        }).catch(() => undefined);
+      } else if (ev.kind === "idle") {
+        finishWait?.();
+      }
+    });
+    await api.botPrompt(
+      id,
+      bot.home,
+      text,
+      modelRef.current,
+      effortRef.current,
+      permissionRef.current,
+      contextWindowRef.current || undefined,
+    );
+    await finished;
+  } catch (e) {
+    if (activeIdRef.current === id) setFlash({ kind: "err", text: String(e) });
+  } finally {
+    ac.signal.removeEventListener("abort", onAbort);
+    unlisten?.();
+    if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
+    clearRunning(id);
+    syncRunningFromTurns();
+    if (activeIdRef.current === id) {
+      setTurnStartedAt(0);
+      runningIdRef.current = "";
+      setRunningId("");
+    }
+  }
+  await drainHomeBot(bot);
+}
+
+async function drainHomeBot(bot: { id: string; home: string }) {
+  if (chatShouldQueue(turnsRef.current, bot.id)) return;
+  const queued = takeLivePending(bot.id);
+  if (!queued?.item) return;
+  await sendHomeBot(bot, queued.item.text);
+}
+
 function stop(targetId = activeIdRef.current) {
   const visibleId = targetId || activeIdRef.current;
   const target = visibleId ? turnsRef.current.get(visibleId) : undefined;
   const parentId = visibleId ? subagentParentId(visibleId) : "";
   const parentTurn = parentId ? turnsRef.current.get(parentId) : undefined;
   (target ?? parentTurn ?? (visibleId === activeIdRef.current ? abortRef.current : null))?.abort();
+  if (visibleId && botHomeSnapshot().bots.some((row) => row.id === visibleId)) void api.botCancel(visibleId);
   if (!visibleId) return;
   // The button follows this map. Clear it on the click. A late tool event must not put it back
   // while the request is still closing.

@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::dev::{Conversation, DevChatUsage};
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 pub fn db_path(dir: &Path) -> PathBuf {
     dir.join("store.db")
@@ -203,7 +203,9 @@ fn init_schema(conn: &Connection) -> Result<()> {
             context_window INTEGER,
             permission TEXT,
             archived INTEGER NOT NULL DEFAULT 0,
-            models_used TEXT
+            models_used TEXT,
+            instructions TEXT NOT NULL DEFAULT '',
+            parent_id TEXT
         );
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -280,6 +282,13 @@ fn init_schema(conn: &Connection) -> Result<()> {
     if version.unwrap_or(0) < 14 {
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN model TEXT", []);
     }
+    if version.unwrap_or(0) < 15 {
+        let _ = conn.execute(
+            "ALTER TABLE conversations ADD COLUMN instructions TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN parent_id TEXT", []);
+    }
     if version != Some(SCHEMA_VERSION) {
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
@@ -335,8 +344,8 @@ fn insert_conversation(conn: &Connection, conv: &Conversation, sort_order: i64) 
         .filter(|value| !value.is_empty());
     let context_window = conv.context_window.filter(|value| *value > 0);
     conn.execute(
-        "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             conv.id,
             conv.title,
@@ -357,6 +366,8 @@ fn insert_conversation(conn: &Connection, conv: &Conversation, sort_order: i64) 
             permission,
             if conv.archived { 1 } else { 0 },
             models_used_for_save(conv),
+            conv.instructions.trim(),
+            conv.parent_id.as_deref().map(str::trim).filter(|value| !value.is_empty()),
         ],
     )?;
     replace_messages(conn, &conv.id, &conv.messages)?;
@@ -872,6 +883,8 @@ fn row_to_conversation(
     archived: bool,
     messages: Vec<Value>,
     models_used: Option<String>,
+    instructions: String,
+    parent_id: Option<String>,
 ) -> Result<Conversation> {
     Ok(Conversation {
         id,
@@ -892,6 +905,10 @@ fn row_to_conversation(
         permission: permission.filter(|value| !value.trim().is_empty()),
         archived,
         models_used: crate::dev::models_used_from_db(models_used),
+        instructions: instructions.trim().to_string(),
+        parent_id: parent_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
     })
 }
 

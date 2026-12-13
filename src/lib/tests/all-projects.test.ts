@@ -37,6 +37,10 @@ import {
   sidebarActivity,
   runningBadgeWindow,
   visibleConversations,
+  isProjectChat,
+  sidebarBots,
+  sidebarThreads,
+  withRemoteServers,
   nextTopSort,
   orderSidebarChats,
   archiveTargets,
@@ -893,6 +897,199 @@ describe("archived conversations", () => {
     );
     assert.equal(projectHasArchived(rows), true);
     assert.equal(projectHasArchived([chat("live")]), false);
+  });
+
+  it("hides bots and their background tasks", () => {
+    const rows = [
+      chat("live"),
+      { ...chat("bot"), kind: "bot" },
+      { ...chat("task"), parent_id: "bot" },
+      { ...chat("child"), kind: "subagent" },
+    ];
+    assert.deepEqual(
+      visibleConversations(rows, false).map((row) => row.id),
+      ["live"],
+    );
+    assert.equal(isProjectChat(chat("live")), true);
+    assert.equal(isProjectChat({ ...chat("bot"), kind: "bot" }), false);
+    assert.equal(isProjectChat({ ...chat("task"), parent_id: "bot" }), false);
+  });
+});
+
+describe("sidebar bots", () => {
+  const groups = [
+    {
+      name: "Orca",
+      path: "/work/orca",
+      conversations: [
+        { ...chat("live"), updated_at: "2026-01-02T00:00:00Z" },
+        { ...chat("ada"), kind: "bot", title: "Ada", updated_at: "2026-01-01T00:00:00Z" },
+        { ...chat("task"), parent_id: "ada", updated_at: "2026-01-03T00:00:00Z" },
+        { ...chat("old-bot"), kind: "bot", title: "Old", archived: true },
+      ],
+    },
+    {
+      name: "Notes",
+      path: "/work/notes",
+      conversations: [{ ...chat("bea"), kind: "bot", title: "Bea", updated_at: "2026-02-01T00:00:00Z" }],
+    },
+  ];
+
+  it("lists bots above the projects, newest first, and hides archived ones", () => {
+    assert.deepEqual(
+      sidebarBots(groups).map((row) => row.id),
+      ["bea", "ada"],
+    );
+    assert.deepEqual(sidebarBots(groups)[1], {
+      id: "ada",
+      title: "Ada",
+      path: "/work/orca",
+      project: "Orca",
+      mark: "",
+    });
+  });
+
+  it("marks a bot that needs you ahead of one that is only running", () => {
+    assert.equal(sidebarBots(groups, { task: true })[1]?.mark, "running");
+    assert.equal(sidebarBots(groups, { task: true }, new Set(["task"]))[1]?.mark, "needs-you");
+  });
+});
+
+describe("withRemoteServers", () => {
+  it("marks a cloud mount and its chats before SSH answers", () => {
+    const rows = withRemoteServers(
+      [{ name: "5cb4c05d", path: "/Mounts/ascii-train-map" }],
+      [
+        {
+          mount_path: "/mounts/ascii-train-map",
+          remote_path: "/home/twanluttik/projects/ascii-train-map",
+          machine_id: "m1",
+          name: "ascii-train-map",
+        },
+      ],
+      [{ id: "m1", name: "Testsss", host: "100.127.137.60", user: "twanluttik", port: 22 }],
+    );
+    assert.equal(rows[0]?.remote, true);
+    assert.equal(rows[0]?.server?.host, "100.127.137.60");
+    assert.equal(rows[0]?.server?.remotePath, "/home/twanluttik/projects/ascii-train-map");
+    const threads = sidebarThreads([
+      {
+        ...rows[0],
+        name: "ascii-train-map",
+        conversations: [{ id: "b0def786-8d22-4814-b97b-1cc04df09d27", title: "train" }],
+      },
+    ]);
+    assert.equal(threads[0]?.server, "Testsss");
+    assert.deepEqual(threads[0]?.machine, { host: "100.127.137.60", port: 22, online: true });
+  });
+
+  it("does not mark a folder that is not a cloud mount", () => {
+    const rows = withRemoteServers(
+      [{ name: "local", path: "/work/local" }],
+      [{ mount_path: "/mounts/other", remote_path: "/srv/other", machine_id: "m1" }],
+      [{ id: "m1", name: "box", host: "10.0.0.1", user: "me", port: 22 }],
+    );
+    assert.equal(rows[0]?.remote, undefined);
+    assert.equal(rows[0]?.server, undefined);
+  });
+});
+
+describe("sidebar threads", () => {
+  it("lists chats from every project, newest first, and skips bots and archived chats", () => {
+    const groups = [
+      {
+        name: "Orca",
+        path: "/work/orca",
+        conversations: [
+          { ...chat("old"), title: "Old", updated_at: "2026-01-01T00:00:00Z" },
+          { ...chat("bot"), kind: "bot", title: "Ada" },
+          { ...chat("gone"), title: "Gone", archived: true },
+        ],
+      },
+      {
+        name: "Notes",
+        path: "/work/notes",
+        conversations: [{ ...chat("new"), title: "New", updated_at: "2026-02-01T00:00:00Z", preview: "hello" }],
+      },
+    ];
+    assert.deepEqual(
+      sidebarThreads(groups).map((row) => row.id),
+      ["new", "old"],
+    );
+    assert.deepEqual(sidebarThreads(groups)[0], {
+      id: "new",
+      title: "New",
+      path: "/work/notes",
+      project: "Notes",
+      branch: "",
+      updatedAt: "2026-02-01T00:00:00Z",
+      preview: "hello",
+      model: "",
+      modelsUsed: [],
+      server: "",
+    });
+  });
+
+  it("keeps the model and whether the project is on a server", () => {
+    const rows = sidebarThreads([
+      {
+        name: "Cloud",
+        path: "/remote/app",
+        remote: true,
+        server: { machineName: "build-box", host: "10.0.0.8" },
+        conversations: [{ ...chat("one"), title: "One", model: "grok-4", models_used: ["grok-4", " "] }],
+      },
+    ]);
+    assert.equal(rows[0]?.server, "build-box");
+    assert.deepEqual(rows[0]?.machine, { host: "10.0.0.8", port: 22, online: true });
+    assert.equal(rows[0]?.model, "grok-4");
+    assert.deepEqual(rows[0]?.modelsUsed, ["grok-4"]);
+  });
+
+  it("keeps a chat on its project when a worktree lists the same id", () => {
+    const groups = [
+      {
+        name: "Orca",
+        path: "/work/orca",
+        conversations: [{ ...chat("shared"), title: "Shared", updated_at: "2026-01-01T00:00:00Z" }],
+      },
+    ];
+    const extra = [
+      {
+        name: "Orca",
+        path: "/work/orca-login",
+        branch: "login",
+        conversations: [{ ...chat("shared"), title: "Shared", updated_at: "2026-03-01T00:00:00Z" }],
+      },
+      {
+        name: "Orca",
+        path: "/work/orca-login",
+        branch: "login",
+        conversations: [{ ...chat("only"), title: "Only there", updated_at: "2026-03-02T00:00:00Z" }],
+      },
+    ];
+    const rows = sidebarThreads(groups, extra);
+    assert.equal(rows.find((row) => row.id === "shared")?.path, "/work/orca");
+    assert.equal(rows.find((row) => row.id === "only")?.branch, "login");
+  });
+
+  it("keeps a settled chat out even when a worktree still lists it", () => {
+    const groups = [
+      {
+        name: "Orca",
+        path: "/work/orca",
+        conversations: [{ ...chat("shared"), title: "Shared", archived: true }],
+      },
+    ];
+    const extra = [
+      {
+        name: "Orca",
+        path: "/work/orca-login",
+        branch: "login",
+        conversations: [{ ...chat("shared"), title: "Shared" }],
+      },
+    ];
+    assert.deepEqual(sidebarThreads(groups, extra), []);
   });
 });
 

@@ -20,6 +20,7 @@ import {
   type ThemeSelection,
   type ThemeTokens,
 } from "../lib/theme";
+import { fieldClass, popoverClass } from "./ui/styles";
 
 function Swatch({ tokens }: { tokens: ThemeTokens }) {
   return (
@@ -176,7 +177,7 @@ function ColorField({
           const parsed = parseAccent(e.target.value);
           if (parsed) onCommit(parsed);
         }}
-        className="h-8 min-w-0 flex-1 rounded-md border border-line bg-canvas px-2.5 font-mono text-[12px] outline-none focus:border-accent"
+        className={`${fieldClass} min-w-0 flex-1 font-mono text-[12px]`}
       />
       {open &&
         createPortal(
@@ -185,7 +186,7 @@ function ColorField({
             id={pickerId}
             role="dialog"
             aria-label={`${label} picker`}
-            className="color-picker fixed z-[90] rounded-lg border border-line bg-canvas p-2.5 shadow-card"
+            className={`color-picker fixed z-[90] p-2.5 ${popoverClass}`}
             style={{ left: pos?.left ?? -9999, top: pos?.top ?? 0, visibility: pos ? "visible" : "hidden" }}
           >
             <HexColorPicker color={value} onChange={apply} />

@@ -4,6 +4,7 @@ import { langs } from "@uiw/codemirror-extensions-langs";
 import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { popoverClass } from "./ui/styles";
 import {
   editorTabTitle,
   isAllDiffPath,
@@ -465,7 +466,7 @@ function SelectionChatTooltip({
     <div
       role="toolbar"
       aria-label="Selection actions"
-      className="fixed z-50 flex items-center gap-0.5 rounded-lg border border-line bg-canvas px-1 py-0.5 shadow-card"
+      className={`fixed z-50 flex items-center gap-0.5 px-1 py-0.5 ${popoverClass}`}
       style={{ top: y, left: x, transform: "translate(-50%, -100%)" }}
       onMouseDown={(ev) => ev.preventDefault()}
     >

@@ -7,6 +7,8 @@ import { attachTerminalLinks } from "../lib/term-io";
 import { openUrl, stopCommand } from "../lib/tauri";
 import { formatElapsed } from "../lib/relative-time";
 import { Symbol } from "./Symbol";
+import { IconButton } from "./ui/button";
+import { cardClass } from "./ui/styles";
 import { paneIsShown, watchTerminalBox, xtermTheme } from "./Terminal";
 
 export function CommandRunPill({ run }: { run: CommandRun }) {
@@ -16,14 +18,14 @@ export function CommandRunPill({ run }: { run: CommandRun }) {
   const title = run.label || run.command;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-line/40 bg-panel shadow-card">
+    <div className={cardClass}>
       <div className="flex items-center gap-1.5 px-2 py-1.5">
         <button
           type="button"
           aria-expanded={open}
           aria-label={open ? "Hide command output" : "Show command output"}
           onClick={() => watchCommandRun(run.id, !open)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-left hover:bg-wash"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left hover:bg-wash"
         >
           <span
             className={`size-1.5 shrink-0 rounded-full ${run.running ? "animate-pulse bg-ok" : "bg-muted/50"}`}
@@ -35,18 +37,17 @@ export function CommandRunPill({ run }: { run: CommandRun }) {
           <Symbol name={open ? "chevron.down" : "chevron.up"} className="size-2.5 shrink-0 text-muted" />
         </button>
         {run.background ? (
-          <button
-            type="button"
-            aria-label="Stop background command"
+          <IconButton
+            label="Stop background command"
             title="Stop"
+            size="sm"
             onClick={() => {
               clearCommandRun(run.id);
               void stopCommand(run.id);
             }}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted hover:bg-wash hover:text-ink"
           >
             <Symbol name="stop.fill" className="size-2.5" />
-          </button>
+          </IconButton>
         ) : null}
       </div>
       <CommandTerminal run={run} open={open} />

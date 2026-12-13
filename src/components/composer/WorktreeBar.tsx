@@ -98,7 +98,7 @@ export function WorktreeBar({
   );
   if (locked) {
     return (
-      <div className="mt-1 flex items-center px-1">
+      <div className="flex min-w-0 items-center">
         <span title={current.path} className="flex h-6 max-w-full items-center gap-1.5 px-1.5 text-[11px] text-muted">
           {mark}
           <span className="min-w-0 truncate">{label}</span>
@@ -107,7 +107,7 @@ export function WorktreeBar({
     );
   }
   return (
-    <div className="mt-1 flex items-center px-1">
+    <div className="flex min-w-0 items-center">
       <button
         ref={button}
         type="button"

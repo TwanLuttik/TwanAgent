@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { GridLoader } from "../../components/GridLoader";
 import { RunningElapsed } from "../../components/RunningElapsed";
+import { menuPanelClass } from "../../components/ui/styles";
 import { Symbol } from "../../components/Symbol";
 import type { SidebarActivityItem } from "../../lib/all-projects";
 import { sidebarActivityIcon, type ChatMessage } from "../../lib/core";
@@ -113,7 +115,7 @@ function DockRow({
           }`}
         >
           {running ? (
-            <span className="size-4 shrink-0 animate-spin rounded-full border border-ok border-t-transparent" />
+            <GridLoader size={14} label="Running" />
           ) : model != null ? (
             <ProviderMark model={model} large />
           ) : (
@@ -144,7 +146,7 @@ function DockRow({
           >
             <div
               role="tooltip"
-              className="w-64 rounded-xl border border-line/40 bg-panel p-1 shadow-card"
+              className={`w-64 ${menuPanelClass}`}
             >
               {items.length > 1 ? (
                 <div className="px-2 pt-1 pb-0.5 text-[10px] font-medium text-muted">
@@ -226,12 +228,7 @@ function RunningTipRow({
           </span>
         </span>
       </span>
-      {running ? (
-        <span
-          className="mt-0.5 size-3.5 shrink-0 self-center animate-spin rounded-full border-2 border-ok border-t-transparent"
-          aria-hidden
-        />
-      ) : null}
+      {running ? <GridLoader label="Running" /> : null}
     </button>
   );
 }

@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { type HTMLAttributes, type ReactNode } from "react";
+import { Button } from "../Button";
+import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "../ui/dialog";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS, type Transform } from "@dnd-kit/utilities";
 import type { ProjectGit } from "../../lib/project-git";
-import { formatRelativeAge } from "../../lib/relative-time";
 import type { WorktreeChild } from "../../lib/worktree.ts";
 import { AnchoredMenu } from "../ContextMenu";
 import { Symbol } from "../Symbol";
+import { MachineHover } from "./MachineHover";
 
 /** Move the held row without stretching it to the height of the row it passes over. */
 function rowDragTransform(transform: Transform | null): string | undefined {
@@ -177,35 +177,19 @@ export function DeleteWorktreeDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/20" onMouseDown={onCancel}>
-      <div
-        className="w-[280px] rounded-lg border border-line bg-canvas p-3 shadow-card"
-        onMouseDown={(ev) => ev.stopPropagation()}
-      >
-        <div className="text-[13px] font-medium text-ink">Delete {name}?</div>
-        <p className="mt-1 text-[12px] text-muted">
-          This removes the worktree and deletes its folder. Uncommitted changes keep the folder.
-        </p>
-        <div className="mt-3 flex flex-col gap-1">
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="rounded-[6px] px-2 py-1.5 text-left text-[13px] text-err hover:bg-wash"
-          >
-            Delete
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-[6px] px-2 py-1.5 text-left text-[13px] text-muted hover:bg-wash"
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+  return (
+    <Dialog label={`Delete ${name}`} onClose={onCancel} width="sm">
+      <DialogTitle>Delete {name}?</DialogTitle>
+      <DialogDescription>This removes the worktree and deletes its folder. Uncommitted changes keep the folder.</DialogDescription>
+      <DialogFooter>
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="button" variant="danger-fill" onClick={onConfirm}>
+          Delete
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
 
@@ -225,127 +209,19 @@ export function ProjectMarks({
     providers?: string[];
   };
 }) {
-  const anchor = useRef<HTMLSpanElement>(null);
-  const [box, setBox] = useState<{ top: number; right: number } | null>(null);
-  const host = server?.host ?? "";
-  const online = server?.online === true;
-  const [lastSeen, setLastSeen] = useState("Not yet");
-  useEffect(() => {
-    if (!host) return;
-    setLastSeen(touchServerLastSeen(host, online));
-  }, [host, online]);
-  if (!remote && !server) return null;
+  if (!remote && !server?.host) return null;
   const offline = server?.online === false;
   return (
-    <span
-      ref={anchor}
+    <MachineHover
+      host={server?.host ?? ""}
+      port={server?.port || 22}
+      name={server?.machineName ?? ""}
+      online={server ? server.online !== false : null}
       className="ml-auto flex shrink-0 items-center pr-1.5 pl-1.5"
-      onMouseEnter={() => {
-        const rect = anchor.current?.getBoundingClientRect();
-        if (!rect) return;
-        // Prefer the card's right edge near the icon, but never past the window.
-        // The card sizes to its text, so the right edge is what stays put.
-        const margin = 8;
-        const right = Math.min(window.innerWidth - margin, Math.max(rect.right + 8, margin));
-        setBox({ top: rect.bottom + 6, right });
-      }}
-      onMouseLeave={() => setBox(null)}
     >
       <span className={offline ? "text-err" : "text-[#3b82f6]"} aria-label={offline ? "Cloud project offline" : "Cloud project"}>
         <Symbol name="server.rack" className="size-4" />
       </span>
-      {typeof document !== "undefined"
-        ? createPortal(
-            <AnimatePresence>
-              {box ? (
-                <motion.span
-                  key="cloud-card"
-                  role="tooltip"
-                  initial={{ opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                  className="cloud-card pointer-events-none fixed z-50 w-max max-w-[min(320px,calc(100vw-16px))] overflow-hidden rounded-xl bg-canvas/60 text-left font-normal backdrop-blur-xl"
-                  style={{ top: box.top, right: window.innerWidth - box.right }}
-                >
-                  <span className="flex items-center gap-2 border-b border-line/25 bg-white/[0.04] px-3 py-2.5">
-                    <Symbol name="server.rack" className={`size-4 shrink-0 ${offline ? "text-err" : "text-[#3b82f6]"}`} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium text-ink">Cloud project</span>
-                      <span className={`block truncate text-[11px] ${offline ? "text-err" : "text-muted"}`}>
-                        {offline ? "This machine is not answering" : "Files and chats stay on this machine"}
-                      </span>
-                    </span>
-                  </span>
-                  {server ? (
-                    <span className="grid gap-2 px-3 py-2.5">
-                      {server.machineName.trim() && server.machineName.trim() !== server.host ? (
-                        <CloudFact label="Name" value={server.machineName.trim()} />
-                      ) : null}
-                      <CloudFact label="Host" value={server.host} />
-                      <CloudFact label="Folder" value={wrapPath(server.remotePath)} />
-                      <CloudFact label="Models" value={modelKeysLabel(server.providers)} />
-                      <CloudFact label="Last seen" value={lastSeen} />
-                    </span>
-                  ) : (
-                    <span className="block px-3 py-2.5 text-[12px] text-muted">Checking this machine…</span>
-                  )}
-                </motion.span>
-              ) : null}
-            </AnimatePresence>,
-            document.body,
-          )
-        : null}
-    </span>
+    </MachineHover>
   );
-}
-
-function CloudFact({ label, value }: { label: string; value: string }) {
-  return (
-    <span className="flex items-baseline justify-between gap-3">
-      <span className="shrink-0 text-[11px] text-muted">{label}</span>
-      <span className="min-w-0 text-right text-[12px] leading-snug break-words text-ink">{value}</span>
-    </span>
-  );
-}
-
-const CLOUD_MODELS: { id: string; label: string }[] = [
-  { id: "xai", label: "Grok" },
-  { id: "anthropic", label: "Claude" },
-  { id: "minimax", label: "MiniMax" },
-  { id: "openai", label: "OpenAI" },
-];
-
-const LAST_SEEN_KEY = "twanagent.server-last-seen";
-
-/** Remember a live reply. An offline card keeps the last time this host answered. */
-function touchServerLastSeen(host: string, online: boolean): string {
-  const key = host.trim();
-  if (!key || typeof localStorage === "undefined") return online ? "Just now" : "Not yet";
-  let store: Record<string, number> = {};
-  try {
-    const raw = JSON.parse(localStorage.getItem(LAST_SEEN_KEY) || "{}") as unknown;
-    if (raw && typeof raw === "object") store = raw as Record<string, number>;
-  } catch {
-    store = {};
-  }
-  if (online) {
-    store[key] = Date.now();
-    localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(store));
-    return "Just now";
-  }
-  const at = store[key];
-  if (!at) return "Not yet";
-  const age = formatRelativeAge(new Date(at).toISOString(), Date.now());
-  return age === "now" ? "Just now" : age;
-}
-
-function wrapPath(path: string): string {
-  return path.split("/").join("/\u200b");
-}
-
-function modelKeysLabel(providers: string[] | undefined): string {
-  if (!providers) return "Checking…";
-  const names = CLOUD_MODELS.filter((row) => providers.includes(row.id)).map((row) => row.label);
-  return names.length ? names.join(", ") : "No keys copied";
 }

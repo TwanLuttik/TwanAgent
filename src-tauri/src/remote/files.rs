@@ -55,15 +55,20 @@ pub fn remote_join(root: &str, rel: &str) -> Result<String> {
 /// Read a remote file by running `cat` on the checked path. The command itself comes from the SSH pool.
 pub fn remote_read_command(root: &str, rel: &str) -> Result<String> {
     let remote = remote_join(root, rel)?;
-    Ok(format!("cat {}", super::ssh::shell_single_quote(&remote)))
+    let quoted = super::ssh::shell_single_quote(&remote);
+    // `cat` follows a symlink. Refuse the link before reading through it.
+    Ok(format!(
+        "if [ -L {quoted} ]; then echo 'refusing a link' >&2; exit 1; fi; cat {quoted}"
+    ))
 }
 
 pub fn remote_write_script(root: &str, rel: &str) -> Result<String> {
     let remote = remote_join(root, rel)?;
     let quoted = super::ssh::shell_single_quote(&remote);
     // The braces keep the pipe attached to cat. Without them, mkdir eats the bytes and the file is empty.
+    // `cat >` follows a symlink, so a link is refused before the write.
     Ok(format!(
-        "{{ mkdir -p \"$(dirname {quoted})\" && cat > {quoted}; }}"
+        "{{ mkdir -p \"$(dirname {quoted})\" && if [ -L {quoted} ]; then echo 'refusing a link' >&2; exit 1; fi; cat > {quoted}; }}"
     ))
 }
 
@@ -433,8 +438,9 @@ pub fn remote_delete_command(root: &str, rels: &[String]) -> Result<String> {
     for rel in tops {
         let remote = remote_join(root, &rel)?;
         let quoted = super::ssh::shell_single_quote(&remote);
+        let rel_q = super::ssh::shell_single_quote(&rel);
         checks.push(format!(
-            "if [ ! -e {quoted} ]; then echo 'not found: {rel}' >&2; exit 1; fi"
+            "if [ -L {quoted} ] || [ ! -e {quoted} ]; then echo 'not found: '{rel_q} >&2; exit 1; fi"
         ));
         removes.push(format!("rm -rf {quoted}"));
     }
@@ -705,7 +711,7 @@ mod tests {
     fn remote_file_commands_quote_the_checked_path() {
         assert_eq!(
             remote_read_command("/srv/billing", "src/a.rs").unwrap(),
-            "cat '/srv/billing/src/a.rs'"
+            "if [ -L '/srv/billing/src/a.rs' ]; then echo 'refusing a link' >&2; exit 1; fi; cat '/srv/billing/src/a.rs'"
         );
         let list = remote_list_command("/home/me/testX2", "src-tauri").unwrap();
         assert!(list.contains("if [ -d '/home/me/testX2/src-tauri' ]"));
@@ -714,6 +720,13 @@ mod tests {
         assert!(write.starts_with("{ mkdir -p"));
         assert!(write.contains("cat > '/home/me/testX2/test.txt'"));
         assert!(remote_read_command("/srv/billing", "../etc/passwd").is_err());
+        let read = remote_read_command("/srv/billing", "src/a.rs").unwrap();
+        assert!(read.contains("[ -L ") || read.contains("test -L"), "{read}");
+        let write = remote_write_script("/srv/billing", "src/a.rs").unwrap();
+        assert!(
+            write.contains("[ -L ") || write.contains("test -L"),
+            "{write}"
+        );
         let rows = parse_remote_list("src/\nREADME.md\n./\n../\n", "");
         assert_eq!(
             rows,
@@ -834,6 +847,17 @@ mod tests {
         assert!(delete.contains("rm -rf '/srv/billing/src/box'"));
         assert!(!delete.contains("src/box/a.rs"));
         assert!(remote_delete_command("/srv/billing", &["".into()]).is_err());
+        let quoted = remote_delete_command("/srv/billing", &["x'; id; echo '".into()]).unwrap();
+        assert!(
+            !quoted.contains("echo 'not found: x'; id; echo '"),
+            "{quoted}"
+        );
+        assert!(
+            quoted.contains("[ -L ")
+                || quoted.contains("echo 'not found'")
+                || quoted.contains("'\\''"),
+            "{quoted}"
+        );
 
         let (mv, dest) = remote_move_command("/srv/billing", "src/a.rs", "docs/a.rs").unwrap();
         assert_eq!(dest, "docs/a.rs");

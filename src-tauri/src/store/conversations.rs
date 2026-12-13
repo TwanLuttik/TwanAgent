@@ -23,6 +23,8 @@ struct ConvHead {
     permission: Option<String>,
     archived: bool,
     models_used: Option<String>,
+    instructions: String,
+    parent_id: Option<String>,
 }
 
 fn map_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConvHead> {
@@ -42,10 +44,12 @@ fn map_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConvHead> {
         permission: row.get(12)?,
         archived: row.get::<_, i64>(13)? != 0,
         models_used: row.get(14)?,
+        instructions: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+        parent_id: row.get(16)?,
     })
 }
 
-const HEAD_SQL: &str = "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used
+const HEAD_SQL: &str = "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id
          FROM conversations";
 
 fn summary_from_head(head: ConvHead) -> ConversationSummary {
@@ -71,6 +75,11 @@ fn summary_from_head(head: ConvHead) -> ConversationSummary {
         archived: head.archived,
         models_used: crate::dev::models_used_from_db(head.models_used),
         preview: String::new(),
+        instructions: head.instructions.trim().to_string(),
+        parent_id: head
+            .parent_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
     }
 }
 
@@ -230,6 +239,8 @@ pub fn list_conversations(conn: &Connection) -> Result<Vec<Conversation>> {
             head.archived,
             messages,
             head.models_used,
+            head.instructions,
+            head.parent_id,
         )?);
     }
     Ok(out)
@@ -294,6 +305,8 @@ fn conversation_from_head(
         head.archived,
         messages,
         head.models_used,
+        head.instructions,
+        head.parent_id,
     )
 }
 
@@ -400,8 +413,10 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
              model = COALESCE(?7, model),
              context_window = COALESCE(?8, context_window),
              permission = COALESCE(?9, permission),
-             models_used = COALESCE(?10, models_used)
-             WHERE id = ?11",
+             models_used = COALESCE(?10, models_used),
+             instructions = CASE WHEN ?11 = '' THEN instructions ELSE ?11 END,
+             parent_id = COALESCE(?12, parent_id)
+             WHERE id = ?13",
             params![
                 conv.title,
                 conv.updated_at,
@@ -413,6 +428,11 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
                 context_window.map(|value| value as i64),
                 permission,
                 super::models_used_for_save(conv),
+                conv.instructions.trim(),
+                conv.parent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty()),
                 conv.id
             ],
         )?;

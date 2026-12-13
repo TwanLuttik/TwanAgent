@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Symbol } from "../../components/Symbol";
+import { IconButton } from "../../components/ui/button";
+import { searchShellClass } from "../../components/ui/styles";
 
 export function SidebarSearch({ query, onQuery }: { query: string; onQuery: (next: string) => void }) {
   const field = useRef<HTMLInputElement>(null);
@@ -18,9 +20,9 @@ export function SidebarSearch({ query, onQuery }: { query: string; onQuery: (nex
   }, []);
 
   return (
-    <div className="relative z-20 px-2.5 pt-1.5 pb-1">
-      <label className="flex items-center gap-1.5 rounded-[7px] bg-wash px-2 py-1 text-muted focus-within:bg-wash-strong focus-within:text-ink">
-        <Symbol name="magnifyingglass" className="size-3.5 shrink-0" />
+    <div className="relative z-20 px-2 pt-2 pb-1">
+      <label className={searchShellClass}>
+        <Symbol name="magnifyingglass" className="size-4 shrink-0" />
         <input
           ref={field}
           type="text"
@@ -35,20 +37,19 @@ export function SidebarSearch({ query, onQuery }: { query: string; onQuery: (nex
           }}
           placeholder="Search chats"
           aria-label="Search chats"
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted/70"
+          className="h-full min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 text-[13px] leading-none text-ink outline-none placeholder:text-muted"
         />
         {query ? (
-          <button
-            type="button"
-            aria-label="Clear search"
+          <IconButton
+            label="Clear search"
+            size="sm"
             onClick={() => {
               onQuery("");
               field.current?.focus();
             }}
-            className="flex size-4 shrink-0 items-center justify-center rounded text-muted hover:text-ink"
           >
             <Symbol name="xmark" className="size-2.5" />
-          </button>
+          </IconButton>
         ) : null}
       </label>
     </div>

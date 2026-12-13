@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefO
 import { AnimatePresence, motion } from "motion/react";
 import type { GitWorktree } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
+import { menuSurfaceClass } from "../ui/styles";
 
 const GIT_MENU_EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -252,7 +253,7 @@ function GitPopMenu({
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: above ? 6 : -6 }}
           transition={{ duration: 0.16, ease: GIT_MENU_EASE }}
-          className={`absolute right-0 left-0 z-30 overflow-hidden rounded-lg border border-line/25 bg-canvas shadow-card ${
+          className={`absolute right-0 left-0 z-30 overflow-hidden ${menuSurfaceClass} ${
             above ? "bottom-full mb-1 origin-bottom" : "top-full mt-1 origin-top"
           }`}
         >

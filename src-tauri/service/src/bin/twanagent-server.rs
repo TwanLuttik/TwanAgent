@@ -54,7 +54,10 @@ fn main() -> ExitCode {
                 }
             }
             "--version" => {
-                println!("twanagent-server {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "twanagent-server {}",
+                    env!("TWANAGENT_SERVER_VERSION_BAKED")
+                );
                 return ExitCode::SUCCESS;
             }
             other => {

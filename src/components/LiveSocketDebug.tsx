@@ -6,6 +6,8 @@ import {
   type LiveSocketRow,
 } from "../lib/live-socket-debug";
 import * as api from "../lib/tauri";
+import { Button } from "./Button";
+import { dialogPanelClass } from "./ui/styles";
 
 export function LiveSocketDebug() {
   const [on, setOn] = useState(() => loadLiveSocketDebug());
@@ -49,27 +51,19 @@ export function LiveSocketDebug() {
 
   return (
     <aside
-      className="pointer-events-auto fixed right-3 bottom-3 z-[70] flex w-[420px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-lg border border-line bg-canvas/95 font-mono text-[11px] text-ink shadow-card backdrop-blur-sm"
+      className={`pointer-events-auto fixed right-3 bottom-3 z-[70] flex w-[420px] max-w-[calc(100vw-1.5rem)] flex-col font-mono text-[11px] text-ink ${dialogPanelClass}`}
       role="dialog"
       aria-label="Live socket"
     >
       <header className="flex items-center gap-2 border-b border-line px-2.5 py-1.5">
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium">Live socket</span>
         <span className="tabular-nums text-muted">{rows.length}</span>
-        <button
-          type="button"
-          className="rounded px-1.5 py-0.5 text-muted hover:bg-wash hover:text-ink"
-          onClick={() => setRows([])}
-        >
+        <Button size="sm" variant="toolbar" onClick={() => setRows([])}>
           Clear
-        </button>
-        <button
-          type="button"
-          className="rounded px-1.5 py-0.5 text-muted hover:bg-wash hover:text-ink"
-          onClick={() => setOpen((prev) => !prev)}
-        >
+        </Button>
+        <Button size="sm" variant="toolbar" onClick={() => setOpen((prev) => !prev)}>
           {open ? "Hide" : "Show"}
-        </button>
+        </Button>
       </header>
       {open ? (
         <div

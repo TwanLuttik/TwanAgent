@@ -45,6 +45,32 @@ describe("textareaFitHeight", () => {
     );
   });
 
+  it("keeps a new-chat field at the taller minimum until the text needs more", () => {
+    const min = lineHeight * 3 + paddingY;
+    assert.equal(
+      textareaFitHeight({
+        value: "",
+        scrollHeight: 80,
+        lineHeight,
+        paddingY,
+        max: 220,
+        min,
+      }),
+      min,
+    );
+    assert.equal(
+      textareaFitHeight({
+        value: "hello",
+        scrollHeight: 40,
+        lineHeight,
+        paddingY,
+        max: 220,
+        min,
+      }),
+      min,
+    );
+  });
+
   it("never exceeds the max and stays at least one line", () => {
     assert.equal(
       textareaFitHeight({

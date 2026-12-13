@@ -1,3 +1,4 @@
+pub mod bot_home;
 pub mod chat;
 pub(crate) mod cmd;
 pub mod commands;

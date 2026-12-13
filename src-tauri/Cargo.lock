@@ -5838,7 +5838,7 @@ dependencies = [
 
 [[package]]
 name = "twanagent-service"
-version = "1.0.0-beta.12"
+version = "1.0.0-beta.17"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5848,6 +5848,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sysinfo",
  "tokio",
  "tokio-tungstenite",
 ]

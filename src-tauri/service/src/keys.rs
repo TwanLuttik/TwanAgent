@@ -71,7 +71,7 @@ impl KeyFile {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp = self.path.with_extension("json.tmp");
+        let tmp = temp_key_path(&self.path);
         fs::write(&tmp, serde_json::to_vec_pretty(&keys.trimmed())?)?;
         #[cfg(unix)]
         {
@@ -138,6 +138,17 @@ pub fn provider_keys_from_env(file: &ProviderKeys) -> ProviderKeys {
     }
 }
 
+fn temp_key_path(dest: &Path) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMPS: AtomicU64 = AtomicU64::new(1);
+    let n = TEMPS.fetch_add(1, Ordering::Relaxed);
+    let name = dest
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("keys.json");
+    dest.with_file_name(format!("{name}.{}.{n}.tmp", std::process::id()))
+}
+
 fn pick(file_value: &str, env_name: &str) -> String {
     let trimmed = file_value.trim();
     if !trimmed.is_empty() {
@@ -182,5 +193,36 @@ mod tests {
         }
         file.remove().unwrap();
         assert!(!file.load().unwrap().any());
+    }
+
+    #[test]
+    fn save_twice_replaces_the_key_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = KeyFile::in_dir(root.path());
+        file.save(&ProviderKeys {
+            xai: "first".into(),
+            ..ProviderKeys::default()
+        })
+        .unwrap();
+        file.save(&ProviderKeys {
+            xai: "second".into(),
+            anthropic: "claude-secret".into(),
+            ..ProviderKeys::default()
+        })
+        .unwrap();
+        let loaded = file.load().unwrap();
+        assert_eq!(loaded.xai, "second");
+        assert_eq!(loaded.anthropic, "claude-secret");
+        assert!(file.path.is_file());
+    }
+
+    #[test]
+    fn two_saves_do_not_share_one_temp_file() {
+        let dest = Path::new("/data/provider-keys.json");
+        let first = temp_key_path(dest);
+        let second = temp_key_path(dest);
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), dest.parent());
+        assert_ne!(first, dest.with_extension("json.tmp"));
     }
 }

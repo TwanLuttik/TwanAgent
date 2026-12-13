@@ -598,34 +598,25 @@ const ICONS: Record<string, ReactNode> = {
     </>
   ),
   "cap.vision": (
-    <path
-      fill="currentColor"
-      fillRule="evenodd"
-      d="M12 5.6C7.4 5.6 3.6 8.7 2.2 12c1.4 3.3 5.2 6.4 9.8 6.4s8.4-3.1 9.8-6.4C20.4 8.7 16.6 5.6 12 5.6Zm0 8.8a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8Z"
-    />
+    <>
+      <path d="M3.2 12s3.3-5.6 8.8-5.6 8.8 5.6 8.8 5.6-3.3 5.6-8.8 5.6S3.2 12 3.2 12Z" {...stroke} />
+      <circle cx="12" cy="12" r="2.3" {...stroke} />
+    </>
   ),
   "cap.pdf": (
     <>
-      <path
-        fill="currentColor"
-        d="M6.2 3.2h7.1L19.8 9.7V19.6a1.4 1.4 0 0 1-1.4 1.4H6.2a1.4 1.4 0 0 1-1.4-1.4V4.6a1.4 1.4 0 0 1 1.4-1.4Z"
-      />
-      <path fill="currentColor" fillOpacity="0.4" d="M13.3 3.2 19.8 9.7h-5.1a1.4 1.4 0 0 1-1.4-1.4V3.2Z" />
+      <path d="M7 3.6h6.2L18.2 8.6V19a1.4 1.4 0 0 1-1.4 1.4H7A1.4 1.4 0 0 1 5.6 19V5A1.4 1.4 0 0 1 7 3.6Z" {...stroke} />
+      <path d="M13 3.8V8.4h4.8" {...stroke} />
     </>
   ),
   "cap.think": (
-    <path
-      fill="currentColor"
-      fillRule="evenodd"
-      d="M9.1 4.7A2.5 2.5 0 0 0 6.8 7c0 .3.1.6.2.8A2.4 2.4 0 0 0 5.2 10c0 1 .6 1.8 1.4 2.2-.1.3-.2.6-.2.9 0 1.3 1 2.4 2.2 2.7v1.4h6.8v-1.4a2.8 2.8 0 0 0 2.2-2.7c0-.3-.1-.6-.2-.9a2.4 2.4 0 0 0 1.4-2.2 2.4 2.4 0 0 0-1.8-2.2c.1-.2.2-.5.2-.8a2.5 2.5 0 0 0-2.3-2.3A2.6 2.6 0 0 0 12 5.4a2.6 2.6 0 0 0-2.9-.7Zm2.1 2.2h1.6v11.8h-1.6V6.9Z"
-    />
+    <>
+      <path d="M12 3.4v2.2M12 18.4v2.2M4.8 12H7M17 12h2.2M6.4 6.4l1.6 1.6M16 16l1.6 1.6M17.6 6.4 16 8M8 16l-1.6 1.6" {...stroke} />
+      <circle cx="12" cy="12" r="3.1" {...stroke} />
+    </>
   ),
   "cap.effort": (
-    <>
-      <rect x="3.4" y="13.2" width="4.6" height="7" rx="1.3" fill="currentColor" />
-      <rect x="9.7" y="8" width="4.6" height="12.2" rx="1.3" fill="currentColor" />
-      <rect x="16" y="3.4" width="4.6" height="16.8" rx="1.3" fill="currentColor" />
-    </>
+    <path d="M13.2 2.8 5.6 13.2h5.2L10.2 21.2 18.4 10.2h-5.2L13.2 2.8Z" {...stroke} />
   ),
   "bubble.left": (
     <path
@@ -741,6 +732,24 @@ const ICONS: Record<string, ReactNode> = {
     />
   ),
   "logo.minimax": null,
+  "logo.minimax.mark": (
+    <path fill="currentColor" d="M4.2 19.2V5.4L12 12.2l7.8-6.8v13.8h-3.1V10.6L12 14.8 7.3 10.6v8.6H4.2Z" />
+  ),
+  "logo.minimax.wave": (
+    <>
+      <rect x="3.6" y="11" width="2.6" height="5.2" rx="0.7" fill="currentColor" />
+      <rect x="8.2" y="7.4" width="2.6" height="9.2" rx="0.7" fill="currentColor" />
+      <rect x="12.8" y="4.2" width="2.6" height="13.6" rx="0.7" fill="currentColor" />
+      <rect x="17.4" y="8.6" width="2.6" height="7.2" rx="0.7" fill="currentColor" />
+    </>
+  ),
+  "square.stack": (
+    <>
+      <path d="M8.2 7.2 12 5.2l7.2 3.6L12 12.4 4.8 8.8Z" {...stroke} />
+      <path d="M4.8 12 12 15.6 19.2 12" {...stroke} />
+      <path d="M4.8 15.2 12 18.8l7.2-3.6" {...stroke} />
+    </>
+  ),
   "logo.claude": (
     <path
       fill="currentColor"

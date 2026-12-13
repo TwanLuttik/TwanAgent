@@ -4,7 +4,7 @@ Headless program the app copies to `~/.twanagent/bin/twanagent-server` and start
 
 Pairing writes `~/.twanagent/auth-token` on the machine. That token is not an SSH password. A token of 32 or more hex characters means the machine is already paired, and connecting keeps it.
 
-The server version is the `twanagent-service` crate version, not the app version. Bump it in `src-tauri/service/Cargo.toml` before a build you want offered as an update. An unchanged version counts as already installed.
+The server version is the `twanagent-service` crate version, not the app version. `scripts/build-server.sh` stamps `1.0.0-beta.<unix time>` onto that build, so Update sees a newer server without editing `Cargo.toml`. The manifest version stays the release number. A build that calls Cargo directly, including a GitHub release, keeps the version in the manifest. An unchanged version counts as already installed.
 
 A desktop release also publishes the server. The GitHub tag is the app version (`v1.0.0-beta.22`). The same release carries `twanagent-server-<server>-<target>` assets for macOS arm64 and x86_64, Linux arm64 and x86_64, and Windows x64. See [DEVELOPMENT.md](../DEVELOPMENT.md#release).
 

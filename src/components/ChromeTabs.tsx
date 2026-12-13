@@ -44,6 +44,7 @@ export function ChromeTab({
   accessory,
   expanded,
   tip,
+  closeTip,
   onClick,
   onClose,
   onContextMenu,
@@ -61,6 +62,8 @@ export function ChromeTab({
   expanded?: boolean;
   /** Native tooltip. Pass "" to suppress it. Defaults to the label. */
   tip?: string;
+  /** Tooltip on the close button. Defaults to "Close {label}". */
+  closeTip?: string;
   onClick: (event: MouseEvent<HTMLElement>) => void;
   onClose?: () => void;
   onContextMenu?: (event: MouseEvent<HTMLElement>) => void;
@@ -89,14 +92,14 @@ export function ChromeTab({
         ) : (
           icon
         )}
-        <span className="chrome-tab-label max-w-[9rem]">{label}</span>
+        <span className="chrome-tab-label max-w-[14rem]">{label}</span>
         {accessory}
       </span>
       {onClose ? (
         <button
           type="button"
-          aria-label={`Close ${label}`}
-          title={`Close ${label}`}
+          aria-label={closeTip ?? `Close ${label}`}
+          title={closeTip ?? `Close ${label}`}
           data-tauri-drag-region="false"
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {

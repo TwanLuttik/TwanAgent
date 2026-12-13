@@ -110,6 +110,12 @@ pub struct Conversation {
     /// Hidden from the normal sidebar until the project archive is opened.
     #[serde(default)]
     pub archived: bool,
+    /// Persona text for a bot. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// Bot that owns this background task. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 pub(crate) fn default_conversation_kind() -> String {
@@ -171,6 +177,12 @@ pub struct ConversationSummary {
     /// One flattened line from the latest user or assistant message. Empty when the chat has none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preview: String,
+    /// Persona text for a bot. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// Bot that owns this background task. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,6 +261,10 @@ pub struct DevChatEvent {
     /// The conversation the paired server saved. Absent for a local model stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<serde_json::Value>,
+    /// Which turn produced this frame. Zero for a local stream. A new prompt
+    /// ignores frames from the turn that was already painting.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub epoch: u64,
 }
 
 /// One chunk of a shell command the agent is running now.

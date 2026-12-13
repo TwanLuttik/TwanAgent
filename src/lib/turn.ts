@@ -97,7 +97,9 @@ export function liveTurnMessages(input: {
 }): ChatMessage[] | null {
   const fromChat = input.conversationId ? input.liveByChat?.get(input.conversationId)?.messages : undefined;
   // The map is already per conversation. Another project's foreground turn must not drop it.
-  if (fromChat) return fromChat;
+  // An empty list is the follow socket opening before the saved transcript arrives.
+  // It is not a transcript, and painting it hides the chat.
+  if (fromChat && fromChat.length > 0) return fromChat;
   if (!input.live || !input.conversationId || input.conversationId !== input.runningId) return null;
   if (!isSameProject(input.runningWorkspace, input.workspace)) return null;
   return input.live;
@@ -998,7 +1000,7 @@ type OpenAssistant = {
 };
 
 /** The assistant message the live buffer belongs to, if this turn has one. */
-function openAssistant(messages: ChatMessage[]): OpenAssistant | null {
+function openAssistant(messages: readonly ChatMessage[]): OpenAssistant | null {
   let trailingTools = false;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -1029,7 +1031,7 @@ function bufferHeld(stored: string, live: string): boolean {
  * paints no text until the transcript is loaded again. An earlier tool round
  * does not count: its sentence is not the reply still streaming.
  */
-export function replyCoversStream(messages: ChatMessage[], text: string, reasoning = ""): boolean {
+export function replyCoversStream(messages: readonly ChatMessage[], text: string, reasoning = ""): boolean {
   const want = text.trim();
   const thought = reasoning.trim();
   if (!want && !thought) return true;
@@ -1043,7 +1045,7 @@ export function replyCoversStream(messages: ChatMessage[], text: string, reasoni
  * The open reply counts, and so does the sentence already saved just before a
  * tool result. A reply that exists only in the buffer must stay there.
  */
-export function messagesShowStream(messages: ChatMessage[], text: string, reasoning = ""): boolean {
+export function messagesShowStream(messages: readonly ChatMessage[], text: string, reasoning = ""): boolean {
   if (replyCoversStream(messages, text, reasoning)) return true;
   const want = text.trim();
   const thought = reasoning.trim();

@@ -8,7 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,20 @@ pub enum LiveFrame {
         command: String,
         description: String,
     },
+    /// The bot is waiting for this app to start a task on another machine.
+    StartTask {
+        title: String,
+        prompt: String,
+        project: String,
+        #[serde(default)]
+        nonce: u64,
+    },
+    /// A task conversation was created on the bot's machine.
+    TaskStarted {
+        conversation_id: String,
+        title: String,
+        project: String,
+    },
 }
 
 impl From<&ServerFrame> for Option<LiveFrame> {
@@ -56,6 +70,28 @@ impl From<&ServerFrame> for Option<LiveFrame> {
             } => Some(LiveFrame::ShellApproval {
                 command: command.clone(),
                 description: description.clone(),
+            }),
+            ServerFrame::StartTask {
+                title,
+                prompt,
+                project,
+                nonce,
+                ..
+            } => Some(LiveFrame::StartTask {
+                title: title.clone(),
+                prompt: prompt.clone(),
+                project: project.clone(),
+                nonce: *nonce,
+            }),
+            ServerFrame::TaskStarted {
+                conversation_id,
+                title,
+                project,
+                ..
+            } => Some(LiveFrame::TaskStarted {
+                conversation_id: conversation_id.clone(),
+                title: title.clone(),
+                project: project.clone(),
             }),
             _ => None,
         }
@@ -82,7 +118,15 @@ struct TailBuf {
     pending: Vec<u8>,
     frames: Vec<LiveFrame>,
     finished: bool,
+    /// Stop asked the worker to finish. Deltas wait for its `done`, which is the last frame.
+    stopping: bool,
+    /// Stop sealed this tail. A later delta must not make it look live again.
+    sealed: bool,
     flushed_at: Instant,
+    /// Epoch ms when this turn started. A client that reconnects keeps this clock.
+    started_at: u64,
+    /// Which turn this buffer belongs to. A late write from the previous one is dropped.
+    epoch: u64,
 }
 
 fn tails() -> &'static Mutex<HashMap<String, TailBuf>> {
@@ -121,21 +165,107 @@ fn flush_id(data_dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The turn gate is gone. A tail with no done frame must not look live on the next join.
+pub fn release(id: &str) {
+    let Ok(key) = safe_id(id) else {
+        return;
+    };
+    if let Some(buf) = lock_tails().get_mut(key) {
+        buf.finished = true;
+    }
+}
+
+/// True when this process still holds the tail. A frames file alone is not enough.
+pub fn open_in_memory(id: &str) -> bool {
+    let Ok(key) = safe_id(id) else {
+        return false;
+    };
+    lock_tails()
+        .get(key)
+        .is_some_and(|buf| !buf.finished && !buf.sealed && !buf.stopping)
+}
+
+/// Stop. The worker may still write `done`. Anything else is dropped, so a join
+/// does not keep painting the command that was just cancelled.
+pub fn stop_tail(id: &str) {
+    let Ok(key) = safe_id(id) else {
+        return;
+    };
+    if let Some(buf) = lock_tails().get_mut(key) {
+        buf.stopping = true;
+    }
+}
+
+/// Stop. The tail stays finished even if the worker writes another frame before it exits.
+pub fn seal(id: &str) {
+    let Ok(key) = safe_id(id) else {
+        return;
+    };
+    if let Some(buf) = lock_tails().get_mut(key) {
+        buf.finished = true;
+        buf.sealed = true;
+    }
+}
+
 /// Start a turn. The previous tail is removed so a follower does not replay it.
-pub fn begin(data_dir: &Path, id: &str) -> Result<()> {
+/// The returned epoch is stamped on every frame of this turn.
+pub fn begin(data_dir: &Path, id: &str) -> Result<u64> {
     let key = safe_id(id)?.to_string();
     let path = live_path(data_dir, id)?;
     // Hold the map lock through the truncate. An append in the gap would
     // create a new buffer and flush it into the file this is about to delete.
     let mut map = lock_tails();
+    let epoch = next_epoch(&key);
     map.remove(&key);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let _ = fs::remove_file(&path);
     File::create(&path)?;
+    map.insert(
+        key,
+        TailBuf {
+            pending: Vec::new(),
+            frames: Vec::new(),
+            finished: false,
+            stopping: false,
+            sealed: false,
+            flushed_at: Instant::now(),
+            started_at: epoch_ms(),
+            epoch,
+        },
+    );
     drop(map);
-    Ok(())
+    Ok(epoch)
+}
+
+/// The turn a follower is looking at. Zero when this process has no tail.
+pub fn current_epoch(id: &str) -> u64 {
+    let Ok(key) = safe_id(id) else {
+        return 0;
+    };
+    lock_tails().get(key).map(|buf| buf.epoch).unwrap_or(0)
+}
+
+fn epoch_counters() -> &'static Mutex<HashMap<String, u64>> {
+    static EPOCHS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    EPOCHS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_epoch(key: &str) -> u64 {
+    let mut map = epoch_counters()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let next = map.get(key).copied().unwrap_or(0).saturating_add(1);
+    map.insert(key.to_string(), next);
+    next
+}
+
+fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(0))
+        .unwrap_or(0)
 }
 
 pub fn append(data_dir: &Path, id: &str, frame: &LiveFrame) -> Result<()> {
@@ -147,24 +277,69 @@ pub fn append(data_dir: &Path, id: &str, frame: &LiveFrame) -> Result<()> {
         pending: Vec::new(),
         frames: Vec::new(),
         finished: false,
+        sealed: false,
+        stopping: false,
         flushed_at: Instant::now(),
+        started_at: epoch_ms(),
+        epoch: 0,
     });
+    if !tail_accepts(buf, frame) {
+        return Ok(());
+    }
+    push_frame(buf, &path, frame, bytes)
+}
+
+/// Write one frame only if it still belongs to `epoch`. False when a newer turn
+/// replaced this tail, or Stop already sealed it. Nothing is published then.
+pub fn append_epoch(data_dir: &Path, id: &str, frame: &LiveFrame, epoch: u64) -> Result<bool> {
+    if epoch == 0 {
+        return Ok(false);
+    }
+    let key = safe_id(id)?.to_string();
+    let path = live_path(data_dir, id)?;
+    let bytes = encode_frame(frame)?;
+    let mut map = lock_tails();
+    let Some(buf) = map.get_mut(&key) else {
+        return Ok(false);
+    };
+    if buf.epoch != epoch || !tail_accepts(buf, frame) {
+        return Ok(false);
+    }
+    push_frame(buf, &path, frame, bytes)?;
+    Ok(true)
+}
+
+/// A sealed tail drops everything. A tail that is stopping still takes the
+/// worker's `done` or `error`, and nothing else.
+fn tail_accepts(buf: &TailBuf, frame: &LiveFrame) -> bool {
+    if buf.sealed || buf.finished {
+        return false;
+    }
+    !buf.stopping || finished(frame)
+}
+
+fn push_frame(buf: &mut TailBuf, path: &Path, frame: &LiveFrame, bytes: Vec<u8>) -> Result<()> {
     buf.frames.push(frame.clone());
     buf.finished = finished(frame);
     let due = buf.flushed_at.elapsed() >= FLUSH_AFTER || buf.pending.len() + bytes.len() > 8 * 1024;
     let force = !matches!(frame, LiveFrame::Delta { .. }) || due;
     buf.pending.extend(bytes);
     if force {
-        flush_pending(&path, buf)?;
+        flush_pending(path, buf)?;
     }
     Ok(())
 }
 
-pub fn append_server(data_dir: &Path, id: &str, frame: &ServerFrame) -> Result<()> {
+pub fn append_server_epoch(
+    data_dir: &Path,
+    id: &str,
+    frame: &ServerFrame,
+    epoch: u64,
+) -> Result<bool> {
     let Some(live) = Option::<LiveFrame>::from(frame) else {
-        return Ok(());
+        return Ok(false);
     };
-    append(data_dir, id, &live)
+    append_epoch(data_dir, id, &live, epoch)
 }
 
 /// Read every complete frame at or after `from`. A partial frame stays for the next read.
@@ -178,10 +353,10 @@ pub fn read_since(data_dir: &Path, id: &str, from: u64) -> Result<(Vec<LiveFrame
 pub fn active(data_dir: &Path, id: &str, fresh_for: Duration) -> Result<bool> {
     let key = safe_id(id)?.to_string();
     if let Some(buf) = lock_tails().get(&key) {
-        if buf.finished {
+        if buf.finished || buf.stopping || buf.sealed {
             return Ok(false);
         }
-        if !buf.frames.is_empty() || !buf.pending.is_empty() {
+        if !buf.frames.is_empty() || !buf.pending.is_empty() || buf.started_at > 0 {
             return Ok(true);
         }
     }
@@ -216,7 +391,7 @@ fn store_cold_tail(path: &Path, key: &str, frames: Vec<LiveFrame>, read_len: u64
         if buf.finished {
             return false;
         }
-        return !buf.frames.is_empty() || !buf.pending.is_empty();
+        return !buf.frames.is_empty() || !buf.pending.is_empty() || buf.started_at > 0;
     }
     // `begin` may have replaced the file after this scan started.
     let same = fs::metadata(path).is_ok_and(|meta| meta.len() == read_len);
@@ -230,7 +405,11 @@ fn store_cold_tail(path: &Path, key: &str, frames: Vec<LiveFrame>, read_len: u64
             pending: Vec::new(),
             frames,
             finished: done,
+            stopping: false,
+            sealed: false,
             flushed_at: Instant::now(),
+            started_at: 0,
+            epoch: 0,
         },
     );
     running
@@ -247,6 +426,85 @@ pub fn replay(data_dir: &Path, id: &str) -> Result<Vec<LiveFrame>> {
         }
     }
     read_since(data_dir, id, 0).map(|(frames, _)| frames)
+}
+
+/// What a client that joins mid-turn should paint.
+/// Earlier tokens are already in the saved transcript. The open tail is only
+/// the text after the latest tool status, plus when this turn began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveResume {
+    pub started_at: u64,
+    pub status: String,
+    pub text: String,
+    pub command: String,
+    pub description: String,
+}
+
+pub fn resume(data_dir: &Path, id: &str) -> Result<Option<LiveResume>> {
+    if !active(data_dir, id, Duration::from_secs(20))? {
+        return Ok(None);
+    }
+    let frames = replay(data_dir, id)?;
+    if frames.iter().any(finished) {
+        return Ok(None);
+    }
+    let mut status = String::new();
+    let mut text = String::new();
+    let mut command = String::new();
+    let mut description = String::new();
+    for frame in frames {
+        match frame {
+            LiveFrame::Delta { text: chunk } => {
+                command.clear();
+                description.clear();
+                text.push_str(&chunk);
+            }
+            LiveFrame::Status { text: label } => {
+                command.clear();
+                description.clear();
+                status = label;
+                text.clear();
+            }
+            LiveFrame::ShellApproval {
+                command: next,
+                description: why,
+            } => {
+                command = next;
+                description = why;
+            }
+            LiveFrame::Done { .. } | LiveFrame::Error { .. } => return Ok(None),
+            LiveFrame::StartTask { .. } | LiveFrame::TaskStarted { .. } => {
+                command.clear();
+                description.clear();
+            }
+        }
+    }
+    Ok(Some(LiveResume {
+        started_at: turn_started_at(data_dir, id)?,
+        status,
+        text,
+        command,
+        description,
+    }))
+}
+
+fn turn_started_at(data_dir: &Path, id: &str) -> Result<u64> {
+    let key = safe_id(id)?.to_string();
+    if let Some(buf) = lock_tails().get(&key) {
+        if buf.started_at > 0 {
+            return Ok(buf.started_at);
+        }
+    }
+    let path = live_path(data_dir, id)?;
+    Ok(file_birth_ms(&path).unwrap_or(0))
+}
+
+fn file_birth_ms(path: &Path) -> Option<u64> {
+    let meta = fs::metadata(path).ok()?;
+    let at = meta.created().ok().or_else(|| meta.modified().ok())?;
+    at.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(0))
 }
 
 fn read_file_since(path: &Path, from: u64) -> Result<(Vec<LiveFrame>, u64)> {
@@ -304,6 +562,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived: false,
+            instructions: String::new(),
+            parent_id: None,
         }
     }
 
@@ -347,6 +607,42 @@ mod tests {
         begin(root.path(), "c1").unwrap();
         let (frames, _) = read_since(root.path(), "c1", 0).unwrap();
         assert!(frames.is_empty());
+    }
+
+    #[test]
+    fn a_late_frame_from_the_old_turn_does_not_join_the_new_one() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "epoch-replaces-the-tail";
+        let first = begin(root.path(), id).unwrap();
+        append(root.path(), id, &LiveFrame::Delta { text: "map".into() }).unwrap();
+        let second = begin(root.path(), id).unwrap();
+        assert!(second > first);
+        assert_eq!(current_epoch(id), second);
+        assert!(!append_epoch(
+            root.path(),
+            id,
+            &LiveFrame::Delta { text: "map".into() },
+            first,
+        )
+        .unwrap());
+        let (frames, _) = read_since(root.path(), id, 0).unwrap();
+        assert!(frames.is_empty());
+        assert!(append_epoch(
+            root.path(),
+            id,
+            &LiveFrame::Delta {
+                text: "pong".into(),
+            },
+            second,
+        )
+        .unwrap());
+        let (frames, _) = read_since(root.path(), id, 0).unwrap();
+        assert_eq!(
+            frames,
+            vec![LiveFrame::Delta {
+                text: "pong".into()
+            }]
+        );
     }
 
     #[test]
@@ -395,7 +691,11 @@ mod tests {
                     text: "live".into(),
                 }],
                 finished: false,
+                stopping: false,
+                sealed: false,
                 flushed_at: Instant::now(),
+                started_at: 0,
+                epoch: 0,
             },
         );
         assert!(store_cold_tail(
@@ -414,5 +714,157 @@ mod tests {
             }]
         );
         lock_tails().remove(id);
+    }
+
+    #[test]
+    fn a_quiet_command_rejoins_without_the_tokens_already_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "quiet-command";
+        begin(root.path(), id).unwrap();
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Delta {
+                text: "already saved".into(),
+            },
+        )
+        .unwrap();
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Status {
+                text: "Running Regenerate map".into(),
+            },
+        )
+        .unwrap();
+        let snap = resume(root.path(), id).unwrap().expect("still running");
+        assert_eq!(snap.status, "Running Regenerate map");
+        assert_eq!(snap.text, "");
+        assert!(snap.started_at > 0);
+        assert!(active(root.path(), id, Duration::from_millis(1)).unwrap());
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Done {
+                conversation: chat("done"),
+            },
+        )
+        .unwrap();
+        assert!(resume(root.path(), id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_released_tail_is_not_still_running() {
+        let root = tempfile::tempdir().unwrap();
+        begin(root.path(), "released").unwrap();
+        append(
+            root.path(),
+            "released",
+            &LiveFrame::Delta { text: "Hel".into() },
+        )
+        .unwrap();
+        assert!(resume(root.path(), "released").unwrap().is_some());
+        release("released");
+        assert!(resume(root.path(), "released").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_sealed_tail_stays_finished_when_a_late_frame_arrives() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "sealed-tail";
+        begin(root.path(), id).unwrap();
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Status {
+                text: "Running Run the rewritten map generator".into(),
+            },
+        )
+        .unwrap();
+        assert!(resume(root.path(), id).unwrap().is_some());
+        seal(id);
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Delta {
+                text: "late".into(),
+            },
+        )
+        .unwrap();
+        assert!(resume(root.path(), id).unwrap().is_none());
+    }
+
+    #[test]
+    fn stop_keeps_the_final_transcript_and_drops_a_late_token() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "stop-then-done";
+        begin(root.path(), id).unwrap();
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Status {
+                text: "Running Resolve libxrender and libffi deb URLs".into(),
+            },
+        )
+        .unwrap();
+        stop_tail(id);
+        assert!(resume(root.path(), id).unwrap().is_none());
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Delta {
+                text: "late".into(),
+            },
+        )
+        .unwrap();
+        let epoch = current_epoch(id);
+        assert!(!append_epoch(
+            root.path(),
+            id,
+            &LiveFrame::Delta {
+                text: "late".into(),
+            },
+            epoch,
+        )
+        .unwrap());
+        assert!(append_epoch(
+            root.path(),
+            id,
+            &LiveFrame::Done {
+                conversation: chat("done"),
+            },
+            epoch,
+        )
+        .unwrap());
+        assert!(resume(root.path(), id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_finished_tail_does_not_take_a_second_error() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "one-error-frame";
+        begin(root.path(), id).unwrap();
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Error {
+                message: "overloaded".into(),
+            },
+        )
+        .unwrap();
+        append(
+            root.path(),
+            id,
+            &LiveFrame::Error {
+                message: "overloaded".into(),
+            },
+        )
+        .unwrap();
+        let (frames, _) = read_since(root.path(), id, 0).unwrap();
+        let errors = frames
+            .iter()
+            .filter(|frame| matches!(frame, LiveFrame::Error { .. }))
+            .count();
+        assert_eq!(errors, 1, "{frames:?}");
     }
 }

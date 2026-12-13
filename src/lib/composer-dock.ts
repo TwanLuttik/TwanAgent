@@ -13,7 +13,7 @@ export type ComposerDockPlace = {
  * that clip to chase the caret — the chat jumps up.
  */
 export function composerDockPlace(centered: boolean, sliding: boolean): ComposerDockPlace {
-  if (centered) return { top: "42%", bottom: "auto", y: "-50%" };
+  if (centered) return { top: "34%", bottom: "auto", y: "-50%" };
   if (sliding) return { top: "100%", bottom: "auto", y: "-100%" };
   return { top: "auto", bottom: "0", y: null };
 }

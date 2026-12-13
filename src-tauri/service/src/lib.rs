@@ -4,11 +4,13 @@
 //! functions for a project that lives on another Mac or a Linux box. A turn is a prompt.
 //! Tools run here, next to the files. The GUI only renders what comes back.
 
+pub mod bots;
 pub mod capabilities;
 mod codec;
 pub mod compact;
 mod error;
 mod files;
+pub mod host;
 mod keys;
 mod live;
 mod model;
@@ -30,7 +32,9 @@ pub use error::{Error, Result};
 pub use files::{numbered_lines, parse_line_int, refuse_shell_file_edit};
 pub use keys::{provider_keys_from_env, KeyFile, ProviderKeys};
 pub use live::LiveFrame;
-pub use realtime::{ensure_started, subscribe_text, subscribe_text_with, LIVE_PORT};
+pub use realtime::{
+    ensure_started, subscribe_text, subscribe_text_with, LIVE_PORT, SOCKET_VERSION,
+};
 pub use search::{
     glob as search_glob, glob_match, grep as search_grep, matches_glob, GlobQuery, GrepQuery,
 };
@@ -39,13 +43,14 @@ pub use store::{Conversation, ConversationSummary};
 pub use turn::{
     bare_status_error, budget_fit, budget_recover, fold_steps, provider_retry_pause,
     provider_retry_status, transient_provider_error, Fit, FoldStep, ModelStep, ScriptedModel,
-    TurnRequest,
+    TurnGate, TurnRequest,
 };
 
 /// `twanagent-server --version` prints this. It is the service crate version, not the app version.
 /// Server binary updates can ship without a new GUI build, so the two numbers move separately.
+/// `scripts/build-server.sh` can stamp a newer development version without editing Cargo.toml.
 /// A null keeps the next string in the binary from being read as part of the version.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+pub const VERSION: &str = concat!(env!("TWANAGENT_SERVER_VERSION_BAKED"), "\0");
 
 /// One line the GUI paints while a hosted turn runs. Tool results stay on the server.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +59,7 @@ pub enum TurnEvent {
     Delta(String),
     Done(Conversation),
     Error(String),
-    /// Ask mode. The command has not run. The desktop answers on the fifo.
+    /// Ask mode. The command has not run. The desktop answers on the live socket.
     ShellApproval {
         command: String,
         description: String,
@@ -64,6 +69,7 @@ pub enum TurnEvent {
 use std::io::{Read, Write};
 use std::path::Path;
 
+#[derive(Clone)]
 pub struct ProjectService {
     pub project: std::path::PathBuf,
     /// This project's conversations. Not shared with another project on the same machine.
@@ -178,16 +184,28 @@ fn decode_call_frame(
     if !keys::token_matches_any(&keys.auth_tokens(), token) {
         return Err(Error::Other("the pairing token does not match".into()));
     }
-    if project.is_empty() || project == "/" {
-        return Err(Error::Other("project is empty".into()));
-    }
-    let opened = open_server(Path::new(project), &service.data_dir)?;
-    let frame = serde_json::from_value(
+    let frame: ClientFrame = serde_json::from_value(
         value
             .get("frame")
             .cloned()
             .unwrap_or(serde_json::Value::Null),
     )?;
+    // A bot is not a project. `--call` may send `/` or an empty path for a store frame.
+    if project.is_empty() || project == "/" {
+        // Host samples belong to the machine, the same way a bot is not a project.
+        if !crate::bots::is_bot_store(&frame) && !matches!(frame, ClientFrame::HostStats) {
+            return Err(Error::Other("project is empty".into()));
+        }
+        return Ok((
+            frame,
+            ProjectService {
+                project: service.project.clone(),
+                store_dir: service.store_dir.clone(),
+                data_dir: service.data_dir.clone(),
+            },
+        ));
+    }
+    let opened = open_server(Path::new(project), &service.data_dir)?;
     Ok((frame, opened))
 }
 
@@ -242,7 +260,14 @@ pub fn serve_frame(service: &ProjectService, keys: &KeyFile, bytes: &[u8]) -> Re
         return Err(Error::Other("frame header is short".into()));
     }
     let (frame, service) = decode_call_frame(service, keys, bytes)?;
-    if matches!(frame, ClientFrame::SubmitPrompt(_)) {
+    if matches!(frame, ClientFrame::SubmitPrompt(_))
+        || matches!(
+            frame,
+            ClientFrame::SubmitBotPrompt { .. }
+                | ClientFrame::AppendBotStatus { .. }
+                | ClientFrame::StartTaskResult { .. }
+        )
+    {
         return Err(Error::Other("a turn is sent to the resident server".into()));
     }
     let response = session::handle_frame(&service, keys, frame, None);
@@ -278,6 +303,7 @@ pub fn serve_once(service: &ProjectService, keys: &KeyFile) -> Result<()> {
 
 /// The resident server. Stdin frames name the project. Turns publish on the socket this process bound.
 pub fn serve_resident(data_dir: &Path, keys: &KeyFile) -> Result<()> {
+    host::start(data_dir);
     let stdin = std::io::stdin();
     let mut input = std::io::BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
@@ -288,6 +314,8 @@ pub fn serve_resident(data_dir: &Path, keys: &KeyFile) -> Result<()> {
 /// Read frames from a fifo. A writer closing it is not the end. The next prompt opens it again.
 pub fn serve_resident_fifo(data_dir: &Path, keys: &KeyFile, fifo: &Path) -> Result<()> {
     private_dir(data_dir);
+    // Samples land before a client asks, so the card can read history instead of waiting on a probe.
+    host::start(data_dir);
     if !fifo.exists() {
         let made = std::process::Command::new("mkfifo").arg(fifo).status();
         if !made.map(|status| status.success()).unwrap_or(false) {
@@ -346,6 +374,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived: false,
+            instructions: String::new(),
+            parent_id: None,
         }
     }
 

@@ -51,11 +51,160 @@ export function isArchivedConversation(row: { archived?: boolean }): boolean {
   return row.archived === true;
 }
 
+/** A bot and a background task stay out of the project chat list. */
+export function isProjectChat(row: { kind?: string | null; parent_id?: string | null }): boolean {
+  return row.kind !== "subagent" && row.kind !== "bot" && !row.parent_id?.trim();
+}
+
+export type SidebarBot = {
+  id: string;
+  title: string;
+  path: string;
+  project: string;
+  /** A task is waiting on the user, or still running. Empty when the bot is idle. */
+  mark: "" | "running" | "needs-you";
+};
+
+/**
+ * Bots across every project, newest update first.
+ * A task that needs the user wins over one that is only running.
+ */
+export function sidebarBots<
+  T extends {
+    id: string;
+    title?: string;
+    kind?: string | null;
+    parent_id?: string | null;
+    archived?: boolean;
+    updated_at?: string;
+  },
+>(
+  groups: { name: string; path: string; conversations: T[] }[],
+  runningIds: Readonly<Record<string, unknown>> = {},
+  needsYouIds: ReadonlySet<string> = new Set(),
+): SidebarBot[] {
+  const rows: (SidebarBot & { updated: string })[] = [];
+  for (const group of groups) {
+    const tasks = group.conversations.filter((row) => Boolean(row.parent_id?.trim()) && row.archived !== true);
+    for (const row of group.conversations) {
+      if (row.kind !== "bot" || row.archived === true) continue;
+      const children = tasks.filter((task) => task.parent_id === row.id);
+      const needsYou = children.some((task) => needsYouIds.has(task.id));
+      const running = children.some((task) => task.id in runningIds);
+      rows.push({
+        id: row.id,
+        title: (row.title || "Bot").trim() || "Bot",
+        path: group.path,
+        project: group.name,
+        mark: needsYou ? "needs-you" : running ? "running" : "",
+        updated: row.updated_at ?? "",
+      });
+    }
+  }
+  rows.sort((a, b) => (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : a.title.localeCompare(b.title)));
+  return rows.map(({ updated: _updated, ...bot }) => bot);
+}
+
+export type SidebarThread = {
+  id: string;
+  title: string;
+  path: string;
+  project: string;
+  /** Set when the chat lives on a linked checkout. */
+  branch: string;
+  updatedAt: string;
+  preview: string;
+  model: string;
+  modelsUsed: string[];
+  /** Empty when the chat is on this Mac. Otherwise the server name. */
+  server: string;
+  /** Set when the chat is on a cloud machine. The sidebar icon opens its card. */
+  machine?: { host: string; port: number; online: boolean };
+};
+
+type ThreadSource = {
+  name: string;
+  path: string;
+  branch?: string;
+  remote?: boolean;
+  server?: { machineName?: string; host?: string; port?: number; online?: boolean } | null;
+  serverName?: string;
+  conversations: {
+    id: string;
+    title?: string;
+    updated_at?: string;
+    preview?: string;
+    model?: string | null;
+    models_used?: string[] | null;
+    archived?: boolean;
+    kind?: string | null;
+    parent_id?: string | null;
+  }[];
+};
+
+function threadMachine(source: ThreadSource): { machine?: { host: string; port: number; online: boolean } } {
+  const host = source.server?.host?.trim() ?? "";
+  if (!host) return {};
+  const port = source.server?.port;
+  return {
+    machine: {
+      host,
+      port: port && port > 0 ? port : 22,
+      online: source.server?.online !== false,
+    },
+  };
+}
+
+function threadServer(source: ThreadSource): string {
+  const named = source.serverName?.trim() || source.server?.machineName?.trim() || source.server?.host?.trim() || "";
+  if (!source.remote && !source.server && !named) return "";
+  return named || "Server";
+}
+
+/**
+ * Every project chat, newest first. Bots, background tasks, and archived chats stay out.
+ * The same id is listed once. A later source does not cover the project that owns it.
+ */
+export function sidebarThreads(groups: readonly ThreadSource[], extra: readonly ThreadSource[] = []): SidebarThread[] {
+  const seen = new Set<string>();
+  const items: SidebarThread[] = [];
+  for (const source of [...groups, ...extra]) {
+    for (const row of source.conversations) {
+      if (!isProjectChat(row)) continue;
+      if (isArchivedConversation(row)) {
+        seen.add(row.id);
+        continue;
+      }
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      items.push({
+        id: row.id,
+        title: (row.title || "New chat").trim() || "New chat",
+        path: source.path,
+        project: source.name || folderName(source.path),
+        branch: source.branch?.trim() ?? "",
+        updatedAt: row.updated_at ?? "",
+        preview: row.preview?.trim() ?? "",
+        model: row.model?.trim() ?? "",
+        modelsUsed: (row.models_used ?? []).map((id) => id.trim()).filter(Boolean),
+        server: threadServer(source),
+        ...threadMachine(source),
+      });
+    }
+  }
+  items.sort((a, b) => {
+    const left = Date.parse(a.updatedAt);
+    const right = Date.parse(b.updatedAt);
+    return (Number.isFinite(right) ? right : 0) - (Number.isFinite(left) ? left : 0);
+  });
+  return items;
+}
+
 /** Chats shown in the normal sidebar, or only the archived ones when the archive is open. */
 export function visibleConversations<
-  T extends { archived?: boolean; journey_id?: string | null; kind?: string | null },
+  T extends { archived?: boolean; journey_id?: string | null; kind?: string | null; parent_id?: string | null },
 >(conversations: T[], showArchived: boolean): T[] {
-  return conversations.filter((row) => row.kind !== "subagent" && isArchivedConversation(row) === showArchived);
+  return conversations.filter((row) => isProjectChat(row) && isArchivedConversation(row) === showArchived);
 }
 
 /**
@@ -67,7 +216,7 @@ export function preferredOpenConversation<T extends { id: string; title?: string
   rows: T[],
   savedId = "",
 ): T | undefined {
-  const visible = rows.filter((row) => row.archived !== true && row.kind !== "subagent");
+  const visible = rows.filter((row) => row.archived !== true && isProjectChat(row));
   const saved = visible.find((row) => row.id === savedId);
   if (saved) return saved;
   return visible.find((row) => !isEmptyChatDraft(row)) ?? visible[0];
@@ -472,7 +621,12 @@ export function sidebarActivity(
   ];
   for (const source of sources) {
     for (const row of source.conversations) {
-      if (seen.has(row.id) || isArchivedConversation(row) || row.kind === "subagent") continue;
+      if (!isProjectChat(row)) continue;
+      if (isArchivedConversation(row)) {
+        seen.add(row.id);
+        continue;
+      }
+      if (seen.has(row.id)) continue;
       const status: SidebarActivityStatus | null =
         row.id in runningIds ? "running" : unseenIds.has(row.id) ? "finished" : null;
       if (!status) continue;
@@ -798,6 +952,45 @@ export function isAppProject(path: string, projectsRoot: string): boolean {
   if (folder === root || !folder.startsWith(`${root}/`)) return false;
   const rest = folder.slice(root.length + 1);
   return Boolean(rest) && !rest.includes("/");
+}
+
+type RemoteMount = { mount_path: string; remote_path: string; machine_id: string; name?: string };
+type RemoteMachine = { id: string; name: string; host: string; user: string; port: number };
+
+/**
+ * A cloud project's files live on the mount. The machine row is local, so the
+ * sidebar can show the server icon before any SSH login finishes.
+ * A mark already stored for that host keeps its online flag.
+ */
+export function withRemoteServers<T extends ProjectRow>(
+  rows: readonly T[],
+  remotes: readonly RemoteMount[],
+  machines: readonly RemoteMachine[],
+): T[] {
+  const byId = new Map(machines.map((row) => [row.id, row]));
+  return rows.map((row) => {
+    const remote = remotes.find((item) => projectKey(item.mount_path) === projectKey(row.path));
+    if (!remote) return row;
+    const machine = byId.get(remote.machine_id);
+    const host = machine?.host.trim() ?? "";
+    if (!host) return { ...row, remote: true };
+    const port = machine && machine.port > 0 ? machine.port : 22;
+    const previous = row.server;
+    const sameHost = previous?.host.trim().toLowerCase() === host.toLowerCase() && previous.port === port;
+    return {
+      ...row,
+      remote: true,
+      server: {
+        machineName: machine?.name.trim() || remote.name?.trim() || host,
+        host,
+        user: machine?.user ?? "",
+        port,
+        remotePath: remote.remote_path,
+        online: sameHost ? previous.online : true,
+        providers: previous?.providers,
+      },
+    };
+  });
 }
 
 /** Saved projects, including folders outside the default projects directory. Duplicate paths collapse. */

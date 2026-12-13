@@ -15,15 +15,17 @@ export function SubagentCrumb({
   parentTitle,
   title,
   onOpenParent,
+  kind = "Subagent",
 }: {
   parentTitle: string;
   title: string;
   onOpenParent: () => void;
+  kind?: string;
 }) {
   const parent = parentTitle.trim() || "Chat";
-  const here = title.trim() || "Subagent";
+  const here = title.trim() || kind;
   return (
-    <nav aria-label="Subagent" className="pointer-events-auto flex min-w-0 items-center gap-1.5 py-2 text-[12px] leading-4">
+    <nav aria-label={kind} className="pointer-events-auto flex min-w-0 items-center gap-1.5 py-2 text-[12px] leading-4">
       <button
         type="button"
         onClick={onOpenParent}
@@ -34,7 +36,7 @@ export function SubagentCrumb({
       </button>
       <Symbol name="chevron.right" className="size-3 shrink-0 text-muted/60" />
       <span className="min-w-0 truncate text-ink" title={here}>
-        <span className="text-muted">Subagent</span>
+        <span className="text-muted">{kind}</span>
         <span className="mx-1.5 text-muted/45">·</span>
         {here}
       </span>

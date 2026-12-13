@@ -298,6 +298,8 @@ fn save_new_chat(
         context_window: context_window.filter(|value| *value > 0),
         permission: nonempty(permission),
         archived: false,
+        instructions: String::new(),
+        parent_id: None,
     };
     super::conv::with_store(data_dir, workspace, |conn| {
         crate::store::save_conversation(conn, &conversation)
@@ -602,6 +604,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived,
+            instructions: String::new(),
+            parent_id: None,
         }
     }
 

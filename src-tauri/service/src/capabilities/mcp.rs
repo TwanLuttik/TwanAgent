@@ -17,6 +17,8 @@ use super::{cap_text, clip, strip_quotes};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(45);
+/// Same byte cap as a resident session frame. A larger Content-Length is dropped.
+const MAX_MCP_BODY: usize = 8_000_000;
 
 pub(super) struct McpTool {
     pub(super) exposed: String,
@@ -324,13 +326,77 @@ pub(super) fn rpc_result(msg: &Value) -> Result<Value, String> {
     Ok(msg.get("result").cloned().unwrap_or(Value::Null))
 }
 
+pub(super) fn body_len(header: &str) -> Option<usize> {
+    let header = header.trim();
+    let (name, rest) = header.split_once(':')?;
+    if !name.eq_ignore_ascii_case("content-length") {
+        return None;
+    }
+    let len: u64 = rest.trim().parse().ok()?;
+    if len > MAX_MCP_BODY as u64 {
+        None
+    } else {
+        Some(len as usize)
+    }
+}
+
+/// Read one line, but stop if it would grow past [`MAX_MCP_BODY`].
+fn read_capped_line<R: BufRead>(reader: &mut R, line: &mut String) -> std::io::Result<usize> {
+    line.clear();
+    let mut raw = Vec::new();
+    loop {
+        let step = {
+            let available = match reader.fill_buf() {
+                Ok(buf) => buf,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if available.is_empty() {
+                None
+            } else {
+                let take = available
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map(|index| index + 1)
+                    .unwrap_or(available.len());
+                if raw.len().saturating_add(take) > MAX_MCP_BODY {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "MCP line too long",
+                    ));
+                }
+                raw.extend_from_slice(&available[..take]);
+                let done = available[take - 1] == b'\n';
+                Some((take, done))
+            }
+        };
+        let Some((take, done)) = step else {
+            break;
+        };
+        reader.consume(take);
+        if done {
+            break;
+        }
+    }
+    if raw.is_empty() {
+        return Ok(0);
+    }
+    let text = std::str::from_utf8(&raw).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "MCP line is not utf-8")
+    })?;
+    line.push_str(text);
+    Ok(raw.len())
+}
+
 pub(super) fn read_stdio(stdout: std::process::ChildStdout, tx: std::sync::mpsc::Sender<Value>) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
-        line.clear();
-        let read = reader.read_line(&mut line);
-        if !matches!(read, Ok(n) if n > 0) {
+        if read_capped_line(&mut reader, &mut line)
+            .ok()
+            .filter(|n| *n > 0)
+            .is_none()
+        {
             break;
         }
         let trimmed = line.trim();
@@ -345,16 +411,16 @@ pub(super) fn read_stdio(stdout: std::process::ChildStdout, tx: std::sync::mpsc:
             }
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix("content-length:") {
-            let Ok(len) = rest.trim().parse::<usize>() else {
-                continue;
+        if trimmed
+            .split_once(':')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        {
+            let Some(len) = body_len(trimmed) else {
+                break;
             };
             let mut discard = String::new();
             loop {
-                discard.clear();
-                if reader
-                    .read_line(&mut discard)
+                if read_capped_line(&mut reader, &mut discard)
                     .ok()
                     .filter(|n| *n > 0)
                     .is_none()
@@ -389,7 +455,7 @@ pub(super) fn sse_message(body: &str, id: i64) -> Result<Value, String> {
             continue;
         }
         if let Ok(value) = serde_json::from_str::<Value>(data) {
-            if value.get("id").and_then(Value::as_i64) == Some(id) || value.get("id").is_none() {
+            if value.get("id").and_then(Value::as_i64) == Some(id) {
                 last = Some(value);
             }
         }
@@ -769,15 +835,7 @@ pub(super) fn token_for(
     name: &str,
     url: &str,
 ) -> Option<String> {
-    credentials
-        .get(&format!("{name}:{url}"))
-        .or_else(|| {
-            credentials
-                .iter()
-                .find(|(key, _)| key.split(':').next() == Some(name))
-                .map(|(_, token)| token)
-        })
-        .cloned()
+    credentials.get(&format!("{name}:{url}")).cloned()
 }
 
 pub(super) fn cap_mcp_schema(schema: &Value) -> Value {
@@ -811,4 +869,41 @@ pub(super) fn cap_mcp_schema(schema: &Value) -> Value {
         }
     }
     schema
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_for_requires_the_exact_server_url() {
+        let mut credentials = HashMap::new();
+        credentials.insert("linear:https://real.example".into(), "real-token".into());
+        assert_eq!(
+            token_for(&credentials, "linear", "https://evil.example"),
+            None
+        );
+        assert_eq!(
+            token_for(&credentials, "linear", "https://real.example").as_deref(),
+            Some("real-token")
+        );
+    }
+
+    #[test]
+    fn body_len_rejects_a_content_length_over_the_cap() {
+        assert_eq!(body_len("Content-Length: 2000000000"), None);
+        assert_eq!(body_len("Content-Length: 12"), Some(12));
+        assert_eq!(body_len("Content-Length: 8000000"), Some(8_000_000));
+    }
+
+    #[test]
+    fn sse_message_ignores_a_trailing_notification_without_id() {
+        let body = "\
+data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\
+data: {\"method\":\"notifications/x\"}\n";
+        let value = sse_message(body, 7).expect("matching id");
+        assert_eq!(value["id"], 7);
+        assert_eq!(value["result"]["ok"], true);
+        assert!(value.get("method").is_none(), "{value}");
+    }
 }

@@ -1,4 +1,5 @@
 import type { ChatMessage } from "./core.ts";
+import { messagesShowStream } from "./turn.ts";
 
 /** What the GUI is allowed to send for a hosted turn. Tools are not included. */
 export type HostedPrompt = {
@@ -68,6 +69,203 @@ export function linkTurnOnServer(link: ProjectLink): boolean {
 /** A paired cloud project never runs the model or tools in the GUI. */
 export function hostedTurnStaysOnServer(remote: LinkRemote): boolean {
   return linkTurnOnServer(projectLink({ hasWorkspace: true, known: true, remote, linkReady: true }));
+}
+
+/**
+ * What a cloud follow frame means for the running mark.
+ * A relaunch has no local turn, but the server still sends the live tail.
+ * `idle` is also the socket closing, including when another follow replaces this one,
+ * so it must not look like the turn finished.
+ */
+export function hostedFollowSignal(kind: string): "running" | "settled" | "ignore" {
+  if (
+    kind === "delta" ||
+    kind === "status" ||
+    kind === "resume" ||
+    kind === "shell_approval" ||
+    kind === "start_task" ||
+    kind === "task_started"
+  ) {
+    return "running";
+  }
+  if (kind === "done" || kind === "error") return "settled";
+  return "ignore";
+}
+
+const lastHostedEpoch = new Map<string, number>();
+const hostedTailFloor = new Map<string, number>();
+let resetHostedTail: ((id: string) => void) | null = null;
+
+/** The open chat drops its catch-up box when a new prompt starts. */
+export function registerHostedTailReset(fn: ((id: string) => void) | null) {
+  resetHostedTail = fn;
+}
+
+export function noteHostedEpoch(id: string, epoch: number | null | undefined) {
+  const value = Number(epoch ?? 0);
+  if (!id || !Number.isFinite(value) || value <= 0) return;
+  const prev = lastHostedEpoch.get(id) ?? 0;
+  if (value > prev) lastHostedEpoch.set(id, value);
+}
+
+/**
+ * A frame from the turn that was already painting.
+ * Untagged display frames are that tail too. An error with no epoch still ends the wait.
+ */
+export function hostedFrameKept(id: string, epoch: number | null | undefined, kind = ""): boolean {
+  const floor = hostedTailFloor.get(id) ?? 0;
+  if (!floor) return true;
+  const value = Number(epoch ?? 0);
+  if (!Number.isFinite(value) || value <= 0) return kind === "error";
+  return value > floor;
+}
+
+/** The next prompt must not paint the turn that is already on screen. */
+export function cutHostedTail(id: string) {
+  const seen = lastHostedEpoch.get(id) ?? 0;
+  if (id && seen > 0) hostedTailFloor.set(id, seen);
+  resetHostedTail?.(id);
+}
+
+export function acceptHostedFrame(id: string, epoch: number | null | undefined, kind: string): boolean {
+  if (!hostedFrameKept(id, epoch, kind)) return false;
+  noteHostedEpoch(id, epoch);
+  return true;
+}
+
+const hostedReplace = new Set<string>();
+
+/** This prompt replaces the turn. The follow's abort must not cancel the new one. */
+export function replaceHostedTurn(id: string) {
+  if (id) hostedReplace.add(id);
+}
+
+export function hostedTurnWasReplaced(id: string): boolean {
+  return hostedReplace.delete(id);
+}
+
+/** One frame from a cloud follow. `resume` is the server's snapshot of a turn already in progress. */
+export type HostedTailFrame = {
+  kind: string;
+  text?: string | null;
+  startedAt?: number;
+  /** Uncommitted reply. Only a `resume` frame sets this. */
+  stream?: string | null;
+};
+
+export type HostedRejoinView = {
+  running: boolean;
+  /** Epoch ms from the server. Zero when this snapshot did not say. */
+  startedAt: number;
+  status: string;
+  /** Tokens that are not already in the saved transcript. */
+  streamText: string;
+  /** Narration before a tool. The reply stays in `streamText`. */
+  streamReasoning: string;
+};
+
+/**
+ * What a reloaded client should paint for a cloud turn that is still going.
+ * The socket used to replay every token since the turn began. Those tokens are
+ * already in the saved transcript. A tool status closes that round, so only
+ * the text after the latest status is still live. A `resume` frame is the
+ * same answer in one piece, including when the turn started.
+ */
+/** Stop ends the turn. It is not a new tool and not a failure. */
+export function hostedTurnStopped(text: string | null | undefined): boolean {
+  return (text ?? "").trim() === "Stopped";
+}
+
+/** "Waiting for the model" and "Thinking" are not a tool. The words before a tool are the thought. */
+export function hostedStatusIsTool(text: string): boolean {
+  const label = text.trim();
+  if (!label) return false;
+  if (label === "Waiting for the model" || label === "Thinking") return false;
+  if (label.startsWith("The model is unavailable")) return false;
+  return true;
+}
+
+/** The thought so far, plus the narration a tool just closed. */
+export function appendHostedThought(reasoning: string, text: string): string {
+  const next = text.trim();
+  if (!next) return reasoning;
+  const prev = reasoning.trim();
+  if (!prev) return next;
+  if (prev.endsWith(next)) return reasoning;
+  return `${reasoning}${/\s$/.test(reasoning) ? "" : " "}${next}`;
+}
+
+export function hostedRejoinView(
+  messages: readonly ChatMessage[],
+  frames: readonly HostedTailFrame[],
+): HostedRejoinView {
+  let running = false;
+  let startedAt = 0;
+  let status = "";
+  let open = "";
+  let reasoning = "";
+  for (const frame of frames) {
+    if (frame.kind === "done" || frame.kind === "error") {
+      running = false;
+      startedAt = 0;
+      status = "";
+      open = "";
+      reasoning = "";
+      continue;
+    }
+    if (frame.kind === "idle") continue;
+    if (frame.kind === "resume") {
+      running = true;
+      const stamp = Number(frame.startedAt ?? 0);
+      if (stamp > 0) startedAt = stamp;
+      status = (frame.text ?? "").trim();
+      open = frame.stream ?? "";
+      continue;
+    }
+    if (frame.kind === "delta") {
+      running = true;
+      open += frame.text ?? "";
+      continue;
+    }
+    if (frame.kind === "status") {
+      running = true;
+      const label = (frame.text ?? "").trim();
+      // A tool closes the round. Those words are the thought, not the reply.
+      if (hostedStatusIsTool(label)) reasoning = appendHostedThought(reasoning, open);
+      status = label;
+      open = "";
+      continue;
+    }
+    if (frame.kind === "shell_approval" || frame.kind === "start_task" || frame.kind === "task_started") {
+      running = true;
+    }
+  }
+  if (open && messagesShowStream(messages, open)) open = "";
+  if (reasoning && messagesShowStream(messages, "", reasoning)) reasoning = "";
+  return { running, startedAt, status, streamText: open, streamReasoning: reasoning };
+}
+
+/**
+ * Epoch ms the running clock should use after a reload.
+ * The server's stamp wins. A chat that is still on its first prompt started
+ * when that chat was created, which survives an app restart that forgot the
+ * page's own clock. Zero means the transcript is not loaded yet: do not stamp now.
+ */
+export function hostedRunningStartedAt(input: {
+  reported: number;
+  remembered: number;
+  createdAt: string;
+  userCount: number;
+  now: number;
+}): number {
+  if (input.reported > 0) return input.reported;
+  if (input.userCount === 1) {
+    const parsed = Date.parse(input.createdAt);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= input.now) return parsed;
+  }
+  if (input.remembered > 0) return input.remembered;
+  if (input.userCount === 0) return 0;
+  return input.now;
 }
 
 /**

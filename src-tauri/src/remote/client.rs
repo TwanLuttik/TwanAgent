@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use russh::client::{self, AuthResult, Handler};
 use russh::keys::{decode_secret_key, key::PrivateKeyWithHashAlg, load_secret_key};
 use russh::ChannelMsg;
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
@@ -15,6 +16,7 @@ use crate::process::WindowlessCommand;
 
 struct AcceptHandler {
     presented: Arc<Mutex<Option<KnownHost>>>,
+    expected: Option<KnownHost>,
 }
 
 impl Handler for AcceptHandler {
@@ -26,17 +28,95 @@ impl Handler for AcceptHandler {
     ) -> impl std::future::Future<Output = std::result::Result<bool, Self::Error>> + Send {
         let slot = self.presented.clone();
         let host = host_from_key(server_public_key);
+        // A refusal still keeps the fingerprint. Trust is the stored row, not this callback's default.
+        let trusted = ssh::presented_key_is_trusted(self.expected.as_ref(), &host);
         async move {
             *slot.lock().await = Some(host);
-            Ok(true)
+            Ok(trusted)
         }
+    }
+}
+
+struct ChildSlot {
+    child: StdMutex<Option<tokio::process::Child>>,
+    alive: Arc<AtomicBool>,
+}
+
+impl Default for ChildSlot {
+    fn default() -> Self {
+        Self {
+            child: StdMutex::new(None),
+            alive: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl ChildSlot {
+    fn kill(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let Ok(mut guard) = self.child.lock() else {
+            return;
+        };
+        let Some(child) = guard.as_mut() else {
+            return;
+        };
+        if let Some(pid) = child.id() {
+            kill_pid(pid);
+        }
+        let _ = child.start_kill();
+    }
+
+    fn exited(&self) -> bool {
+        let Ok(mut guard) = self.child.lock() else {
+            return false;
+        };
+        let Some(child) = guard.as_mut() else {
+            return true;
+        };
+        matches!(child.try_wait(), Ok(Some(_)))
+    }
+}
+
+impl Drop for ChildSlot {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let Ok(slot) = self.child.get_mut() else {
+            return;
+        };
+        if let Some(child) = slot.as_mut() {
+            if let Some(pid) = child.id() {
+                kill_pid(pid);
+            }
+            let _ = child.start_kill();
+        }
+    }
+}
+
+pub(crate) fn kill_pid(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
     }
 }
 
 pub struct LiveSession {
     handle: Arc<Mutex<client::Handle<AcceptHandler>>>,
     /// russh allows one channel at a time on this handle. A write and a tree scan must not overlap.
-    channel: Arc<std::sync::Mutex<()>>,
+    channel: Arc<StdMutex<()>>,
+    alive: Arc<AtomicBool>,
+    child: Arc<ChildSlot>,
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        self.child.kill();
+    }
 }
 
 impl SshSession for LiveSession {
@@ -45,7 +125,21 @@ impl SshSession for LiveSession {
     }
 
     fn alive(&self) -> bool {
-        true
+        if !self.alive.load(Ordering::SeqCst) || self.child.exited() {
+            self.alive.store(false, Ordering::SeqCst);
+            return false;
+        }
+        match self.handle.try_lock() {
+            Ok(handle) => {
+                if handle.is_closed() {
+                    self.alive.store(false, Ordering::SeqCst);
+                    return false;
+                }
+                true
+            }
+            // A command is using the handle. That session was alive when the call started.
+            Err(_) => true,
+        }
     }
 
     fn exec_stream(
@@ -71,12 +165,15 @@ impl SshSession for LiveSession {
         let command = ssh::remote_shell_command(&request.cwd, &request.command)?;
         let timeout = Duration::from_secs(request.timeout_secs.max(1));
         let handle = self.handle.clone();
+        let alive = self.alive.clone();
         let _turn = self.channel.lock().unwrap_or_else(|err| err.into_inner());
         let (tx, rx) = std::sync::mpsc::channel();
         let body = stdin.to_vec();
         ssh_runtime().spawn(async move {
             let handle = handle.lock().await;
-            run_exec_stream(&handle, &command, &body, timeout, tx).await;
+            if !run_exec_stream(&handle, &command, &body, timeout, tx).await {
+                alive.store(false, Ordering::SeqCst);
+            }
         });
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -111,25 +208,55 @@ enum StreamPiece {
     Failed(String),
 }
 
+/// A timeout or a missing status is not success. `None` means "do not emit Exit".
+pub(crate) fn exit_to_report(status: Option<i32>, timed_out: bool) -> Option<i32> {
+    if timed_out {
+        None
+    } else {
+        status
+    }
+}
+
+enum StreamNote {
+    Exit(i32),
+    Eof,
+    Close,
+    Gone,
+}
+
+/// `true` when this channel message is the end of the command.
+/// OpenSSH sends EOF, then `exit-status`, then close. Stopping on EOF drops the
+/// status, and a command that printed `status installed` is reported as a failure.
+fn stream_note_ends(note: StreamNote, exit_code: &mut Option<i32>) -> bool {
+    match note {
+        StreamNote::Exit(code) => {
+            *exit_code = Some(code);
+            false
+        }
+        StreamNote::Eof => false,
+        StreamNote::Close | StreamNote::Gone => true,
+    }
+}
+
 async fn run_exec_stream(
     handle: &client::Handle<AcceptHandler>,
     command: &str,
     stdin: &[u8],
     timeout: Duration,
     tx: std::sync::mpsc::Sender<StreamPiece>,
-) {
+) -> bool {
     let channel = match handle.channel_open_session().await {
         Ok(channel) => channel,
         Err(err) => {
             let _ = tx.send(StreamPiece::Failed(format!(
                 "could not open SSH channel: {err}"
             )));
-            return;
+            return false;
         }
     };
     if let Err(err) = channel.exec(true, command).await {
         let _ = tx.send(StreamPiece::Failed(format!("could not run command: {err}")));
-        return;
+        return false;
     }
     // The session handle is locked for this whole call, so nothing else can read window
     // updates. The channel has to be read on its own task or a multi-megabyte copy fills
@@ -140,18 +267,25 @@ async fn run_exec_stream(
     let reading = tokio::spawn(async move {
         let mut exit_code = None;
         loop {
-            match reader.wait().await {
+            let note = match reader.wait().await {
                 Some(ChannelMsg::Data { data }) => {
                     let _ = read_tx.send(StreamPiece::Out(data.to_vec()));
+                    continue;
                 }
                 Some(ChannelMsg::ExtendedData { data, ext: _ }) => {
                     let _ = read_tx.send(StreamPiece::Err(data.to_vec()));
+                    continue;
                 }
                 Some(ChannelMsg::ExitStatus { exit_status }) => {
-                    exit_code = Some(exit_status as i32);
+                    StreamNote::Exit(exit_status as i32)
                 }
-                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
-                _ => {}
+                Some(ChannelMsg::Eof) => StreamNote::Eof,
+                Some(ChannelMsg::Close) => StreamNote::Close,
+                None => StreamNote::Gone,
+                _ => continue,
+            };
+            if stream_note_ends(note, &mut exit_code) {
+                break;
             }
         }
         exit_code
@@ -163,7 +297,7 @@ async fn run_exec_stream(
         if started.elapsed() > timeout {
             let _ = tx.send(StreamPiece::TimedOut);
             reading.abort();
-            return;
+            return true;
         }
         let end = (sent + 32 * 1024).min(stdin.len());
         match tokio::time::timeout(Duration::from_secs(30), writer.write_all(&stdin[sent..end]))
@@ -178,7 +312,7 @@ async fn run_exec_stream(
                     "the copy stopped while sending the program: {err}"
                 )));
                 reading.abort();
-                return;
+                return true;
             }
             Err(_) => {
                 let _ = tx.send(StreamPiece::Failed(
@@ -186,7 +320,7 @@ async fn run_exec_stream(
                         .into(),
                 ));
                 reading.abort();
-                return;
+                return true;
             }
         }
     }
@@ -194,18 +328,19 @@ async fn run_exec_stream(
         let _ = tokio::time::timeout(Duration::from_secs(15), writer.shutdown()).await;
     }
     drop(writer);
-    let exit_code = match tokio::time::timeout(timeout, reading).await {
-        Ok(Ok(code)) => code,
-        Ok(Err(_)) => None,
-        Err(_) => {
-            let _ = tx.send(StreamPiece::TimedOut);
-            let _ = tx.send(StreamPiece::Exit(0));
-            return;
-        }
+    let (timed_out, status) = match tokio::time::timeout(timeout, reading).await {
+        Ok(Ok(code)) => (false, code),
+        Ok(Err(_)) => (false, None),
+        Err(_) => (true, None),
     };
-    // A channel that closed after printing its report did finish. Over a Tailscale hop the
-    // exit status sometimes never arrives, and the caller then shows the report itself as the error.
-    let _ = tx.send(StreamPiece::Exit(exit_code.unwrap_or(0)));
+    if timed_out {
+        let _ = tx.send(StreamPiece::TimedOut);
+    }
+    // Do not invent 0. A missing status stays missing so callers can fail it.
+    if let Some(code) = exit_to_report(status, timed_out) {
+        let _ = tx.send(StreamPiece::Exit(code));
+    }
+    true
 }
 
 pub struct LiveConnector;
@@ -225,6 +360,12 @@ impl SshConnector for LiveConnector {
     }
 }
 
+fn ssh_endpoint(machine: &Machine) -> Result<(String, String)> {
+    let user = super::config::validate_user(&machine.user)?;
+    let host = super::config::validate_host(&machine.host)?;
+    Ok(super::config::ssh_login(&user, &host))
+}
+
 async fn connect_live(
     machine: &Machine,
     auth: AuthUse<'_>,
@@ -234,20 +375,60 @@ async fn connect_live(
         keepalive_interval: Some(Duration::from_secs(30)),
         ..client::Config::default()
     });
+    let data_dir = crate::state::app_data_dir();
+    let known = ssh::KnownHosts::load(&data_dir);
+    let expected = known
+        .rows
+        .iter()
+        .find(|row| row.host == machine.host && row.port == machine.port)
+        .filter(|row| known.stored_host_is_trusted(&row.host, row.port))
+        .cloned();
+    if let Some(expected) = &expected {
+        // The OpenSSH file needs the raw key. `ssh -v` only prints the fingerprint.
+        // ssh-keyscan does not authenticate; a mismatch is ignored so a changed key
+        // is not written over the pin.
+        if let Some(public_key) = keyscan_public_key(machine, expected) {
+            let _ = ssh::upsert_openssh_host_key(
+                &data_dir,
+                &machine.host,
+                machine.port,
+                &expected.key_type,
+                &public_key,
+            );
+        }
+    }
+    let known_path = ssh::ensure_openssh_known_hosts(&data_dir)?;
+    let (ssh_user, ssh_host) = ssh_endpoint(machine)?;
     let presented_slot = Arc::new(Mutex::new(None));
+    let alive = Arc::new(AtomicBool::new(true));
+    let child = Arc::new(ChildSlot::default());
     let handler = AcceptHandler {
         presented: presented_slot.clone(),
+        expected: expected.clone(),
     };
     // System ssh applies ~/.ssh/config, keys, and ProxyJump. A raw TCP connect does not.
-    let (ssh_user, ssh_host) = super::config::ssh_login(&machine.user, &machine.host);
-    let mut handle =
-        connect_with_system_ssh(config, &ssh_user, &ssh_host, machine.port, handler).await?;
-    authenticate(&mut handle, machine, &auth).await?;
+    let mut handle = connect_with_system_ssh(
+        config,
+        &known_path,
+        &ssh_user,
+        &ssh_host,
+        machine.port,
+        alive.clone(),
+        child.clone(),
+        handler,
+    )
+    .await?;
     let presented = presented_slot
         .lock()
         .await
         .clone()
         .ok_or_else(|| Error::Other("server did not present a host key".into()))?;
+    if !ssh::presented_key_is_trusted(expected.as_ref(), &presented) {
+        alive.store(false, Ordering::SeqCst);
+        child.kill();
+        return Err(Error::Other("host key is not trusted".into()));
+    }
+    authenticate(&mut handle, machine, &auth).await?;
     let host = KnownHost {
         host: machine.host.clone(),
         port: machine.port,
@@ -257,34 +438,136 @@ async fn connect_live(
     Ok((
         Box::new(LiveSession {
             handle: Arc::new(Mutex::new(handle)),
-            channel: Arc::new(std::sync::Mutex::new(())),
+            channel: Arc::new(StdMutex::new(())),
+            alive,
+            child,
         }),
         host,
     ))
 }
 
+fn ssh_transport_args(known_hosts: &Path, user: &str, host: &str, port: u16) -> Vec<String> {
+    vec![
+        "-W".into(),
+        format!("{host}:{port}"),
+        "-p".into(),
+        port.to_string(),
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        "ConnectTimeout=8".into(),
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
+        "-o".into(),
+        format!(
+            "UserKnownHostsFile={}",
+            ssh::openssh_config_token(&known_hosts.display().to_string())
+        ),
+        "-o".into(),
+        "GlobalKnownHostsFile=/dev/null".into(),
+        "-o".into(),
+        "UpdateHostKeys=no".into(),
+        "--".into(),
+        format!("{user}@{host}"),
+    ]
+}
+
+/// Fingerprint only. No password, no agent key, and the key is not written anywhere.
+fn ssh_probe_args(user: &str, host: &str, port: u16) -> Vec<String> {
+    vec![
+        "-v".into(),
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        "PreferredAuthentications=none".into(),
+        "-o".into(),
+        "NumberOfPasswordPrompts=0".into(),
+        "-o".into(),
+        "StrictHostKeyChecking=no".into(),
+        "-o".into(),
+        "UserKnownHostsFile=/dev/null".into(),
+        "-o".into(),
+        "GlobalKnownHostsFile=/dev/null".into(),
+        "-o".into(),
+        "UpdateHostKeys=no".into(),
+        "-o".into(),
+        "ConnectTimeout=8".into(),
+        "-p".into(),
+        port.to_string(),
+        "--".into(),
+        format!("{user}@{host}"),
+    ]
+}
+
+/// Fingerprint only. `PreferredAuthentications=none` sends no password and no agent key.
+pub fn probe_host_key(machine: &Machine) -> Result<KnownHost> {
+    let (ssh_user, ssh_host) = ssh_endpoint(machine)?;
+    let args = ssh_probe_args(&ssh_user, &ssh_host, machine.port);
+    let output = std::process::Command::new("ssh")
+        .args(&args)
+        .output()
+        .map_err(|err| Error::Other(format!("could not start ssh: {err}")))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let Some((key_type, fingerprint)) = ssh::parse_server_host_key(&stderr) else {
+        return Err(Error::Other(format!(
+            "could not read the host key for {}",
+            machine.host
+        )));
+    };
+    Ok(KnownHost {
+        host: machine.host.clone(),
+        port: machine.port,
+        key_type,
+        fingerprint,
+    })
+}
+
+/// Write the raw OpenSSH key for a fingerprint we already trust.
+/// ssh-keyscan does not use ProxyJump and does not authenticate.
+pub fn pin_openssh_key(data_dir: &Path, machine: &Machine, expected: &KnownHost) -> Result<()> {
+    let Some(public_key) = keyscan_public_key(machine, expected) else {
+        return Ok(());
+    };
+    ssh::upsert_openssh_host_key(
+        data_dir,
+        &machine.host,
+        machine.port,
+        &expected.key_type,
+        &public_key,
+    )
+}
+
+/// `ssh -v` does not print the raw key, so the OpenSSH known_hosts line comes from
+/// `ssh-keyscan` only after its fingerprint matches the key we already trust.
+/// ssh-keyscan does not use ProxyJump and does not authenticate.
+fn keyscan_public_key(machine: &Machine, expected: &KnownHost) -> Option<String> {
+    let host = super::config::validate_host(&machine.host).ok()?;
+    if host.starts_with('-') {
+        return None;
+    }
+    let output = std::process::Command::new("ssh-keyscan")
+        .args(["-T", "5", "-p", &machine.port.to_string(), "--", &host])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    ssh::matching_keyscan_key(&text, &expected.fingerprint, &expected.key_type)
+}
+
 /// Use the system `ssh` as the transport so `~/.ssh/config`, keys, and the agent apply.
 async fn connect_with_system_ssh(
     config: Arc<client::Config>,
+    known_hosts: &Path,
     user: &str,
     host: &str,
     port: u16,
+    alive: Arc<AtomicBool>,
+    child_slot: Arc<ChildSlot>,
     handler: AcceptHandler,
 ) -> Result<client::Handle<AcceptHandler>> {
     let mut command = tokio::process::Command::new("ssh");
     command.hide_console_window();
     command
-        .arg("-W")
-        .arg(format!("{host}:{port}"))
-        .arg("-p")
-        .arg(port.to_string())
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=8")
-        .arg("-o")
-        .arg("StrictHostKeyChecking=accept-new")
-        .arg(format!("{user}@{host}"))
+        .args(ssh_transport_args(known_hosts, user, host, port))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -300,14 +583,23 @@ async fn connect_with_system_ssh(
         .take()
         .ok_or_else(|| Error::Other("ssh did not provide a connection".into()))?;
     let stderr = child.stderr.take();
+    {
+        let mut slot = child_slot
+            .child
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *slot = Some(child);
+    }
     let stream = SshProcess {
-        _child: child,
+        child: child_slot.clone(),
+        alive,
         read: stdout,
         write: stdin,
     };
     match client::connect_stream(config, stream, handler).await {
         Ok(handle) => Ok(handle),
         Err(err) => {
+            child_slot.kill();
             let note = ssh_failure_note(stderr).await;
             let detail = match note {
                 Some(line) => format!("{err}: {line}"),
@@ -330,9 +622,17 @@ async fn ssh_failure_note(stderr: Option<tokio::process::ChildStderr>) -> Option
 }
 
 struct SshProcess {
-    _child: tokio::process::Child,
+    child: Arc<ChildSlot>,
+    alive: Arc<AtomicBool>,
     read: tokio::process::ChildStdout,
     write: tokio::process::ChildStdin,
+}
+
+impl Drop for SshProcess {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.child.kill();
+    }
 }
 
 impl tokio::io::AsyncRead for SshProcess {
@@ -369,21 +669,45 @@ impl tokio::io::AsyncWrite for SshProcess {
     }
 }
 
+fn host_key_rejected(lower: &str) -> bool {
+    lower.contains("host key")
+        || lower.contains("known_hosts")
+        || lower.contains("verification failed")
+}
+
 fn friendly_ssh_error(host: &str, raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("no route")
-        || lower.contains("os error 65")
-        || lower.contains("disconnected")
-        || lower.contains("connection refused")
-        || lower.contains("timed out")
-        || lower.contains("network is unreachable")
-    {
+    // russh says "disconnected" when ssh exits. A host-key refusal is not the machine being off.
+    if host_key_rejected(&lower) {
+        return format!("The host key for {host} was not accepted.");
+    }
+    if ssh_down(&lower) {
         format!("{host} did not answer. It may be offline or on another network.")
     } else if lower.contains("permission denied") || lower.contains("auth") {
         format!("SSH rejected the login for {host}. Your existing key was tried.")
     } else {
         format!("could not connect to {host}: {raw}")
     }
+}
+
+fn ssh_down(lower: &str) -> bool {
+    lower.contains("no route")
+        || lower.contains("os error 65")
+        || lower.contains("disconnected")
+        || lower.contains("connection refused")
+        || lower.contains("timed out")
+        || lower.contains("network is unreachable")
+        || lower.contains("did not answer")
+}
+
+/// The machine never completed an SSH login. Callers that only needed "is it up"
+/// should report offline instead of failing the screen that is talking to another host.
+pub fn host_did_not_answer(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    if host_key_rejected(&lower) {
+        return false;
+    }
+    ssh_down(&lower)
 }
 
 async fn authenticate(
@@ -445,16 +769,12 @@ fn default_private_key() -> Result<russh::keys::PrivateKey> {
 }
 
 fn host_from_key(key: &russh::keys::PublicKey) -> KnownHost {
-    let bytes = key.to_bytes().unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    let fingerprint = format!(
-        "SHA256:{}",
-        base64::Engine::encode(&base64::engine::general_purpose::STANDARD_NO_PAD, digest)
-    );
+    // Hash the SSH wire blob (algorithm, then key), the same bytes OpenSSH fingerprints.
+    let fingerprint = key.fingerprint(russh::keys::HashAlg::Sha256).to_string();
     KnownHost {
         host: String::new(),
         port: 0,
-        key_type: key.algorithm().to_string(),
+        key_type: key.algorithm().as_str().to_string(),
         fingerprint,
     }
 }
@@ -489,5 +809,54 @@ mod tests {
         let host = host_from_key(&key.public_key());
         assert!(host.fingerprint.starts_with("SHA256:"));
         assert!(!host.key_type.is_empty());
+    }
+
+    #[test]
+    fn a_dead_host_is_not_a_login_failure() {
+        let message = friendly_ssh_error("100.68.3.112", "connect timed out");
+        assert!(host_did_not_answer(&message));
+        assert!(!host_did_not_answer(
+            "SSH rejected the login for 100.127.137.60. Your existing key was tried."
+        ));
+    }
+
+    #[test]
+    fn a_host_key_refusal_is_not_an_offline_machine() {
+        let message = friendly_ssh_error(
+            "100.127.137.60",
+            "Disconnected: Host key verification failed.",
+        );
+        assert!(!host_did_not_answer(&message));
+        assert!(message.contains("host key"));
+    }
+
+    #[test]
+    fn eof_before_exit_status_still_keeps_the_status() {
+        let mut exit_code = None;
+        let mut ended = false;
+        for note in [StreamNote::Eof, StreamNote::Exit(0), StreamNote::Close] {
+            if stream_note_ends(note, &mut exit_code) {
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended);
+        assert_eq!(exit_code, Some(0));
+    }
+
+    #[test]
+    fn the_ssh_transport_quotes_a_known_hosts_path_that_contains_a_space() {
+        let path = std::path::Path::new(
+            "/Users/twanluttik/Library/Application Support/app.twanagent.desktop-dev/ssh_known_hosts",
+        );
+        let args = ssh_transport_args(path, "twanluttik", "100.127.137.60", 22);
+        let file = args
+            .iter()
+            .find(|arg| arg.starts_with("UserKnownHostsFile="))
+            .expect("known hosts option");
+        assert_eq!(
+            file,
+            "UserKnownHostsFile=\"/Users/twanluttik/Library/Application Support/app.twanagent.desktop-dev/ssh_known_hosts\""
+        );
     }
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
+import { Switch } from "../../components/ui/switch";
 import { McpAddDialog } from "../../components/McpAddDialog";
 import type { McpCatalogRow } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
@@ -62,7 +63,7 @@ export function McpPane() {
         </Button>
       }
     >
-      <Group title="Servers">
+      <Group title="Servers" scroll={rows.length > 6}>
         {rows.length === 0 ? <p className="m-0 px-3.5 py-3 text-[12px] text-muted">No servers yet.</p> : null}
         {rows.map((row) => {
           const pending = confirmRemove === row.name;
@@ -83,13 +84,7 @@ export function McpPane() {
                 }}
                 className="shrink-0"
               >
-                <span className={`relative block h-5 w-9 rounded-full ${row.default_enabled ? "bg-accent" : "bg-ink/20"}`}>
-                  <span
-                    className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow-sm transition-transform ${
-                      row.default_enabled ? "translate-x-4" : ""
-                    }`}
-                  />
-                </span>
+                <Switch on={row.default_enabled} />
               </button>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium text-ink">{row.name}</div>

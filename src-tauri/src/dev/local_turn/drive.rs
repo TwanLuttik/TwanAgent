@@ -567,12 +567,7 @@ impl RoundWait {
         // Register before the request starts. Stop during the handshake has to find this flag,
         // not a map that is still empty until the HTTP call returns.
         let cancel = if let Ok(mut map) = super::super::chat::streams().lock() {
-            let flag = map
-                .get(&stream_id)
-                .cloned()
-                .unwrap_or_else(|| cancel.clone());
-            map.insert(stream_id.clone(), flag.clone());
-            flag
+            super::super::chat::claim_stream_flag(&mut map, &stream_id, cancel)
         } else {
             cancel
         };
@@ -690,7 +685,12 @@ pub(super) fn stream_round(
     }
 }
 
-fn dispatch_file(workspace: &Path, permission: &str, name: &str, arguments: &str) -> String {
+pub(super) fn dispatch_file(
+    workspace: &Path,
+    permission: &str,
+    name: &str,
+    arguments: &str,
+) -> String {
     let args = parse_args(arguments);
     let rel = str_arg(&args, "path");
     // The chat already shows this shape. A missing folder is an empty list.

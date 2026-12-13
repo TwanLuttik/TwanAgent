@@ -24,7 +24,7 @@ use crate::state::AppState;
 use drive::Round;
 
 const EVENT: &str = "dev-local-turn";
-pub(super) const FAILURE_PREFIX: &str = "Couldn't continue: ";
+pub(crate) const FAILURE_PREFIX: &str = "Couldn't continue: ";
 const EMPTY_REPLY: &str = "Grok returned an empty reply.";
 const CONTEXT_LIMIT_MESSAGE: &str =
     "This conversation is over the context size you chose. Start a new chat, or pick a larger context size.";
@@ -124,6 +124,7 @@ fn emit(
             thinking: None,
             reasoning_items: None,
             conversation: saved,
+            epoch: 0,
         },
     );
 }
@@ -234,6 +235,11 @@ fn live(id: &str) -> Option<Arc<LiveTurn>> {
     turns().lock().ok().and_then(|map| map.get(id).cloned())
 }
 
+/// True while a local turn for this chat is still running.
+pub(crate) fn is_live(id: &str) -> bool {
+    live(id).is_some_and(|turn| !turn.cancel.load(Ordering::Relaxed))
+}
+
 /// Start the turn and return. Events arrive on `dev-local-turn` until `idle`.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dev_local_turn_start(
@@ -255,7 +261,12 @@ pub async fn dev_local_turn_start(
 }
 
 /// Register the turn, then run it off this thread. Safe to call from a turn that is already running.
-fn spawn_local_turn(app: &AppHandle, data_dir: &Path, workspace: &Path, request: LocalTurnStart) {
+pub(crate) fn spawn_local_turn(
+    app: &AppHandle,
+    data_dir: &Path,
+    workspace: &Path,
+    request: LocalTurnStart,
+) {
     let id = request.conversation_id.trim().to_string();
     if id.is_empty() {
         return;
@@ -285,6 +296,7 @@ fn spawn_local_turn(app: &AppHandle, data_dir: &Path, workspace: &Path, request:
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             drive::drive(&app_for_turn, &data_dir, &workspace, &request, &live_turn)
         }));
+        let panicked = outcome.is_err();
         if let Err(panic) = outcome {
             let text = panic
                 .downcast_ref::<String>()
@@ -292,6 +304,22 @@ fn spawn_local_turn(app: &AppHandle, data_dir: &Path, workspace: &Path, request:
                 .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_string()))
                 .unwrap_or_else(|| "the turn stopped unexpectedly".into());
             emit(&app_for_turn, &id, "error", Some(text), None, None);
+        }
+        // A replaced turn was cancelled so a newer one could run. It must not
+        // mark the task failed, and it must not start the bot's reply.
+        let replaced = turns().lock().ok().is_some_and(|map| {
+            map.get(&id)
+                .is_some_and(|slot| !Arc::ptr_eq(slot, &live_turn))
+        });
+        if !replaced {
+            crate::dev::bot_home::note_finished_task(
+                &app_for_turn,
+                &data_dir,
+                &request.workspace,
+                &id,
+                live_turn.cancel.load(Ordering::Relaxed),
+                panicked,
+            );
         }
         emit(&app_for_turn, &id, "idle", None, None, None);
         if let Ok(mut map) = turns().lock() {
@@ -936,6 +964,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived: false,
+            instructions: String::new(),
+            parent_id: None,
         };
         let store = crate::dev::conv::conv_store_dir(dir.path(), ws);
         crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))

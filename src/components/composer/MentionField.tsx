@@ -15,6 +15,7 @@ import {
 import { attachmentFilesFromClipboard, imageSpans } from "../../lib/image";
 import { FileIcon } from "../FileIcon";
 import { Symbol } from "../Symbol";
+import { menuPanelClass, popoverClass } from "../ui/styles";
 import { MODEL_MENU_EASE } from "./menuEase";
 
 /** Caret box inside a textarea, so the mention menu can sit just above it. */
@@ -151,7 +152,7 @@ export function MentionMenu({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.16, ease: MODEL_MENU_EASE }}
       style={{ left: box?.left ?? -9999, top: box?.top ?? 0, width: box?.width ?? 320, visibility: box ? "visible" : "hidden" }}
-      className="fixed z-50 max-h-56 origin-bottom overflow-auto rounded-lg border border-line/25 bg-canvas py-1 shadow-card"
+      className={`fixed z-50 max-h-56 origin-bottom overflow-auto ${menuPanelClass}`}
     >
       {rows.map((item, row) => {
         const current = row === index;
@@ -167,8 +168,8 @@ export function MentionMenu({
               event.preventDefault();
               onPick(item);
             }}
-            className={`flex h-7 w-full cursor-pointer items-center gap-2 px-2.5 text-left text-[12px] transition-colors duration-150 hover:bg-wash ${
-              current ? "bg-wash font-medium text-ink" : "text-ink/80"
+            className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-[5px] px-2 text-left text-[13px] hover:bg-wash ${
+              current ? "bg-select font-medium text-ink" : "text-ink/80"
             }`}
           >
             {item.icon === "folder" ? (
@@ -492,7 +493,7 @@ function PasteHover({
       {paste && box
         ? createPortal(
         <div
-          className="fixed z-[80] flex items-center gap-0.5 rounded-md border border-line bg-canvas p-0.5 shadow-card"
+          className={`fixed z-[80] flex items-center gap-0.5 p-0.5 ${popoverClass}`}
           style={{ left: box.left, top: Math.max(8, box.top - 30) }}
           onMouseEnter={() => setHover(paste.id)}
           onMouseLeave={() => setHover((current) => (current === paste.id ? null : current))}
@@ -588,7 +589,7 @@ function PasteEditor({
   onCancel: () => void;
 }) {
   return (
-    <div className="absolute inset-x-2 bottom-full z-30 mb-1 rounded-lg border border-line bg-canvas p-2 shadow-card">
+    <div className={`absolute inset-x-2 bottom-full z-30 mb-1 p-2 ${popoverClass}`}>
       <textarea
         value={text}
         aria-label="Edit pasted text"

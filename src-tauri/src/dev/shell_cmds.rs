@@ -5,7 +5,6 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::dev::off_main;
 use crate::error::{Error, Result};
-use crate::process::WindowlessCommand;
 use crate::state::AppState;
 
 /// http(s) only. `open` would also launch local files and custom URL schemes.
@@ -75,16 +74,7 @@ pub fn dev_reveal_folder(state: State<'_, AppState>, path: String) -> Result<()>
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_open_url(url: String) -> Result<()> {
     let url = browser_url(&url)?;
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(&url).status()
-    } else if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd")
-            .hide_console_window()
-            .args(["/C", "start", "", &url])
-            .status()
-    } else {
-        std::process::Command::new("xdg-open").arg(&url).status()
-    };
+    let status = crate::dev::mcp::open_with(&url);
     match status {
         Ok(code) if code.success() => Ok(()),
         Ok(_) => Err(Error::Other("could not open the link".into())),

@@ -13,13 +13,48 @@ const READ_LIMIT: usize = 400_000;
 const WRITE_LIMIT: usize = 2_000_000;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// A note whose lifetime was erased so it can sit in a thread local for one command.
+#[derive(Clone, Copy)]
+struct LiveNote(*mut (dyn FnMut(&str) + 'static));
+
 thread_local! {
     static COMMAND_CANCEL: std::cell::Cell<Option<Arc<AtomicBool>>> = const { std::cell::Cell::new(None) };
+    static COMMAND_NOTE: std::cell::Cell<Option<LiveNote>> = const { std::cell::Cell::new(None) };
 }
 
 /// The turn sets this so Stop can kill the command `run_command` is waiting on.
 pub fn set_command_cancel(flag: Option<Arc<AtomicBool>>) {
     COMMAND_CANCEL.with(|slot| slot.set(flag));
+}
+
+/// Call `note` while `body` runs a command. A line is output. An empty line means
+/// the command is still going and has not printed anything new.
+pub fn with_command_note<T>(note: &mut dyn FnMut(&str), body: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            COMMAND_NOTE.with(|slot| slot.set(None));
+        }
+    }
+    let local: *mut (dyn FnMut(&str) + '_) = note;
+    // The note lives on this stack until `body` returns. The pointer is cleared before then.
+    let erased: *mut (dyn FnMut(&str) + 'static) = unsafe { std::mem::transmute(local) };
+    COMMAND_NOTE.with(|slot| slot.set(Some(LiveNote(erased))));
+    let _clear = Clear;
+    body()
+}
+
+fn note_command(line: &str) {
+    let Some(ptr) = COMMAND_NOTE.with(|slot| slot.take()) else {
+        return;
+    };
+    // The pointer is only used on this thread, and only until `with_command_note` returns.
+    unsafe { (*ptr.0)(line) }
+    COMMAND_NOTE.with(|slot| {
+        if slot.get().is_none() {
+            slot.set(Some(ptr));
+        }
+    });
 }
 
 pub fn read_file(workspace: &Path, rel: &str) -> Result<String> {
@@ -481,6 +516,8 @@ fn run_command_timed(
     let mut out = Vec::new();
     let mut err = Vec::new();
     let started = std::time::Instant::now();
+    let mut noted_at = std::time::Instant::now();
+    let mut noted_len = 0usize;
     let status = loop {
         drain_pipe(stdout.as_mut(), &mut out);
         drain_pipe(stderr.as_mut(), &mut err);
@@ -488,6 +525,7 @@ fn run_command_timed(
             kill_child(&mut child);
             return Ok("Skipped: stopped.".into());
         }
+        note_command_output(&out, &err, &mut noted_at, &mut noted_len);
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() > timeout => {
@@ -500,7 +538,58 @@ fn run_command_timed(
     };
     drain_pipe(stdout.as_mut(), &mut out);
     drain_pipe(stderr.as_mut(), &mut err);
+    note_command_output(&out, &err, &mut noted_at, &mut noted_len);
     format_output(&out, &err, &status)
+}
+
+/// Tell the turn what the command is doing. The first new line is immediate.
+/// After that, at most every 400ms. A quiet command still checks in every 2s
+/// so a follower can see the turn is alive.
+fn note_command_output(
+    out: &[u8],
+    err: &[u8],
+    noted_at: &mut std::time::Instant,
+    noted_len: &mut usize,
+) {
+    let total = out.len() + err.len();
+    let changed = total != *noted_len;
+    let quiet = noted_at.elapsed() >= Duration::from_secs(2);
+    if !changed && !quiet {
+        return;
+    }
+    if changed && *noted_len > 0 && noted_at.elapsed() < Duration::from_millis(400) && !quiet {
+        return;
+    }
+    *noted_at = std::time::Instant::now();
+    *noted_len = total;
+    if changed {
+        note_command(&command_note_line(out, err));
+    } else {
+        note_command("");
+    }
+}
+
+fn command_note_line(out: &[u8], err: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(out).into_owned();
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&String::from_utf8_lossy(err));
+    }
+    let line = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let mut chars = line.chars();
+    let short: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("{short}…")
+    } else {
+        short
+    }
 }
 
 fn drain_pipe(pipe: Option<&mut impl Read>, buf: &mut Vec<u8>) {
@@ -530,6 +619,11 @@ fn set_nonblocking(file: &impl std::os::fd::AsRawFd) {
     }
     const F_GETFL: i32 = 3;
     const F_SETFL: i32 = 4;
+    // Linux is 0x800. The macOS value (0x4) leaves the pipe blocking, so a
+    // command that prints nothing never returns to the Stop check.
+    #[cfg(target_os = "linux")]
+    const O_NONBLOCK: i32 = 0x800;
+    #[cfg(not(target_os = "linux"))]
     const O_NONBLOCK: i32 = 0x0004;
     unsafe {
         let flags = fcntl(fd, F_GETFL);
@@ -693,6 +787,90 @@ mod tests {
             assert!(read_file(root.path(), "filelink").is_err());
         }
         let _ = (root, outside);
+    }
+
+    #[test]
+    fn a_command_reports_output_while_it_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let slot = seen.clone();
+        let mut note = move |line: &str| {
+            slot.lock().unwrap().push(line.to_string());
+        };
+        let text = with_command_note(&mut note, || {
+            run_command_timed(
+                root.path(),
+                "echo hello-from-command",
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap()
+        });
+        assert!(text.contains("hello-from-command"), "{text}");
+        let lines = seen.lock().unwrap().clone();
+        assert!(
+            lines.iter().any(|line| line.contains("hello-from-command")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn stop_kills_a_command_that_has_not_printed_anything() {
+        let root = tempfile::tempdir().unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let flag2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag2.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let text = run_command_timed(
+            root.path(),
+            "sleep 30",
+            Some(&flag),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "stop took {:?}",
+            started.elapsed()
+        );
+        assert!(text.contains("Skipped: stopped."), "{text}");
+    }
+
+    #[test]
+    fn stop_kills_the_pipeline_not_just_the_shell() {
+        let root = tempfile::tempdir().unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let flag2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag2.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let text = run_command_timed(
+            root.path(),
+            "sleep 30 & echo $! > child.pid; wait",
+            Some(&flag),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "stop took {:?}",
+            started.elapsed()
+        );
+        assert!(text.contains("Skipped: stopped."), "{text}");
+        let pid = std::fs::read_to_string(root.path().join("child.pid")).unwrap();
+        let pid = pid.trim();
+        std::thread::sleep(Duration::from_millis(100));
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        assert!(!alive, "child {pid} was still running");
     }
 
     #[test]

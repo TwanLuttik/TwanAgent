@@ -30,7 +30,7 @@ export function OptionSelector({
             onChoose(option.letter);
             timer.current = setTimeout(() => setLocked(false), 1500);
           }}
-          className="flex items-start gap-2.5 rounded-xl border border-line/55 bg-panel px-3 py-2 text-left hover:border-line hover:bg-wash disabled:opacity-60"
+          className="flex items-start gap-2.5 rounded-[8px] border border-line bg-panel px-2.5 py-1.5 text-left hover:bg-wash disabled:opacity-40"
         >
           <span className="mt-px flex size-5 shrink-0 items-center justify-center rounded-md bg-inset text-[11px] font-medium text-ink">
             {option.letter}

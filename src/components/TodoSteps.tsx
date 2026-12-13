@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { AgentTodo, TodoStatus } from "../lib/todo";
 import { Symbol } from "./Symbol";
+import { cardClass } from "./ui/styles";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const DURATION = 0.32;
@@ -45,7 +46,7 @@ export function TodoSteps({
             transition={{ duration: DURATION, ease: EASE }}
             className="absolute inset-x-0 bottom-full z-30 px-0 pb-1.5"
           >
-            <div className="max-h-[14rem] overflow-y-auto rounded-2xl border border-line/50 bg-panel px-3 py-2.5 shadow-card">
+            <div className={`max-h-[14rem] overflow-y-auto px-3 py-2.5 ${cardClass}`}>
               <ol aria-label="Task list" className="m-0 list-none p-0">
                 <AnimatePresence initial={false}>
                   {todos.map((todo, index) => (

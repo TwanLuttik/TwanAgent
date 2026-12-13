@@ -348,6 +348,8 @@ export function transcriptItems(messages: ChatMessage[]): TranscriptItem[] {
     const commands = calls.map((call) => toolDetail(call));
     const callIds = calls.map((call) => call.id);
     const files = toolTrailFileChanges(calls);
+    // A tool round with no separate thought used the reply for the plan.
+    // That plan is the faded trace, not the answer. The answer is the text with no tool.
     if (reasoning) out.push({ kind: "thinking", content: reasoning });
     if (text) {
       const item: TranscriptItem = { kind: "assistant", content: String(msg.content ?? "") };

@@ -88,6 +88,8 @@ export type MainModel = {
   pendingByChat: Record<string, { text: string; images?: import("../../lib/core").ChatImage[] }[]>;
   pendingPlan: any;
   pendingShell: any;
+  /** Shell prompts for background tasks. The bot thread answers these on the task row. */
+  shellWaits: { chatId: string; command: string }[];
   permission: any;
   pickContextWindow: MainFn;
   pickEffort: MainFn;
@@ -214,6 +216,12 @@ export type SidebarSlice = {
   /** False until the first frame has every cached chat. The list stays blank until then. */
   sidebarReady: boolean;
   startNewChat: MainFn;
+  /** Name, instructions, and the machine. An empty machine is this Mac. */
+  createBot: MainFn;
+  /** Open a bot from its home. No project workspace is required. */
+  openBot: MainFn;
+  /** Delete the home record after its task chats are gone. */
+  removeBot: MainFn;
   toggleProjectCollapsed: MainFn;
   workspace: string;
 };

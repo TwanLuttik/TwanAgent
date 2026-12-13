@@ -1,29 +1,46 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccountUsageRow } from "../../components/AccountUsageRow";
-import { AllProjectsList } from "../../components/AllProjectsList";
 import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
 import { isMacOS } from "../../components/WindowButtons";
-import { archiveTargets, chatSelectionKey, focusedProjectGroups, groupOwningPath, isSameProject, matchesSidebarQuery, nestGroupedProjects, nextChatSelection, orderSidebarChats, sidebarActivity, sidebarFocusPath, sidebarTodoKey, visibleConversations, type ChatSelection, type ProjectGroupRow, type SidebarChatOrder } from "../../lib/all-projects";
-import { serverDisplayName } from "../../lib/chat-place";
-import { conversationActivityLabel, projectKey, type ChatMessage } from "../../lib/core";
+import { isSameProject, matchesSidebarQuery, sidebarActivity, sidebarFocusPath, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
+import { conversationActivityLabel, folderName, projectKey, type ChatMessage } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
-import { forgetPaneWorkspace } from "../../lib/pane-sessions";
-import { saveConversation } from "../../lib/prefs";
+import { loadSidebarList, saveSidebarList, type SidebarList } from "../../lib/prefs";
 import { projectGitKey, projectGitLabel, sameGitLabels, type ProjectGit } from "../../lib/project-git";
 import { publishProjectGroups } from "../../lib/project-groups";
 import { sidebarTodoBadge, todosInLatestTurn, type TodoBadge } from "../../lib/todo";
 import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { GitWorktree } from "../../lib/tauri.ts";
-import { groupProjectsByWorktree, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, subscribeWorktreeLists, withoutLinkedWorktrees, worktreeNameRevision, worktreeRepoKey, type WorktreeChild } from "../../lib/worktree.ts";
-import { useApp } from "../../state/app-state";
+import { linkedWorktrees, publishWorktreeChats, publishWorktreeLists, subscribeWorktreeLists, withoutLinkedWorktrees, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
 import { NewChatMenu } from "./AppChrome";
 import { useSidebar } from "./context";
-import { ProjectConversations } from "./ProjectConversations";
 import { ActivityDock } from "./SidebarActivity";
+import { BotsNav } from "./BotsNav";
+import { SidebarProjects } from "./SidebarProjects";
+import { ThreadList } from "./ThreadList";
 import { SidebarSearch } from "./SidebarSearch";
+import { UiKitScreen } from "../UiKitScreen";
+import { useAppUpdate } from "../../lib/update-store";
 import { UpdateNotice, VersionChip } from "./UpdateRow";
+
+/** A settled thread is archived, including the copy a linked worktree still holds. */
+function settleWorktreeChat(
+  chats: Record<string, ConversationSummary[]>,
+  id: string,
+): Record<string, ConversationSummary[]> {
+  let changed = false;
+  const next: Record<string, ConversationSummary[]> = {};
+  for (const [key, rows] of Object.entries(chats)) {
+    next[key] = rows.map((row) => {
+      if (row.id !== id || row.archived) return row;
+      changed = true;
+      return { ...row, archived: true };
+    });
+  }
+  return changed ? next : chats;
+}
 
 export function ProjectsNav({
   usageHover,
@@ -72,24 +89,16 @@ export function ProjectsNav({
   favoritePaths?: readonly string[];
   onToggleFavorite?: (path: string) => void;
 }) {
-  const { setFlash } = useApp();
   const {
     activeId,
     allProjectGroups,
     archiveChats,
-    collapsedProjects,
-    deleteProjectFromSidebar,
+    removeChat,
     forgetProjectRow,
-    legacyProjectsRoot,
     openTodoBadge,
     openingId,
-    openProjectFromSidebar,
-    rememberOpenedProject,
     openSidebarChat,
-    switchToProject,
-    openProjectSettings,
     projectSettings,
-    projectsRoot,
     showSettings,
     runningTurns,
     unseenFinished,
@@ -98,45 +107,27 @@ export function ProjectsNav({
     closeDocs,
     closeSettings,
     sidebarReady,
-    reorderProjects,
     startNewChat,
-    toggleProjectCollapsed,
     workspace,
   } = useSidebar();
   const fullPage = Boolean(showUsage || projectSettings);
-  const [picked, setPicked] = useState<ChatSelection[]>([]);
-  const pickAnchor = useRef<ChatSelection | null>(null);
-  const pickedRef = useRef(picked);
-  pickedRef.current = picked;
-  // Tab clicks change the open chat without going through the row click, which is
-  // what normally sets this selection. Follow the open chat so the highlight moves.
-  useEffect(() => {
-    if (!activeId || !workspace) return;
-    const next = { path: workspace, id: activeId };
-    const already = pickedRef.current.some((row) => row.id === activeId && isSameProject(row.path, workspace));
-    if (already) return;
-    pickAnchor.current = next;
-    setPicked([next]);
-  }, [activeId, workspace]);
   const [query, setQuery] = useState("");
-  const searching = query.trim().length > 0;
+  const [list, setList] = useState<SidebarList>(loadSidebarList);
+  const [uiKit, setUiKit] = useState(false);
+  const { dev } = useAppUpdate();
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   void worktreeTick;
   const sidebarGroups = withoutLinkedWorktrees(allProjectGroups);
-  const [projectGroups, setProjectGroups] = useState<ProjectGroupRow[]>([]);
   const projectPaths = sidebarGroups.map((group) => group.path).join("\n");
   useEffect(() => {
     let cancelled = false;
     void api.listProjectGroups().then((rows) => {
-      if (cancelled) return;
-      setProjectGroups(rows);
-      publishProjectGroups(rows);
+      if (!cancelled) publishProjectGroups(rows);
     }).catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, [projectPaths]);
-  const nested = useMemo(() => nestGroupedProjects(sidebarGroups, projectGroups), [sidebarGroups, projectGroups]);
   const activity = useMemo(() => {
     void worktreeTick;
     const extra = Object.entries(worktreeChats).map(([key, conversations]) => {
@@ -145,12 +136,7 @@ export function ProjectsNav({
     });
     return sidebarActivity(allProjectGroups, runningTurns, unseenFinished, extra);
   }, [allProjectGroups, runningTurns, unseenFinished, worktreeChats, worktreeTick]);
-  const activeFocus = sidebarFocusPath(focusPath, sidebarGroups);
-  const focusOwner = groupOwningPath(activeFocus, projectGroups);
-  const listedGroups = focusedProjectGroups(nested.top, focusOwner || activeFocus);
-  const focusedName = activeFocus
-    ? sidebarGroups.find((group: { path: string; name?: string }) => isSameProject(group.path, activeFocus))?.name ?? ""
-    : "";
+  const activeFocus = list === "projects" ? sidebarFocusPath(focusPath, sidebarGroups) : "";
   const visibleActivity = useMemo(
     () =>
       activity.filter(
@@ -160,25 +146,33 @@ export function ProjectsNav({
       ),
     [activity, query, activeFocus],
   );
-  const shownGroups = useMemo(() => {
-    if (!searching) return listedGroups;
-    const open = new Set(
-      activity.filter((item) => matchesSidebarQuery(query, item.title)).map((item) => projectKey(item.path)),
-    );
-    return listedGroups.filter((group) => {
-      const members = nested.byGroup.get(projectKey(group.path)) ?? [];
-      return (
-        matchesSidebarQuery(query, group.name, group.path) ||
-        open.has(projectKey(group.path)) ||
-        group.conversations.some((row) => !row.archived && matchesSidebarQuery(query, row.title)) ||
-        members.some(
-          (member) =>
-            matchesSidebarQuery(query, member.name, member.path) ||
-            member.conversations.some((row) => !row.archived && matchesSidebarQuery(query, row.title)),
-        )
-      );
+  const threads = useMemo(() => {
+    void worktreeTick;
+    const extra = Object.entries(worktreeChats).map(([key, conversations]) => {
+      const linked = linkedWorktrees().find((item) => projectKey(item.path) === key);
+      const list = linked
+        ? Object.values(worktreesByRepo).find((rows) =>
+            rows.some((row) => projectKey(row.path) === projectKey(linked.path)),
+          )
+        : undefined;
+      const main = list?.find((row) => row.main);
+      const owner = main
+        ? allProjectGroups.find((group) => isSameProject(group.path, main.path))
+        : undefined;
+      return {
+        name: owner?.name || folderName(main?.path || linked?.path || key),
+        path: linked?.path || key,
+        branch: linked?.branch ?? "",
+        remote: Boolean(owner?.remote || owner?.server),
+        server: owner?.server,
+        serverName: owner?.server?.machineName?.trim() || owner?.server?.host?.trim() || "",
+        conversations,
+      };
     });
-  }, [searching, listedGroups, activity, query, nested]);
+    return sidebarThreads(allProjectGroups, extra).filter((row) =>
+      matchesSidebarQuery(query, row.title, row.project, row.branch, row.preview),
+    );
+  }, [allProjectGroups, worktreeChats, worktreeTick, worktreesByRepo, query]);
   const gitRows = allProjectGroups
     .map((group: { path: string; remote?: boolean }) => `${group.remote ? "1" : "0"}\t${group.path}`)
     .join("\n");
@@ -335,7 +329,13 @@ export function ProjectsNav({
       const right = next[key] ?? [];
       return (
         left.length === right.length &&
-        left.every((row, index) => row.id === right[index]?.id && row.title === right[index]?.title && row.updated_at === right[index]?.updated_at)
+        left.every(
+          (row, index) =>
+            row.id === right[index]?.id &&
+            row.title === right[index]?.title &&
+            row.updated_at === right[index]?.updated_at &&
+            row.archived === right[index]?.archived,
+        )
       );
     });
   }
@@ -358,41 +358,6 @@ export function ProjectsNav({
     );
   });
 }
-
-  function worktreesFor(path: string): WorktreeChild[] {
-    const key = projectKey(path);
-    const list =
-      worktreesByRepo[key] ??
-      Object.values(worktreesByRepo).find((rows) => rows.some((row) => row.main && projectKey(row.path) === key));
-    if (!list) return [];
-    return groupProjectsByWorktree([{ name: "", path }], { [key]: list })[0]?.children ?? [];
-  }
-
-  function removeWorktree(path: string) {
-    const list = Object.values(worktreesByRepo).find((rows) =>
-      rows.some((row) => projectKey(row.path) === projectKey(path)),
-    );
-    const owner = list?.find((row) => row.main)?.path || workspace;
-    // The open folder is the one being deleted. Leave it before git removes the directory.
-    if (isSameProject(path, workspace) && owner && !isSameProject(owner, path)) switchToProject(owner);
-    void api
-      .gitWorktreeRemove(owner, path)
-      .then(() => {
-        // The server deleted this checkout's chats. Drop the copy the sidebar is showing.
-        const gone = projectKey(path);
-        setWorktreeChats((prev) => {
-          if (!(gone in prev)) return prev;
-          const next = { ...prev };
-          delete next[gone];
-          queueMicrotask(() => publishWorktreeChats(next));
-          return next;
-        });
-        saveConversation(path, "");
-        forgetPaneWorkspace(path);
-        loadWorktrees.current();
-      })
-      .catch((err) => setFlash({ kind: "err", text: String(err) }));
-  }
 
   const todoWatch = allProjectGroups
     .flatMap((group: { remote?: boolean; path: string; conversations: ConversationSummary[] }) =>
@@ -482,231 +447,62 @@ export function ProjectsNav({
     };
   }, [todoWatch, openTodoKey, setTodoByChat]);
 
-  function toggleArchive(path: string) {
-    const key = projectKey(path);
-    setArchiveOpen((prev) => ({ ...prev, [key]: !prev[key] }));
-  }
-
-  const groupsRef = useRef(shownGroups);
-  groupsRef.current = shownGroups;
-  const archiveOpenRef = useRef(archiveOpen);
-  archiveOpenRef.current = archiveOpen;
-  const worktreeChatsRef = useRef(worktreeChats);
-  worktreeChatsRef.current = worktreeChats;
-
-  function visibleOrder(): ChatSelection[] {
-    const out: ChatSelection[] = [];
-    const push = (path: string, rows: ConversationSummary[]) => {
-      for (const row of rows) out.push({ path, id: row.id });
-    };
-    for (const group of groupsRef.current) {
-      const showArchived = Boolean(archiveOpenRef.current[projectKey(group.path)]);
-      push(group.path, visibleConversations(group.conversations, showArchived));
-      if (showArchived) continue;
-      for (const member of nested.byGroup.get(projectKey(group.path)) ?? []) {
-        const memberArchived = Boolean(archiveOpenRef.current[projectKey(member.path)]);
-        push(member.path, visibleConversations(member.conversations, memberArchived));
-      }
-      for (const child of worktreesFor(group.path) ?? []) {
-        push(child.path, visibleConversations(worktreeChatsRef.current[projectKey(child.path)] ?? [], false));
-      }
-    }
-    return out;
-  }
-
-  function selectChat(
-    path: string,
-    id: string,
-    mods: { toggle: boolean; range: boolean },
-  ) {
-    const clicked = { path, id };
-    const next = nextChatSelection(pickedRef.current, pickAnchor.current, clicked, visibleOrder(), mods);
-    pickAnchor.current = next.anchor;
-    setPicked(next.selected);
-  }
-
-  const selectedKeys = useMemo(
-    () => new Set(picked.map((row) => chatSelectionKey(row.path, row.id))),
-    [picked],
-  );
-
-  function archiveSelected(path: string, id: string, archived: boolean, selected: ChatSelection[]) {
-    const targets = archiveTargets(selected, { path, id });
-    setPicked([]);
-    pickAnchor.current = null;
-    void archiveChats(targets, archived).then(() => {
-      const touched = new Set(targets.map((row) => projectKey(row.path)));
-      setWorktreeChats((prev) => {
-        if (!Object.keys(prev).some((key) => touched.has(key))) return prev;
-        const next = { ...prev };
-        for (const key of touched) {
-          if (!next[key]) continue;
-          next[key] = next[key].map((row) => {
-            const hit = targets.some((target) => target.id === row.id && projectKey(target.path) === key);
-            return hit ? { ...row, archived } : row;
-          });
-        }
-        queueMicrotask(() => publishWorktreeChats(next));
-        return next;
-      });
-    });
-  }
-
-  async function refreshGroups() {
-    const next = await api.listProjectGroups();
-    setProjectGroups(next);
-    publishProjectGroups(next);
-  }
-
-  async function createGroup(name: string, paths: string[]) {
-    try {
-      const row = await api.createProjectGroup(name, paths);
-      rememberOpenedProject(row.path, row.name);
-      await refreshGroups();
-      openProjectFromSidebar(row.path);
-    } catch (e) {
-      setFlash({ kind: "err", text: String(e) });
-    }
-  }
-
-  async function addToGroup(group: string, path: string) {
-    try {
-      await api.addGroupMember(group, path);
-      await refreshGroups();
-    } catch (e) {
-      setFlash({ kind: "err", text: String(e) });
-    }
-  }
-
-  async function removeMember(group: string, path: string) {
-    try {
-      await api.removeGroupMember(group, path);
-      await refreshGroups();
-    } catch (e) {
-      setFlash({ kind: "err", text: String(e) });
-    }
-  }
-
-  async function deleteGroup(path: string) {
-    try {
-      await api.deleteProjectGroup(path);
-      await forgetProjectRow(path);
-      await refreshGroups();
-      if (isSameProject(path, workspace)) {
-        const next = sidebarGroups.find((group) => !isSameProject(group.path, path));
-        if (next) openProjectFromSidebar(next.path);
-      }
-    } catch (e) {
-      setFlash({ kind: "err", text: String(e) });
-    }
-  }
-
   return (
     <>
+      {dev && uiKit ? <UiKitScreen onClose={() => setUiKit(false)} /> : null}
       <SidebarSearch query={query} onQuery={setQuery} />
+      <BotsNav query={query} />
       <div className="relative z-20 flex items-center justify-between gap-2 px-4 pt-2 pb-2">
-        <span
-          className={`min-w-0 truncate text-[11px] font-semibold tracking-[0.04em] text-muted ${focusedName ? "" : "uppercase"}`}
-        >
-          {focusedName || "Projects"}
-        </span>
-        <NewChatMenu disabled={!activeFocus && !workspace} onNew={() => void startNewChat()} />
+        <ListSwitch
+          value={list}
+          onChange={(next) => {
+            setList(next);
+            saveSidebarList(next);
+          }}
+        />
+        <NewChatMenu disabled={false} onNew={() => void startNewChat()} />
       </div>
       <div className="no-scrollbar relative z-10 min-h-0 flex-1 overflow-auto px-2">
-        {sidebarReady ? <AllProjectsList
-          groups={shownGroups}
-          focusPath={activeFocus}
-          favoritePaths={favoritePaths}
-          onToggleFavorite={onToggleFavorite}
-          activeWorkspace={workspace}
-          projectsRoot={projectsRoot}
-          legacyProjectsRoot={legacyProjectsRoot}
-          collapsed={collapsedProjects}
-          onToggleCollapsed={toggleProjectCollapsed}
-          onOpenProject={openProjectFromSidebar}
-          onNewChat={() => void startNewChat()}
-          onOpenSettings={openProjectSettings}
-          onDeleteProject={(path, mode) => {
-            const gone = mode === "worktrees"
-              ? (worktreesFor(path) ?? []).map((child) => projectKey(child.path))
-              : [];
-            void deleteProjectFromSidebar(path, mode).then(() => {
-              if (mode !== "worktrees") return;
-              if (gone.length) {
-                setWorktreeChats((prev) => {
-                  if (!gone.some((key) => key in prev)) return prev;
-                  const next = { ...prev };
-                  for (const key of gone) delete next[key];
-                  queueMicrotask(() => publishWorktreeChats(next));
-                  return next;
-                });
-              }
-              loadWorktrees.current();
-            });
-          }}
-          onReorderProject={(fromPath, toPath) => void reorderProjects(fromPath, toPath)}
-          archiveOpen={archiveOpen}
-          onToggleArchive={toggleArchive}
-          gitByProject={gitByProject}
-          chatQuery={searching ? query : ""}
-          logoRefresh={logoRefresh}
-          membersFor={(path) => nested.byGroup.get(projectKey(path)) ?? []}
-          projectGroups={projectGroups}
-          onCreateGroup={(name, paths) => void createGroup(name, paths)}
-          onAddToGroup={(group, path) => void addToGroup(group, path)}
-          onRemoveMember={(group, path) => void removeMember(group, path)}
-          onDeleteGroup={(path) => void deleteGroup(path)}
-          worktreesFor={worktreesFor}
-          onRemoveWorktree={removeWorktree}
-          renderWorktree={(child, owner) => (
-            <div>
-              <ProjectConversations
-                conversations={orderSidebarChats(
-                  visibleConversations(worktreeChats[projectKey(child.path)] ?? [], false),
-                  chatOrder,
-                )}
-                subagentChats={(worktreeChats[projectKey(child.path)] ?? []).filter((row) => row.kind === "subagent")}
-                path={child.path}
-                place={{
-                  branch: child.branch,
-                  worktree: true,
-                  server: Boolean(owner.remote || owner.server),
-                  serverName: serverDisplayName(owner.server),
-                  ahead: gitByProject[projectGitKey(child.path)]?.ahead,
-                  behind: gitByProject[projectGitKey(child.path)]?.behind,
-                  dirty: gitByProject[projectGitKey(child.path)]?.dirty,
-                }}
-                dimmed={fullPage}
-                reorderable={chatOrder !== "finished"}
-                todoByChat={todoByChat}
-                loadingId={isSameProject(child.path, workspace) ? openingId : ""}
-                selectedKeys={selectedKeys}
-                onSelectChat={selectChat}
-                onArchiveSelected={(id, archived) =>
-                  archiveSelected(child.path, id, archived, pickedRef.current)
-                }
-              />
-            </div>
-          )}
-          renderList={(group, { showArchived, place }) => (
-            <ProjectConversations
-              conversations={orderSidebarChats(visibleConversations(group.conversations, showArchived), chatOrder)}
-              subagentChats={group.conversations.filter((row) => row.kind === "subagent")}
-              path={group.path}
-              place={place}
-              dimmed={fullPage}
-              archivedView={showArchived}
-              reorderable={chatOrder !== "finished"}
-              todoByChat={todoByChat}
-              loadingId={isSameProject(group.path, workspace) ? openingId : ""}
-              selectedKeys={selectedKeys}
-              onSelectChat={selectChat}
-              onArchiveSelected={(id, archived) =>
-                archiveSelected(group.path, id, archived, pickedRef.current)
-              }
-            />
-          )}
-        /> : null}
+        {sidebarReady && list === "projects" ? (
+          <SidebarProjects
+            groups={sidebarGroups}
+            query={query}
+            activity={activity}
+            focusPath={focusPath}
+            favoritePaths={favoritePaths}
+            onToggleFavorite={onToggleFavorite}
+            archiveOpen={archiveOpen}
+            setArchiveOpen={setArchiveOpen}
+            gitByProject={gitByProject}
+            logoRefresh={logoRefresh}
+            worktreesByRepo={worktreesByRepo}
+            worktreeChats={worktreeChats}
+            setWorktreeChats={setWorktreeChats}
+            chatOrder={chatOrder}
+            todoByChat={todoByChat}
+            fullPage={fullPage}
+            onWorktreesChanged={() => loadWorktrees.current()}
+          />
+        ) : null}
+        {sidebarReady && list === "threads" ? (
+          <ThreadList
+            threads={threads}
+            activeId={activeId}
+            openingId={openingId}
+            workspace={workspace}
+            runningTurns={runningTurns}
+            unseenIds={unseenFinished}
+            dimmed={fullPage}
+            emptyLabel={query.trim() ? "No matches." : "No threads yet."}
+            todoByChat={todoByChat}
+            onOpen={(path, id) => void openSidebarChat(path, id)}
+            onArchive={(path, id) => {
+              void archiveChats([{ path, id }], true);
+              setWorktreeChats((prev) => settleWorktreeChat(prev, id));
+            }}
+            onDelete={(path, id) => void removeChat(id, path)}
+          />
+        ) : null}
       </div>
       <div className="sidebar-dock relative z-20 mx-2 mb-2 flex flex-col gap-0.5 px-1.5 py-1.5">
         <ActivityDock
@@ -730,32 +526,90 @@ export function ProjectsNav({
           <UsageTeaser refresh={usageTick} hover={usageHover} />
         </button>
         <AccountUsageRow refresh={usageTick} />
-        <button
-          type="button"
-          onClick={() => (showDocs ? closeDocs() : openDocs())}
-          className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-[5px] text-left text-[13px] ${
-            showDocs ? "bg-wash-strong text-ink" : "text-ink/90 hover:bg-wash"
-          }`}
-        >
-          <Symbol name="book" className="size-4 text-muted" />
-          <span>Docs</span>
-        </button>
         <UpdateNotice />
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            title={isMacOS() ? "Settings ⌘," : "Settings Ctrl+,"}
+        <div className="flex items-center gap-0.5 px-0.5">
+          <DockIcon
+            label="Docs"
+            symbol="book"
+            active={showDocs}
+            onClick={() => (showDocs ? closeDocs() : openDocs())}
+          />
+          {dev ? (
+            <DockIcon
+              label="Components"
+              symbol="square.grid.2x2"
+              active={uiKit}
+              onClick={() => setUiKit(true)}
+            />
+          ) : null}
+          <DockIcon
+            label={isMacOS() ? "Settings ⌘," : "Settings Ctrl+,"}
+            symbol="gearshape"
+            active={showSettings}
             onClick={() => (showSettings ? closeSettings() : openSettings())}
-            className={`flex min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 py-[5px] text-left text-[13px] ${
-              showSettings ? "bg-wash-strong text-ink" : "text-ink/90 hover:bg-wash"
-            }`}
-          >
-            <Symbol name="gearshape" className="size-4 text-muted" />
-            <span>Settings</span>
-          </button>
-          <VersionChip />
+          />
+          <div className="ml-auto min-w-0 pr-1">
+            <VersionChip />
+          </div>
         </div>
       </div>
     </>
+  );
+}
+
+/** Threads is the flat list. Projects is the grouped list from before. */
+function ListSwitch({ value, onChange }: { value: SidebarList; onChange: (next: SidebarList) => void }) {
+  const items = [
+    ["threads", "Threads"],
+    ["projects", "Projects"],
+  ] as const;
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      {items.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={value === id}
+          onClick={() => onChange(id)}
+          className={`shrink-0 text-[11px] font-semibold tracking-[0.04em] whitespace-nowrap uppercase ${
+            value === id ? "text-muted" : "text-muted/50 hover:text-muted"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Icon-only dock control. The name sits in a tip above the mark. */
+function DockIcon({
+  label,
+  symbol,
+  active,
+  onClick,
+}: {
+  label: string;
+  symbol: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className={`group/dock relative flex size-7 items-center justify-center rounded-[6px] ${
+        active ? "bg-wash-strong text-ink" : "text-muted hover:bg-wash hover:text-ink"
+      }`}
+    >
+      <Symbol name={symbol} className="size-4" />
+      <span
+        role="tooltip"
+        className="model-tip pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/dock:opacity-100 group-focus-visible/dock:opacity-100"
+      >
+        {label}
+      </span>
+    </button>
   );
 }

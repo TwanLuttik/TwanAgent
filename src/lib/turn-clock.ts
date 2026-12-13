@@ -1,8 +1,9 @@
 /**
  * The moment a turn started, kept outside React.
- * A reload while the turn is still running (a file save, a refresh) used to
- * stamp `Date.now()` again, so the sidebar and the status line jumped back to 0s
- * every time a message landed between tool calls.
+ * A reload while the turn is still running (a file save, a refresh, or the
+ * app process starting again) used to stamp `Date.now()`, so the sidebar and
+ * the status line jumped back to 0s. localStorage outlives that restart.
+ * The server's own start, when we have it, is written over this.
  */
 
 const memory = new Map<string, number>();
@@ -10,7 +11,7 @@ const STORAGE_KEY = "twanagent.turn-clock.v1";
 
 function browserStore(): Storage | null {
   try {
-    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+    return typeof localStorage === "undefined" ? null : localStorage;
   } catch {
     return null;
   }
@@ -91,6 +92,14 @@ export function rememberTurnClock(id: string, fallback = 0): number {
     return fallback;
   }
   return 0;
+}
+
+/** The server said when this turn started. A stamp from an older turn must not win. */
+export function setTurnClock(id: string, startedAt: number): number {
+  if (!id) return startedAt > 0 ? startedAt : 0;
+  if (startedAt <= 0) return rememberTurnClock(id, 0);
+  writeClock(id, startedAt);
+  return startedAt;
 }
 
 export function endTurnClock(id: string) {

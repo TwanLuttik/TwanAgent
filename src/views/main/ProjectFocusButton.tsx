@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ProjectMark } from "../../components/ProjectMark";
+import { menuSurfaceClass } from "../../components/ui/styles";
 import { Symbol } from "../../components/Symbol";
 import { isProjectCollapsed, isProjectFavorite, isSameProject, nestGroupedProjects, sidebarFocusPath } from "../../lib/all-projects";
 import { useProjectGroups } from "../../lib/project-groups";
@@ -176,7 +177,7 @@ export function ProjectFocusButton({
               <div
                 role="menu"
                 aria-label="Projects"
-                className="focus-menu overflow-auto rounded-lg border border-line/25 bg-canvas py-1 shadow-card"
+                className={`focus-menu overflow-auto py-1 ${menuSurfaceClass}`}
                 style={{ maxHeight: anchor.maxHeight }}
               >
                 <div className="sticky top-0 z-10 bg-canvas px-1 pb-1">

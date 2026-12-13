@@ -50,6 +50,28 @@ pub fn auth_without_secret(method: AuthMethod, key_path: Option<&str>) -> AuthMe
     }
 }
 
+/// A second connect often leaves the password box blank. That is not "forget the
+/// password". A typed password or a key path still changes the login.
+pub fn auth_for_update(
+    existing: Option<&Machine>,
+    requested: AuthMethod,
+    key_path: Option<&str>,
+    secret_provided: bool,
+) -> AuthMethod {
+    if secret_provided {
+        return requested;
+    }
+    let key_missing = key_path.unwrap_or("").trim().is_empty();
+    if key_missing {
+        if let Some(existing) = existing {
+            if existing.secret_account.is_some() && requested == AuthMethod::Agent {
+                return existing.auth;
+            }
+        }
+    }
+    auth_without_secret(requested, key_path)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub id: String,
@@ -89,7 +111,13 @@ pub fn secret_account(machine_id: &str) -> String {
 
 pub fn validate_user(raw: &str) -> Result<String> {
     let user = raw.trim().to_string();
-    if user.is_empty() || user.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    // A leading dash is an ssh option (`-oProxyCommand=...`), not a login name.
+    let ok = !user.is_empty()
+        && !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !ok {
         return Err(Error::Other("SSH user is invalid".into()));
     }
     Ok(user)
@@ -264,19 +292,30 @@ pub fn machine_by_host(conn: &Connection, host: &str, port: u16) -> Result<Optio
     .map_err(Error::from)
 }
 
-pub fn upsert_machine(conn: &Connection, draft: NewMachine) -> Result<Machine> {
+/// `keep_secret` is false when the login method changed and no new secret was typed.
+/// The old password must not become the new key's passphrase.
+pub fn upsert_machine_keeping_secret(
+    conn: &Connection,
+    draft: NewMachine,
+    keep_secret: bool,
+) -> Result<Machine> {
     let host = validate_host(&draft.host)?;
     let port = validate_port(draft.port)?;
     if let Some(existing) = machine_by_host(conn, &host, port)? {
-        return update_machine(conn, &existing, draft);
+        return update_machine(conn, &existing, draft, keep_secret);
     }
     if let Some(existing) = machine_by_name(conn, &draft.name)? {
-        return update_machine(conn, &existing, draft);
+        return update_machine(conn, &existing, draft, keep_secret);
     }
     insert_machine(conn, draft)
 }
 
-fn update_machine(conn: &Connection, existing: &Machine, draft: NewMachine) -> Result<Machine> {
+fn update_machine(
+    conn: &Connection,
+    existing: &Machine,
+    draft: NewMachine,
+    keep_secret: bool,
+) -> Result<Machine> {
     let name = validate_name(&draft.name)?;
     let user = validate_user(&draft.user)?;
     let host = validate_host(&draft.host)?;
@@ -297,7 +336,7 @@ fn update_machine(conn: &Connection, existing: &Machine, draft: NewMachine) -> R
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .or_else(|| existing.key_path.clone());
-    let secret = if draft.auth.needs_secret() {
+    let secret = if draft.auth.needs_secret() && (keep_secret || draft.auth == existing.auth) {
         Some(
             existing
                 .secret_account
@@ -503,7 +542,12 @@ mod tests {
     #[test]
     fn rejects_bad_machine_fields() {
         assert!(validate_user("ada").is_ok());
+        assert!(validate_user("dev.user_1-a").is_ok());
         assert!(validate_user("ada lovelace").is_err());
+        assert!(validate_user("").is_err());
+        assert!(validate_user("-oProxyCommand=id;#").is_err());
+        assert!(validate_user("-admin").is_err());
+        assert!(validate_user("ada@host").is_err());
         assert!(validate_host("").is_err());
         assert!(validate_host("bad host").is_err());
         assert!(validate_host("user@host").is_err());
@@ -548,9 +592,9 @@ mod tests {
         draft.host = "10.0.0.219".into();
         draft.auth = AuthMethod::PrivateKey;
         draft.key_path = Some("/Users/me/.ssh/id_ed25519".into());
-        let first = upsert_machine(&conn, draft.clone()).unwrap();
+        let first = upsert_machine_keeping_secret(&conn, draft.clone(), true).unwrap();
         draft.user = "ada".into();
-        let again = upsert_machine(&conn, draft).unwrap();
+        let again = upsert_machine_keeping_secret(&conn, draft, true).unwrap();
         assert_eq!(again.id, first.id);
         assert_eq!(again.user, "ada");
         assert_eq!(list_machines(&conn).unwrap().len(), 1);
@@ -576,6 +620,42 @@ mod tests {
         );
         assert_eq!(
             auth_without_secret(AuthMethod::Agent, None),
+            AuthMethod::Agent
+        );
+    }
+
+    #[test]
+    fn reconnecting_without_a_password_keeps_the_stored_secret() {
+        let existing = Machine {
+            id: "m1".into(),
+            name: "box".into(),
+            user: "ada".into(),
+            host: "10.0.0.2".into(),
+            port: 22,
+            auth: AuthMethod::Password,
+            key_path: None,
+            secret_account: Some("ssh-secret:m1".into()),
+            created_at: "now".into(),
+        };
+        assert_eq!(
+            auth_for_update(Some(&existing), AuthMethod::Agent, None, false),
+            AuthMethod::Password
+        );
+        assert_eq!(
+            auth_for_update(
+                Some(&existing),
+                AuthMethod::Password,
+                Some("/Users/me/.ssh/id_ed25519"),
+                false
+            ),
+            AuthMethod::PrivateKey
+        );
+        assert_eq!(
+            auth_for_update(Some(&existing), AuthMethod::Password, None, true),
+            AuthMethod::Password
+        );
+        assert_eq!(
+            auth_for_update(None, AuthMethod::Agent, None, false),
             AuthMethod::Agent
         );
     }

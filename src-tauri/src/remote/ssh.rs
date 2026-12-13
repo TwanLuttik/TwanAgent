@@ -106,6 +106,260 @@ impl KnownHosts {
             .iter()
             .find(|row| row.host == host && row.port == port)
     }
+
+    /// A row is trusted only when its fingerprint matches itself and is not empty.
+    pub fn stored_host_is_trusted(&self, host: &str, port: u16) -> bool {
+        let Some(row) = self.find(host, port) else {
+            return false;
+        };
+        if row.fingerprint.trim().is_empty() || row.key_type.trim().is_empty() {
+            return false;
+        }
+        matches!(self.decide(row), HostKeyDecision::Trusted)
+    }
+}
+
+/// The presented key is trusted only when it matches the caller's expected row.
+pub fn presented_key_is_trusted(expected: Option<&KnownHost>, presented: &KnownHost) -> bool {
+    let Some(expected) = expected else {
+        return false;
+    };
+    if expected.fingerprint.trim().is_empty() || presented.fingerprint.trim().is_empty() {
+        return false;
+    }
+    if expected.key_type.trim().is_empty()
+        || presented.key_type.trim().is_empty()
+        || expected.key_type != presented.key_type
+    {
+        return false;
+    }
+    let mut presented = presented.clone();
+    presented.host = expected.host.clone();
+    presented.port = expected.port;
+    let known = KnownHosts {
+        rows: vec![expected.clone()],
+    };
+    matches!(known.decide(&presented), HostKeyDecision::Trusted)
+}
+
+/// Save the probed key only when the webview submitted that same fingerprint.
+pub fn accept_presented(
+    known: &mut KnownHosts,
+    probed: &KnownHost,
+    submitted_fingerprint: &str,
+    submitted_key_type: &str,
+) -> Result<()> {
+    let submitted_fingerprint = submitted_fingerprint.trim();
+    let submitted_key_type = submitted_key_type.trim();
+    if submitted_fingerprint.is_empty() || probed.fingerprint.trim().is_empty() {
+        return Err(Error::Other("fingerprint is empty".into()));
+    }
+    if probed.fingerprint != submitted_fingerprint {
+        return Err(Error::Other(
+            "The host key did not match the server.".into(),
+        ));
+    }
+    if !submitted_key_type.is_empty() && submitted_key_type != probed.key_type {
+        return Err(Error::Other(
+            "The host key did not match the server.".into(),
+        ));
+    }
+    known.accept(KnownHost {
+        host: probed.host.clone(),
+        port: probed.port,
+        key_type: probed.key_type.clone(),
+        fingerprint: probed.fingerprint.clone(),
+    });
+    Ok(())
+}
+
+/// Success is a real zero status. A timeout or a missing status is a failure.
+pub fn command_succeeded(exit_code: Option<i32>, timed_out: bool) -> bool {
+    !timed_out && exit_code == Some(0)
+}
+
+pub const OPENSSH_KNOWN_HOSTS_FILE: &str = "ssh_known_hosts";
+
+pub fn openssh_known_hosts_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(OPENSSH_KNOWN_HOSTS_FILE)
+}
+
+/// One OpenSSH config value. An unquoted space splits the value, so a path under
+/// `Application Support` is not the known_hosts file and a live host is refused.
+pub fn openssh_config_token(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+/// Host-key options for a system `ssh` that must not accept a new or changed key.
+pub fn strict_host_key_args(known_hosts: &Path) -> Vec<String> {
+    vec![
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
+        "-o".into(),
+        format!(
+            "UserKnownHostsFile={}",
+            openssh_config_token(&known_hosts.display().to_string())
+        ),
+        "-o".into(),
+        "GlobalKnownHostsFile=/dev/null".into(),
+        "-o".into(),
+        "UpdateHostKeys=no".into(),
+    ]
+}
+
+pub fn ensure_openssh_known_hosts(data_dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(data_dir)?;
+    let path = openssh_known_hosts_path(data_dir);
+    if !path.exists() {
+        fs::write(&path, b"")?;
+    }
+    restrict_owner_file(&path)?;
+    Ok(path)
+}
+
+fn restrict_owner_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+pub fn openssh_host_token(host: &str, port: u16) -> String {
+    if port == 22 && !host.contains(':') {
+        host.to_string()
+    } else {
+        format!("[{host}]:{port}")
+    }
+}
+
+/// Replace this host's line in the app-owned OpenSSH known_hosts file.
+pub fn upsert_openssh_host_key(
+    data_dir: &Path,
+    host: &str,
+    port: u16,
+    key_type: &str,
+    public_key: &str,
+) -> Result<()> {
+    let key_type = key_type.trim();
+    let public_key = public_key.trim();
+    if key_type.is_empty() || public_key.is_empty() || public_key.chars().any(|c| c.is_whitespace())
+    {
+        return Err(Error::Other("host key is invalid".into()));
+    }
+    let path = ensure_openssh_known_hosts(data_dir)?;
+    let marker = openssh_host_token(host, port);
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut rows: Vec<String> = existing
+        .lines()
+        .map(str::trim)
+        .filter(|row| !row.is_empty() && !row.starts_with('#'))
+        .filter(|row| row.split_whitespace().next() != Some(marker.as_str()))
+        .map(str::to_string)
+        .collect();
+    rows.push(format!("{marker} {key_type} {public_key}"));
+    let mut body = rows.join("\n");
+    body.push('\n');
+    let tmp = data_dir.join("ssh_known_hosts.tmp");
+    fs::write(&tmp, body)?;
+    restrict_owner_file(&tmp)?;
+    #[cfg(windows)]
+    if path.exists() {
+        fs::remove_file(&path)?;
+    }
+    fs::rename(&tmp, &path)?;
+    restrict_owner_file(&path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn openssh_file_has_host(data_dir: &Path, host: &str, port: u16) -> bool {
+    let Ok(text) = fs::read_to_string(openssh_known_hosts_path(data_dir)) else {
+        return false;
+    };
+    let marker = openssh_host_token(host, port);
+    text.lines().any(|line| {
+        line.split_whitespace().next() == Some(marker.as_str())
+            && line
+                .split_whitespace()
+                .nth(2)
+                .is_some_and(|key| !key.is_empty())
+    })
+}
+
+/// `debug1: Server host key: ssh-ed25519 SHA256:...`
+pub fn parse_server_host_key(stderr: &str) -> Option<(String, String)> {
+    for line in stderr.lines() {
+        let Some((_, rest)) = line.split_once("Server host key:") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let Some(key_type) = parts.next() else {
+            continue;
+        };
+        let Some(fingerprint) = parts.next() else {
+            continue;
+        };
+        let key_type = key_type.trim();
+        let fingerprint = fingerprint.trim();
+        if key_type.is_empty()
+            || !fingerprint.starts_with("SHA256:")
+            || fingerprint.len() <= "SHA256:".len()
+        {
+            continue;
+        }
+        return Some((key_type.to_string(), fingerprint.to_string()));
+    }
+    None
+}
+
+/// SHA256 fingerprint of an OpenSSH public key blob (the base64 from ssh-keyscan).
+pub fn fingerprint_of_openssh_blob(key_b64: &str) -> Option<String> {
+    use base64::Engine;
+    use sha2::Digest;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(key_b64.trim())
+        .ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let digest = sha2::Sha256::digest(&bytes);
+    let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest);
+    Some(format!("SHA256:{encoded}"))
+}
+
+/// Pick the ssh-keyscan line whose fingerprint matches the probed key.
+pub fn matching_keyscan_key(stdout: &str, fingerprint: &str, key_type: &str) -> Option<String> {
+    let fingerprint = fingerprint.trim();
+    let key_type = key_type.trim();
+    if fingerprint.is_empty() {
+        return None;
+    }
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let _host = parts.next()?;
+        let kind = parts.next()?.trim();
+        let key = parts.next()?.trim();
+        if !key_type.is_empty() && kind != key_type {
+            continue;
+        }
+        if fingerprint_of_openssh_blob(key).as_deref() == Some(fingerprint) {
+            return Some(key.to_string());
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -492,6 +746,90 @@ mod tests {
         assert!(remote_shell_command("/srv/../etc", "pwd").is_err());
         assert!(remote_shell_command("relative", "pwd").is_err());
         assert!(remote_shell_command("/srv/app", "   ").is_err());
+    }
+
+    #[test]
+    fn a_missing_status_is_not_success() {
+        assert!(command_succeeded(Some(0), false));
+        assert!(!command_succeeded(Some(0), true));
+        assert!(!command_succeeded(None, false));
+        assert!(!command_succeeded(None, true));
+        assert!(!command_succeeded(Some(1), false));
+    }
+
+    #[test]
+    fn accept_presented_rejects_a_webview_fingerprint() {
+        let mut known = KnownHosts::default();
+        let probed = KnownHost {
+            host: "example.com".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "SHA256:real".into(),
+        };
+        assert!(accept_presented(&mut known, &probed, "SHA256:invented", "ssh-ed25519").is_err());
+        assert!(known.rows.is_empty());
+        accept_presented(&mut known, &probed, "SHA256:real", "ssh-ed25519").unwrap();
+        assert_eq!(known.rows[0].fingerprint, "SHA256:real");
+        assert_eq!(known.rows[0].key_type, "ssh-ed25519");
+        assert!(matches!(known.decide(&probed), HostKeyDecision::Trusted));
+        assert!(!presented_key_is_trusted(
+            Some(&probed),
+            &KnownHost {
+                fingerprint: "SHA256:other".into(),
+                ..probed.clone()
+            }
+        ));
+        assert!(presented_key_is_trusted(Some(&probed), &probed));
+        assert!(!presented_key_is_trusted(None, &probed));
+    }
+
+    #[test]
+    fn an_empty_fingerprint_is_not_a_trusted_row() {
+        let mut known = KnownHosts::default();
+        known.accept(KnownHost {
+            host: "example.com".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: String::new(),
+        });
+        assert!(!known.stored_host_is_trusted("example.com", 22));
+        known.accept(KnownHost {
+            host: "example.com".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "SHA256:abc".into(),
+        });
+        assert!(known.stored_host_is_trusted("example.com", 22));
+    }
+
+    #[test]
+    fn verbose_ssh_host_key_line_is_parsed() {
+        let stderr = "\
+debug1: identity file /dev/null\n\
+debug1: Server host key: ssh-ed25519 SHA256:abcDEF+/=123\n\
+Host key verification failed.\n";
+        assert_eq!(
+            parse_server_host_key(stderr).unwrap(),
+            ("ssh-ed25519".into(), "SHA256:abcDEF+/=123".into())
+        );
+        assert!(parse_server_host_key("no key here").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_known_hosts_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        upsert_openssh_host_key(dir.path(), "example.com", 2222, "ssh-ed25519", "AAAA").unwrap();
+        let path = openssh_known_hosts_path(dir.path());
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("[example.com]:2222 ssh-ed25519 AAAA"),
+            "{text}"
+        );
+        assert!(openssh_file_has_host(dir.path(), "example.com", 2222));
     }
 
     #[test]

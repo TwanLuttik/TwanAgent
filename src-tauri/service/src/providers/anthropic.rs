@@ -926,9 +926,15 @@ mod tests {
             None,
             &serde_json::json!([]),
         );
-        assert_eq!(after_user["messages"].as_array().map(|rows| rows.len()), Some(1));
+        assert_eq!(
+            after_user["messages"].as_array().map(|rows| rows.len()),
+            Some(1)
+        );
         assert_eq!(after_user["messages"][0]["role"], "user");
-        assert_eq!(after_user["messages"][0]["content"][0]["text"], "fix the parser");
+        assert_eq!(
+            after_user["messages"][0]["content"][0]["text"],
+            "fix the parser"
+        );
         assert_eq!(
             after_user["messages"][0]["content"][1]["text"],
             "Server status, not a new request."
@@ -953,7 +959,10 @@ mod tests {
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[2]["role"], "user");
         assert_eq!(messages[2]["content"][0]["type"], "tool_result");
-        assert_eq!(messages[2]["content"][1]["text"], "Server status, not a new request.");
+        assert_eq!(
+            messages[2]["content"][1]["text"],
+            "Server status, not a new request."
+        );
     }
 
     #[test]

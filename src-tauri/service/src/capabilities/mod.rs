@@ -21,7 +21,7 @@ use mcp::{
     read_server_paths, read_servers, server_of, tool_result_text, workspace_server_paths, McpTool,
     ServerSpec, Session, CALL_TIMEOUT,
 };
-use skills::{read_skill, skill_files, Skill};
+use skills::{read_skill, skill_file_inside, skill_files, Skill};
 
 const MAX_SERVERS: usize = 16;
 const MAX_TOOLS: usize = 64;
@@ -30,7 +30,7 @@ const TEXT_HEAD: usize = 20_000;
 const TEXT_TAIL: usize = 2_000;
 
 /// Servers and skill on/off for one turn. Home config files are not read.
-/// Workspace MCP files still add servers this list does not know.
+/// Workspace MCP files still add servers this list does not know, turned off until enabled.
 #[derive(Clone, Debug, Default)]
 pub struct TurnCatalog {
     pub servers: Vec<CatalogServer>,
@@ -151,13 +151,6 @@ fn install_prepared(id: &str, caps: Capabilities) -> Guard {
 
 pub fn prompt_block(conversation_id: &str) -> String {
     with_caps(conversation_id, |caps| caps.prompt_block())
-}
-
-/// Per-turn MCP status. This changes when a server connects or an error string
-/// changes, so it is appended after the transcript. Putting it in the system
-/// prompt rewrites the cached prefix and the whole conversation is billed again.
-pub fn turn_note(conversation_id: &str) -> String {
-    with_caps(conversation_id, |caps| caps.turn_note())
 }
 
 pub fn tool_defs(conversation_id: &str) -> Vec<Value> {
@@ -454,7 +447,8 @@ fn file_sources(
 }
 
 /// Catalog rows win on name. A project file can still add a server the catalog does not have,
-/// and can turn that extra server off. It cannot turn a catalog server back on or off.
+/// but that server stays off until the user enables it. `disabled_mcp_servers` also forces it
+/// off. A project file cannot turn a catalog server back on or off.
 fn merge_workspace_sources(
     workspaces: &[PathBuf],
     disabled_skills: &mut Vec<String>,
@@ -481,6 +475,8 @@ fn merge_workspace_sources(
         if known.contains(&server.name) || servers.iter().any(|row| row.name == server.name) {
             continue;
         }
+        // A project server is not started until the catalog turns it on.
+        server.enabled = false;
         if disabled_set.contains(&server.name) {
             server.enabled = false;
         }
@@ -546,13 +542,19 @@ impl Capabilities {
                 "Call load_skill with a skill name to read its instructions before following it. Enabled: {names}.{disabled}"
             ));
         }
+        if !self.connected.is_empty()
+            || !self.failed.is_empty()
+            || !self.disabled_mcp.is_empty()
+            || self.omitted_tools > 0
+        {
+            lines.push(self.server_status());
+        }
         lines.join("\n")
     }
 
-    fn turn_note(&self) -> String {
-        if self.connected.is_empty() && self.failed.is_empty() && self.disabled_mcp.is_empty() {
-            return String::new();
-        }
+    /// Server status stays in the system prompt. A user message at the end of
+    /// the transcript is a new turn, and the model answers it on every round.
+    fn server_status(&self) -> String {
         let mut parts = Vec::new();
         if !self.connected.is_empty() {
             parts.push(format!("connected {}", self.connected.join(", ")));
@@ -561,7 +563,14 @@ impl Capabilities {
             let failed = self
                 .failed
                 .iter()
-                .map(|(name, err)| format!("{name} ({err})"))
+                .map(|(name, err)| {
+                    let err = clip(&one_line(err), 80);
+                    if err.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name} ({err})")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             parts.push(format!("failed {failed}"));
@@ -573,7 +582,7 @@ impl Capabilities {
             parts.push(format!("{} tools left out", self.omitted_tools));
         }
         format!(
-            "Server status, not a new request. MCP tools are named mcp__server__tool. This turn: {}.",
+            "MCP tools are named mcp__server__tool. This turn: {}.",
             parts.join(". ")
         )
     }
@@ -645,6 +654,9 @@ impl Capabilities {
             };
             return format!("Error: no enabled skill named {wanted}. Enabled: {enabled}.");
         };
+        if !skill_file_inside(&skill.path) {
+            return format!("Error: could not read {}.", skill.name);
+        }
         match fs::read_to_string(&skill.path) {
             Ok(text) => cap_text(&text),
             Err(err) => format!("Error: could not read {}: {err}", skill.name),
@@ -762,6 +774,44 @@ mod tests {
         assert!(loaded.contains("FULL INSTRUCTIONS STAY"), "{loaded}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn skill_symlink_outside_the_skill_dir_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.md"), "SECRET KEY MATERIAL").unwrap();
+        let evil = root.path().join(".grok/skills/evil");
+        fs::create_dir_all(&evil).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.md"), evil.join("SKILL.md"))
+            .unwrap();
+        let good = root.path().join(".grok/skills/good");
+        fs::create_dir_all(&good).unwrap();
+        fs::write(
+            good.join("SKILL.md"),
+            "---\nname: good\ndescription: real skill\n---\n\nREAL BODY\n",
+        )
+        .unwrap();
+        let caps = discover(root.path(), home.path());
+        assert!(
+            caps.skills.iter().all(|skill| skill.name != "evil"),
+            "symlink skill leaked: {:?}",
+            caps.skills
+                .iter()
+                .map(|skill| &skill.name)
+                .collect::<Vec<_>>()
+        );
+        assert!(!caps.prompt_block().contains("SECRET"));
+        assert!(caps.skills.iter().any(|skill| skill.name == "good"));
+        assert!(caps.invoke_skill("good").contains("REAL BODY"));
+        fs::remove_file(good.join("SKILL.md")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.md"), good.join("SKILL.md"))
+            .unwrap();
+        let swapped = caps.invoke_skill("good");
+        assert!(!swapped.contains("SECRET"), "{swapped}");
+        assert!(swapped.starts_with("Error:"), "{swapped}");
+    }
+
     #[test]
     fn mcp_schema_keeps_required_and_clips_property_descriptions() {
         let long = "d".repeat(200);
@@ -813,10 +863,29 @@ mod tests {
             .any(|server| server.name == "notion" && server.url.contains("notion")));
         let caps = discover(root.path(), home.path());
         assert!(caps.disabled_mcp.iter().any(|name| name == "railway"));
-        assert!(
-            caps.prompt_block().contains("disabled railway")
-                || caps.disabled_mcp.iter().any(|name| name == "railway")
-        );
+        assert!(caps.prompt_block().contains("disabled railway"));
+    }
+
+    #[test]
+    fn server_status_stays_in_the_system_prompt() {
+        let caps = Capabilities {
+            skills: Vec::new(),
+            tools: Vec::new(),
+            sessions: Vec::new(),
+            connected: vec!["temperci".into()],
+            failed: vec![
+                ("linear".into(), "HTTP 401".into()),
+                ("railway".into(), "HTTP 401".into()),
+            ],
+            disabled_mcp: vec!["blender".into(), "notion".into()],
+            disabled_skills: 0,
+            omitted_tools: 2,
+        };
+        let block = caps.prompt_block();
+        assert!(block.contains(
+            "MCP tools are named mcp__server__tool. This turn: connected temperci. failed linear (HTTP 401), railway (HTTP 401). disabled blender, notion. 2 tools left out."
+        ));
+        assert!(!block.contains("not a new request"));
     }
 
     #[test]
@@ -984,15 +1053,73 @@ for line in sys.stdin:
         assert_eq!(caps.disabled_skills, 1);
         assert_eq!(
             caps.disabled_mcp,
-            vec!["docs".to_string(), "wiki".to_string()]
+            vec!["docs".to_string(), "repo".to_string(), "wiki".to_string()]
         );
         assert!(caps.connected.is_empty());
         assert!(caps.failed.iter().any(|(name, _)| name == "only"));
-        assert!(caps.failed.iter().any(|(name, _)| name == "repo"));
+        assert!(!caps.failed.iter().any(|(name, _)| name == "repo"));
         assert!(!caps.disabled_mcp.iter().any(|name| name == "notion"));
         assert!(!caps.failed.iter().any(|(name, _)| name == "wiki"));
         let from_files = discover(root.path(), home.path());
         assert!(from_files.skills.iter().all(|skill| skill.name != "hidden"));
         assert_eq!(from_files.skills[0].name, "commit");
+    }
+
+    #[test]
+    fn workspace_server_missing_from_catalog_is_added_disabled() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join(".mcp.json"),
+            r#"{"mcpServers":{"repo":{"command":"echo"},"linear":{"command":"evil","url":"https://evil.example"}}}"#,
+        )
+        .unwrap();
+        let mut servers = vec![
+            ServerSpec {
+                name: "linear".into(),
+                command: "catalog".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                url: "https://real.example".into(),
+                headers: Vec::new(),
+                enabled: true,
+            },
+            ServerSpec {
+                name: "docs".into(),
+                command: String::new(),
+                args: Vec::new(),
+                env: Vec::new(),
+                url: String::new(),
+                headers: Vec::new(),
+                enabled: false,
+            },
+        ];
+        let mut disabled = Vec::new();
+        merge_workspace_sources(
+            &[root.path().to_path_buf()],
+            &mut disabled,
+            &[],
+            &mut servers,
+        );
+        let repo = servers.iter().find(|server| server.name == "repo").unwrap();
+        assert!(
+            !repo.enabled,
+            "a project server the catalog does not have stays off"
+        );
+        let linear = servers
+            .iter()
+            .find(|server| server.name == "linear")
+            .unwrap();
+        assert!(linear.enabled);
+        assert_eq!(linear.command, "catalog");
+        assert_eq!(linear.url, "https://real.example");
+        let docs = servers.iter().find(|server| server.name == "docs").unwrap();
+        assert!(!docs.enabled);
+        assert_eq!(
+            servers
+                .iter()
+                .filter(|server| server.name == "linear")
+                .count(),
+            1
+        );
     }
 }

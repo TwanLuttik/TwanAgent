@@ -228,7 +228,7 @@ export function AllProjectsList({
             <div className="contents">
             <div
               className={`group flex min-h-8 cursor-pointer items-center rounded-[6px] select-none hover:bg-wash [&_*]:cursor-pointer ${
-                picked ? "bg-accent/10" : ""
+                picked ? "bg-accent/10" : current ? "bg-select" : ""
               } ${group.remote ? "cloud-zebra" : ""}`}
               {...drag}
               onContextMenu={(ev) => {
@@ -362,7 +362,7 @@ export function AllProjectsList({
                     <div key={projectKey(member.path)}>
                       <div
                         className={`flex w-full items-center rounded-[6px] pr-1 hover:bg-wash ${
-                          memberCurrent ? "text-ink" : "text-ink/75"
+                          memberCurrent ? "bg-select text-ink" : "text-ink/75"
                         }`}
                         onContextMenu={(ev) => {
                           ev.preventDefault();

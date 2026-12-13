@@ -37,6 +37,12 @@ pub struct ConversationSummary {
     pub permission: Option<String>,
     #[serde(default)]
     pub archived: bool,
+    /// Persona text for a bot. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// Bot that owns this background task. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 fn default_kind() -> String {
@@ -105,6 +111,12 @@ pub struct Conversation {
     pub permission: Option<String>,
     #[serde(default)]
     pub archived: bool,
+    /// Persona text for a bot. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// Bot that owns this background task. Empty on a normal chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 pub fn db_path(dir: &Path) -> PathBuf {
@@ -144,7 +156,9 @@ pub fn open(dir: &Path) -> Result<Connection> {
             context_window INTEGER,
             permission TEXT,
             archived INTEGER NOT NULL DEFAULT 0,
-            models_used TEXT
+            models_used TEXT,
+            instructions TEXT NOT NULL DEFAULT '',
+            parent_id TEXT
         );
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -157,6 +171,11 @@ pub fn open(dir: &Path) -> Result<Connection> {
     // Chats that share a sort_order used to jump by updated_at. Freeze the order they have now
     // so a later reply does not move them. Rows that already have their own place are left alone.
     let _ = conn.execute("ALTER TABLE conversations ADD COLUMN models_used TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE conversations ADD COLUMN instructions TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE conversations ADD COLUMN parent_id TEXT", []);
     freeze_tied_orders(&conn)?;
     Ok(conn)
 }
@@ -169,7 +188,7 @@ pub fn list_conversation_summaries(conn: &Connection) -> Result<Vec<Conversation
     let mut out = Vec::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, models_used
+            "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, models_used, instructions, parent_id
              FROM conversations ORDER BY sort_order ASC, id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -188,6 +207,10 @@ pub fn list_conversation_summaries(conn: &Connection) -> Result<Vec<Conversation
                 permission: row.get(10)?,
                 archived: row.get::<_, i64>(11)? != 0,
                 models_used: models_used_from_db(row.get(12)?),
+                instructions: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+                parent_id: row
+                    .get::<_, Option<String>>(14)?
+                    .filter(|value| !value.trim().is_empty()),
             })
         })?;
         for row in rows {
@@ -240,7 +263,7 @@ fn apply_reply_series(conn: &Connection, rows: &mut [ConversationSummary]) -> Re
 pub fn get_conversation(conn: &Connection, id: &str) -> Result<Conversation> {
     let head = conn
         .query_row(
-            "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used
+            "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id
              FROM conversations WHERE id = ?1",
             [id],
             |row| {
@@ -262,6 +285,8 @@ pub fn get_conversation(conn: &Connection, id: &str) -> Result<Conversation> {
                     permission: row.get(12)?,
                     archived: row.get::<_, i64>(13)? != 0,
                     models_used: models_used_from_db(row.get(14)?),
+                    instructions: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+                    parent_id: row.get::<_, Option<String>>(16)?.filter(|value| !value.trim().is_empty()),
                 })
             },
         )
@@ -317,8 +342,10 @@ fn save_conversation_in(conn: &Connection, conversation: &Conversation) -> Resul
             "UPDATE conversations SET title = ?1, updated_at = ?2, kind = ?3,
              context_usage = ?4, compaction = ?5, effort = ?6, model = ?7,
              context_window = ?8, permission = ?9,
-             models_used = COALESCE(?10, models_used)
-             WHERE id = ?11",
+             models_used = COALESCE(?10, models_used),
+             instructions = CASE WHEN ?11 = '' THEN instructions ELSE ?11 END,
+             parent_id = COALESCE(?12, parent_id)
+             WHERE id = ?13",
             params![
                 conversation.title,
                 conversation.updated_at,
@@ -330,14 +357,20 @@ fn save_conversation_in(conn: &Connection, conversation: &Conversation) -> Resul
                 window,
                 conversation.permission,
                 models_used_for_save(conversation),
+                conversation.instructions.trim(),
+                conversation
+                    .parent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty()),
                 conversation.id,
             ],
         )?;
     } else {
         let sort = next_sort(conn, conversation.journey_id.as_deref())?;
         conn.execute(
-            "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 conversation.id,
                 conversation.title,
@@ -354,6 +387,8 @@ fn save_conversation_in(conn: &Connection, conversation: &Conversation) -> Resul
                 conversation.permission,
                 if conversation.archived { 1 } else { 0 },
                 models_used_for_save(conversation),
+                conversation.instructions.trim(),
+                conversation.parent_id.as_deref().map(str::trim).filter(|value| !value.is_empty()),
             ],
         )?;
     }
@@ -522,6 +557,8 @@ mod tests {
             context_window: None,
             permission: None,
             archived: false,
+            instructions: String::new(),
+            parent_id: None,
         }
     }
 

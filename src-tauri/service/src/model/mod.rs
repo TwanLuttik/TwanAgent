@@ -10,7 +10,8 @@ mod minimax;
 mod openai;
 mod xai;
 
-use std::io::BufRead;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -36,6 +37,8 @@ pub struct Round {
     pub reasoning: String,
     /// OpenAI reasoning items with `encrypted_content`. Replay them unchanged.
     pub reasoning_items: Vec<Value>,
+    /// Signed Anthropic thinking blocks, in stream order. Replay them unchanged.
+    pub thinking: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,33 +178,58 @@ pub fn run_round(
     effort: &str,
     service_tier: &str,
     messages: &[Value],
+    cancel: Option<&AtomicBool>,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<Round> {
-    let provider = providers::find(model);
-    let token = key_for(keys, provider)?;
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
-        .build()
-        .map_err(|err| Error::Other(format!("could not start the model request: {err}")))?;
-    let messages = Value::Array(messages.to_vec());
     let mut tools = tool_defs();
     if let Some(list) = tools.as_array_mut() {
         list.extend(crate::capabilities::current_extra_tools());
     }
+    run_round_with(
+        keys,
+        model,
+        effort,
+        service_tier,
+        messages,
+        &tools,
+        cancel,
+        on_delta,
+    )
+}
+
+/// One model round with the given tools. A bot passes its notes tools, not the project tools.
+/// `cancel` aborts the provider call. The body read used to ignore it, so Stop left the last
+/// tool status ("Running …") up until the socket closed on its own.
+pub fn run_round_with(
+    keys: &ProviderKeys,
+    model: &str,
+    effort: &str,
+    service_tier: &str,
+    messages: &[Value],
+    tools: &Value,
+    cancel: Option<&AtomicBool>,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<Round> {
+    let provider = providers::find(model);
+    let token = key_for(keys, provider)?;
+    if stopped(cancel) {
+        return Err(Error::Other("Stopped.".into()));
+    }
+    let messages = Value::Array(messages.to_vec());
     match provider {
-        ProviderId::Xai => xai::round(&client, &token, model, effort, &messages, &tools, on_delta),
+        ProviderId::Xai => xai::round(&token, model, effort, &messages, tools, cancel, on_delta),
         ProviderId::Anthropic => {
-            anthropic::round(&client, &token, model, effort, &messages, &tools, on_delta)
+            anthropic::round(&token, model, effort, &messages, tools, cancel, on_delta)
         }
-        ProviderId::Minimax => minimax::round(&client, &token, model, &messages, &tools, on_delta),
+        ProviderId::Minimax => minimax::round(&token, model, &messages, tools, cancel, on_delta),
         ProviderId::OpenAi => openai::round(
-            &client,
             &token,
             model,
             effort,
             service_tier,
             &messages,
-            &tools,
+            tools,
+            cancel,
             on_delta,
         ),
     }
@@ -237,6 +265,11 @@ pub(super) struct OpenRound {
     cache_creation_tokens: u64,
     pub(super) reasoning_items: Vec<Value>,
     pub(super) sse: crate::providers::openai::SseState,
+    /// Set when reasoning arrived. The next push tells the turn, once, so the
+    /// activity line does not sit on "Waiting for the model" for the whole think.
+    thinking_ping: bool,
+    /// Anthropic thinking blocks, keyed by content-block index, in arrival order.
+    thinking: Vec<OpenThinking>,
 }
 
 impl Default for OpenRound {
@@ -253,9 +286,23 @@ impl Default for OpenRound {
             cache_creation_tokens: 0,
             reasoning_items: Vec::new(),
             sse: crate::providers::openai::SseState::default(),
+            thinking_ping: false,
+            thinking: Vec::new(),
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenThinking {
+    index: u32,
+    redacted: bool,
+    thinking: String,
+    signature: String,
+    data: String,
+}
+
+/// One delta that is not reply text. The turn paints "Thinking" and drops it.
+pub const THINKING_PING: &str = "\u{E000}";
 
 impl OpenRound {
     fn push_text(&mut self, text: &str) {
@@ -267,9 +314,73 @@ impl OpenRound {
     }
 
     pub(super) fn push_reasoning(&mut self, text: &str) {
-        if !text.is_empty() {
-            self.reasoning.push_str(text);
+        if text.is_empty() {
+            return;
         }
+        self.reasoning.push_str(text);
+        self.thinking_ping = true;
+        if let Some(row) = self.thinking.iter_mut().rev().find(|row| !row.redacted) {
+            row.thinking.push_str(text);
+        }
+    }
+
+    pub(super) fn begin_thinking(&mut self, index: u32) {
+        if self.thinking.iter().any(|row| row.index == index) {
+            return;
+        }
+        self.thinking.push(OpenThinking {
+            index,
+            redacted: false,
+            thinking: String::new(),
+            signature: String::new(),
+            data: String::new(),
+        });
+    }
+
+    pub(super) fn note_thinking_signature(&mut self, index: u32, signature: &str) {
+        if signature.is_empty() {
+            return;
+        }
+        if let Some(row) = self
+            .thinking
+            .iter_mut()
+            .find(|row| row.index == index && !row.redacted)
+        {
+            row.signature.push_str(signature);
+            return;
+        }
+        if let Some(row) = self
+            .thinking
+            .iter_mut()
+            .rev()
+            .find(|row| !row.redacted && row.signature.is_empty())
+        {
+            row.signature.push_str(signature);
+        }
+    }
+
+    pub(super) fn note_redacted_thinking(&mut self, index: u32, data: &str) {
+        if data.is_empty() {
+            return;
+        }
+        if let Some(row) = self.thinking.iter_mut().find(|row| row.index == index) {
+            row.redacted = true;
+            row.data = data.to_string();
+            return;
+        }
+        self.thinking.push(OpenThinking {
+            index,
+            redacted: true,
+            thinking: String::new(),
+            signature: String::new(),
+            data: data.to_string(),
+        });
+    }
+
+    fn take_thinking_ping(&mut self) -> bool {
+        let ping = self.thinking_ping;
+        self.thinking_ping = false;
+        ping
     }
 
     /// xAI tool indexes are already tool-relative. Anthropic block indexes are not.
@@ -332,6 +443,7 @@ impl OpenRound {
     }
 
     fn finish(self) -> Round {
+        let thinking = self.finished_thinking();
         Round {
             text: self.text,
             tool_calls: self
@@ -343,61 +455,232 @@ impl OpenRound {
             usage: self.usage,
             reasoning: self.reasoning,
             reasoning_items: self.reasoning_items,
+            thinking,
         }
     }
 
-    fn has_reply(&self) -> bool {
-        !self.text.trim().is_empty()
-            || !self.reasoning.trim().is_empty()
-            || self.calls.iter().any(|call| !call.name.is_empty())
+    /// Blocks worth replaying. A thinking block without its signature is dropped.
+    fn finished_thinking(&self) -> Vec<Value> {
+        let mut rows = self.thinking.clone();
+        rows.sort_by_key(|row| row.index);
+        rows.into_iter()
+            .filter_map(|row| {
+                if row.redacted {
+                    if row.data.is_empty() {
+                        return None;
+                    }
+                    return Some(serde_json::json!({
+                        "type": "redacted_thinking",
+                        "data": row.data,
+                    }));
+                }
+                if row.signature.is_empty() {
+                    return None;
+                }
+                Some(serde_json::json!({
+                    "type": "thinking",
+                    "thinking": row.thinking,
+                    "signature": row.signature,
+                }))
+            })
+            .collect()
     }
 
-    /// A provider error with no text or tool call fails the round. One that arrives
-    /// after a real reply just ends the stream.
+    /// Reasoning and a tool name are not a reply. Text already sent ends the
+    /// stream without failing the round, and the partial tool call is dropped.
+    /// An empty reply keeps the error so the turn does not save "Done."
     fn note_failure(&mut self, message: String) {
-        if !self.has_reply() {
+        if self.text.trim().is_empty() {
             self.error = Some(message);
         }
+        self.calls.clear();
+        self.block_slots.clear();
         self.stop = true;
     }
 }
 
-pub(super) fn read_sse(
-    response: reqwest::blocking::Response,
+/// How long a silent provider socket may sit before the round fails.
+/// The blocking client timeout covered the headers only. A body that never
+/// sent another byte kept the last tool status up for hours.
+const STREAM_IDLE: Duration = Duration::from_secs(600);
+
+/// No total request timeout. A long reply must keep flowing. `read_chunks`
+/// still fails the round when nothing arrives for `STREAM_IDLE`.
+fn stream_request_timeout() -> Option<Duration> {
+    None
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn stream_client() -> std::result::Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
+    if let Some(timeout) = stream_request_timeout() {
+        builder = builder.timeout(timeout);
+    }
+    builder.build()
+}
+
+pub(super) struct Posted {
+    pub name: &'static str,
+    pub url: String,
+    pub body: Value,
+    pub bearer: Option<String>,
+    pub api_key: Option<String>,
+    pub version: Option<&'static str>,
+    pub accept: Option<&'static str>,
+}
+
+pub(super) fn complete_sse(
+    posted: Posted,
+    cancel: Option<&AtomicBool>,
+    on_delta: &mut dyn FnMut(&str),
+    parse: fn(&str, &mut OpenRound),
+) -> Result<Round> {
+    if stopped(cancel) {
+        return Err(Error::Other("Stopped.".into()));
+    }
+    let client = stream_client()
+        .map_err(|err| Error::Other(format!("could not start the model request: {err}")))?;
+    let mut request = client
+        .post(&posted.url)
+        .header("content-type", "application/json");
+    if let Some(token) = &posted.bearer {
+        request = request.bearer_auth(token);
+    }
+    if let Some(key) = &posted.api_key {
+        request = request.header("x-api-key", key);
+    }
+    if let Some(version) = posted.version {
+        request = request.header("anthropic-version", version);
+    }
+    if let Some(accept) = posted.accept {
+        request = request.header("accept", accept);
+    }
+    let request = request.json(&posted.body);
+    let name = posted.name;
+    block_on(async move {
+        let response = match until_stopped(cancel, request.send()).await {
+            Err(()) => return Err(Error::Other("Stopped.".into())),
+            Ok(Err(err)) => {
+                return Err(Error::Other(format!("{name} request failed: {err}")));
+            }
+            Ok(Ok(response)) => response,
+        };
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            return Ok(failed(name, status, &text));
+        }
+        read_chunks(name, response, cancel, on_delta, parse).await
+    })
+}
+
+fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("model runtime")
+        .block_on(work)
+}
+
+/// Dropping `work` aborts the provider socket, so Stop does not wait for the next byte.
+async fn until_stopped<T>(
+    cancel: Option<&AtomicBool>,
+    work: impl std::future::Future<Output = T>,
+) -> std::result::Result<T, ()> {
+    if cancel.is_none() {
+        return Ok(work.await);
+    }
+    tokio::pin!(work);
+    loop {
+        if stopped(cancel) {
+            return Err(());
+        }
+        tokio::select! {
+            biased;
+            result = &mut work => return Ok(result),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
+async fn read_chunks(
+    name: &str,
+    mut response: reqwest::Response,
+    cancel: Option<&AtomicBool>,
     on_delta: &mut dyn FnMut(&str),
     parse: fn(&str, &mut OpenRound),
 ) -> Result<Round> {
     let mut open = OpenRound::default();
     let mut buf = String::new();
-    let mut reader = std::io::BufReader::new(response);
+    let mut last = Instant::now();
     loop {
-        buf.clear();
-        let read = reader
-            .read_line(&mut buf)
-            .map_err(|err| Error::Other(format!("model stream failed: {err}")))?;
-        if read == 0 {
-            break;
+        if stopped(cancel) {
+            return Err(Error::Other("Stopped.".into()));
         }
-        let line = buf.trim();
+        match tokio::time::timeout(Duration::from_millis(100), response.chunk()).await {
+            Err(_) => {
+                if last.elapsed() > STREAM_IDLE {
+                    return Err(Error::Other(format!("{name} model stream timed out")));
+                }
+            }
+            Ok(Err(err)) => {
+                return Err(Error::Other(format!("{name} model stream failed: {err}")));
+            }
+            Ok(Ok(None)) => {
+                let _ = push_sse("\n", &mut buf, &mut open, on_delta, parse);
+                break;
+            }
+            Ok(Ok(Some(bytes))) => {
+                last = Instant::now();
+                let text = String::from_utf8_lossy(&bytes);
+                if push_sse(&text, &mut buf, &mut open, on_delta, parse) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(open.finish())
+}
+
+/// One SSE chunk. `true` when the stream should end.
+fn push_sse(
+    chunk: &str,
+    buf: &mut String,
+    open: &mut OpenRound,
+    on_delta: &mut dyn FnMut(&str),
+    parse: fn(&str, &mut OpenRound),
+) -> bool {
+    buf.push_str(chunk);
+    while let Some(index) = buf.find('\n') {
+        let line = buf[..index].trim().to_string();
+        buf.drain(..=index);
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
         let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            if data == "[DONE]" {
-                break;
-            }
+        if data.is_empty() {
             continue;
         }
-        parse(data, &mut open);
+        if data == "[DONE]" {
+            return true;
+        }
+        parse(data, open);
+        if open.take_thinking_ping() {
+            on_delta(THINKING_PING);
+        }
         if let Some(text) = open.take_delta() {
             on_delta(&text);
         }
         if open.stop {
-            break;
+            return true;
         }
     }
-    Ok(open.finish())
+    false
+}
+
+fn stopped(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
 pub(super) fn failed(name: &str, status: reqwest::StatusCode, body: &str) -> Round {
@@ -414,6 +697,7 @@ pub(super) fn failed(name: &str, status: reqwest::StatusCode, body: &str) -> Rou
         usage: None,
         reasoning: String::new(),
         reasoning_items: Vec::new(),
+        thinking: Vec::new(),
     }
 }
 
@@ -432,6 +716,61 @@ mod tests {
     }
 
     #[test]
+    fn a_set_cancel_does_not_call_the_model() {
+        let cancel = AtomicBool::new(true);
+        let err = run_round_with(
+            &ProviderKeys {
+                xai: "test-key".into(),
+                ..ProviderKeys::default()
+            },
+            "grok-4.6",
+            "",
+            "",
+            &[serde_json::json!({ "role": "user", "content": "hi" })],
+            &serde_json::json!([]),
+            Some(&cancel),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Stopped"), "{err}");
+    }
+
+    #[test]
+    fn sse_chunks_split_across_packets_still_parse() {
+        fn parse(data: &str, open: &mut OpenRound) {
+            open.push_text(data);
+        }
+        let mut open = OpenRound::default();
+        let mut buf = String::new();
+        let mut seen = String::new();
+        assert!(!push_sse(
+            "data: Hel",
+            &mut buf,
+            &mut open,
+            &mut |text| seen.push_str(text),
+            parse,
+        ));
+        assert!(seen.is_empty());
+        assert!(
+            push_sse(
+                "lo\n",
+                &mut buf,
+                &mut open,
+                &mut |text| seen.push_str(text),
+                parse,
+            ) == false
+        );
+        assert_eq!(seen, "Hello");
+        assert!(push_sse(
+            "data: [DONE]\n",
+            &mut buf,
+            &mut open,
+            &mut |_| {},
+            parse,
+        ));
+    }
+
+    #[test]
     fn a_missing_key_does_not_call_the_model() {
         let err = key_for(&ProviderKeys::default(), ProviderId::Xai).unwrap_err();
         assert!(err.to_string().contains("Copy provider keys"));
@@ -443,5 +782,42 @@ mod tests {
             ProviderId::Xai,
         );
         assert!(marker.is_err());
+    }
+
+    #[test]
+    fn reasoning_or_a_tool_name_does_not_hide_a_failure() {
+        let mut open = OpenRound::default();
+        open.push_reasoning("checking the map");
+        open.tool_block(1).name = "read_file".into();
+        open.note_failure("overloaded".into());
+        let round = open.finish();
+        assert_eq!(round.error.as_deref(), Some("overloaded"));
+        assert!(round.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn text_already_sent_ends_the_round_without_an_error_or_tools() {
+        let mut open = OpenRound::default();
+        open.push_text("hello");
+        open.tool_block(1).name = "read_file".into();
+        open.note_failure("overloaded".into());
+        let round = open.finish();
+        assert!(round.error.is_none());
+        assert!(round.tool_calls.is_empty());
+        assert_eq!(round.text, "hello");
+    }
+
+    #[test]
+    fn an_empty_round_keeps_the_failure() {
+        let mut open = OpenRound::default();
+        open.note_failure("overloaded".into());
+        let round = open.finish();
+        assert_eq!(round.error.as_deref(), Some("overloaded"));
+        assert!(round.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn the_model_stream_is_not_cut_off_at_ten_minutes() {
+        assert!(stream_request_timeout().is_none());
     }
 }

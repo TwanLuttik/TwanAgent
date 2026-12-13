@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Button } from "./Button";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { Symbol } from "./Symbol";
+import { useDialogMotion } from "./ui/dialog-motion";
+import { dialogPanelClass, dialogScrimClass, textareaClass } from "./ui/styles";
 import type { PlanDecision, PlanPrompt } from "../lib/plan";
 
 export function PlanApproval({
@@ -33,15 +36,20 @@ export function PlanApproval({
     return () => window.removeEventListener("keydown", onKey);
   }, [onAnswer, reviewing]);
 
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogMotion(overlayRef, panelRef);
   if (typeof document === "undefined") return null;
   const body = reviewing ? (editing ? draft : prompt.content) : "";
   return createPortal(
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 px-6 py-8">
+    <div ref={overlayRef} className={`fixed inset-0 z-40 flex items-center justify-center px-6 py-8 ${dialogScrimClass}`}>
       <div
+        ref={panelRef}
+        data-dialog-panel
         role="dialog"
         aria-modal="true"
         aria-label={reviewing ? "Review plan" : "Enter plan mode"}
-        className="flex max-h-full w-full max-w-[760px] flex-col overflow-hidden rounded-xl border border-line bg-canvas shadow-card"
+        className={`flex max-h-full w-full max-w-[760px] flex-col ${dialogPanelClass}`}
       >
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line/40 px-4">
           <Symbol name="doc.fill" className="size-3.5 text-muted" />
@@ -50,13 +58,9 @@ export function PlanApproval({
             {reviewing ? "Nothing is edited until you approve." : "Grok will only write the plan until you approve it."}
           </span>
           {reviewing ? (
-            <button
-              type="button"
-              onClick={() => setEditing((value) => !value)}
-              className="rounded-md px-2 py-1 text-[12px] text-muted hover:bg-wash hover:text-ink"
-            >
+            <Button type="button" size="sm" variant="ghost" onClick={() => setEditing((value) => !value)}>
               {editing ? "Preview" : "Edit"}
-            </button>
+            </Button>
           ) : null}
         </div>
         <div className="min-h-0 flex-1 overflow-auto px-6 py-4">
@@ -98,41 +102,29 @@ export function PlanApproval({
                 }}
                 rows={2}
                 placeholder="Suggest a change"
-                className="block min-w-0 flex-1 resize-none rounded-md border border-line/50 bg-panel px-2.5 py-1.5 text-[13px] outline-none"
+                className={`${textareaClass} min-h-16 flex-1`}
               />
-              <button
-                type="submit"
-                disabled={!note.trim()}
-                className="rounded-md border border-line px-2.5 py-1.5 text-[12px] disabled:opacity-40"
-              >
+              <Button type="submit" size="sm" disabled={!note.trim()}>
                 Send
-              </button>
+              </Button>
             </form>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            <button
+            <Button
               type="button"
-              className="rounded-md bg-accent px-3 py-1.5 text-[12px] font-medium text-on-accent"
+              variant="primary"
               onClick={() => onAnswer("approve", reviewing && draft !== prompt.content ? draft : "")}
             >
               {reviewing ? "Approve" : "Enter plan mode"}
-            </button>
+            </Button>
             {reviewing ? (
-              <button
-                type="button"
-                className="rounded-md border border-line px-3 py-1.5 text-[12px] text-muted"
-                onClick={() => onAnswer("quit")}
-              >
+              <Button type="button" variant="ghost" onClick={() => onAnswer("quit")}>
                 Quit plan
-              </button>
+              </Button>
             ) : (
-              <button
-                type="button"
-                className="rounded-md border border-line px-3 py-1.5 text-[12px]"
-                onClick={() => onAnswer("decline")}
-              >
+              <Button type="button" onClick={() => onAnswer("decline")}>
                 Not now
-              </button>
+              </Button>
             )}
           </div>
         </div>

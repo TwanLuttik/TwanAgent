@@ -21,7 +21,6 @@ import {
   moveTabItem,
   retainOpenTabs,
   revealTabChat,
-  groupTabsByProject,
   setSplitShare as setSplitShareItems,
   withCodeTab,
   splitSelectedChats,
@@ -331,6 +330,8 @@ export function MainView() {
   const [composerPad, setComposerPad] = useState(CHAT_BOTTOM_PAD_FALLBACK);
   const stickToBottomRef = useRef(true);
   const holdEmptyChatRef = useRef(false);
+  /** A new chat picked a project in the composer. Do not open that project's last chat. */
+  const keepDraftProjectRef = useRef(false);
   const followingRef = useRef(false);
   const followHolds = useRef(0);
   const holdFollow = useCallback(() => {
@@ -449,6 +450,7 @@ export function MainView() {
   }, []);
 
   const runTurnRef = useRef<RunTurn>(async () => {});
+  const openSeededProjectRef = useRef<((path: string, name: string) => void) | null>(null);
   const fileRefreshTimer = useRef(0);
   const bumpFiles = useCallback(() => {
     window.clearTimeout(fileRefreshTimer.current);
@@ -507,6 +509,7 @@ export function MainView() {
     subagentsByChatRef,
     stickToBottomRef,
     holdEmptyChatRef,
+    keepDraftProjectRef,
     libraryRef,
     paintedChatsRef,
     workspace,
@@ -558,16 +561,19 @@ export function MainView() {
     onPlanChange: bumpPlan,
     bumpFiles,
     sideChatIdRef,
+    openSeededProjectRef,
   });
   runTurnRef.current = runTurn;
 
   holdEmptyChatRef.current = !activeId && messages.length === 0;
+  if (activeId || messages.length > 0) keepDraftProjectRef.current = false;
   useEffect(() => {
     if (!pathsReady || !workspace) return;
     // A new chat has not joined a project. Loading the one just picked would
     // replace the empty screen and rebuild the composer. A conversation saved
     // for this project is a click from the sidebar, so it still has to open.
-    if (holdEmptyChatRef.current && !loadConversation(workspace)) return;
+    // The composer picker sets keepDraftProjectRef so that saved chat stays put.
+    if (holdEmptyChatRef.current && (keepDraftProjectRef.current || !loadConversation(workspace))) return;
     if (cloudSendWaiting(Boolean(workspace), remoteKnown, remoteWorkspace, linkReady)) return;
     // Let the click paint before the project list is read. A chat that is already
     // open is not fetched again, so switching back does not freeze the window.
@@ -734,12 +740,10 @@ export function MainView() {
         })
         .catch(() => {
           if (cancelled || !isSameProject(asked, workspaceRef.current)) return;
-          remoteForRef.current = asked;
-          remoteKnownRef.current = true;
+          // A failed login is not "this folder is local". Clearing the mark
+          // drops the cloud icon, and a later pass is not allowed to put it back.
           linkReadyRef.current = false;
-          setRemoteKnown(true);
           setLinkReady(false);
-          setRemoteWorkspace(null);
         })
         .finally(() => {
           if (!cancelled) remoteTimer = window.setTimeout(watchRemote, 15000);
@@ -772,6 +776,7 @@ export function MainView() {
   });
 
   const pendingShell = shellQueue.find((item) => item.chatId === activeId) ?? null;
+  const shellWaits = shellQueue.map((item) => ({ chatId: item.chatId, command: item.command }));
   const pendingPlan = planQueue.find((item) => item.chatId === activeId) ?? null;
 
   useLayoutEffect(() => {
@@ -1005,6 +1010,7 @@ export function MainView() {
     openSettings,
     reloadConversations,
     hostedChats,
+    keepDraftProjectRef,
     runTurn: (ws, id, next, after) => runTurnRef.current(ws, id, next, after),
     scroller,
     runningWsRef,
@@ -1032,6 +1038,8 @@ export function MainView() {
     setMessages,
     setActiveId,
     setRunningId,
+    setRunningTurns,
+    setBusy,
     setEditor,
     setDirtyFiles,
     setPendingClosePath,
@@ -1080,6 +1088,7 @@ export function MainView() {
     bumpFiles,
   });
   libraryRef.current = library;
+  openSeededProjectRef.current = (path, name) => library.applyWorkspace(path, "", name, true);
   const hostedWatchRef = useRef("");
   useEffect(() => {
     if (!hostedChats || !workspace || !activeId) {
@@ -1101,6 +1110,9 @@ export function MainView() {
     applyWorkspace,
     assignDraftProject,
     startNewChat,
+    createBot,
+    openBot,
+    removeBot,
     openSidebarChat,
     openProjectFromSidebar,
     switchToProject,
@@ -1128,12 +1140,6 @@ export function MainView() {
   }, [workspace, activeId]);
   const codeTabOpen = editor.tabs.length > 0;
   const tabItems = withCodeTab(openStrip.items, codeTabOpen);
-  useEffect(() => {
-    setOpenStrip((prev) => {
-      const next = groupTabsByProject(prev.items, prev.homes);
-      return next === prev.items ? prev : { ...prev, items: next };
-    });
-  }, [openStrip.items, openStrip.homes]);
   useEffect(() => {
     setOpenStrip((prev) => {
       const next = withCodeTab(prev.items, codeTabOpen);
@@ -1684,6 +1690,9 @@ export function MainView() {
     closeDocs,
     sidebarReady,
     startNewChat,
+    createBot,
+    openBot,
+    removeBot,
     toggleProjectCollapsed,
     workspace,
   };
@@ -1742,6 +1751,9 @@ export function MainView() {
       closeDocs,
       sidebarReady,
       startNewChat,
+      createBot,
+      openBot,
+      removeBot,
       toggleProjectCollapsed,
       workspace,
     };
@@ -1762,6 +1774,9 @@ export function MainView() {
     live.reorderChats = reorderChats;
     live.reorderProjects = reorderProjects;
     live.startNewChat = startNewChat;
+    live.createBot = createBot;
+    live.openBot = openBot;
+    live.removeBot = removeBot;
     live.toggleProjectCollapsed = toggleProjectCollapsed;
     live.closeSettings = closeSettings;
     live.closeDocs = closeDocs;
@@ -1845,6 +1860,7 @@ export function MainView() {
     pendingByChat,
     pendingPlan,
     pendingShell,
+    shellWaits,
     permission,
     pickContextWindow,
     pickEffort,

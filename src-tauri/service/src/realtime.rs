@@ -20,6 +20,9 @@ use crate::live::LiveFrame;
 
 pub const LIVE_PORT: u16 = 8731;
 
+/// The websocket hello speaks this. It is not the length-prefixed frame version.
+pub const SOCKET_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SocketMessage {
@@ -40,16 +43,38 @@ pub enum SocketMessage {
     Error {
         message: String,
     },
-    /// Ask mode. The desktop answers with a `shell_answer` frame on the fifo.
+    /// Ask mode. The desktop answers with a `shell_answer` request on this socket.
     ShellApproval {
         command: String,
         description: String,
     },
+    /// The bot is waiting. The desktop answers with `start_task_result`.
+    StartTask {
+        title: String,
+        prompt: String,
+        project: String,
+        #[serde(default)]
+        nonce: u64,
+    },
+    /// A task conversation exists on the bot's machine.
+    TaskStarted {
+        conversation_id: String,
+        title: String,
+        project: String,
+    },
+}
+
+struct Conn {
+    /// Hello succeeded. This socket receives every conversation and may send frames.
+    all: bool,
+    /// A legacy subscribe named one chat. Empty until then.
+    chat: String,
+    tx: mpsc::UnboundedSender<String>,
 }
 
 struct Hub {
     next: u64,
-    subs: HashMap<u64, (String, mpsc::UnboundedSender<String>)>,
+    subs: HashMap<u64, Conn>,
 }
 
 impl Hub {
@@ -71,19 +96,39 @@ fn data_root() -> &'static Mutex<PathBuf> {
     DATA.get_or_init(|| Mutex::new(PathBuf::new()))
 }
 
-/// Frames already written for a turn that has not finished. A client that opens the chat
-/// halfway through sees these before the next live frame. A finished tail is not replayed.
-pub fn replay_frames(data_dir: &Path, conversation_id: &str) -> Vec<LiveFrame> {
-    if !crate::live::active(
-        data_dir,
-        conversation_id,
-        std::time::Duration::from_secs(20),
-    )
-    .unwrap_or(false)
+/// The snapshot a new socket is sent. Replaying every delta paints the saved
+/// transcript a second time and forgets when the turn started.
+pub fn resume_messages(data_dir: &Path, conversation_id: &str) -> Vec<String> {
+    // A frames file outlives the worker. After a restart there is no turn and no
+    // buffer, but the file is still fresh for a few seconds and would paint
+    // "Running …" on a chat that already finished. A tail this process is actually
+    // writing is still resumed.
+    if !crate::session::turn_busy(conversation_id) && !crate::live::open_in_memory(conversation_id)
     {
         return Vec::new();
     }
-    crate::live::replay(data_dir, conversation_id).unwrap_or_default()
+    let Ok(Some(snap)) = crate::live::resume(data_dir, conversation_id) else {
+        return Vec::new();
+    };
+    let mut out = vec![serde_json::json!({
+        "type": "resume",
+        "started_at": snap.started_at,
+        "status": snap.status,
+        "text": snap.text,
+        "epoch": crate::live::current_epoch(conversation_id),
+    })
+    .to_string()];
+    if !snap.command.is_empty() {
+        out.push(
+            serde_json::json!({
+                "type": "shell_approval",
+                "command": snap.command,
+                "description": snap.description,
+            })
+            .to_string(),
+        );
+    }
+    out
 }
 
 fn frame_json(frame: &LiveFrame) -> Option<String> {
@@ -102,6 +147,26 @@ fn frame_json(frame: &LiveFrame) -> Option<String> {
         } => SocketMessage::ShellApproval {
             command: command.clone(),
             description: description.clone(),
+        },
+        LiveFrame::StartTask {
+            title,
+            prompt,
+            project,
+            nonce,
+        } => SocketMessage::StartTask {
+            title: title.clone(),
+            prompt: prompt.clone(),
+            project: project.clone(),
+            nonce: *nonce,
+        },
+        LiveFrame::TaskStarted {
+            conversation_id,
+            title,
+            project,
+        } => SocketMessage::TaskStarted {
+            conversation_id: conversation_id.clone(),
+            title: title.clone(),
+            project: project.clone(),
         },
     };
     serde_json::to_string(&message).ok()
@@ -133,6 +198,17 @@ pub fn ensure_started(data_dir: &Path) -> Result<(SocketAddr, bool)> {
         Err(err) => return Err(Error::Io(err)),
     };
     listener.set_nonblocking(true).map_err(Error::Io)?;
+    let _ = std::fs::write(data_dir.join("serve.pid"), std::process::id().to_string());
+    serve_listener(listener, data_dir)?;
+    Ok((addr, true))
+}
+
+/// Accept sockets on a listener this process already owns. Tests bind an ephemeral port.
+pub fn serve_listener(listener: std::net::TcpListener, data_dir: &Path) -> Result<()> {
+    if let Ok(mut slot) = data_root().lock() {
+        *slot = data_dir.to_path_buf();
+    }
+    listener.set_nonblocking(true).map_err(Error::Io)?;
     runtime().spawn(async move {
         let listener = match TcpListener::from_std(listener) {
             Ok(listener) => listener,
@@ -145,7 +221,7 @@ pub fn ensure_started(data_dir: &Path) -> Result<(SocketAddr, bool)> {
             tokio::spawn(handle(stream));
         }
     });
-    Ok((addr, true))
+    Ok(())
 }
 
 async fn handle(stream: tokio::net::TcpStream) {
@@ -158,7 +234,14 @@ async fn handle(stream: tokio::net::TcpStream) {
         let mut hub = hub().lock().unwrap_or_else(|err| err.into_inner());
         let id = hub.next;
         hub.next += 1;
-        hub.subs.insert(id, (String::new(), tx));
+        hub.subs.insert(
+            id,
+            Conn {
+                all: false,
+                chat: String::new(),
+                tx,
+            },
+        );
         id
     };
     let outbound = tokio::spawn(async move {
@@ -176,46 +259,23 @@ async fn handle(stream: tokio::net::TcpStream) {
         let Message::Text(text) = message else {
             continue;
         };
-        let Ok(SocketMessage::Subscribe { id: chat, token }) = serde_json::from_str(text.as_str())
-        else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text.as_str()) else {
             continue;
         };
-        let root = data_root()
-            .lock()
-            .map(|slot| slot.clone())
-            .unwrap_or_default();
-        if root.as_os_str().is_empty() {
+        let kind = value
+            .get("type")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        if kind == "hello" {
+            answer_hello(id, &value);
             continue;
         }
-        let stored = crate::keys::KeyFile::in_dir(&root).auth_tokens();
-        if !crate::keys::token_matches_any(&stored, &token) {
+        if kind == "subscribe" {
+            answer_subscribe(id, &value);
             continue;
         }
-        let chat = chat.trim().to_string();
-        if chat.is_empty() || chat.contains('/') || chat.contains('\\') || chat.contains("..") {
-            continue;
-        }
-        let sender = {
-            let mut found = None;
-            if let Ok(mut hub) = hub().lock() {
-                if let Some(row) = hub.subs.get_mut(&id) {
-                    row.0 = chat.clone();
-                    found = Some(row.1.clone());
-                }
-            }
-            found
-        };
-        if let Some(sender) = sender {
-            if !root.as_os_str().is_empty() {
-                for frame in replay_frames(&root, &chat) {
-                    let Some(text) = frame_json(&frame) else {
-                        continue;
-                    };
-                    if sender.send(text).is_err() {
-                        break;
-                    }
-                }
-            }
+        if value.get("id").is_some() && value.get("frame").is_some() {
+            answer_request(id, value);
         }
     }
     if let Ok(mut hub) = hub().lock() {
@@ -224,15 +284,261 @@ async fn handle(stream: tokio::net::TcpStream) {
     outbound.abort();
 }
 
+fn conn_sender(id: u64) -> Option<mpsc::UnboundedSender<String>> {
+    hub()
+        .lock()
+        .ok()
+        .and_then(|hub| hub.subs.get(&id).map(|conn| conn.tx.clone()))
+}
+
+fn answer_hello(id: u64, value: &serde_json::Value) {
+    let version = value
+        .get("version")
+        .and_then(|item| item.as_u64())
+        .unwrap_or(0) as u32;
+    let token = value
+        .get("token")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let root = data_root()
+        .lock()
+        .map(|slot| slot.clone())
+        .unwrap_or_default();
+    let stored = crate::keys::KeyFile::in_dir(&root).auth_tokens();
+    let ok = version == SOCKET_VERSION
+        && !root.as_os_str().is_empty()
+        && crate::keys::token_matches_any(&stored, token);
+    let Some(sender) = conn_sender(id) else {
+        return;
+    };
+    if !ok {
+        let _ = sender.send(
+            serde_json::json!({
+                "type": "error",
+                "message": "the pairing token does not match",
+            })
+            .to_string(),
+        );
+        return;
+    }
+    if let Ok(mut hub) = hub().lock() {
+        if let Some(conn) = hub.subs.get_mut(&id) {
+            conn.all = true;
+        }
+    }
+    let _ = sender.send(
+        serde_json::json!({
+            "type": "hello",
+            "version": SOCKET_VERSION,
+        })
+        .to_string(),
+    );
+    for (chat, text) in active_resumes(&root) {
+        let _ = sender.send(with_conversation_id(&text, &chat));
+    }
+}
+
+fn answer_subscribe(id: u64, value: &serde_json::Value) {
+    let chat = value
+        .get("id")
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let token = value
+        .get("token")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    if chat.is_empty() || chat.contains('/') || chat.contains('\\') || chat.contains("..") {
+        return;
+    }
+    let root = data_root()
+        .lock()
+        .map(|slot| slot.clone())
+        .unwrap_or_default();
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    let already = hub()
+        .lock()
+        .ok()
+        .and_then(|hub| hub.subs.get(&id).map(|conn| conn.all))
+        .unwrap_or(false);
+    if !already {
+        let stored = crate::keys::KeyFile::in_dir(&root).auth_tokens();
+        if !crate::keys::token_matches_any(&stored, token) {
+            return;
+        }
+        if let Ok(mut hub) = hub().lock() {
+            if let Some(conn) = hub.subs.get_mut(&id) {
+                conn.chat = chat.clone();
+            }
+        }
+    }
+    let Some(sender) = conn_sender(id) else {
+        return;
+    };
+    for text in resume_messages(&root, &chat) {
+        if sender.send(with_conversation_id(&text, &chat)).is_err() {
+            break;
+        }
+    }
+}
+
+fn answer_request(id: u64, value: serde_json::Value) {
+    let request_id = value
+        .get("id")
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .to_string();
+    let project = value
+        .get("project")
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .to_string();
+    let authed = hub()
+        .lock()
+        .ok()
+        .and_then(|hub| hub.subs.get(&id).map(|conn| conn.all))
+        .unwrap_or(false);
+    let Some(sender) = conn_sender(id) else {
+        return;
+    };
+    if !authed {
+        let _ = sender.send(error_reply(&request_id, "the pairing token does not match"));
+        return;
+    }
+    let frame = match value.get("frame").cloned() {
+        Some(frame) => match serde_json::from_value::<crate::codec::ClientFrame>(frame) {
+            Ok(frame) => frame,
+            Err(err) => {
+                let _ = sender.send(error_reply(&request_id, &err.to_string()));
+                return;
+            }
+        },
+        None => return,
+    };
+    let root = data_root()
+        .lock()
+        .map(|slot| slot.clone())
+        .unwrap_or_default();
+    let keys = crate::keys::KeyFile::in_dir(&root);
+    tokio::task::spawn_blocking(move || {
+        let response = crate::session::dispatch_resident(&root, &keys, &project, frame);
+        let reply = serde_json::json!({
+            "id": request_id,
+            "frame": response,
+        })
+        .to_string();
+        let _ = sender.send(reply);
+    });
+}
+
+fn error_reply(id: &str, message: &str) -> String {
+    serde_json::json!({
+        "id": id,
+        "frame": { "type": "error", "message": message },
+    })
+    .to_string()
+}
+
+fn with_conversation_id(text: &str, conversation_id: &str) -> String {
+    with_conversation_epoch(
+        text,
+        conversation_id,
+        crate::live::current_epoch(conversation_id),
+    )
+}
+
+fn with_conversation_epoch(text: &str, conversation_id: &str, epoch: u64) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return text.to_string();
+    };
+    // `watch` is the chat or bot this push belongs to. A task event already
+    // carries its own conversation id, and that id must not be replaced.
+    value["watch"] = serde_json::Value::String(conversation_id.to_string());
+    if value.get("conversation_id").is_none() {
+        value["conversation_id"] = serde_json::Value::String(conversation_id.to_string());
+    }
+    if epoch > 0 {
+        value["epoch"] = serde_json::Value::from(epoch);
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| text.to_string())
+}
+
+fn active_resumes(data_dir: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(crate::live::live_dir(data_dir)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(chat) = name.strip_suffix(".frames") else {
+            continue;
+        };
+        for text in resume_messages(data_dir, chat) {
+            out.push((chat.to_string(), text));
+        }
+    }
+    out
+}
+
 /// Hand one display frame to every socket watching this conversation.
 pub fn publish(conversation_id: &str, frame: &LiveFrame) {
+    publish_at(
+        conversation_id,
+        frame,
+        crate::live::current_epoch(conversation_id),
+    );
+}
+
+/// `epoch` is the turn that produced the frame. A newer turn must not wear it.
+pub fn publish_at(conversation_id: &str, frame: &LiveFrame, epoch: u64) {
     let Some(text) = frame_json(frame) else {
         return;
     };
+    let text = with_conversation_epoch(&text, conversation_id, epoch);
     let mut dead = Vec::new();
     if let Ok(hub) = hub().lock() {
-        for (id, (chat, tx)) in &hub.subs {
-            if chat == conversation_id && tx.send(text.clone()).is_err() {
+        for (id, conn) in &hub.subs {
+            let watching = conn.all || conn.chat == conversation_id;
+            if watching && conn.tx.send(text.clone()).is_err() {
+                dead.push(*id);
+            }
+        }
+    }
+    if dead.is_empty() {
+        return;
+    }
+    if let Ok(mut hub) = hub().lock() {
+        for id in dead {
+            hub.subs.remove(&id);
+        }
+    }
+}
+
+/// One host reading, for every desktop that already said hello on this socket.
+/// A chat subscribe does not receive it. The numbers are not a conversation.
+pub fn host_push_text(sample: &crate::host::HostSample) -> String {
+    serde_json::json!({
+        "type": "host",
+        "at": sample.at,
+        "cpu_pct": sample.cpu_pct,
+        "mem_used": sample.mem_used,
+        "mem_total": sample.mem_total,
+        "disk_used": sample.disk_used,
+        "disk_total": sample.disk_total,
+    })
+    .to_string()
+}
+
+pub fn publish_host(sample: &crate::host::HostSample) {
+    let text = host_push_text(sample);
+    let mut dead = Vec::new();
+    if let Ok(hub) = hub().lock() {
+        for (id, conn) in &hub.subs {
+            if conn.all && conn.tx.send(text.clone()).is_err() {
                 dead.push(*id);
             }
         }
@@ -248,10 +554,18 @@ pub fn publish(conversation_id: &str, frame: &LiveFrame) {
 }
 
 pub fn publish_server(conversation_id: &str, frame: &crate::codec::ServerFrame) {
+    publish_server_at(
+        conversation_id,
+        frame,
+        crate::live::current_epoch(conversation_id),
+    );
+}
+
+pub fn publish_server_at(conversation_id: &str, frame: &crate::codec::ServerFrame, epoch: u64) {
     let Some(live) = Option::<LiveFrame>::from(frame) else {
         return;
     };
-    publish(conversation_id, &live);
+    publish_at(conversation_id, &live, epoch);
 }
 
 /// The JSON a client sends to start receiving one conversation.
@@ -267,6 +581,22 @@ pub fn subscribe_text_with(id: &str, token: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_push_is_not_a_conversation_frame() {
+        let text = host_push_text(&crate::host::HostSample {
+            at: 10,
+            cpu_pct: 12,
+            mem_used: 4,
+            mem_total: 8,
+            disk_used: 1,
+            disk_total: 9,
+        });
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["type"], "host");
+        assert_eq!(value["cpu_pct"], 12);
+        assert!(value.get("conversation_id").is_none());
+    }
 
     #[test]
     fn subscribe_names_the_conversation() {
@@ -293,13 +623,18 @@ mod tests {
     #[test]
     fn an_unfinished_tail_is_what_a_new_client_sees_first() {
         let root = tempfile::tempdir().unwrap();
-        crate::live::begin(root.path(), "c1").unwrap();
-        crate::live::append(root.path(), "c1", &LiveFrame::Delta { text: "Hel".into() }).unwrap();
-        let replay = replay_frames(root.path(), "c1");
-        assert_eq!(replay, vec![LiveFrame::Delta { text: "Hel".into() }]);
+        let id = "resume-unfinished";
+        crate::live::begin(root.path(), id).unwrap();
+        crate::live::append(root.path(), id, &LiveFrame::Delta { text: "Hel".into() }).unwrap();
+        let messages = resume_messages(root.path(), id);
+        assert_eq!(messages.len(), 1);
+        let value: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
+        assert_eq!(value["type"], "resume");
+        assert_eq!(value["text"], "Hel");
+        assert!(value["started_at"].as_u64().unwrap_or(0) > 0);
         crate::live::append(
             root.path(),
-            "c1",
+            id,
             &LiveFrame::Done {
                 conversation: crate::store::Conversation {
                     id: "c1".into(),
@@ -318,11 +653,148 @@ mod tests {
                     context_window: None,
                     permission: None,
                     archived: false,
+                    instructions: String::new(),
+                    parent_id: None,
                 },
             },
         )
         .unwrap();
-        assert!(replay_frames(root.path(), "c1").is_empty());
-        assert!(replay_frames(root.path(), "missing").is_empty());
+        assert!(resume_messages(root.path(), id).is_empty());
+        assert!(resume_messages(root.path(), "missing").is_empty());
+    }
+
+    #[test]
+    fn a_new_client_gets_the_open_tail_and_when_the_turn_started() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "resume-open-tail";
+        crate::live::begin(root.path(), id).unwrap();
+        crate::live::append(root.path(), id, &LiveFrame::Delta { text: "Hel".into() }).unwrap();
+        crate::live::append(
+            root.path(),
+            id,
+            &LiveFrame::Status {
+                text: "Running the map".into(),
+            },
+        )
+        .unwrap();
+        let messages = resume_messages(root.path(), id);
+        assert_eq!(messages.len(), 1);
+        let value: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
+        assert_eq!(value["type"], "resume");
+        assert_eq!(value["status"], "Running the map");
+        assert_eq!(value["text"], "");
+        assert!(value["started_at"].as_u64().unwrap_or(0) > 0);
+        assert!(value["epoch"].as_u64().unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn a_socket_answers_a_store_request_on_the_same_connection() {
+        let _guard = socket_test_lock()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let token = "token-token-token-token-token-tok";
+        std::fs::write(root.path().join("auth-token"), token).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        serve_listener(listener, root.path()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+                .await
+                .unwrap();
+            use futures_util::SinkExt;
+            socket
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    serde_json::json!({
+                        "type": "hello",
+                        "version": SOCKET_VERSION,
+                        "token": token,
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            let hello = next_socket_json(&mut socket).await;
+            assert_eq!(hello["type"], "hello");
+            assert_eq!(hello["version"], SOCKET_VERSION);
+            socket
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    serde_json::json!({
+                        "id": "r1",
+                        "project": "",
+                        "frame": { "type": "list_bots" },
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            let reply = next_socket_json(&mut socket).await;
+            assert_eq!(reply["id"], "r1");
+            assert_eq!(reply["frame"]["type"], "bots");
+        });
+    }
+
+    #[test]
+    fn a_live_push_names_the_conversation() {
+        let _guard = socket_test_lock()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let token = "token-token-token-token-token-tok";
+        std::fs::write(root.path().join("auth-token"), token).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        serve_listener(listener, root.path()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+                .await
+                .unwrap();
+            use futures_util::SinkExt;
+            socket
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    serde_json::json!({
+                        "type": "hello",
+                        "version": SOCKET_VERSION,
+                        "token": token,
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            let hello = next_socket_json(&mut socket).await;
+            assert_eq!(hello["type"], "hello");
+            publish("chat-9", &LiveFrame::Delta { text: "Hi".into() });
+            let push = next_socket_json(&mut socket).await;
+            assert_eq!(push["type"], "delta");
+            assert_eq!(push["conversation_id"], "chat-9");
+            assert_eq!(push["text"], "Hi");
+        });
+    }
+
+    fn socket_test_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    async fn next_socket_json(
+        socket: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> serde_json::Value {
+        use futures_util::StreamExt;
+        let message = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next())
+            .await
+            .expect("the server did not answer")
+            .expect("socket closed")
+            .expect("socket error");
+        let tokio_tungstenite::tungstenite::Message::Text(text) = message else {
+            panic!("expected a text frame, got {message:?}");
+        };
+        serde_json::from_str(text.as_str()).expect("json")
     }
 }

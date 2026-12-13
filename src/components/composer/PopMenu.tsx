@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefO
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { Symbol } from "../Symbol";
+import { menuItemClass, menuPanelClass } from "../ui/styles";
 import { MODEL_MENU_EASE } from "./menuEase";
 
 export function PopMenu({
@@ -85,7 +86,7 @@ export function PopMenu({
           exit={{ opacity: 0, y: box?.above === false ? -6 : 6 }}
           transition={{ duration: 0.16, ease: MODEL_MENU_EASE }}
           style={{ left: box?.left ?? -9999, top: box?.top ?? 0, width, visibility: box ? "visible" : "hidden" }}
-          className={`fixed z-50 overflow-hidden rounded-lg border border-line/25 bg-canvas shadow-card ${
+          className={`fixed z-50 overflow-hidden ${menuPanelClass} ${
             box?.above === false ? "origin-top" : "origin-bottom"
           }`}
           onMouseDown={(ev) => ev.stopPropagation()}
@@ -103,12 +104,14 @@ export function PopChoice({
   detail,
   icon,
   selected,
+  disabled = false,
   onPick,
 }: {
   label: string;
   detail?: string;
   icon?: string;
   selected: boolean;
+  disabled?: boolean;
   onPick: () => void;
 }) {
   return (
@@ -116,10 +119,14 @@ export function PopChoice({
       type="button"
       role="menuitemradio"
       aria-checked={selected}
-      onClick={onPick}
-      className={`flex w-full cursor-pointer items-center gap-2 px-2.5 text-left transition-colors duration-150 hover:bg-wash ${
-        detail ? "py-1.5" : "h-7"
-      } ${selected ? "font-medium text-ink" : "text-ink/80"}`}
+      aria-disabled={disabled}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onPick();
+      }}
+      className={`${menuItemClass} ${detail ? "h-auto py-1.5" : "h-7"} ${
+        selected ? "bg-select font-medium" : ""
+      }`}
     >
       {icon ? <Symbol name={icon} className="size-3.5 shrink-0 text-muted" /> : null}
       <span className="min-w-0 flex-1">

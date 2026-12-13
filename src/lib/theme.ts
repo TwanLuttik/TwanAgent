@@ -94,26 +94,27 @@ const MIDNIGHT_NEUTRALS = {
   ...DARK_CHROME,
 } as const;
 
+/** Capy harness, dark. One charcoal surface. Cards and the composer sit one step up. */
 const AGENTS_NEUTRALS = {
-  canvas: "#191919",
-  sidebar: "#141414",
-  panel: "#1c1c1c",
-  inset: "#242424",
-  line: "#2e2e2e",
-  ink: "#ececec",
-  muted: "#8d8d8d",
-  select: "#2a2a2a",
+  canvas: "#2c2a2e",
+  sidebar: "#2c2a2e",
+  panel: "#363538",
+  inset: "#323034",
+  line: "#3e3c40",
+  ink: "#f4f4f5",
+  muted: "#9a9a9e",
+  select: "#3a383e",
   ...STATUS,
-  wash: "rgb(255 255 255 / 0.045)",
-  washStrong: "rgb(255 255 255 / 0.08)",
+  wash: "rgb(255 255 255 / 0.05)",
+  washStrong: "rgb(255 255 255 / 0.09)",
   shadowCard: "0 0 0 transparent",
 } as const;
 
 export const PRESETS: Record<PresetId, ThemeTokens> = {
   agents: {
     ...AGENTS_NEUTRALS,
-    accent: "#3b82f6",
-    accentHover: "#60a5fa",
+    accent: "#4c76ec",
+    accentHover: "#3d64d6",
     onAccent: "#ffffff",
   },
   finder: {

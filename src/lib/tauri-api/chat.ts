@@ -50,6 +50,8 @@ export type ChatEvent = {
   reasoning_items?: Record<string, unknown>[] | null;
   /** Saved by the paired server. The GUI replaces its copy with this. */
   conversation?: Conversation | null;
+  /** Which server turn produced this frame. Zero when the event is not from a live tail. */
+  epoch?: number;
 };
 
 export type WebSearchEvent = {
@@ -160,6 +162,7 @@ export function onLocalTurn(fn: (ev: ChatEvent) => void): Promise<UnlistenFn> {
 export type ConversationCreated = {
   workspace: string;
   conversation: ConversationSummary;
+  hosted?: boolean;
 };
 
 /** A group chat created a conversation in one of its projects. */
