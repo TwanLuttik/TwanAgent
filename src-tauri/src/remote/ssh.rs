@@ -280,7 +280,7 @@ pub fn upsert_openssh_host_key(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn openssh_file_has_host(data_dir: &Path, host: &str, port: u16) -> bool {
     let Ok(text) = fs::read_to_string(openssh_known_hosts_path(data_dir)) else {
         return false;

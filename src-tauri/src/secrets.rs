@@ -324,7 +324,9 @@ fn write_dev_account(service: &str, account: &str, value: &str) -> std::result::
 }
 
 /// What `security find-generic-password -w` means. A missing item is empty, not an error
-/// the caller should turn into a password dialog.
+/// the caller should turn into a password dialog. Release builds read the keychain
+/// through Security.framework, so this parser is only for debug and tests.
+#[cfg(any(test, all(target_os = "macos", debug_assertions)))]
 fn password_from_security_output(
     success: bool,
     stdout: &str,
