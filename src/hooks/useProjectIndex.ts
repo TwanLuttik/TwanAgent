@@ -7,12 +7,14 @@ import {
   groupsFromSidebarSnapshot,
   mergeLoadedProjectGroups,
   sameSidebarConversationList,
+  sidebarChatExpected,
   sidebarProjects,
   syncOpenProjectSidebar,
   withRemoteServers,
   type ProjectChatGroup,
 } from "../lib/all-projects";
 import { projectKey } from "../lib/core";
+import { noteOpenWorktreeChats } from "../lib/worktree";
 import {
   loadCollapsedProjects,
   loadRecentWorkspaces,
@@ -201,6 +203,10 @@ export function useProjectIndex({
 
   useEffect(() => {
     if (!workspace) return;
+    noteOpenWorktreeChats(
+      workspace,
+      conversations.filter((row) => sidebarChatExpected(row.id)),
+    );
     setAllProjectGroups((prev) => {
       const next = syncOpenProjectSidebar(
         prev,

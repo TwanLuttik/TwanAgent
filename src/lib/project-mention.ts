@@ -103,6 +103,25 @@ function projectScore(project: MentionProject, query: string): number {
 
 export type ProjectMentionSpan = { start: number; end: number; project: MentionProject };
 
+export type ProjectMentionPart = { text: string; project: MentionProject | null };
+
+/** Pieces of a sent message. `project` parts are the `#token` chips. */
+export function projectMentionParts(text: string, projects: MentionProject[]): ProjectMentionPart[] {
+  if (!text) return [];
+  const spans = draftProjectMentionSpans(text, projects);
+  if (!spans.length) return [{ text, project: null }];
+  const parts: ProjectMentionPart[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start > cursor) parts.push({ text: text.slice(cursor, span.start), project: null });
+    const token = text.slice(span.start, span.end);
+    if (token) parts.push({ text: token, project: span.project });
+    cursor = span.end;
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), project: null });
+  return parts;
+}
+
 export function draftProjectMentionSpans(text: string, projects: MentionProject[]): ProjectMentionSpan[] {
   if (!text.includes("#") || projects.length === 0) return [];
   const byToken = tokenMap(projects);

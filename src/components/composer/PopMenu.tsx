@@ -86,7 +86,7 @@ export function PopMenu({
           exit={{ opacity: 0, y: box?.above === false ? -6 : 6 }}
           transition={{ duration: 0.16, ease: MODEL_MENU_EASE }}
           style={{ left: box?.left ?? -9999, top: box?.top ?? 0, width, visibility: box ? "visible" : "hidden" }}
-          className={`fixed z-50 overflow-hidden ${menuPanelClass} ${
+          className={`fixed z-[80] overflow-hidden ${menuPanelClass} ${
             box?.above === false ? "origin-top" : "origin-bottom"
           }`}
           onMouseDown={(ev) => ev.stopPropagation()}

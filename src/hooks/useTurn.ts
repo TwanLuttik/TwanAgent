@@ -2,7 +2,7 @@ import { type Dispatch, type RefObject, type SetStateAction } from "react";
 
 /** Chats the user just stopped. Late tool events must not turn the stop button back on. */
 const stoppedChats = new Set<string>();
-import { finishedSidebarTime, nextTopSort } from "../lib/all-projects";
+import { expectSidebarChat, finishedSidebarTime, nextTopSort } from "../lib/all-projects";
 import { botHomeSnapshot, upsertBotHome } from "../lib/bot-homes";
 import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
@@ -1248,7 +1248,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   const sendingSide = Boolean(targetId) && targetId !== activeIdRef.current;
   const imageKey = sendingSide ? targetId : activeIdRef.current;
   if (!forced) await waitPrepares(imageKey);
-  const heldImages = forced ? [] : imagesForChat(draftImagesRef.current, imageKey);
+  const heldImages = imagesForChat(draftImagesRef.current, forced ? "new-thread" : imageKey);
   // Keep the short `[name]` in the stored message. The model copy swaps it for the full path.
   // `#project` becomes `project name (path)` the same way, so the model can use that folder.
   // A choice button sends its letter and leaves whatever is in the composer.
@@ -1342,6 +1342,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     createdNew = true;
     const now = nowIso();
     id = newConversationId();
+    expectSidebarChat(id);
     const chosenModel = modelRef.current;
     const chosenEffort = effortRef.current;
     const chosenWindow = contextWindowRef.current;
@@ -1383,7 +1384,9 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   // The empty prompt can be on screen while this chat still has messages.
   // Clearing the draft first, then sending the blank list, drops that history.
   const onScreen = turnAppliesToChat(id, activeIdRef.current);
-  let history = onScreen ? closeDanglingToolCalls(messages) : [];
+  // A chat created by this send has no history yet. The transcript on screen
+  // belongs to the conversation the new thread was opened over.
+  let history = createdNew ? [] : onScreen ? closeDanglingToolCalls(messages) : [];
   if (!createdNew && id) {
     const pendingTranscript = transcriptLoad(id);
     if (pendingTranscript) {
@@ -1501,7 +1504,10 @@ async function runTurn(
   }
   if (hostedCopy || hostedTurnStaysOnServer(remoteRef.current)) {
     const prompt = [...next].reverse().find((message) => message.role === "user");
-    const text = expandImageTokens(String(prompt?.content ?? ""), prompt?.images ?? []).trim();
+    const text = expandProjectMentions(
+      expandImageTokens(String(prompt?.content ?? ""), prompt?.images ?? []),
+      mentionProjects,
+    ).trim();
     if (!text) {
       if (visible()) setFlash({ kind: "err", text: "prompt is empty" });
       turnsRef.current.delete(id);

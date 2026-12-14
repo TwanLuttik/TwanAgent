@@ -6,6 +6,7 @@ import {
   displayProjectMentions,
   draftProjectMentionSpans,
   expandProjectMentions,
+  projectMentionParts,
   filterMentionProjects,
   mentionProjectsFor,
   projectMentionAtCursor,
@@ -73,6 +74,22 @@ describe("displayProjectMentions", () => {
       "check #Orca today",
     );
     assert.equal(displayProjectMentions("just a note", [orca]), "just a note");
+  });
+
+  it("keeps the folder on the model text and the chip on the bubble", () => {
+    const coat: MentionProject = {
+      token: "coatcheck",
+      name: "coatcheck",
+      path: "/Users/twan/coatcheck",
+      alias: "",
+    };
+    const sent = expandProjectMentions("the front end of #coatcheck which you can find", [coat]);
+    assert.equal(sent, `the front end of ${projectMentionModelText(coat)} which you can find`);
+    const shown = displayProjectMentions(sent, [coat]);
+    assert.equal(shown, "the front end of #coatcheck which you can find");
+    const chip = projectMentionParts(shown, [coat]).find((part) => part.project);
+    assert.equal(chip?.text, "#coatcheck");
+    assert.equal(chip?.project?.path, coat.path);
   });
 });
 

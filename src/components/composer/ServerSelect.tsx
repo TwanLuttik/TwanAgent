@@ -65,7 +65,7 @@ export function ServerSelect({
       >
         <Symbol name={picked ? "server.rack" : "desktopcomputer"} className="size-3 shrink-0" />
         <span className="min-w-0 truncate text-left">{picked?.name || "This Mac"}</span>
-        {picked ? <ReachDot online={pickedUp} /> : null}
+        {picked ? <ReachDot online={pickedUp} /> : <span className="size-1.5 shrink-0 rounded-full bg-ok" aria-hidden />}
         <Symbol name="chevron.down" className="size-2.5 shrink-0 opacity-70" />
       </button>
       <PopMenu

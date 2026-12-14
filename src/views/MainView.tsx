@@ -935,8 +935,9 @@ export function MainView() {
       });
     };
     follow();
-    // Tokens no longer re-render MainView. Follow once per store update, no setState.
-    const stopStream = subscribeLiveStream(follow);
+    // Tokens update an external store and do not render this view. Measuring
+    // scrollHeight on each one forced layout before the new text was even
+    // committed. The content box resizing is the signal that the tail grew.
     const content = scrollerEl.firstElementChild;
     const ro =
       content && typeof ResizeObserver !== "undefined"
@@ -948,7 +949,6 @@ export function MainView() {
       if (followFrame.current) cancelAnimationFrame(followFrame.current);
       followFrame.current = 0;
       relayout.current = false;
-      stopStream();
       ro?.disconnect();
     };
   }, [messages, pendingShell, openingId, pendingByChat, activeId, editor.focus, composerPad, holdFollow]);
@@ -1102,6 +1102,7 @@ export function MainView() {
   }, [hostedChats, workspace, activeId, library]);
   const {
     closeFileTab,
+    clearWorkspace,
     openFolder,
     toggleProjectCollapsed,
     reorderProjects,
@@ -1246,22 +1247,30 @@ export function MainView() {
     paint();
     return subscribeLiveStream(paint);
   }, [sideChatId]);
-  const chatTabs = chatIdsInTabs(tabItems).map((id) => {
+  const tabTitleById = useMemo(() => {
     void worktreeTick;
-    // The open list is empty until the project finishes loading. The sidebar
-    // already has this project's titles, so the strip does not say "Chat" first.
-    const row =
-      conversations.find((item) => item.id === id) ??
-      projectTabChats(workspace).find((item) => item.id === id) ??
-      allProjectGroups.flatMap((group) => group.conversations).find((item) => item.id === id);
-    const title = row?.title?.trim() || tabTitleFor(id) || "Chat";
-    rememberTabTitle(id, title);
-    return {
-      id,
-      title,
-      running: chatHasRunningTurn(runningTurns, id),
+    const titles = new Map<string, string>();
+    const put = (id: string, title: string | undefined) => {
+      const text = title?.trim();
+      if (!text || titles.has(id)) return;
+      titles.set(id, text);
     };
-  });
+    for (const row of conversations) put(row.id, row.title);
+    for (const row of projectTabChats(workspace)) put(row.id, row.title);
+    for (const group of allProjectGroups) {
+      for (const row of group.conversations) put(row.id, row.title);
+    }
+    return titles;
+  }, [conversations, workspace, allProjectGroups, worktreeTick]);
+  const chatTabs = useMemo(
+    () =>
+      chatIdsInTabs(tabItems).map((id) => {
+        const title = tabTitleById.get(id) || tabTitleFor(id) || "Chat";
+        rememberTabTitle(id, title);
+        return { id, title, running: chatHasRunningTurn(runningTurns, id) };
+      }),
+    [tabItems, tabTitleById, runningTurns],
+  );
 
   const closeChatTab = useCallback(
     (id: string) => {
@@ -1807,6 +1816,7 @@ export function MainView() {
     focusSplitPane: focusSplitChatPane,
     openListedChat,
     closeChatTab,
+    clearWorkspace,
     closeProjectChats,
     closeFileTab,
     closePendingEdit,

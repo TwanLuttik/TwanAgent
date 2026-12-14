@@ -10,8 +10,9 @@ import { AppSidebar } from "./AppSidebar";
 import { ChatStage } from "./ChatStage";
 import { useMain } from "./context";
 import { LandingScreen } from "./LandingScreen";
+import { NewThreadModal } from "./NewThreadModal";
+import { newThreadOpen } from "../../lib/new-thread-open";
 import { DocsDialog } from "../docs/DocsDialog";
-import { SettingsDialog } from "../settings/SettingsDialog";
 
 export function MainShell() {
   const { showLanding } = useMain();
@@ -20,6 +21,7 @@ export function MainShell() {
       <CommandPalette />
       <DocsDialog />
       {showLanding ? <LandingScreen /> : <WorkspaceShell />}
+      <NewThreadModal />
     </>
   );
 }
@@ -27,6 +29,7 @@ export function MainShell() {
 function WorkspaceShell() {
   const {
     applyWorkspace,
+    assignDraftProject,
     deleteProjectFromSidebar,
     folderOpen,
     legacyProjectsRoot,
@@ -59,13 +62,15 @@ function WorkspaceShell() {
         {folderOpen ? (
           <FolderDialog
             onClose={() => setFolderOpen(false)}
-            onPick={applyWorkspace}
+            onPick={(path) => {
+              if (newThreadOpen()) assignDraftProject(path);
+              else applyWorkspace(path);
+            }}
             showProjects
             recents={recents}
           />
         ) : null}
         <AppSidebar />
-        <SettingsDialog />
         {projectMenu ? (
           <ProjectContextMenu
             x={projectMenu.x}

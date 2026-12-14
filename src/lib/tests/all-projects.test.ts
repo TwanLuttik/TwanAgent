@@ -28,6 +28,8 @@ import {
   placeProjectChats,
   sidebarTodoKey,
   stampProjectServer,
+  expectSidebarChat,
+  forgetSidebarChat,
   syncOpenProjectSidebar,
   conversationForOpen,
   prependChatInGroups,
@@ -652,6 +654,32 @@ describe("syncOpenProjectSidebar", () => {
     assert.deepEqual(next[0]?.conversations.map((row) => row.id), ["a1"]);
   });
 
+  it("adds a chat created before that project's list has loaded", () => {
+    const groups = buildProjectGroups(
+      [
+        { name: "local", path: "/app/local" },
+        { name: "cloud", path: "/mounts/cloud", remote: true },
+      ],
+      [],
+      {
+        "/app/local": { conversations: [chat("a1", "Local chat")], journeys: [] },
+        "/mounts/cloud": { conversations: [], journeys: [] },
+      },
+    );
+    expectSidebarChat("c-new");
+    const next = syncOpenProjectSidebar(
+      groups,
+      "/mounts/cloud",
+      [chat("a1", "Local chat"), chat("c-new", "Just sent")],
+      server,
+      "",
+      "/mounts/cloud",
+    );
+    forgetSidebarChat("c-new");
+    assert.deepEqual(next[1]?.conversations.map((row) => row.id), ["c-new"]);
+    assert.deepEqual(next[0]?.conversations.map((row) => row.id), ["a1"]);
+  });
+
   it("still places chats once that project has loaded", () => {
     const groups = buildProjectGroups(
       [{ name: "cloud", path: "/mounts/cloud", remote: true }],
@@ -1031,6 +1059,20 @@ describe("sidebar threads", () => {
       sidebarThreads(groups).map((row) => row.id),
       ["new", "old"],
     );
+    const tied = sidebarThreads([
+      {
+        name: "Orca",
+        path: "/work/orca",
+        conversations: [
+          { ...chat("b"), title: "B", updated_at: "2026-02-01T00:00:00Z" },
+          { ...chat("a"), title: "A", updated_at: "2026-02-01T00:00:00Z" },
+        ],
+      },
+    ]);
+    assert.deepEqual(
+      tied.map((row) => row.id),
+      ["a", "b"],
+    );
     assert.deepEqual(sidebarThreads(groups)[0], {
       id: "new",
       title: "New",
@@ -1193,6 +1235,22 @@ describe("nestGroupedProjects", () => {
     assert.deepEqual(
       projectMenuRows(projects, groups, "apps").map((row) => row.row.name),
       ["apps", "web", "api"],
+    );
+  });
+
+  it("does not treat the home folder in every path as a match", () => {
+    const home = [
+      { path: "/Users/twanluttik/projects/ascii-train-map", name: "ascii-train-map" },
+      { path: "/Users/twanluttik/projects/TwanAgent", name: "TwanAgent" },
+      { path: "/Users/twanluttik/projects/backrooms-sim", name: "backrooms-sim" },
+    ];
+    assert.deepEqual(
+      projectMenuRows(home, [], "Twan").map((row) => row.row.name),
+      ["TwanAgent"],
+    );
+    assert.deepEqual(
+      projectMenuRows(home, [], "projects/ascii").map((row) => row.row.name),
+      ["ascii-train-map"],
     );
   });
 

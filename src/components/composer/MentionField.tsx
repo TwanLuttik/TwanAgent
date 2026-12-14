@@ -152,7 +152,7 @@ export function MentionMenu({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.16, ease: MODEL_MENU_EASE }}
       style={{ left: box?.left ?? -9999, top: box?.top ?? 0, width: box?.width ?? 320, visibility: box ? "visible" : "hidden" }}
-      className={`fixed z-50 max-h-56 origin-bottom overflow-auto ${menuPanelClass}`}
+      className={`fixed z-[80] max-h-56 origin-bottom overflow-auto ${menuPanelClass}`}
     >
       {rows.map((item, row) => {
         const current = row === index;

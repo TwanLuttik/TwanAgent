@@ -21,6 +21,8 @@ import {
   isSameProject,
   moveProjectGroup,
   patchSidebarConversations,
+  expectSidebarChat,
+  forgetSidebarChat,
   prependChatInGroups,
   prependProjectChat,
   removeProjectGroup,
@@ -31,11 +33,13 @@ import {
 } from "../lib/all-projects";
 import { parseChatUsage, putChatUsage, usageToPersist, type ChatUsage } from "../lib/context";
 import { displayProjectMentions, mentionProjectsNow } from "../lib/project-mention";
+import { noteWorktreeChat } from "../lib/worktree";
 import { closeEditorTab, emptyEditor, requestCloseEditorTab, selectChatTab, type EditorState } from "../lib/editor";
 import { insertCompactionEvent } from "../lib/compact";
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedFollowSignal, hostedRejoinView, hostedRunningStartedAt, hostedStatusIsTool, hostedTurnStopped, hostedTurnWasReplaced, registerHostedTailReset, type HostedTailFrame } from "../lib/hosted";
 import { persistableCompaction, persistableMessages } from "../lib/image";
 import { endTurnClock, rememberTurnClock, setTurnClock } from "../lib/turn-clock";
+import { setNewThreadOpen } from "../lib/new-thread-open";
 import { forgetPaneWorkspace } from "../lib/pane-sessions";
 import { getLiveStream, setLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
 import { closeTabChat, focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache, type TabItem } from "../lib/split-pane";
@@ -329,16 +333,19 @@ useEffect(() => {
       const chat = event.conversation;
       if (!path || !chat?.id) return;
       expandProjectRef.current(path);
+      expectSidebarChat(chat.id);
       if (event.hosted) void ensureHostedWatch(path, chat.id);
+      // The project list and the thread list read this copy, not the open
+      // conversation state. Updating only one of them is why a new chat is missing.
+      setAllProjectGroups((prev) => prependChatInGroups(prev, path, chat));
+      noteWorktreeChat(path, chat);
       if (isSameProject(path, workspaceRef.current)) {
         setConversations((current) => {
           const next = prependProjectChat(current, chat);
           conversationsRef.current = next;
           return next;
         });
-        return;
       }
-      setAllProjectGroups((prev) => prependChatInGroups(prev, path, chat));
     } catch {
       /* a bad payload should not take the window down */
     }
@@ -712,11 +719,17 @@ async function removeBot(id: string, home = "") {
     current.bots.filter((row) => row.id !== id),
     current.machines,
   );
-  if (activeIdRef.current === id) await startNewChat();
+  if (activeIdRef.current === id) await blankChat();
 }
 
 async function startNewChat() {
   closeOverlays();
+  setNewThreadOpen(true);
+}
+
+/** Leave the open chat. Used when that chat itself is going away. */
+async function blankChat() {
+  setNewThreadOpen(false);
   if (!runningWsRef.current) hideSubagents();
   // A new chat stays off every project until the first prompt. The selector
   // only chooses where that prompt will be saved.
@@ -1848,6 +1861,7 @@ async function archiveChat(id: string, archived = true, path = workspace): Promi
 async function removeChat(id: string, path = workspace) {
   if (!path) return;
   deletedIdsRef.current.add(id);
+  forgetSidebarChat(id);
   setUnseenFinished((prev) => clearUnseenFinished(prev, id));
   setPendingByChat((prev) => {
     const next = clearPendingForChat(prev, id);

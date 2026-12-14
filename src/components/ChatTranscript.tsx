@@ -21,7 +21,7 @@ import {
 } from "../lib/core";
 import { imageTextParts, imageTokenLabel } from "../lib/image";
 import { displayFileMentions, type MentionFile } from "../lib/mention";
-import { displayProjectMentions, useMentionProjects } from "../lib/project-mention";
+import { displayProjectMentions, projectMentionParts, useMentionProjects, type MentionProject } from "../lib/project-mention";
 import { formatElapsed, formatMessageTime } from "../lib/relative-time";
 import { providerProfile } from "../lib/provider";
 import { visibleReplyModel } from "../lib/turn-prompt";
@@ -153,6 +153,30 @@ function ImageToken({ token, images }: { token: string; images?: ChatImage[] }) 
   );
 }
 
+function ProjectToken({ token, project }: { token: string; project: MentionProject }) {
+  const path = project.path.trim();
+  return (
+    <span
+      className="group relative inline rounded-[3px] bg-accent/15 text-accent transition-colors hover:bg-accent/25"
+      title={path || project.name}
+    >
+      {token}
+      {path ? <FilePathTip path={path} /> : null}
+    </span>
+  );
+}
+
+function MentionText({ text, projects }: { text: string; projects: MentionProject[] }) {
+  const parts = projectMentionParts(text, projects);
+  return parts.map((part, index) =>
+    part.project ? (
+      <ProjectToken key={index} token={part.text} project={part.project} />
+    ) : (
+      <span key={index}>{part.text}</span>
+    ),
+  );
+}
+
 function UserBubble({
   text,
   images,
@@ -202,7 +226,7 @@ function UserBubble({
               part.image ? (
                 <ImageToken key={index} token={part.text} images={images} />
               ) : (
-                part.text
+                <MentionText key={index} text={part.text} projects={mentionProjects} />
               ),
             )}
           </div>

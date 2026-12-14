@@ -8,7 +8,7 @@ import type { ChatMessage, ConversationActivity, LiveToolRow } from "../lib/core
 import { botHomeSnapshot } from "../lib/bot-homes";
 import { BOT_STATUS_PREFIX } from "../lib/bot-thread";
 import { clearLiveStream, setLiveStream } from "../lib/live-stream";
-import { isArchivedConversation, isLocalCloudDraft, isSameProject, preferredOpenConversation } from "../lib/all-projects";
+import { forgetSidebarChat, isArchivedConversation, isLocalCloudDraft, isSameProject, preferredOpenConversation, unlistedSidebarChats } from "../lib/all-projects";
 import { emptySubagentDock } from "../lib/subagent";
 import { parsePermissionMode } from "../lib/permission";
 import {
@@ -99,6 +99,7 @@ export function useChatSession(input: SessionInput) {
   keepDraftProjectRef,
   libraryRef,
   paintedChatsRef,
+  deletedIdsRef,
 } = input;
   const liveByChatRef = useRef(new Map<string, LiveChat>());
   // The library ref is filled later in the same render. Turns read it when they send.
@@ -312,9 +313,8 @@ export function useChatSession(input: SessionInput) {
       // A cloud chat is created on the server by the prompt. Until that list
       // includes it, the row only exists here. Dropping it is what lets the
       // reload open the previous conversation over the one just sent.
-      const pending = hostedChats
-        ? fresh.filter((row) => row.id && !listed.has(row.id) && !isLocalCloudDraft(row))
-        : [];
+      const pending = unlistedSidebarChats(fresh, listed, deletedIdsRef.current, hostedChats);
+      for (const id of listed) forgetSidebarChat(id);
       setConversations(
         [
           ...pending,

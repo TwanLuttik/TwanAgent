@@ -225,7 +225,7 @@ textarea.text-transparent::selection {
 
 .chrome-tab-on .chrome-tab-face {
   background: color-mix(in srgb, var(--color-ink) 10%, var(--color-sidebar));
-  border-color: color-mix(in oklab, var(--color-line) 35%, transparent);
+  border-color: color-mix(in srgb, var(--color-ink) 18%, transparent);
 }
 
 .chrome-tab-off {
@@ -235,17 +235,17 @@ textarea.text-transparent::selection {
 .chrome-tab-face {
   position: absolute;
   inset: 0;
-  border: 1px solid color-mix(in oklab, var(--color-line) 35%, transparent);
-  border-radius: 8px;
-  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--color-ink) 14%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-sidebar));
   transition:
     background-color 150ms ease,
     border-color 150ms ease;
 }
 
 .chrome-tab-face-off {
-  background: transparent;
-  border-color: color-mix(in oklab, var(--color-line) 35%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-sidebar));
+  border-color: color-mix(in srgb, var(--color-ink) 14%, transparent);
 }
 
 .chrome-tab-off {
@@ -257,8 +257,8 @@ textarea.text-transparent::selection {
 }
 
 .chrome-tab-off:hover .chrome-tab-face-off {
-  background: color-mix(in srgb, var(--color-ink) 14%, var(--color-sidebar));
-  border-color: color-mix(in oklab, var(--color-line) 35%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 12%, var(--color-sidebar));
+  border-color: color-mix(in srgb, var(--color-ink) 18%, transparent);
 }
 
 [data-tab-key],
@@ -1131,7 +1131,7 @@ html[data-theme-mode="light"] .settings-nav {
 
 .settings-card {
   background: var(--color-panel);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--color-line) 55%, transparent);
   box-shadow: none;
 }
 .settings-card > :not(:last-child) {
@@ -1139,7 +1139,7 @@ html[data-theme-mode="light"] .settings-nav {
 }
 html[data-theme-mode="light"] .settings-card {
   background: var(--color-panel);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--color-line) 80%, transparent);
   box-shadow: none;
 }
 html[data-theme-mode="light"] .settings-card > :not(:last-child) {

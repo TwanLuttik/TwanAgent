@@ -13,7 +13,7 @@ import { sidebarTodoBadge, todosInLatestTurn, type TodoBadge } from "../../lib/t
 import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { GitWorktree } from "../../lib/tauri.ts";
-import { linkedWorktrees, publishWorktreeChats, publishWorktreeLists, subscribeWorktreeLists, withoutLinkedWorktrees, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
+import { linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, subscribeWorktreeLists, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
 import { NewChatMenu } from "./AppChrome";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
@@ -308,15 +308,27 @@ export function ProjectsNav({
       }),
     ).then((rows) => {
       if (cancelled) return;
-      const next: Record<string, ConversationSummary[]> = {};
-      for (const [key, chats] of rows) next[key] = chats;
-      setWorktreeChats((prev) => (sameWorktreeChats(prev, next) ? prev : next));
-      publishWorktreeChats(next);
+      const fetched: Record<string, ConversationSummary[]> = {};
+      for (const [key, chats] of rows) fetched[key] = chats;
+      setWorktreeChats((prev) => {
+        // A chat created while this list was in flight is not in the response yet.
+        const next = withUnlistedWorktreeChats(withUnlistedWorktreeChats(fetched, prev), publishedWorktreeChats());
+        publishWorktreeChats(next);
+        return sameWorktreeChats(prev, next) ? prev : next;
+      });
     });
     return () => {
       cancelled = true;
     };
   }, [worktreeChatPaths, workspace, setWorktreeChats]);
+
+  useEffect(() => {
+    const published = publishedWorktreeChats();
+    setWorktreeChats((prev) => {
+      const next = withUnlistedWorktreeChats(prev, published);
+      return sameWorktreeChats(prev, next) ? prev : next;
+    });
+  }, [worktreeTick, setWorktreeChats]);
 
   function sameWorktreeChats(
     prev: Record<string, ConversationSummary[]>,
@@ -452,7 +464,7 @@ export function ProjectsNav({
       {dev && uiKit ? <UiKitScreen onClose={() => setUiKit(false)} /> : null}
       <SidebarSearch query={query} onQuery={setQuery} />
       <BotsNav query={query} />
-      <div className="relative z-20 flex items-center justify-between gap-2 px-4 pt-2 pb-2">
+      <div className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-1 pb-1">
         <ListSwitch
           value={list}
           onChange={(next) => {
@@ -564,15 +576,15 @@ function ListSwitch({ value, onChange }: { value: SidebarList; onChange: (next: 
     ["projects", "Projects"],
   ] as const;
   return (
-    <div className="flex min-w-0 items-center gap-2.5">
+    <div className="flex min-w-0 items-center gap-2">
       {items.map(([id, label]) => (
         <button
           key={id}
           type="button"
           aria-pressed={value === id}
           onClick={() => onChange(id)}
-          className={`shrink-0 text-[11px] font-semibold tracking-[0.04em] whitespace-nowrap uppercase ${
-            value === id ? "text-muted" : "text-muted/50 hover:text-muted"
+          className={`shrink-0 text-[10px] font-medium leading-none tracking-[0.06em] whitespace-nowrap uppercase ${
+            value === id ? "text-ink/70" : "text-muted/45 hover:text-muted"
           }`}
         >
           {label}

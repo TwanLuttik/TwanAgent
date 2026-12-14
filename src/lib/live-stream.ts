@@ -29,6 +29,26 @@ let secondarySnapshot: LiveStream = EMPTY_LIVE_STREAM;
 let secondaryEmpty = true;
 const secondaryListeners = new Set<() => void>();
 
+/**
+ * Tokens arrive faster than a frame. Paint listeners once per frame so the
+ * transcript and the scroll follow do not run on the main thread for each one.
+ * Tests have no animation frame, so they still hear the change immediately.
+ */
+function notifySoon(listeners: Set<() => void>, pending: { current: number }): void {
+  if (typeof requestAnimationFrame !== "function") {
+    listeners.forEach((cb) => cb());
+    return;
+  }
+  if (pending.current) return;
+  pending.current = requestAnimationFrame(() => {
+    pending.current = 0;
+    listeners.forEach((cb) => cb());
+  });
+}
+
+const foregroundPending = { current: 0 };
+const secondaryPending = { current: 0 };
+
 export function getLiveStream(): LiveStream {
   return snapshot;
 }
@@ -100,7 +120,7 @@ export function setLiveStream(
   }
   snapshot = next;
   empty = next.streamText.length === 0 && next.streamReasoning.length === 0;
-  listeners.forEach((cb) => cb());
+  notifySoon(listeners, foregroundPending);
 }
 
 export function clearLiveStream(): void {
@@ -143,7 +163,7 @@ export function setSecondaryLiveStream(
   }
   secondarySnapshot = next;
   secondaryEmpty = next.streamText.length === 0 && next.streamReasoning.length === 0;
-  secondaryListeners.forEach((cb) => cb());
+  notifySoon(secondaryListeners, secondaryPending);
 }
 
 export function clearSecondaryLiveStream(): void {
@@ -151,6 +171,12 @@ export function clearSecondaryLiveStream(): void {
 }
 
 export function resetLiveStreamForTests(): void {
+  if (typeof cancelAnimationFrame === "function") {
+    if (foregroundPending.current) cancelAnimationFrame(foregroundPending.current);
+    if (secondaryPending.current) cancelAnimationFrame(secondaryPending.current);
+  }
+  foregroundPending.current = 0;
+  secondaryPending.current = 0;
   snapshot = EMPTY_LIVE_STREAM;
   empty = true;
   listeners.clear();

@@ -1,16 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { motion, useReducedMotion } from "motion/react";
 import { Symbol } from "../../components/Symbol";
-import { dialogPanelClass, dialogScrimClass, IconButton, NavItem, SideNav, SideNavLabel } from "../../components/ui";
+import { NavItem } from "../../components/ui";
+import { visibleSettingsTabs } from "../../lib/settings-nav";
 import { useMain } from "../main/context";
 import { SettingsView, SETTINGS_TABS, type SettingsTab } from "../SettingsView";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
-
 /**
- * Settings stays mounted after the first open. Hiding it only plays the
- * transition, so closing does not tear the page down or restart its checks.
+ * Settings fills the main canvas and stays mounted after the first open.
+ * Hiding it does not tear the page down or restart its checks.
  */
 export function SettingsDialog() {
   const {
@@ -30,88 +27,115 @@ export function SettingsDialog() {
     speechProgress,
   } = useMain();
   const [alive, setAlive] = useState(showSettings);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const reduceMotion = useReducedMotion();
   if (showSettings && !alive) setAlive(true);
-  useEffect(() => {
-    if (!showSettings) return;
-    panelRef.current?.focus();
-  }, [showSettings, alive]);
   if (!alive) return null;
 
   const close = folderOpen || !showSettings ? undefined : closeSettings;
-  const duration = reduceMotion ? 0 : 0.2;
 
-  return createPortal(
-    <motion.div
-      className={`fixed inset-0 z-[70] flex items-center justify-center ${dialogScrimClass}`}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: showSettings ? 1 : 0 }}
-      transition={{ duration, ease: EASE }}
-      style={{ pointerEvents: showSettings ? "auto" : "none" }}
-      inert={!showSettings}
-      onMouseDown={() => close?.()}
-    >
-      <motion.div
-        ref={panelRef}
-        role="dialog"
-        aria-modal={showSettings}
-        aria-hidden={!showSettings}
-        aria-label="Settings"
-        tabIndex={-1}
-        className={`relative flex h-[70%] w-[70%] min-h-0 min-w-0 ${dialogPanelClass}`}
-        initial={reduceMotion ? false : { y: 10, scale: 0.98 }}
-        animate={showSettings ? { y: 0, scale: 1 } : { y: 8, scale: 0.98 }}
-        transition={{ duration, ease: EASE }}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <SettingsNav tab={settingsTab} onTab={setSettingsTab} />
-        <IconButton label="Close settings" title="Close" onClick={() => close?.()} className="absolute top-2 right-2 z-10">
-          <Symbol name="xmark" className="size-3.5" />
-        </IconButton>
-        <div className="settings-page flex min-h-0 min-w-0 flex-1 flex-col">
-          <SettingsView
-            embedded
-            active={showSettings}
-            tab={settingsTab}
-            onTab={setSettingsTab}
-            permission={permission}
-            onPermission={pickPermission}
-            speechModel={speechModel}
-            speechModels={speechModels}
-            speechProgress={speechProgress}
-            speechDownloading={speechDownloading}
-            onSpeechModel={pickSpeechModel}
-            onSpeechDownload={downloadSpeech}
-            onKeyChange={reloadRuntime}
-            onClose={close}
-          />
-        </div>
-      </motion.div>
-    </motion.div>,
-    document.body,
+  return (
+    <div role="region" aria-label="Settings" className="settings-page flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <SettingsView
+          embedded
+          active={showSettings}
+          tab={settingsTab}
+          onTab={setSettingsTab}
+          permission={permission}
+          onPermission={pickPermission}
+          speechModel={speechModel}
+          speechModels={speechModels}
+          speechProgress={speechProgress}
+          speechDownloading={speechDownloading}
+          onSpeechModel={pickSpeechModel}
+          onSpeechDownload={downloadSpeech}
+          onKeyChange={reloadRuntime}
+          onClose={close}
+        />
+      </div>
+    </div>
   );
 }
 
-function SettingsNav({ tab, onTab }: { tab: SettingsTab; onTab: (id: SettingsTab) => void }) {
+/** Section list for the main sidebar. The page itself stays in the canvas. */
+export function SettingsSidebar() {
+  const { closeSettings, folderOpen, settingsTab, setSettingsTab, showSettings } = useMain();
+  if (!showSettings) return null;
+  const close = folderOpen ? undefined : closeSettings;
   return (
-    <SideNav label="Settings">
-      {SETTINGS_TABS.map((opt, index) => {
-        const on = tab === opt.id;
-        const groupStart = index === 0 || SETTINGS_TABS[index - 1]?.group !== opt.group;
-        return (
-          <div key={opt.id}>
-            {groupStart ? <SideNavLabel>{opt.group}</SideNavLabel> : null}
-            <NavItem
-              on={on}
-              hint={opt.hint}
-              label={opt.label}
-              onClick={() => onTab(opt.id)}
-              icon={<Symbol name={opt.icon} className={`size-4 shrink-0 ${on ? "text-ink" : "text-muted"}`} />}
-            />
-          </div>
-        );
-      })}
-    </SideNav>
+    <SettingsNav tab={settingsTab} onTab={setSettingsTab} onBack={() => close?.()} active={showSettings} />
+  );
+}
+
+function SettingsNav({
+  tab,
+  onTab,
+  onBack,
+  active,
+}: {
+  tab: SettingsTab;
+  onTab: (id: SettingsTab) => void;
+  onBack: () => void;
+  active: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const shown = visibleSettingsTabs(SETTINGS_TABS, query);
+  useEffect(() => {
+    if (!active) {
+      setQuery("");
+      return;
+    }
+    search.current?.focus();
+  }, [active]);
+  return (
+    <div className="settings-nav flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="px-3 pt-3 pb-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="mb-2 flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-[8px] px-1.5 text-left text-[13px] text-ink hover:bg-wash"
+        >
+          <Symbol name="chevron.left" className="size-3.5 shrink-0 text-muted" />
+          Settings
+        </button>
+        <label className="flex h-8 items-center gap-2 rounded-[8px] border border-line/50 bg-inset px-2.5 text-muted">
+          <Symbol name="magnifyingglass" className="size-3.5 shrink-0" />
+          <input
+            ref={search}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search settings"
+            aria-label="Search settings"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted"
+          />
+        </label>
+      </div>
+      <nav className="min-h-0 flex-1 overflow-auto px-2 pb-3" aria-label="Settings">
+        {shown.length === 0 ? (
+          <p className="px-2 py-2 text-[12px] text-muted">No matching pages</p>
+        ) : (
+          shown.map((opt, index) => {
+            const on = tab === opt.id;
+            const groupStart = index === 0 || shown[index - 1]?.group !== opt.group;
+            return (
+              <div key={opt.id}>
+                {groupStart ? (
+                  <div className={`px-2 pb-1 text-[12px] font-medium text-muted ${index === 0 ? "pt-1" : "pt-4"}`}>
+                    {opt.group}
+                  </div>
+                ) : null}
+                <NavItem
+                  on={on}
+                  hint={opt.hint}
+                  label={opt.label}
+                  onClick={() => onTab(opt.id)}
+                  icon={<Symbol name={opt.icon} className={`size-4 shrink-0 ${on ? "text-ink" : "text-muted"}`} />}
+                />
+              </div>
+            );
+          })
+        )}
+      </nav>
+    </div>
   );
 }

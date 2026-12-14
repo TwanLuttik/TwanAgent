@@ -380,7 +380,7 @@ export function FolderDialog({
       {present ? (
         <motion.div
           key="folder-dialog"
-          className="fixed inset-0 z-40"
+          className="fixed inset-0 z-[65]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -388,7 +388,7 @@ export function FolderDialog({
         >
           <div className="absolute inset-0 bg-black/40" onClick={dismiss} />
           <motion.div
-            className={`absolute inset-x-0 top-[16vh] mx-auto flex max-h-[min(520px,70vh)] w-[calc(100%-2rem)] max-w-[520px] flex-col ${dialogPanelClass}`}
+            className={`absolute inset-x-0 top-[12vh] mx-auto flex max-h-[min(560px,72vh)] w-[calc(100%-2rem)] max-w-[560px] flex-col ${dialogPanelClass}`}
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 6 }}
@@ -397,7 +397,7 @@ export function FolderDialog({
             aria-labelledby="folder-dialog-title"
           >
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <div className="flex shrink-0 items-center gap-2 border-b border-line/20 px-3">
+              <div className="flex shrink-0 items-center gap-2.5 border-b border-line/30 px-3.5">
                 <Symbol name="magnifyingglass" className="size-4 shrink-0 text-muted" />
                 <input
                   ref={inputRef}
@@ -415,7 +415,7 @@ export function FolderDialog({
                   autoComplete="off"
                   spellCheck={false}
                   placeholder={searchPlaceholder}
-                  className={`h-10 min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted disabled:opacity-60 ${
+                  className={`h-11 min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted disabled:opacity-60 ${
                     active === "create" && nameTaken ? "text-err" : "text-ink"
                   }`}
                   aria-invalid={active === "create" && nameTaken}
@@ -447,20 +447,24 @@ export function FolderDialog({
                       onMouseEnter={() => highlightFromPointer({ kind: "project", index })}
                       onMouseMove={(ev) => highlightFromPointer({ kind: "project", index }, ev)}
                       onClick={() => void runOpen(row.path)}
-                      className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${
-                        on ? "bg-wash" : ""
+                      className={`flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2 py-2 text-left transition-colors duration-150 ${
+                        on ? "bg-wash" : "hover:bg-wash/60"
                       }`}
                     >
-                      <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-inset text-accent">
-                        <Symbol name="folder.fill" className="size-3.5" />
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-[8px] bg-inset text-muted">
+                        <Symbol name="folder" className="size-4" />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className={`block truncate text-[13px] font-medium ${conflict ? "text-err" : "text-ink"}`}>
+                        <span className={`block truncate text-[13px] ${conflict ? "text-err" : "text-ink"}`}>
                           {row.name}
                         </span>
-                        <span className="block truncate text-[11px] text-muted">{row.path}</span>
+                        <span className="mt-0.5 block truncate text-[11px] text-muted">{row.path}</span>
                       </span>
-                      {on ? <span className="shrink-0 text-[11px] text-muted">↵</span> : null}
+                      {on ? (
+                        <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-canvas text-muted">
+                          <Symbol name="return" className="size-3" />
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -572,17 +576,17 @@ export function FolderDialog({
               </div>
               {error && <p className="m-0 border-t border-line/20 px-3 py-1.5 text-[12px] text-err">{error}</p>}
             </div>
-            <div className="shrink-0 border-t border-line/20 px-2 py-1.5">
+            <div className="shrink-0 border-t border-line/30 px-2 py-1.5">
               <button
                 type="button"
                 aria-expanded={serversOpen}
                 onClick={() => setServersOpen(true)}
-                className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[12px] text-ink/80 transition-colors duration-150 hover:bg-wash"
+                className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-[8px] px-2 text-left text-[13px] text-ink transition-colors duration-150 hover:bg-wash"
               >
-                <Symbol name={server ? "server.rack" : "desktopcomputer"} className="size-3.5 shrink-0 text-accent" />
+                <Symbol name={server ? "server.rack" : "desktopcomputer"} className="size-4 shrink-0 text-muted" />
                 <span className="min-w-0 flex-1 truncate">{server ? server.name : "This Mac"}</span>
-                {server ? <ReachDot online={online[server.id] ?? null} /> : null}
-                <span className="shrink-0 text-[11px] text-muted">Servers</span>
+                {server ? <ReachDot online={online[server.id] ?? null} /> : <span className="size-1.5 shrink-0 rounded-full bg-ok" />}
+                <span className="shrink-0 text-[12px] text-muted">Servers</span>
               </button>
             </div>
             <AnimatePresence>

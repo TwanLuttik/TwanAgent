@@ -65,6 +65,62 @@ export function publishWorktreeChats(next: Record<string, ConversationSummary[]>
   for (const listener of listeners) listener();
 }
 
+function notifyWorktrees() {
+  revision += 1;
+  for (const listener of listeners) listener();
+}
+
+/** The lists last published, so a new chat can be merged into the sidebar copy. */
+export function publishedWorktreeChats(): Record<string, ConversationSummary[]> {
+  return Object.fromEntries(chats);
+}
+
+/** Chats this session just created on the open linked checkout. The caller already picked those rows. */
+export function noteOpenWorktreeChats(path: string, conversations: readonly ConversationSummary[]): void {
+  if (!path || !conversations.length) return;
+  if (!linkedWorktrees().some((row) => projectKey(row.path) === projectKey(path))) return;
+  const key = projectKey(path);
+  const current = chats.get(key) ?? [];
+  const known = new Set(current.map((row) => row.id));
+  const fresh = conversations.filter((row) => row.id && !known.has(row.id) && isSidebarChat(row));
+  if (!fresh.length) return;
+  chats.set(key, [...fresh, ...current]);
+  notifyWorktrees();
+}
+
+function isSidebarChat(row: ConversationSummary): boolean {
+  return row.kind !== "subagent" && row.kind !== "bot" && !row.parent_id?.trim() && row.archived !== true;
+}
+
+export function noteWorktreeChat(path: string, chat: ConversationSummary): boolean {
+  if (!path || !chat.id) return false;
+  if (!linkedWorktrees().some((row) => projectKey(row.path) === projectKey(path))) return false;
+  const key = projectKey(path);
+  const current = chats.get(key) ?? [];
+  if (current.some((row) => row.id === chat.id)) return false;
+  chats.set(key, [chat, ...current]);
+  notifyWorktrees();
+  return true;
+}
+
+/** Keep chats a fetch has not returned yet. The fetched rows stay in their order. */
+export function withUnlistedWorktreeChats(
+  listed: Record<string, ConversationSummary[]>,
+  live: Record<string, ConversationSummary[]>,
+): Record<string, ConversationSummary[]> {
+  const next: Record<string, ConversationSummary[]> = { ...listed };
+  let changed = false;
+  for (const [key, rows] of Object.entries(live)) {
+    const have = next[key] ?? [];
+    const known = new Set(have.map((row) => row.id));
+    const fresh = rows.filter((row) => row.id && !known.has(row.id));
+    if (!fresh.length) continue;
+    changed = true;
+    next[key] = [...fresh, ...have];
+  }
+  return changed ? next : listed;
+}
+
 /** True once this folder's conversations have been published. An empty publish still counts. */
 export function worktreeChatsKnown(path: string): boolean {
   return chats.has(projectKey(path));

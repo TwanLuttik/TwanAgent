@@ -33,6 +33,7 @@ export type MainModel = {
   unsplitChat: MainFn;
   focusSplitPane: MainFn;
   closeChatTab: MainFn;
+  clearWorkspace: MainFn;
   closeProjectChats: MainFn;
   closeFileTab: MainFn;
   closePendingEdit: MainFn;

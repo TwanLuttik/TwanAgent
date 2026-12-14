@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
 import { ChatLogo } from "../../components/ConversationList";
 import { GridLoader } from "../../components/GridLoader";
@@ -78,25 +78,13 @@ export function ThreadList({
     };
   }, [menu]);
 
-  const ordered = useMemo(() => {
-    return threads
-      .map((row, index) => ({ row, index }))
-      .sort((a, b) => {
-        const aRun = a.row.id in runningTurns;
-        const bRun = b.row.id in runningTurns;
-        if (aRun !== bRun) return aRun ? -1 : 1;
-        return a.index - b.index;
-      })
-      .map((item) => item.row);
-  }, [threads, runningTurns]);
-
-  if (!ordered.length) {
+  if (!threads.length) {
     return <p className="px-3 py-2 text-[13px] text-muted">{emptyLabel}</p>;
   }
 
   return (
     <div className="flex flex-col gap-0.5" role="list">
-      {ordered.map((thread) => {
+      {threads.map((thread) => {
         const here = isSameProject(thread.path, workspace);
         const running = thread.id in runningTurns || (openingId === thread.id && here);
         const unseen = !running && unseenIds.has(thread.id);

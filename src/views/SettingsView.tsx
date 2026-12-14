@@ -21,13 +21,15 @@ import { MicTest, VoiceModelCard, VoiceModelDialog } from "./settings/VoiceSetti
 import { StorageInventory } from "./settings/StorageInventory";
 import { PermissionsPane } from "./settings/PermissionsPane";
 import { McpPane } from "./settings/McpPane";
+import { ProjectsPane } from "./settings/ProjectsPane";
 
-export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp";
+export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp" | "projects";
 
 export const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string; icon: string; group: string }[] = [
   { id: "appearance", label: "Appearance", hint: "Theme and display", icon: "paintbrush", group: "General" },
   { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, and OpenAI", icon: "sparkles", group: "Models" },
   { id: "voice", label: "Voice", hint: "Dictation", icon: "mic", group: "Models" },
+  { id: "projects", label: "Projects", hint: "On this Mac and in the cloud", icon: "folder", group: "System" },
   { id: "permissions", label: "Permissions", hint: "Folders and chats", icon: "lock", group: "System" },
   { id: "mcp", label: "MCP", hint: "Servers for every model", icon: "cable.connector", group: "System" },
   { id: "storage", label: "Storage", hint: "Projects and usage", icon: "externaldrive", group: "System" },
@@ -133,8 +135,8 @@ export function SettingsView({
 
   const body = (
     <div className="flex min-h-0 flex-1">
-      <div className="min-h-0 flex-1 overflow-auto py-6 pr-12 pl-8">
-        <div className="grid w-full max-w-[960px] gap-5">
+      <div className="min-h-0 flex-1 overflow-auto px-10 py-8">
+        <div className="mx-auto grid w-full max-w-[760px] gap-8">
           {tab === "appearance" && <AppearancePane />}
 
           {tab === "providers" && (
@@ -293,6 +295,8 @@ export function SettingsView({
           )}
 
           {tab === "mcp" && <McpPane />}
+
+          {tab === "projects" && <ProjectsPane />}
 
           {tab === "permissions" && (
             <PermissionsPane

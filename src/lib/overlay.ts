@@ -1,4 +1,4 @@
-/** One screen covers the chat. Settings and docs are dialogs. The rest replace the chat. */
+/** One screen covers the chat. Settings fills the canvas and keeps the tab bar. Docs floats. The rest replace the stage. */
 export type AppOverlay =
   | { kind: "none" }
   | { kind: "settings" }
@@ -32,7 +32,7 @@ export function overlayFlags(overlay: AppOverlay): {
   };
 }
 
-/** Usage, servers, and project settings hide the chat. Settings and docs float over it. */
+/** Usage, servers, and project settings hide the chat and its tab bar. Settings does not: it is a tab. */
 export function overlayCoversChat(overlay: AppOverlay): boolean {
   return overlay.kind === "usage" || overlay.kind === "servers" || overlay.kind === "project";
 }

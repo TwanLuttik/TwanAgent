@@ -1,5 +1,6 @@
 import { isCompactionEvent, isCompactionSummary } from "./compact.ts";
 import { expandImageTokens, isFileAttachment } from "./image.ts";
+import { expandProjectMentions, mentionProjectsNow } from "./project-mention.ts";
 import { permissionSystemLine, remoteWorkspaceLine, type PermissionMode, type RemoteWorkspace } from "./permission.ts";
 import { mcpSystemLine, type DetectedMcpServer } from "./mcp.ts";
 import { agentIdentityLine } from "./provider.ts";
@@ -122,9 +123,15 @@ export type ApiChatMessage = {
   images?: ChatImage[];
 };
 
-/** Text the model reads. Short `[name]` chips become the file's full path. */
+/**
+ * Text the model reads.
+ * A `[name]` chip becomes that file's path. A `#project` chip becomes
+ * `project name (path)` when this window still knows the project. A prompt
+ * that was already expanded on send is left as it is.
+ */
 function messageTextForModel(msg: ChatMessage): string {
-  const text = String(msg.content ?? "");
+  const stored = String(msg.content ?? "");
+  const text = expandProjectMentions(stored, mentionProjectsNow());
   return msg.images?.length ? expandImageTokens(text, msg.images) : text;
 }
 

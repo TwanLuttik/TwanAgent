@@ -19,7 +19,7 @@ export function Page({
     <div className="grid gap-5">
       <header className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h2 className="m-0 text-[15px] font-semibold tracking-[-0.011em] text-ink">{title}</h2>
+          <h2 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">{title}</h2>
           {text ? <p className="mt-1 mb-0 max-w-[36rem] text-[13px] leading-relaxed text-muted">{text}</p> : null}
         </div>
         {action ? <div className="shrink-0">{action}</div> : null}
@@ -48,7 +48,7 @@ export function Group({
     <section className="grid gap-1.5">
       <div className="flex items-end justify-between gap-3 px-0.5">
         <div className="min-w-0">
-          <h3 className="m-0 text-[12px] font-medium text-muted">{title}</h3>
+          <h3 className="m-0 text-[13px] font-medium text-ink">{title}</h3>
           {text ? <p className="mt-0.5 mb-0 text-[12px] leading-relaxed text-muted">{text}</p> : null}
         </div>
         {action ? <div className="shrink-0">{action}</div> : null}

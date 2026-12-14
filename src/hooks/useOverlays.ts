@@ -11,7 +11,7 @@ import {
 } from "../lib/overlay";
 import type { SettingsTab } from "../views/SettingsView";
 
-/** Settings and docs are dialogs. Usage, servers, and project settings cover the chat. Opening one closes the others. */
+/** Opening one screen closes the others. Settings fills the canvas. Docs floats. The rest cover the chat. */
 export function useOverlays() {
   const [overlay, setOverlay] = useState<AppOverlay>(overlayNone);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("providers");

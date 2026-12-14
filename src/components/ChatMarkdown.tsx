@@ -61,6 +61,7 @@ export function WorkspaceFileLinks({
 }
 
 const STREAM_PARSE_MS = 80;
+const EMPTY_PATHS: string[] = [];
 
 /**
  * While `live` is set, tokens arrive faster than markdown can be parsed.
@@ -77,14 +78,27 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   className?: string;
 }) {
   const shown = useSettledStream(text, live);
+  if (!shown) return null;
+  // `text` changes on every token. The parsed tree follows `shown`, which moves
+  // on the throttle, so a token does not run remark again.
+  return <ParsedMarkdown shown={shown} className={className} />;
+});
+
+const ParsedMarkdown = memo(function ParsedMarkdown({
+  shown,
+  className,
+}: {
+  shown: string;
+  className: string;
+}) {
   const { workspace, onOpenFile } = useContext(FileLinkContext);
-  const candidates = useMemo(() => fileCandidates(shown), [shown]);
-  const existing = useExistingFiles(workspace, candidates);
+  const candidateKey = useMemo(() => fileCandidates(shown).join("\0"), [shown]);
+  const paths = useMemo(() => (candidateKey ? candidateKey.split("\0") : EMPTY_PATHS), [candidateKey]);
+  const existing = useExistingFiles(workspace, paths);
   const components = useMemo(
     () => markdownComponents(existing, workspace, onOpenFile),
     [existing, workspace, onOpenFile],
   );
-  if (!shown) return null;
   return (
     <div className={`text-[13px] leading-[1.65] text-ink/80 [overflow-wrap:break-word] ${className}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={components}>

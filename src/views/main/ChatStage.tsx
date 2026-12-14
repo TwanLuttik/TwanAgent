@@ -23,6 +23,8 @@ import { PANE_DEFAULT, PANE_MAX, PANE_MIN, loadMarkdownOpenMode, loadPaneWidth, 
 import { markPaneResizing, markPaneSliding, requestPaneFit } from "../../lib/terminal-fit";
 import { ServersDialog } from "../../components/ServersDialog";
 import { ProjectSettingsView } from "../ProjectSettingsView";
+import { SETTINGS_TABS } from "../SettingsView";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import { UsageView } from "../UsageView";
 import { Symbol } from "../../components/Symbol";
 import { isMacOS, isWindows, WindowButtons } from "../../components/WindowButtons";
@@ -43,6 +45,7 @@ export function ChatStage() {
     closeOverlays,
     closeProjectSettings,
     closeServers,
+    closeSettings,
     closeUsage,
     dirtyFiles,
     editor,
@@ -55,6 +58,7 @@ export function ChatStage() {
     setDirtyFiles,
     setDrafts,
     setEditor,
+    settingsTab,
     bumpFiles,
     chatTabs,
     tabItems,
@@ -76,6 +80,9 @@ export function ChatStage() {
   } = useMain();
   const { openProjectFromSidebar, openSidebarChat, rememberOpenedProject } = useSidebar();
   const fullPage = overlayCoversChat(overlay);
+  const settingsOpen = overlay.kind === "settings";
+  const settingsSection = SETTINGS_TABS.find((row) => row.id === settingsTab);
+  const chatHidden = fullPage || settingsOpen;
   const botHomes = useSyncExternalStore(subscribeBotHomes, botHomeSnapshot, botHomeSnapshot);
   const botView = isBotChat(activeId, [], allProjectGroups, botHomes.bots);
   const homeBot = botHomes.bots.find((row) => row.id === activeId);
@@ -167,7 +174,14 @@ export function ChatStage() {
             dirtyFiles={dirtyFiles}
             pendingClosePath={pendingClosePath}
             menu={tabMenu}
+            settings={
+              settingsOpen
+                ? { label: settingsSection?.label ?? "Settings", icon: settingsSection?.icon ?? "gear" }
+                : null
+            }
+            onCloseSettings={closeSettings}
             onChat={(id) => {
+              if (settingsOpen) closeSettings();
               setEditor((prev: typeof editor) => selectChatTab(prev));
               const group = splitGroupForChat(tabItems, id);
               if (group) {
@@ -178,7 +192,10 @@ export function ChatStage() {
               if (id !== activeId) void openChat(id);
             }}
             onCloseChat={closeChatTab}
-            onFile={(path) => setEditor((prev: typeof editor) => selectEditorTab(prev, path))}
+            onFile={(path) => {
+              if (settingsOpen) closeSettings();
+              setEditor((prev: typeof editor) => selectEditorTab(prev, path));
+            }}
             onCloseFile={closeFileTab}
             onMenu={setTabMenu}
             onSplit={splitChat}
@@ -212,10 +229,14 @@ export function ChatStage() {
               onOpenProject={(path, name) => applyWorkspace(path, "", name, true)}
             />
           ) : null}
+          {/* Settings fills this canvas and keeps the tab bar. Stay mounted after the first open. */}
+          <div className={settingsOpen ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+            <SettingsDialog />
+          </div>
           {/* Chat and the file editor stay mounted under a full-page screen. */}
           <div
             className="flex min-h-0 min-w-0 flex-1 flex-col"
-            style={fullPage ? { display: "none" } : undefined}
+            style={chatHidden ? { display: "none" } : undefined}
           >
           {botView ? (
             <div className="flex min-h-0 min-w-0 flex-1" data-drop-chat={activeId || undefined}>
@@ -263,7 +284,7 @@ export function ChatStage() {
           )}
           </div>
         </div>
-        {botView && !fullPage ? (
+        {botView && !chatHidden ? (
           <BotInfoPane
             botId={activeId}
             groups={allProjectGroups}
@@ -280,7 +301,7 @@ export function ChatStage() {
             machines={botHomes.machines}
           />
         ) : null}
-        {!botView && paneWorkspace && (activeId || paneChat) && !newChat && !fullPage && paneCollapsed ? (
+        {!botView && paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden && paneCollapsed ? (
           <button
             type="button"
             aria-label="Show files"
@@ -291,7 +312,7 @@ export function ChatStage() {
             <Symbol name="sidebar.right" className="size-3.5" />
           </button>
         ) : null}
-        {!botView && paneWorkspace && (activeId || paneChat) && !newChat && !fullPage ? (
+        {!botView && paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden ? (
           <div
             ref={paneSlotRef}
             data-pane-sliding={paneSliding ? "" : undefined}

@@ -12,7 +12,7 @@ const widths = {
 
 /**
  * Centered modal. Escape and a click on the scrim both call onClose.
- * Large animated shells (settings, docs, folder picker) share dialogPanelClass instead.
+ * Large animated shells (docs, folder picker) share dialogPanelClass instead.
  */
 export function Dialog({
   label,

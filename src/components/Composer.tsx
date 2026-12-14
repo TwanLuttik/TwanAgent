@@ -88,6 +88,7 @@ export function Composer({
   autoFocus,
   compact,
   tall = false,
+  thread = false,
   usage,
   usageWindow,
   images = [],
@@ -153,6 +154,8 @@ export function Composer({
   compact?: boolean;
   /** Taller empty field. Only the new-chat composer uses this. */
   tall?: boolean;
+  /** The new-thread modal. The card is the frame, so the field stays open and quiet. */
+  thread?: boolean;
   usage?: ChatUsage | null;
   usageWindow?: number;
   images?: ChatImage[];
@@ -176,6 +179,7 @@ export function Composer({
   const permissionMode = parsePermissionMode(permission);
   const box = useRef<HTMLFormElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const files = useRef<HTMLInputElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const micRef = useRef<HTMLButtonElement>(null);
   const [usageHover, setUsageHover] = useState(false);
@@ -495,8 +499,8 @@ export function Composer({
         scrollHeight: node.scrollHeight,
         lineHeight: line,
         paddingY,
-        max: tall ? Math.max(max, Math.round(line * 3 + paddingY)) : max,
-        min: tall ? Math.round(line * 3 + paddingY) : 0,
+        max: thread ? Math.round(line * 8 + paddingY) : tall ? Math.max(max, Math.round(line * 3 + paddingY)) : max,
+        min: thread ? Math.round(line * 6 + paddingY) : tall ? Math.round(line * 3 + paddingY) : 0,
       });
       const height = `${next}px`;
       if (node.style.height !== height) node.style.height = height;
@@ -514,7 +518,7 @@ export function Composer({
     });
     ro.observe(host);
     return () => ro.disconnect();
-  }, [draft, compact, tall]);
+  }, [draft, compact, tall, thread]);
 
   function placeMentionCursor(cursor: number) {
     setCursor(cursor);
@@ -627,11 +631,15 @@ export function Composer({
       ) : null}
       <div className="relative">
       <div
-        className={`relative box-border border-0 bg-panel outline-none shadow-[inset_0_0_0_1px_var(--composer-edge)] [--composer-edge:color-mix(in_srgb,var(--color-line)_35%,transparent)] ${
-          dragOver
-            ? "[--composer-edge:color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
-            : "has-[[data-composer-input]:focus]:[--composer-edge:color-mix(in_srgb,var(--color-accent)_45%,transparent)]"
-        } ${composerShellClass}`}
+        className={`relative box-border outline-none ${
+          thread
+            ? "border-0 bg-transparent shadow-none"
+            : `border-0 bg-panel shadow-[inset_0_0_0_1px_var(--composer-edge)] [--composer-edge:color-mix(in_srgb,var(--color-line)_35%,transparent)] ${
+                dragOver
+                  ? "[--composer-edge:color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
+                  : "has-[[data-composer-input]:focus]:[--composer-edge:color-mix(in_srgb,var(--color-accent)_45%,transparent)]"
+              } ${composerShellClass}`
+        }`}
         onDragEnter={onDragEnter}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
@@ -719,9 +727,45 @@ export function Composer({
           }}
           onMouseLeave={() => setUsageHover(false)}
         />
-        <div className={`flex items-center gap-0.5 ${compact ? "px-1.5 pb-1.5" : "px-2 pb-2"}`}>
+        <div className={`flex items-center gap-0.5 ${thread ? "px-2 pb-2.5" : compact ? "px-1.5 pb-1.5" : "px-2 pb-2"}`}>
+          {thread ? (
+            <>
+              <input
+                ref={files}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                  const picked = Array.from(event.target.files ?? []);
+                  event.target.value = "";
+                  if (picked.length) takeImageFiles(picked);
+                }}
+              />
+              <button
+                type="button"
+                aria-label="Add photos"
+                title="Add photos"
+                onClick={() => files.current?.click()}
+                className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
+              >
+                <Symbol name="plus" className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Add context"
+                title="Add context"
+                onClick={() => onDraft(`${draft}${draft && !draft.endsWith(" ") ? " " : ""}@`)}
+                className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
+              >
+                <Symbol name="at" className="size-3.5" />
+              </button>
+              {onRunServer ? <ServerSelect value={runServer} onChange={onRunServer} /> : null}
+              <div className="min-w-0 flex-1" />
+            </>
+          ) : null}
           <ModelSelect models={ordered} value={model} onChange={onModel} lockedProviders={lockedProviders} />
-          {isOpenAiModel(model) ? (
+          {!thread && isOpenAiModel(model) ? (
             <ChipSelect
               label={openaiSpeedLabel(speed)}
               title="Speed"
@@ -734,7 +778,7 @@ export function Composer({
               }}
             />
           ) : null}
-          {windows.length > 1 && onContextWindow ? (
+          {!thread && windows.length > 1 && onContextWindow ? (
             <ChipSelect
               label={windowLabel || "Context"}
               title="Context size"
@@ -749,7 +793,7 @@ export function Composer({
               }}
             />
           ) : null}
-          {efforts.length > 0 && (
+          {!thread && efforts.length > 0 && (
             <ChipSelect
               label={effortLabel}
               title="Thinking"
@@ -758,6 +802,7 @@ export function Composer({
               onChange={onEffort}
             />
           )}
+          {!thread ? (
           <ChipSelect
             label={permissionLabel(permissionMode)}
             title="Permissions"
@@ -765,7 +810,8 @@ export function Composer({
             value={permissionMode}
             onChange={onPermission}
           />
-          {onPlanMode ? (
+          ) : null}
+          {!thread && onPlanMode ? (
             <PlanToggle
               mode={planMode ?? "off"}
               busy={busy}
@@ -775,7 +821,7 @@ export function Composer({
               }}
             />
           ) : null}
-          <div className="min-w-0 flex-1" />
+          {thread ? null : <div className="min-w-0 flex-1" />}
           {!showProject && workspace && showWorkspaceName ? (
             <span
               title={workspace}
@@ -814,9 +860,11 @@ export function Composer({
               disabled={transcribing}
               aria-label={recording ? "Stop dictation" : "Dictate"}
               title={recording ? "Stop dictation" : transcribing ? "Transcribing" : "Dictate. Right-click to choose a microphone."}
-              className={`flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-wash ${
-                recording ? "text-accent" : "text-muted hover:text-ink"
-              } disabled:opacity-60`}
+              className={`flex shrink-0 cursor-pointer items-center justify-center disabled:opacity-60 ${
+                thread
+                  ? "size-8 rounded-[8px] bg-accent text-on-accent hover:bg-accent-hover"
+                  : `size-7 rounded-md hover:bg-wash ${recording ? "text-accent" : "text-muted hover:text-ink"}`
+              }`}
             >
               <Symbol name={recording ? "mic.fill" : "mic"} className="size-3.5" />
             </button>
@@ -829,7 +877,7 @@ export function Composer({
             onPick={pickMic}
             onClose={() => setMicMenu(false)}
           />
-          {showProject ? (
+          {!thread && showProject ? (
             <ProjectSelect
               workspace={workspace}
               projects={projects}
@@ -849,6 +897,7 @@ export function Composer({
               <Symbol name="stop.fill" className="size-2.5" />
             </button>
           ) : null}
+          {thread ? null : (
           <button
             type="submit"
             disabled={!canSend}
@@ -858,13 +907,14 @@ export function Composer({
           >
             <Symbol name="arrow.up" className="size-3.5" />
           </button>
+          )}
         </div>
       </div>
       {usage && usageWindow && !todosAreOpen(todos) ? (
         <ContextUsageReadout usage={usage} windowSize={usageWindow} expanded={usageHover} />
       ) : null}
       </div>
-      {onOpenWorktree || (showServer && onRunServer) ? (
+      {!thread && (onOpenWorktree || (showServer && onRunServer)) ? (
         <div className="mt-1 flex items-center gap-2 px-1">
           <div className="min-w-0 flex-1">
             {onOpenWorktree ? (

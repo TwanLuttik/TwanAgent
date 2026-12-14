@@ -18,6 +18,7 @@ import { fileToBase64, imagesForChat, setImagesForChat } from "../../lib/image";
 import { folderName, projectKey, type ChatImage } from "../../lib/core";
 import { dictationFilename, insertTranscript } from "../../lib/speech";
 import { todosFromMessages } from "../../lib/todo";
+import { setNewThreadOpen } from "../../lib/new-thread-open";
 import { chatHasRunningTurn, composerSettingsForChat, draftForChat } from "../../lib/turn";
 import { useGroupMembers, useProjectGroups } from "../../lib/project-groups";
 import { useApp } from "../../state/app-state";
@@ -27,7 +28,7 @@ export const SessionComposer = memo(function SessionComposer({
   placement,
   chatId,
 }: {
-  placement: "landing" | "chat";
+  placement: "landing" | "chat" | "thread";
   /** Split panes pass the chat this input belongs to. The focused chat is the default. */
   chatId?: string;
 }) {
@@ -77,7 +78,8 @@ export const SessionComposer = memo(function SessionComposer({
   const [runServer, setRunServer] = useState("");
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   void worktreeTick;
-  const boundId = chatId ?? activeId;
+  const threadDraft = "new-thread";
+  const boundId = placement === "thread" ? threadDraft : (chatId ?? activeId);
   const suggestedWorktree =
     worktreeNameForChat(boundId) ||
     worktreeNameFromPrompt(
@@ -116,7 +118,7 @@ export const SessionComposer = memo(function SessionComposer({
       setCreatingWorktree(false);
     }
   }
-  const focused = !boundId || boundId === activeId;
+  const focused = placement !== "thread" && (!boundId || boundId === activeId);
   const row = conversations.find((item: { id: string }) => item.id === boundId);
   const settings = focused
     ? { model, effort, contextWindow, permission }
@@ -138,6 +140,7 @@ export const SessionComposer = memo(function SessionComposer({
     [boundId, activeId, messages],
   );
   const landing = placement === "landing";
+  const thread = placement === "thread";
   const projectOpen = !boundId || (focused && messages.length === 0);
   const localProject =
     Boolean(workspace) &&
@@ -171,28 +174,49 @@ export const SessionComposer = memo(function SessionComposer({
       onDictateError={(message) => setFlash({ kind: "err", text: message })}
       draft={boundDraft}
       onDraft={writeDraft}
-      onSend={() => void send(boundId, undefined, showServer ? runServer : "")}
+      onSend={() => {
+        if (!thread) {
+          void send(boundId, undefined, showServer ? runServer : "");
+          return;
+        }
+        const text = boundDraft;
+        setNewThreadOpen(false);
+        void send("", text, runServer);
+        setChatDraft(threadDraft, "");
+        setDraftImages((prev: Record<string, ChatImage[]>) => {
+          if (!prev[threadDraft]) return prev;
+          const next = { ...prev };
+          delete next[threadDraft];
+          return next;
+        });
+      }}
       onStop={() => stop(boundId)}
       busy={chatHasRunningTurn(runningTurns, boundId)}
       ready={providerReady}
       placeholder={
-        providerReady ? (landing ? ask : message) : landing ? `${signIn} to start` : `${signIn} to continue`
+        !providerReady
+          ? `${signIn} to ${landing || thread ? "start" : "continue"}`
+          : thread
+            ? "Ask anything, / for commands, @ for context"
+            : landing
+              ? ask
+              : message
       }
       workspace={workspace}
       projects={allProjectGroups}
       projectGroups={projectGroups}
-      showProject={projectOpen}
-      showServer={showServer}
+      showProject={!thread && projectOpen}
+      showServer={thread || showServer}
       runServer={runServer}
       onRunServer={setRunServer}
       worktreeLocked={Boolean(boundId) && !projectOpen}
-      showWorkspaceName={workspaceNameVisible(workspace, Boolean(boundId) && !projectOpen)}
+      showWorkspaceName={!thread && workspaceNameVisible(workspace, Boolean(boundId) && !projectOpen)}
       onOpenProject={(path) => {
         if (!boundId) assignDraftProject(path);
         else applyWorkspace(path);
       }}
       onOpenWorktree={
-        groupMembers
+        thread || groupMembers
           ? undefined
           : (path) => {
               // A new chat only picks where the first prompt lands. Opening the folder
@@ -201,14 +225,14 @@ export const SessionComposer = memo(function SessionComposer({
               else applyWorkspace(path);
             }
       }
-      onCreateWorktree={groupMembers ? undefined : (branch) => void createWorktree(branch)}
-      onOpenPullRequest={groupMembers ? undefined : (number) => void openPullRequest(number)}
+      onCreateWorktree={thread || groupMembers ? undefined : (branch) => void createWorktree(branch)}
+      onOpenPullRequest={thread || groupMembers ? undefined : (number) => void openPullRequest(number)}
       checkingOutPullRequest={checkingOut}
       suggestedWorktree={suggestedWorktree}
       onOpenFolder={openFolder}
       models={models}
       model={settings.model}
-      onModel={(id) => pickModel(id, boundId)}
+      onModel={(id) => pickModel(id, thread ? "" : boundId)}
       lockedProviders={remoteWorkspace ? remoteWorkspace.providers ?? [] : null}
       effort={settings.effort}
       onEffort={(id) => pickEffort(id, boundId)}
@@ -218,9 +242,10 @@ export const SessionComposer = memo(function SessionComposer({
       onPermission={(id) => pickPermission(id, boundId)}
       planMode={profile.planMode && focused ? planMode : undefined}
       onPlanMode={profile.planMode && focused ? pickPlanMode : undefined}
-      autoFocus={landing}
-      compact={!landing}
-      tall={!boundId || (focused && messages.length === 0)}
+      autoFocus={landing || thread}
+      compact={!landing && !thread}
+      tall={thread || !boundId || (focused && messages.length === 0)}
+      thread={thread}
       usage={landing || !boundId ? undefined : usageByChat[boundId]}
       usageWindow={
         landing
