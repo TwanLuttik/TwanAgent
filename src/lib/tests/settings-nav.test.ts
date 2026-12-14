@@ -1,5 +1,6 @@
-import { describe, expect, it } from "bun:test";
-import { visibleSettingsTabs } from "../settings-nav";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { visibleSettingsTabs } from "../settings-nav.ts";
 
 const tabs = [
   { id: "appearance", label: "Appearance", hint: "Theme and display", group: "General" },
@@ -9,12 +10,12 @@ const tabs = [
 
 describe("settings nav search", () => {
   it("keeps every page when the search is empty", () => {
-    expect(visibleSettingsTabs(tabs, "  ").map((tab) => tab.id)).toEqual(["appearance", "providers", "projects"]);
+    assert.deepEqual(visibleSettingsTabs(tabs, "  ").map((tab) => tab.id), ["appearance", "providers", "projects"]);
   });
 
   it("matches a page name, its hint, or its group", () => {
-    expect(visibleSettingsTabs(tabs, "cloud").map((tab) => tab.id)).toEqual(["projects"]);
-    expect(visibleSettingsTabs(tabs, "models").map((tab) => tab.id)).toEqual(["providers"]);
-    expect(visibleSettingsTabs(tabs, "nope")).toEqual([]);
+    assert.deepEqual(visibleSettingsTabs(tabs, "cloud").map((tab) => tab.id), ["projects"]);
+    assert.deepEqual(visibleSettingsTabs(tabs, "models").map((tab) => tab.id), ["providers"]);
+    assert.deepEqual(visibleSettingsTabs(tabs, "nope"), []);
   });
 });
