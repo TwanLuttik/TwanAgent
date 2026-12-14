@@ -313,7 +313,7 @@ pub fn list_for_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_usage_record(
+pub fn usage_record(
     state: State<'_, AppState>,
     event: UsageRecord,
 ) -> Result<Option<UsageEvent>> {
@@ -321,7 +321,7 @@ pub fn dev_usage_record(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_usage_list(
+pub fn usage_list(
     state: State<'_, AppState>,
     since: Option<String>,
 ) -> Result<Vec<UsageEvent>> {
@@ -329,7 +329,7 @@ pub fn dev_usage_list(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_usage_for_conversation(
+pub async fn usage_for_conversation(
     state: State<'_, AppState>,
     conversation_id: String,
     workspace: String,
@@ -547,22 +547,22 @@ fn folder_name(path: &str) -> String {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_usage_cloud(state: State<'_, AppState>) -> Result<Vec<CloudUsageProject>> {
+pub fn usage_cloud(state: State<'_, AppState>) -> Result<Vec<CloudUsageProject>> {
     cloud_usage(&state.data_dir)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_usage_db_info(state: State<'_, AppState>) -> UsageDbInfo {
+pub fn usage_db_info(state: State<'_, AppState>) -> UsageDbInfo {
     db_info(&state.data_dir)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_usage_db_reset(state: State<'_, AppState>) -> Result<UsageDbInfo> {
+pub fn usage_db_reset(state: State<'_, AppState>) -> Result<UsageDbInfo> {
     reset_db(&state.data_dir)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_usage_db_open(state: State<'_, AppState>) -> Result<()> {
+pub fn usage_db_open(state: State<'_, AppState>) -> Result<()> {
     open_db_folder(&state.data_dir)
 }
 

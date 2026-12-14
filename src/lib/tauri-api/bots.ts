@@ -12,23 +12,23 @@ export type OpenBot = DesktopBot & {
 };
 
 export function listBots(): Promise<BotList> {
-  return invoke("dev_list_bots");
+  return invoke("list_bots");
 }
 
 export function listBotMachines(): Promise<BotMachine[]> {
-  return invoke("dev_list_bot_machines");
+  return invoke("list_bot_machines");
 }
 
 export function createBotHome(home: string, title: string, instructions: string): Promise<DesktopBot> {
-  return invoke("dev_create_bot", { home, title, instructions });
+  return invoke("create_bot", { home, title, instructions });
 }
 
 export function moveBot(id: string, home: string, to: string): Promise<DesktopBot> {
-  return invoke("dev_move_bot", { id, home, to });
+  return invoke("move_bot", { id, home, to });
 }
 
 export function getBot(id: string, home = ""): Promise<OpenBot> {
-  return invoke("dev_get_bot", { id, home });
+  return invoke("get_bot", { id, home });
 }
 
 export function botPrompt(
@@ -40,7 +40,7 @@ export function botPrompt(
   permission = "",
   contextWindow?: number,
 ): Promise<void> {
-  return invoke("dev_bot_prompt", {
+  return invoke("bot_prompt", {
     id,
     home,
     prompt,
@@ -53,9 +53,9 @@ export function botPrompt(
 }
 
 export function botCancel(id: string): Promise<void> {
-  return invoke("dev_bot_cancel", { id });
+  return invoke("bot_cancel", { id });
 }
 
 export function deleteBot(id: string, home: string): Promise<void> {
-  return invoke("dev_delete_bot", { id, home });
+  return invoke("delete_bot", { id, home });
 }

@@ -462,7 +462,7 @@ fn drive_subagent(
         );
         for call in &round.tool_calls {
             let content = if stopped_flag(cancel) || stopped(parent) {
-                super::super::chat::dev_chat_cancel(stream_id.clone());
+                super::super::chat::chat_cancel(stream_id.clone());
                 "Skipped: stopped.".to_string()
             } else if let Some(blocked) = child_tool_block(child_type, &call.name) {
                 blocked

@@ -3,10 +3,10 @@
 mod usage;
 
 pub use usage::{
-    __cmd__dev_openai_account_usage, __cmd__dev_openai_account_usage_cached,
-    __tauri_command_name_dev_openai_account_usage,
-    __tauri_command_name_dev_openai_account_usage_cached, dev_openai_account_usage,
-    dev_openai_account_usage_cached,
+    __cmd__openai_account_usage, __cmd__openai_account_usage_cached,
+    __tauri_command_name_openai_account_usage,
+    __tauri_command_name_openai_account_usage_cached, openai_account_usage,
+    openai_account_usage_cached,
 };
 
 use std::sync::atomic::AtomicBool;

@@ -232,7 +232,7 @@ pub fn kill_pty(id: &str) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_pty_open(app: AppHandle, workspace: String, cols: u16, rows: u16) -> Result<String> {
+pub fn pty_open(app: AppHandle, workspace: String, cols: u16, rows: u16) -> Result<String> {
     let state = app.state::<AppState>();
     let root = state.require_workspace(&workspace)?;
     if let Some(project) = crate::remote::project_for_workspace(&state, &root)? {
@@ -286,22 +286,22 @@ fn spawn_remote_pty(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_pty_write(id: String, data: String) -> Result<()> {
+pub fn pty_write(id: String, data: String) -> Result<()> {
     write_pty(&id, &data)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_pty_write_bytes(id: String, data: Vec<u8>) -> Result<()> {
+pub fn pty_write_bytes(id: String, data: Vec<u8>) -> Result<()> {
     write_pty_bytes(&id, &data)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_pty_resize(id: String, cols: u16, rows: u16) -> Result<()> {
+pub fn pty_resize(id: String, cols: u16, rows: u16) -> Result<()> {
     resize_pty(&id, cols, rows)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_pty_kill(id: String) -> Result<()> {
+pub fn pty_kill(id: String) -> Result<()> {
     kill_pty(&id)
 }
 

@@ -250,7 +250,7 @@ fn remote_workspace(state: &AppState, workspace: &str) -> bool {
 /// Every project whose chats are already in the index, in sidebar order.
 /// One read, so launch paints the list once instead of growing it project by project.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_sidebar_snapshot(
+pub async fn sidebar_snapshot(
     state: State<'_, AppState>,
 ) -> Result<Vec<super::types::SidebarProject>> {
     let data_dir = state.data_dir.clone();
@@ -262,7 +262,7 @@ pub async fn dev_sidebar_snapshot(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_conversations(
+pub async fn list_conversations(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Vec<ConversationSummary>> {
@@ -325,7 +325,7 @@ fn finish_times_match(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_get_conversation(
+pub async fn get_conversation(
     state: State<'_, AppState>,
     id: String,
     workspace: Option<String>,
@@ -358,7 +358,7 @@ pub async fn dev_get_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_save_conversation(
+pub async fn save_conversation(
     state: State<'_, AppState>,
     workspace: String,
     conversation: Conversation,
@@ -409,7 +409,7 @@ pub fn apply_conversation_order(rows: Vec<Conversation>, ids: &[String]) -> Vec<
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_reorder_conversations(
+pub fn reorder_conversations(
     state: State<'_, AppState>,
     workspace: String,
     ids: Vec<String>,
@@ -421,7 +421,7 @@ pub fn dev_reorder_conversations(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_archive_conversation(
+pub fn archive_conversation(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -436,7 +436,7 @@ pub fn dev_archive_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_delete_conversation(
+pub fn delete_conversation(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -448,7 +448,7 @@ pub fn dev_delete_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_journeys(
+pub async fn list_journeys(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Vec<Journey>> {
@@ -473,7 +473,7 @@ fn list_journeys_blocking(data_dir: &Path, workspace: &str, remote: bool) -> Res
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_create_journey(
+pub fn create_journey(
     state: State<'_, AppState>,
     workspace: String,
     conversation_id: String,
@@ -487,7 +487,7 @@ pub fn dev_create_journey(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_rename_journey(
+pub fn rename_journey(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -501,7 +501,7 @@ pub fn dev_rename_journey(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_delete_journey(
+pub fn delete_journey(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -516,7 +516,7 @@ pub fn dev_delete_journey(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_set_journey_collapsed(
+pub fn set_journey_collapsed(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -530,7 +530,7 @@ pub fn dev_set_journey_collapsed(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_set_journey_color(
+pub fn set_journey_color(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -544,7 +544,7 @@ pub fn dev_set_journey_color(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_move_conversation(
+pub fn move_conversation(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -558,7 +558,7 @@ pub fn dev_move_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_reorder_sidebar(
+pub fn reorder_sidebar(
     state: State<'_, AppState>,
     workspace: String,
     items: Vec<SidebarItem>,
@@ -572,7 +572,7 @@ pub fn dev_reorder_sidebar(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_get_journey_knowledge(
+pub fn get_journey_knowledge(
     state: State<'_, AppState>,
     workspace: String,
     journey_id: String,
@@ -582,7 +582,7 @@ pub fn dev_get_journey_knowledge(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_save_journey_knowledge(
+pub fn save_journey_knowledge(
     state: State<'_, AppState>,
     workspace: String,
     journey_id: String,
@@ -595,7 +595,7 @@ pub fn dev_save_journey_knowledge(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_update_journey_knowledge(
+pub fn update_journey_knowledge(
     state: State<'_, AppState>,
     workspace: String,
     journey_id: String,

@@ -805,21 +805,21 @@ fn clear_placed(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_bots(state: State<'_, AppState>) -> Result<BotList> {
+pub async fn list_bots(state: State<'_, AppState>) -> Result<BotList> {
     let data_dir = state.data_dir.clone();
     let pool = state.ssh_pool.clone();
     crate::state::run_blocking(move || list_blocking(&data_dir, &pool)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_bot_machines(state: State<'_, AppState>) -> Result<Vec<BotMachine>> {
+pub async fn list_bot_machines(state: State<'_, AppState>) -> Result<Vec<BotMachine>> {
     let data_dir = state.data_dir.clone();
     let pool = state.ssh_pool.clone();
     crate::state::run_blocking(move || machines_blocking(&data_dir, &pool)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_create_bot(
+pub async fn create_bot(
     state: State<'_, AppState>,
     home: String,
     title: String,
@@ -834,14 +834,14 @@ pub async fn dev_create_bot(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_get_bot(state: State<'_, AppState>, id: String, home: String) -> Result<OpenBot> {
+pub async fn get_bot(state: State<'_, AppState>, id: String, home: String) -> Result<OpenBot> {
     let data_dir = state.data_dir.clone();
     let pool = state.ssh_pool.clone();
     crate::state::run_blocking(move || open_blocking(&data_dir, &pool, &home, &id)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_move_bot(
+pub async fn move_bot(
     state: State<'_, AppState>,
     id: String,
     home: String,
@@ -1758,7 +1758,7 @@ fn prompt_blocking(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_bot_prompt(
+pub async fn bot_prompt(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
@@ -1789,13 +1789,13 @@ pub async fn dev_bot_prompt(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_bot_cancel(app: AppHandle, id: String) {
+pub fn bot_cancel(app: AppHandle, id: String) {
     twanagent_service::bots::cancel_bot(&id);
-    crate::remote::hosted::dev_hosted_cancel(app, id);
+    crate::remote::hosted::hosted_cancel(app, id);
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_delete_bot(state: State<'_, AppState>, id: String, home: String) -> Result<()> {
+pub async fn delete_bot(state: State<'_, AppState>, id: String, home: String) -> Result<()> {
     let data_dir = state.data_dir.clone();
     let pool = state.ssh_pool.clone();
     crate::state::run_blocking(move || delete_blocking(&data_dir, &pool, &id, &home)).await

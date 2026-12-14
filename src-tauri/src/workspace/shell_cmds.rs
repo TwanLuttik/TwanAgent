@@ -1,5 +1,5 @@
 //! Open a folder, open a link, and run a shell command.
-//! Command names stay `dev_*`.
+//! Command names have no `dev_` prefix.
 
 use tauri::{AppHandle, Emitter, State};
 
@@ -63,7 +63,7 @@ mod url_tests {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_reveal_folder(state: State<'_, AppState>, path: String) -> Result<()> {
+pub fn reveal_folder(state: State<'_, AppState>, path: String) -> Result<()> {
     let root = state.require_workspace(&path)?;
     if crate::remote::project_for_workspace(&state, &root)?.is_some() {
         return Err(Error::Other("this project lives on a server".into()));
@@ -72,7 +72,7 @@ pub fn dev_reveal_folder(state: State<'_, AppState>, path: String) -> Result<()>
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_open_url(url: String) -> Result<()> {
+pub fn open_url(url: String) -> Result<()> {
     let url = browser_url(&url)?;
     let status = crate::workspace::mcp::open_with(&url);
     match status {
@@ -83,12 +83,12 @@ pub fn dev_open_url(url: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_stop_command(id: String) -> Result<()> {
+pub fn stop_command(id: String) -> Result<()> {
     crate::workspace::cmd::stop_command(&id)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_run_command(
+pub async fn run_command(
     app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,

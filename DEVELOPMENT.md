@@ -154,4 +154,4 @@ The app still installs a server by copying a binary built on that Mac. The relea
 - App data holds conversations and project location. API keys use the keychain service `app.twanagent.desktop`
 - Projects default to `~/twanagent/projects`
 
-Rust command names still use a `dev_` prefix, such as `dev_list_conversations`. Frontend files do not.
+Command names do not use a `dev_` prefix. `list_conversations` is one invoke name. Event names such as `dev-local-turn` stay.

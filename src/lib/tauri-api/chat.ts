@@ -71,7 +71,7 @@ export function chatStart(
   serviceTier?: string,
 ): Promise<void> {
   const tokens = contextWindow && contextWindow > 0 ? Math.floor(contextWindow) : null;
-  return invoke("dev_chat_start", {
+  return invoke("chat_start", {
     streamId,
     stream_id: streamId,
     messages,
@@ -87,7 +87,7 @@ export function chatStart(
 }
 
 export function chatCancel(streamId: string): Promise<void> {
-  return invoke("dev_chat_cancel", { streamId, stream_id: streamId });
+  return invoke("chat_cancel", { streamId, stream_id: streamId });
 }
 
 export type LocalTurnInfo = {
@@ -99,7 +99,7 @@ export type LocalTurnInfo = {
 
 /** Turns still running in the app process. A reloaded window uses this to rejoin them. */
 export function localTurns(): Promise<LocalTurnInfo[]> {
-  return invoke("dev_local_turns");
+  return invoke("local_turns");
 }
 
 export function localTurnStart(input: {
@@ -116,7 +116,7 @@ export function localTurnStart(input: {
   allowSpawn?: boolean;
 }): Promise<void> {
   const tokens = input.contextWindow && input.contextWindow > 0 ? Math.floor(input.contextWindow) : null;
-  return invoke("dev_local_turn_start", {
+  return invoke("local_turn_start", {
     request: {
       workspace: input.workspace,
       conversation_id: input.conversationId,
@@ -134,11 +134,11 @@ export function localTurnStart(input: {
 }
 
 export function localTurnStop(conversationId: string): Promise<void> {
-  return invoke("dev_local_turn_stop", { conversationId, conversation_id: conversationId });
+  return invoke("local_turn_stop", { conversationId, conversation_id: conversationId });
 }
 
 export function localTurnShell(conversationId: string, command: string, allow: boolean): Promise<void> {
-  return invoke("dev_local_turn_shell", {
+  return invoke("local_turn_shell", {
     conversationId,
     conversation_id: conversationId,
     command,
@@ -147,7 +147,7 @@ export function localTurnShell(conversationId: string, command: string, allow: b
 }
 
 export function localTurnPlan(conversationId: string, decision: string, note = ""): Promise<void> {
-  return invoke("dev_local_turn_plan", {
+  return invoke("local_turn_plan", {
     conversationId,
     conversation_id: conversationId,
     decision,
@@ -171,7 +171,7 @@ export function onConversationCreated(fn: (ev: ConversationCreated) => void): Pr
 }
 
 export function webSearch(streamId: string, argumentsJson: string): Promise<string> {
-  return invoke("dev_web_search", {
+  return invoke("web_search", {
     streamId,
     stream_id: streamId,
     arguments: argumentsJson,
@@ -183,16 +183,16 @@ export function onWebSearch(fn: (ev: WebSearchEvent) => void): Promise<UnlistenF
 }
 
 export function usageRecord(event: ApiUsageRecord): Promise<ApiUsageEvent | null> {
-  return invoke("dev_usage_record", { event });
+  return invoke("usage_record", { event });
 }
 
 /** Copy each paired server's usage log into the local one. Returns how many rows were new. */
 export function usageSync(): Promise<number> {
-  return invoke("dev_usage_sync");
+  return invoke("usage_sync");
 }
 
 export function usageList(since?: string): Promise<ApiUsageEvent[]> {
-  return invoke("dev_usage_list", { since: since ?? null });
+  return invoke("usage_list", { since: since ?? null });
 }
 
 /** One hosted chat the desktop has already copied from its server. */
@@ -219,12 +219,12 @@ export type ApiCloudUsageProject = {
  * log, so a chat's tokens are the context of its latest turn, not a history.
  */
 export function usageCloud(): Promise<ApiCloudUsageProject[]> {
-  return invoke("dev_usage_cloud");
+  return invoke("usage_cloud");
 }
 
 /** Finish stamps for one chat. Opening a conversation does not read the whole usage history. */
 export function usageForConversation(conversationId: string, workspace: string): Promise<ApiUsageEvent[]> {
-  return invoke("dev_usage_for_conversation", {
+  return invoke("usage_for_conversation", {
     conversationId,
     conversation_id: conversationId,
     workspace,

@@ -15,10 +15,10 @@ pub use auth::{
     resolve_minimax_auth_fresh, resolve_minimax_auth_fresh_in, MinimaxAuth, MinimaxCliInfo,
 };
 pub use usage::{
-    __cmd__dev_minimax_account_usage, __cmd__dev_minimax_account_usage_cached,
-    __tauri_command_name_dev_minimax_account_usage,
-    __tauri_command_name_dev_minimax_account_usage_cached, account_usage, balance_url,
-    cached_account_usage, dev_minimax_account_usage, dev_minimax_account_usage_cached,
+    __cmd__minimax_account_usage, __cmd__minimax_account_usage_cached,
+    __tauri_command_name_minimax_account_usage,
+    __tauri_command_name_minimax_account_usage_cached, account_usage, balance_url,
+    cached_account_usage, minimax_account_usage, minimax_account_usage_cached,
     is_secret_api_key, parse_balance, parse_quota, quota_url, AccountUsage, AccountUsageWindow,
 };
 

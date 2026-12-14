@@ -18,7 +18,7 @@ This repo stands on its own. Do not depend on another app's source tree.
 
 ## File names
 
-Frontend files do not use a `dev` or `dev-` prefix. Rust command names such as `dev_list_conversations` stay as they are.
+Command names do not use a `dev_` prefix. `list_conversations` is the invoke name and the Rust function name. Event names such as `dev-local-turn` stay.
 
 ## Phases
 

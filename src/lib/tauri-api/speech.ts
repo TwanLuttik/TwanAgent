@@ -26,19 +26,19 @@ export type MicrophoneInfo = {
 };
 
 export function microphoneInfo(): Promise<MicrophoneInfo> {
-  return invoke("dev_microphone_info");
+  return invoke("microphone_info");
 }
 
 export function microphoneReady(): Promise<boolean> {
-  return invoke("dev_microphone_ready");
+  return invoke("microphone_ready");
 }
 
 export function speechModels(): Promise<SpeechModelInfo[]> {
-  return invoke("dev_speech_models");
+  return invoke("speech_models");
 }
 
 export function speechDownload(id: string): Promise<SpeechModelInfo> {
-  return invoke("dev_speech_download", { id });
+  return invoke("speech_download", { id });
 }
 
 export function onSpeechDownload(fn: (event: SpeechDownloadEvent) => void): Promise<UnlistenFn> {
@@ -46,7 +46,7 @@ export function onSpeechDownload(fn: (event: SpeechDownloadEvent) => void): Prom
 }
 
 export function transcribe(bytesBase64: string, filename: string): Promise<string> {
-  return invoke("dev_transcribe", {
+  return invoke("transcribe", {
     bytesBase64,
     bytes_base64: bytesBase64,
     filename,

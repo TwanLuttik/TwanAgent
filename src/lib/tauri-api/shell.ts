@@ -9,11 +9,11 @@ export type CommandEvent = {
 };
 
 export function stopCommand(id: string): Promise<void> {
-  return invoke("dev_stop_command", { id });
+  return invoke("stop_command", { id });
 }
 
 export function runCommand(workspace: string, command: string, streamId?: string): Promise<string> {
-  return invoke("dev_run_command", {
+  return invoke("run_command", {
     workspace,
     command,
     streamId: streamId ?? null,
@@ -26,9 +26,9 @@ export function onCommand(fn: (ev: CommandEvent) => void): Promise<UnlistenFn> {
 }
 
 export function openUrl(url: string): Promise<void> {
-  return invoke("dev_open_url", { url });
+  return invoke("open_url", { url });
 }
 
 export function revealFolder(path: string): Promise<void> {
-  return invoke("dev_reveal_folder", { path });
+  return invoke("reveal_folder", { path });
 }

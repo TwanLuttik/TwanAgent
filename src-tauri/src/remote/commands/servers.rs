@@ -475,7 +475,7 @@ impl ServerHost {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_agent_servers(
+pub async fn list_agent_servers(
     state: State<'_, AppState>,
 ) -> Result<Vec<super::super::agent_server::AgentServer>> {
     let work = super::server_work(&state);
@@ -503,7 +503,7 @@ pub struct ServerProject {
 /// Folders under the home projects directories on this machine.
 /// The sidebar list only has projects this Mac created, so a folder from another client would be missing.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_server_projects(
+pub async fn server_projects(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<super::ServerProject>> {
@@ -547,7 +547,7 @@ pub(crate) fn server_projects_from(
 
 /// `git --version` on the paired machine. A missing binary is not an error.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_server_git(state: State<'_, AppState>, id: String) -> Result<super::ServerGit> {
+pub async fn server_git(state: State<'_, AppState>, id: String) -> Result<super::ServerGit> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
         let conn = super::work_db(&work)?;
@@ -560,7 +560,7 @@ pub async fn dev_server_git(state: State<'_, AppState>, id: String) -> Result<su
 
 /// Install git with the server's package manager. Does nothing when git is already there.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_install_server_git(
+pub async fn install_server_git(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::ServerGit> {
@@ -594,7 +594,7 @@ fn git_on(work: &ServerWork, machine: &Machine) -> Result<super::ServerGit> {
 
 /// SSH in and report whether `twanagent-server` is on that machine. Does not copy or pair.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_probe_agent_server(
+pub async fn probe_agent_server(
     state: State<'_, AppState>,
     host: String,
     port: Option<u16>,
@@ -630,7 +630,7 @@ pub async fn dev_probe_agent_server(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_agent_server_status(
+pub async fn agent_server_status(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::super::agent_server::ServerInstallStatus> {
@@ -646,7 +646,7 @@ pub async fn dev_agent_server_status(
 /// Up or down, without SSH. The project picker only draws a reach dot. A full status
 /// logs in, and that reads the key passphrase from the login keychain.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_agent_server_online(state: State<'_, AppState>, id: String) -> Result<bool> {
+pub async fn agent_server_online(state: State<'_, AppState>, id: String) -> Result<bool> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
         let conn = super::work_db(&work)?;
@@ -657,7 +657,7 @@ pub async fn dev_agent_server_online(state: State<'_, AppState>, id: String) -> 
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_install_agent_binary(
+pub async fn install_agent_binary(
     app: AppHandle,
     id: String,
 ) -> Result<super::super::agent_server::ServerInstallStatus> {
@@ -674,7 +674,7 @@ pub async fn dev_install_agent_binary(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_install_agent_server(
+pub async fn install_agent_server(
     state: State<'_, AppState>,
     name: String,
     user: String,
@@ -686,12 +686,12 @@ pub async fn dev_install_agent_server(
 ) -> Result<super::super::agent_server::AgentServer> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
-        install_agent_server(&work, name, user, host, port, auth, key_path, secret)
+        install_agent_on_host(&work, name, user, host, port, auth, key_path, secret)
     })
     .await
 }
 
-fn install_agent_server(
+fn install_agent_on_host(
     work: &ServerWork,
     name: String,
     user: String,
@@ -823,7 +823,7 @@ fn install_agent_server(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_rename_agent_server(
+pub async fn rename_agent_server(
     state: State<'_, AppState>,
     id: String,
     name: String,
@@ -838,7 +838,7 @@ pub async fn dev_rename_agent_server(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_pair_agent_server(
+pub async fn pair_agent_server(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::super::agent_server::AgentServer> {
@@ -858,7 +858,7 @@ pub async fn dev_pair_agent_server(
 /// only this desktop keeps, so the other clients stop working and this one stays paired.
 /// Neither touches the program or the provider keys.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_remove_agent_server(
+pub async fn remove_agent_server(
     state: State<'_, AppState>,
     id: String,
     wipe: Option<bool>,
@@ -895,7 +895,7 @@ pub async fn dev_remove_agent_server(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_server_storage(
+pub async fn server_storage(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::ServerStorage> {
@@ -904,7 +904,7 @@ pub async fn dev_server_storage(
         let conn = super::work_db(&work)?;
         let server = agent_server_by_id(&conn, &id)?;
         let machine = super::machine_for_server(&work, &server)?;
-        server_storage(&work, &machine)
+        query_server_storage(&work, &machine)
     })
     .await
 }
@@ -912,16 +912,16 @@ pub async fn dev_server_storage(
 /// Read the samples the server process already stored, and keep the live socket.
 /// Later samples arrive as `dev-server-host` events. This does not measure the machine.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_server_host(
+pub async fn server_host(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::ServerHost> {
     let work = super::server_work(&state);
-    crate::state::run_blocking(move || server_host(&app, &work, &id)).await
+    crate::state::run_blocking(move || query_server_host(&app, &work, &id)).await
 }
 
-fn server_host(app: &AppHandle, work: &ServerWork, id: &str) -> Result<super::ServerHost> {
+fn query_server_host(app: &AppHandle, work: &ServerWork, id: &str) -> Result<super::ServerHost> {
     let conn = super::work_db(work)?;
     let server = agent_server_by_id(&conn, id)?;
     if !server.paired || !super::machine_reachable(&server.host, server.port) {
@@ -1060,7 +1060,7 @@ fn link_just_closed(message: &str) -> bool {
         || lower.contains("did not answer")
 }
 
-fn server_storage(work: &ServerWork, machine: &Machine) -> Result<super::ServerStorage> {
+fn query_server_storage(work: &ServerWork, machine: &Machine) -> Result<super::ServerStorage> {
     let script = "data=\"$HOME/.twanagent\"; \
 if [ -d \"$data\" ]; then du -sk \"$data\" | awk '{print $1}'; else echo 0; fi; \
 find \"$data\" -name 'store.db' -type f -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END {print s+0}'";
@@ -1075,7 +1075,7 @@ find \"$data\" -name 'store.db' -type f -exec du -sk {} + 2>/dev/null | awk '{s+
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_server_provider_keys(
+pub fn server_provider_keys(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::ServerProviderKeys> {
@@ -1085,7 +1085,7 @@ pub fn dev_server_provider_keys(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_copy_server_provider_keys(
+pub async fn copy_server_provider_keys(
     state: State<'_, AppState>,
     id: String,
     providers: Vec<String>,
@@ -1269,7 +1269,7 @@ async fn with_updates(
 
 /// Versions of the model CLIs on this server, and a newer release when one exists.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_server_clis(state: State<'_, AppState>, id: String) -> Result<Vec<ServerCli>> {
+pub async fn server_clis(state: State<'_, AppState>, id: String) -> Result<Vec<ServerCli>> {
     let work = super::server_work(&state);
     let data_dir = state.data_dir.clone();
     let server_id = id.clone();
@@ -1285,7 +1285,7 @@ pub async fn dev_server_clis(state: State<'_, AppState>, id: String) -> Result<V
 
 /// Run that CLI's own updater on the server, then read the version that is there now.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_update_server_cli(
+pub async fn update_server_cli(
     state: State<'_, AppState>,
     id: String,
     provider: String,

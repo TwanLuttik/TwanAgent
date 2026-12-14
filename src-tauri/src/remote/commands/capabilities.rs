@@ -22,7 +22,7 @@ pub struct RemoteCapabilities {
 
 /// The paired TwanAgent server for this workspace, when the project lives on one.
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_workspace_server_id(
+pub fn workspace_server_id(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Option<String>> {
@@ -41,7 +41,7 @@ pub fn dev_workspace_server_id(
 
 /// MCP and skills for the machine that owns this workspace. Local projects return nothing.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_workspace_capabilities(
+pub async fn workspace_capabilities(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Option<super::RemoteCapabilities>> {
@@ -58,7 +58,7 @@ pub async fn dev_workspace_capabilities(
 
 /// MCP configs, signed-in names, and skills that live on this server. Not this Mac.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_server_capabilities(
+pub async fn server_capabilities(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::RemoteCapabilities> {
@@ -122,7 +122,7 @@ fn read_capabilities(work: &ServerWork, machine: &Machine) -> Result<super::Remo
 /// Replace `~/.grok/config.toml` on the machine that owns this workspace.
 /// Credentials and skills are left alone. Local projects have nothing to write.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_write_workspace_grok_config(
+pub async fn write_workspace_grok_config(
     state: State<'_, AppState>,
     workspace: String,
     contents: String,
@@ -147,7 +147,7 @@ pub async fn dev_write_workspace_grok_config(
 
 /// Copy this Mac's MCP configs, skills, and the browser sign-in for one server. The browser stays here.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_sync_server_capabilities(
+pub async fn sync_server_capabilities(
     state: State<'_, AppState>,
     id: String,
     mcp_name: Option<String>,

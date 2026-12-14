@@ -1,15 +1,23 @@
-//! Git commands. `GitTarget` is local or SSH. Command names stay `dev_git_*`.
+//! Git commands. `GitTarget` is local or SSH. Command names have no `dev_` prefix.
 
 use tauri::{AppHandle, Manager, State};
 
 use crate::workspace::git::{
-    fetch_action_runs, git_branch_pull_request, git_branches, git_commit, git_create_branch,
-    git_diff, git_discard, git_file_at, git_identity, git_ignored, git_label, git_log,
-    git_pull_request_checkout, git_pull_requests, git_remote_url, git_set_identity, git_show,
-    git_stage, git_stash, git_status_with, git_switch, git_sync, git_unstage, git_worktree_add,
-    git_worktree_remove, git_worktree_rename, git_worktrees, github_repo_slug, GitActionRun,
-    GitActionsSnapshot, GitBranchPullRequest, GitCommit, GitIdentity, GitIgnored, GitPullRequest,
-    GitRepoSummary, GitTarget, GitWorktree, GitWorktreeAdd,
+    fetch_action_runs, git_branch_pull_request as inner_git_branch_pull_request,
+    git_branches as inner_git_branches, git_commit as inner_git_commit,
+    git_create_branch as inner_git_create_branch, git_diff as inner_git_diff,
+    git_discard as inner_git_discard, git_file_at as inner_git_file_at,
+    git_identity as inner_git_identity, git_ignored as inner_git_ignored, git_label,
+    git_log as inner_git_log, git_pull_request_checkout as inner_git_pull_request_checkout,
+    git_pull_requests as inner_git_pull_requests, git_remote_url,
+    git_set_identity as inner_git_set_identity, git_show as inner_git_show,
+    git_stage as inner_git_stage, git_stash as inner_git_stash, git_status_with,
+    git_switch as inner_git_switch, git_sync as inner_git_sync, git_unstage as inner_git_unstage,
+    git_worktree_add as inner_git_worktree_add, git_worktree_remove as inner_git_worktree_remove,
+    git_worktree_rename as inner_git_worktree_rename, git_worktrees as inner_git_worktrees,
+    github_repo_slug, GitActionRun, GitActionsSnapshot, GitBranchPullRequest, GitCommit,
+    GitIdentity, GitIgnored, GitPullRequest, GitRepoSummary, GitTarget, GitWorktree,
+    GitWorktreeAdd,
 };
 use crate::workspace::paths::{expand_folder_path, path_string};
 use crate::workspace::types::{GitBranches, GitChange};
@@ -18,7 +26,7 @@ use crate::error::{Error, Result};
 use crate::state::AppState;
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_status(
+pub async fn git_status(
     state: State<'_, AppState>,
     workspace: String,
     stats: Option<bool>,
@@ -32,16 +40,16 @@ pub async fn dev_git_status(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_ignored(state: State<'_, AppState>, workspace: String) -> Result<GitIgnored> {
+pub async fn git_ignored(state: State<'_, AppState>, workspace: String) -> Result<GitIgnored> {
     if let Some(layout) = group_layout(&state, &workspace)? {
         return off_main(move || crate::workspace::group_git::ignored(&layout)).await;
     }
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_ignored(&target)).await
+    off_main(move || inner_git_ignored(&target)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_diff(
+pub async fn git_diff(
     state: State<'_, AppState>,
     workspace: String,
     path: Option<String>,
@@ -52,20 +60,20 @@ pub async fn dev_git_diff(
     }
     let target = git_target(&state, &workspace)?;
     let rel = path.unwrap_or_default();
-    off_main(move || git_diff(&target, &rel)).await
+    off_main(move || inner_git_diff(&target, &rel)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_branches(
+pub async fn git_branches(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<GitBranches> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_branches(&target)).await
+    off_main(move || inner_git_branches(&target)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_summary(
+pub async fn git_summary(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<GitRepoSummary> {
@@ -74,28 +82,28 @@ pub async fn dev_git_summary(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_switch(
+pub async fn git_switch(
     state: State<'_, AppState>,
     workspace: String,
     name: String,
 ) -> Result<GitBranches> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_switch(&target, &name)).await
+    off_main(move || inner_git_switch(&target, &name)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_create_branch(
+pub async fn git_create_branch(
     state: State<'_, AppState>,
     workspace: String,
     name: String,
     checkout: Option<bool>,
 ) -> Result<GitBranches> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_create_branch(&target, &name, checkout.unwrap_or(true))).await
+    off_main(move || inner_git_create_branch(&target, &name, checkout.unwrap_or(true))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_stage(
+pub async fn git_stage(
     state: State<'_, AppState>,
     workspace: String,
     paths: Vec<String>,
@@ -104,11 +112,11 @@ pub async fn dev_git_stage(
         return off_main(move || crate::workspace::group_git::stage(&layout, &paths)).await;
     }
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_stage(&target, &paths)).await
+    off_main(move || inner_git_stage(&target, &paths)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_unstage(
+pub async fn git_unstage(
     state: State<'_, AppState>,
     workspace: String,
     paths: Vec<String>,
@@ -117,11 +125,11 @@ pub async fn dev_git_unstage(
         return off_main(move || crate::workspace::group_git::unstage(&layout, &paths)).await;
     }
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_unstage(&target, &paths)).await
+    off_main(move || inner_git_unstage(&target, &paths)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_discard(
+pub async fn git_discard(
     state: State<'_, AppState>,
     workspace: String,
     paths: Vec<String>,
@@ -130,11 +138,11 @@ pub async fn dev_git_discard(
         return off_main(move || crate::workspace::group_git::discard(&layout, &paths)).await;
     }
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_discard(&target, &paths)).await
+    off_main(move || inner_git_discard(&target, &paths)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_commit(
+pub async fn git_commit(
     state: State<'_, AppState>,
     workspace: String,
     message: String,
@@ -143,41 +151,41 @@ pub async fn dev_git_commit(
         return Err(Error::Other(crate::workspace::group_git::OPEN_REPO.into()));
     }
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_commit(&target, &message)).await
+    off_main(move || inner_git_commit(&target, &message)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_identity(
+pub async fn git_identity(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<GitIdentity> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_identity(&target)).await
+    off_main(move || inner_git_identity(&target)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_set_identity(
+pub async fn git_set_identity(
     state: State<'_, AppState>,
     workspace: String,
     name: String,
     email: String,
 ) -> Result<GitIdentity> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_set_identity(&target, &name, &email)).await
+    off_main(move || inner_git_set_identity(&target, &name, &email)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_sync(
+pub async fn git_sync(
     state: State<'_, AppState>,
     workspace: String,
     action: String,
 ) -> Result<String> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_sync(&target, &action)).await
+    off_main(move || inner_git_sync(&target, &action)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_stash(
+pub async fn git_stash(
     state: State<'_, AppState>,
     workspace: String,
     action: String,
@@ -185,47 +193,47 @@ pub async fn dev_git_stash(
 ) -> Result<String> {
     let target = git_target(&state, &workspace)?;
     let message = message.unwrap_or_default();
-    off_main(move || git_stash(&target, &action, &message)).await
+    off_main(move || inner_git_stash(&target, &action, &message)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_log(
+pub async fn git_log(
     state: State<'_, AppState>,
     workspace: String,
     limit: Option<u32>,
 ) -> Result<Vec<GitCommit>> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_log(&target, limit.unwrap_or(40))).await
+    off_main(move || inner_git_log(&target, limit.unwrap_or(40))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_show(
+pub async fn git_show(
     state: State<'_, AppState>,
     workspace: String,
     hash: String,
 ) -> Result<String> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_show(&target, &hash)).await
+    off_main(move || inner_git_show(&target, &hash)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_worktrees(
+pub async fn git_worktrees(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Vec<GitWorktree>> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_worktrees(&target)).await
+    off_main(move || inner_git_worktrees(&target)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_pull_requests(
+pub async fn git_pull_requests(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Vec<GitPullRequest>> {
     let target = git_target(&state, &workspace)?;
     let data_dir = state.data_dir.clone();
     off_main(move || {
-        let rows = git_pull_requests(&target)?;
+        let rows = inner_git_pull_requests(&target)?;
         if let Some(repo) = rows
             .first()
             .map(|row| pull_request_repo(&row.url))
@@ -244,7 +252,7 @@ pub async fn dev_git_pull_requests(
 
 /// The list saved after the last refresh. Empty until one has landed, or when this is not GitHub.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_pull_requests_cached(
+pub async fn git_pull_requests_cached(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Vec<GitPullRequest>> {
@@ -281,17 +289,17 @@ fn pull_request_repo(url: &str) -> Option<String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_branch_pull_request(
+pub async fn git_branch_pull_request(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Option<GitBranchPullRequest>> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || git_branch_pull_request(&target)).await
+    off_main(move || inner_git_branch_pull_request(&target)).await
 }
 
 /// The Actions list saved after the last refresh. None until one has landed, or when this is not GitHub.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_actions_cached(
+pub async fn git_actions_cached(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Option<GitActionsSnapshot>> {
@@ -302,7 +310,7 @@ pub async fn dev_git_actions_cached(
 
 /// One `gh run list` for this repo. A failure leaves the saved list alone.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_actions(
+pub async fn git_actions(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Option<GitActionsSnapshot>> {
@@ -358,14 +366,14 @@ fn save_actions(data_dir: &std::path::Path, repo: &str, runs: &[GitActionRun]) -
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_pull_request_checkout(
+pub async fn git_pull_request_checkout(
     app: AppHandle,
     workspace: String,
     number: u32,
 ) -> Result<GitWorktreeAdd> {
     let state = app.state::<AppState>();
     let target = git_target(&state, &workspace)?;
-    let added = off_main(move || git_pull_request_checkout(&target, number)).await?;
+    let added = off_main(move || inner_git_pull_request_checkout(&target, number)).await?;
     let root = expand_folder_path(&added.opened)?;
     let state = app.state::<AppState>();
     let canon = state.register_workspace(&app, &root)?;
@@ -376,7 +384,7 @@ pub async fn dev_git_pull_request_checkout(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_worktree_add(
+pub async fn git_worktree_add(
     app: AppHandle,
     workspace: String,
     branch: String,
@@ -385,7 +393,7 @@ pub async fn dev_git_worktree_add(
     let state = app.state::<AppState>();
     let target = git_target(&state, &workspace)?;
     let create = create.unwrap_or(true);
-    let added = off_main(move || git_worktree_add(&target, &branch, create)).await?;
+    let added = off_main(move || inner_git_worktree_add(&target, &branch, create)).await?;
     let root = expand_folder_path(&added.opened)?;
     let state = app.state::<AppState>();
     // A linked checkout is a child of its repo, not another project in the sidebar.
@@ -397,7 +405,7 @@ pub async fn dev_git_worktree_add(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_worktree_rename(
+pub async fn git_worktree_rename(
     app: AppHandle,
     workspace: String,
     path: String,
@@ -408,7 +416,7 @@ pub async fn dev_git_worktree_rename(
     let data_dir = state.data_dir.clone();
     let from = path.clone();
     let renamed = off_main(move || {
-        let added = git_worktree_rename(&target, &from, &branch)?;
+        let added = inner_git_worktree_rename(&target, &from, &branch)?;
         crate::workspace::project_location::relocate_project_records(&data_dir, &from, &added.opened)?;
         Ok(added)
     })
@@ -432,7 +440,7 @@ pub async fn dev_git_worktree_rename(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_worktree_remove(
+pub async fn git_worktree_remove(
     app: AppHandle,
     workspace: String,
     path: String,
@@ -440,7 +448,7 @@ pub async fn dev_git_worktree_remove(
     let state = app.state::<AppState>();
     let target = git_target(&state, &workspace)?;
     let remove_path = path.clone();
-    let rows = off_main(move || git_worktree_remove(&target, &remove_path)).await?;
+    let rows = off_main(move || inner_git_worktree_remove(&target, &remove_path)).await?;
     let state = app.state::<AppState>();
     if let Ok(root) = expand_folder_path(&path) {
         let _ = state.forget_workspace(&root);
@@ -456,7 +464,7 @@ pub async fn dev_git_worktree_remove(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_file_at(
+pub async fn git_file_at(
     state: State<'_, AppState>,
     workspace: String,
     path: String,
@@ -468,13 +476,13 @@ pub async fn dev_git_file_at(
     }
     let target = git_target(&state, &workspace)?;
     let revision = revision.unwrap_or_else(|| "HEAD".into());
-    off_main(move || git_file_at(&target, &path, &revision)).await
+    off_main(move || inner_git_file_at(&target, &path, &revision)).await
 }
 
 /// Branch label for a sidebar row. Does not register the folder as an opened workspace.
 /// One local `git status`. A cloud project's files are not on this mount.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_git_project_summary(
+pub async fn git_project_summary(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<GitRepoSummary> {

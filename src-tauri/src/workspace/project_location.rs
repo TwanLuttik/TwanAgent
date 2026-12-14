@@ -434,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn dev_projects_root_does_not_use_the_release_folder() {
+    fn projects_root_does_not_use_the_release_folder() {
         let prev = std::env::var_os("HOME");
         let home = temp_dir();
         unsafe { std::env::set_var("HOME", home.path()) };

@@ -1,6 +1,6 @@
 //! Shared command helpers, plus the project, file, git, and shell command modules.
 //!
-//! IPC names such as `dev_list_dir` do not change when a command moves between these files.
+//! IPC names such as `list_dir` do not change when a command moves between these files.
 //! `lib.rs` lists every command, and `command_surface` checks that list still matches.
 
 #[path = "file_cmds.rs"]

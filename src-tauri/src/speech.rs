@@ -543,7 +543,7 @@ pub struct MicrophoneInfo {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_microphone_info() -> MicrophoneInfo {
+pub fn microphone_info() -> MicrophoneInfo {
     let exe = std::env::current_exe()
         .map(|path| path.display().to_string())
         .unwrap_or_default();
@@ -590,8 +590,8 @@ fn app_log_dir() -> Option<std::path::PathBuf> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_microphone_ready() -> bool {
-    dev_microphone_info().ready
+pub fn microphone_ready() -> bool {
+    microphone_info().ready
 }
 
 fn microphone_usage_declared() -> bool {
@@ -664,12 +664,12 @@ fn embedded_plist_has_microphone(path: &std::path::Path) -> bool {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_speech_models(state: State<'_, AppState>) -> Result<Vec<SpeechModelInfo>> {
+pub fn speech_models(state: State<'_, AppState>) -> Result<Vec<SpeechModelInfo>> {
     list_models(&state.data_dir)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_speech_download(
+pub async fn speech_download(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
@@ -725,7 +725,7 @@ pub async fn dev_speech_download(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_transcribe(
+pub async fn transcribe(
     state: State<'_, AppState>,
     bytes_base64: String,
     filename: String,

@@ -93,7 +93,7 @@ export async function hostedSidebarCached(
 ): Promise<{ conversations: ConversationSummary[]; journeys: Journey[] }> {
   const [conversations, journeys] = await invoke<
     [ConversationSummary[], Journey[]]
-  >("dev_hosted_sidebar_cached", { workspace });
+  >("hosted_sidebar_cached", { workspace });
   return {
     conversations: conversations ?? [],
     journeys: journeys ?? [],
@@ -102,7 +102,7 @@ export async function hostedSidebarCached(
 
 /** The last transcript saved for one cloud chat. Null until that chat has been opened here. */
 export function hostedConversationCached(workspace: string, id: string): Promise<Conversation | null> {
-  return invoke("dev_hosted_conversation_cached", { workspace, id });
+  return invoke("hosted_conversation_cached", { workspace, id });
 }
 
 /** Cloud chats live on the paired server. The local mount database is not used. Messages are cached with the list. */
@@ -161,16 +161,16 @@ export type SidebarProject = {
 
 /** Every indexed project, in sidebar order, with the chats already copied into the app database. */
 export function sidebarSnapshot(): Promise<SidebarProject[]> {
-  return invoke("dev_sidebar_snapshot");
+  return invoke("sidebar_snapshot");
 }
 
 export function listConversations(workspace: string): Promise<ConversationSummary[]> {
-  return invoke("dev_list_conversations", { workspace });
+  return invoke("list_conversations", { workspace });
 }
 
 /** A cloud chat is found by id. The mount path is not the store. */
 export function getConversationById(id: string): Promise<Conversation> {
-  return invoke("dev_get_conversation", { id });
+  return invoke("get_conversation", { id });
 }
 
 export function getConversation(
@@ -180,7 +180,7 @@ export function getConversation(
   headOnly = false,
 ): Promise<Conversation> {
   const limit = !headOnly && tailMessages && tailMessages > 0 ? Math.floor(tailMessages) : null;
-  return invoke("dev_get_conversation", {
+  return invoke("get_conversation", {
     id,
     workspace: workspace || null,
     tailMessages: limit,
@@ -191,30 +191,30 @@ export function getConversation(
 }
 
 export function saveConversation(workspace: string, conversation: Conversation): Promise<Conversation> {
-  return invoke("dev_save_conversation", { workspace, conversation });
+  return invoke("save_conversation", { workspace, conversation });
 }
 
 export function reorderConversations(
   workspace: string,
   ids: string[],
 ): Promise<ConversationSummary[]> {
-  return invoke("dev_reorder_conversations", { workspace, ids });
+  return invoke("reorder_conversations", { workspace, ids });
 }
 
 export function deleteConversation(workspace: string, id: string): Promise<void> {
-  return invoke("dev_delete_conversation", { workspace, id });
+  return invoke("delete_conversation", { workspace, id });
 }
 
 export function archiveConversation(workspace: string, id: string, archived: boolean): Promise<void> {
-  return invoke("dev_archive_conversation", { workspace, id, archived });
+  return invoke("archive_conversation", { workspace, id, archived });
 }
 
 export function listJourneys(workspace: string): Promise<Journey[]> {
-  return invoke("dev_list_journeys", { workspace });
+  return invoke("list_journeys", { workspace });
 }
 
 export function createJourney(workspace: string, conversationId: string): Promise<Journey> {
-  return invoke("dev_create_journey", {
+  return invoke("create_journey", {
     workspace,
     conversationId,
     conversation_id: conversationId,
@@ -222,11 +222,11 @@ export function createJourney(workspace: string, conversationId: string): Promis
 }
 
 export function renameJourney(workspace: string, id: string, title: string): Promise<Journey> {
-  return invoke("dev_rename_journey", { workspace, id, title });
+  return invoke("rename_journey", { workspace, id, title });
 }
 
 export function deleteJourney(workspace: string, id: string, deleteChats: boolean): Promise<void> {
-  return invoke("dev_delete_journey", {
+  return invoke("delete_journey", {
     workspace,
     id,
     deleteChats,
@@ -235,11 +235,11 @@ export function deleteJourney(workspace: string, id: string, deleteChats: boolea
 }
 
 export function setJourneyCollapsed(workspace: string, id: string, collapsed: boolean): Promise<void> {
-  return invoke("dev_set_journey_collapsed", { workspace, id, collapsed });
+  return invoke("set_journey_collapsed", { workspace, id, collapsed });
 }
 
 export function setJourneyColor(workspace: string, id: string, color: string): Promise<Journey> {
-  return invoke("dev_set_journey_color", { workspace, id, color });
+  return invoke("set_journey_color", { workspace, id, color });
 }
 
 export function moveConversation(
@@ -247,7 +247,7 @@ export function moveConversation(
   id: string,
   journeyId: string | null,
 ): Promise<Conversation> {
-  return invoke("dev_move_conversation", {
+  return invoke("move_conversation", {
     workspace,
     id,
     journeyId,
@@ -256,11 +256,11 @@ export function moveConversation(
 }
 
 export function reorderSidebar(workspace: string, items: SidebarItem[]): Promise<ConversationSummary[]> {
-  return invoke("dev_reorder_sidebar", { workspace, items });
+  return invoke("reorder_sidebar", { workspace, items });
 }
 
 export function getJourneyKnowledge(workspace: string, journeyId: string): Promise<string> {
-  return invoke("dev_get_journey_knowledge", {
+  return invoke("get_journey_knowledge", {
     workspace,
     journeyId,
     journey_id: journeyId,
@@ -268,7 +268,7 @@ export function getJourneyKnowledge(workspace: string, journeyId: string): Promi
 }
 
 export function saveJourneyKnowledge(workspace: string, journeyId: string, contents: string): Promise<void> {
-  return invoke("dev_save_journey_knowledge", {
+  return invoke("save_journey_knowledge", {
     workspace,
     journeyId,
     journey_id: journeyId,
@@ -281,7 +281,7 @@ export function updateJourneyKnowledge(
   journeyId: string,
   args: { mode: string; contents?: string; oldString?: string; newString?: string },
 ): Promise<string> {
-  return invoke("dev_update_journey_knowledge", {
+  return invoke("update_journey_knowledge", {
     workspace,
     journeyId,
     journey_id: journeyId,
@@ -306,7 +306,7 @@ export function hostedTurn(input: {
   serviceTier?: string;
   modelsUsed?: string[] | null;
 }): Promise<void> {
-  return invoke("dev_hosted_turn", {
+  return invoke("hosted_turn", {
     workspace: input.workspace,
     streamId: input.streamId,
     stream_id: input.streamId,
@@ -326,12 +326,12 @@ export function hostedTurn(input: {
 }
 
 export function hostedCancel(streamId: string): Promise<void> {
-  return invoke("dev_hosted_cancel", { streamId, stream_id: streamId });
+  return invoke("hosted_cancel", { streamId, stream_id: streamId });
 }
 
 /** Ask mode on a paired server. The command has not run until this returns. */
 export function hostedShellAnswer(conversationId: string, allow: boolean): Promise<void> {
-  return invoke("dev_hosted_shell_answer", {
+  return invoke("hosted_shell_answer", {
     conversationId,
     conversation_id: conversationId,
     allow,
@@ -340,7 +340,7 @@ export function hostedShellAnswer(conversationId: string, allow: boolean): Promi
 
 /** Follow a turn that is already running on the paired server. Events arrive on `dev-chat`. */
 export function hostedFollow(workspace: string, streamId: string, conversationId: string): Promise<void> {
-  return invoke("dev_hosted_follow", {
+  return invoke("hosted_follow", {
     workspace,
     streamId,
     stream_id: streamId,
@@ -350,12 +350,12 @@ export function hostedFollow(workspace: string, streamId: string, conversationId
 }
 
 export function hostedUnfollow(streamId: string): Promise<void> {
-  return invoke("dev_hosted_unfollow", { streamId, stream_id: streamId });
+  return invoke("hosted_unfollow", { streamId, stream_id: streamId });
 }
 
 /** One conversation frame on the paired server. The reply is the server frame as JSON. */
 export function hostedCall(workspace: string, frame: Record<string, unknown>): Promise<string> {
-  return invoke("dev_hosted_call", {
+  return invoke("hosted_call", {
     workspace,
     frameJson: JSON.stringify(frame),
     frame_json: JSON.stringify(frame),

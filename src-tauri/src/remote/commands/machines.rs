@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::state::AppState;
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_discover_ssh(app: AppHandle) -> Result<Vec<super::super::discover::LanHost>> {
+pub async fn discover_ssh(app: AppHandle) -> Result<Vec<super::super::discover::LanHost>> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let app_emit = app.clone();
     let scan = tokio::spawn(async move {
@@ -27,12 +27,12 @@ pub async fn dev_discover_ssh(app: AppHandle) -> Result<Vec<super::super::discov
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_ssh_defaults() -> super::super::discover::SshDefaults {
+pub fn ssh_defaults() -> super::super::discover::SshDefaults {
     super::super::discover::ssh_defaults()
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_remote_home(state: State<'_, AppState>, id: String) -> Result<String> {
+pub fn remote_home(state: State<'_, AppState>, id: String) -> Result<String> {
     let conn = super::open_db(&state)?;
     let machine = config::machine_by_id(&conn, &id)?
         .ok_or_else(|| Error::NotFound("machine not found".into()))?;
@@ -59,14 +59,14 @@ pub fn dev_remote_home(state: State<'_, AppState>, id: String) -> Result<String>
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_list_machines(state: State<'_, AppState>) -> Result<Vec<Machine>> {
+pub fn list_machines(state: State<'_, AppState>) -> Result<Vec<Machine>> {
     let conn = super::open_db(&state)?;
     config::list_machines(&conn)
 }
 
 /// Size and live usage for the cloud-machine hover card.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_machine_card(
+pub async fn machine_card(
     state: State<'_, AppState>,
     host: String,
     port: u16,
@@ -76,7 +76,7 @@ pub async fn dev_machine_card(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_save_machine(
+pub fn save_machine(
     state: State<'_, AppState>,
     name: String,
     user: String,
@@ -137,7 +137,7 @@ pub fn dev_save_machine(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_delete_machine(state: State<'_, AppState>, id: String) -> Result<()> {
+pub fn delete_machine(state: State<'_, AppState>, id: String) -> Result<()> {
     let conn = super::open_db(&state)?;
     let projects = config::list_remote_projects(&conn)?;
     for project in projects.iter().filter(|p| p.machine_id == id) {
@@ -152,13 +152,13 @@ pub fn dev_delete_machine(state: State<'_, AppState>, id: String) -> Result<()> 
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_list_remote_projects(state: State<'_, AppState>) -> Result<Vec<RemoteProject>> {
+pub fn list_remote_projects(state: State<'_, AppState>) -> Result<Vec<RemoteProject>> {
     let conn = super::open_db(&state)?;
     config::list_remote_projects(&conn)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_test_machine(
+pub fn test_machine(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<super::TestMachineResult> {
@@ -213,7 +213,7 @@ fn prompt(machine: &Machine, host: &KnownHost, changed: bool) -> HostPrompt {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_accept_host(
+pub fn accept_host(
     state: State<'_, AppState>,
     machine_id: String,
     fingerprint: String,
@@ -236,7 +236,7 @@ pub fn dev_accept_host(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_clone_remote_repo(
+pub async fn clone_remote_repo(
     app: AppHandle,
     url: String,
     machine_id: String,
@@ -264,7 +264,7 @@ pub async fn dev_clone_remote_repo(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_create_remote_project(
+pub async fn create_remote_project(
     app: AppHandle,
     name: String,
     machine_id: String,
@@ -334,7 +334,7 @@ fn register_remote_project(
 
 /// Copy the open folder onto a paired server and open that copy as the project.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_seed_project_on_server(
+pub async fn seed_project_on_server(
     app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,
@@ -402,7 +402,7 @@ pub async fn dev_seed_project_on_server(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_workspace_remote(
+pub async fn workspace_remote(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Option<super::WorkspaceRemote>> {
@@ -445,7 +445,7 @@ pub async fn dev_workspace_remote(
 /// Open the SSH session before the file tree asks for it.
 /// File tools share one channel, so the first login would otherwise stall the window.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_warm_workspace_link(
+pub async fn warm_workspace_link(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<bool> {

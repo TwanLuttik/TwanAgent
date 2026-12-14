@@ -42,14 +42,14 @@ fn store_account_usage(data_dir: &std::path::Path, usage: &AccountUsage) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_account_usage_cached(
+pub fn account_usage_cached(
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Option<AccountUsage> {
     cached_account_usage(&state.data_dir)
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn dev_account_usage(
+#[tauri::command(rename = "account_usage", rename_all = "snake_case")]
+pub async fn refresh_account_usage(
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<AccountUsage, String> {
     let data_dir = state.data_dir.clone();

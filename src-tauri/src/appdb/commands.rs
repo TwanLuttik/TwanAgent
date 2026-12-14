@@ -1,11 +1,12 @@
-//! App-database commands. The IPC names stay `dev_app_*`. React calls those strings.
+//! App-database commands. The IPC names stay `app_*`. React calls those strings.
 
 use tauri::{AppHandle, Manager, State};
 
 use super::{
     add_mcp, add_project, ensure_imported, get_setting, list_account_usage_samples, list_mcp,
     list_projects, open, remove_mcp, remove_project, reorder_projects, set_mcp_default,
-    set_mcp_project, set_setting, set_skill_project, skill_states, AccountUsageSample, McpDraft,
+    set_mcp_project, set_setting, set_skill_project, skill_states as catalog_skill_states,
+    AccountUsageSample, McpDraft,
     McpListRow, SkillState,
 };
 use crate::workspace::{expand_folder_path, FolderSuggestion};
@@ -13,13 +14,13 @@ use crate::error::Result;
 use crate::state::AppState;
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_app_list_projects(state: State<'_, AppState>) -> Result<Vec<FolderSuggestion>> {
+pub fn app_list_projects(state: State<'_, AppState>) -> Result<Vec<FolderSuggestion>> {
     let conn = open(&state.data_dir)?;
     list_projects(&conn)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_app_add_project(app: AppHandle, path: String) -> Result<FolderSuggestion> {
+pub fn app_add_project(app: AppHandle, path: String) -> Result<FolderSuggestion> {
     let root = expand_folder_path(&path)?;
     let state = app.state::<AppState>();
     let canon = state.register_workspace(&app, &root)?;
@@ -28,7 +29,7 @@ pub fn dev_app_add_project(app: AppHandle, path: String) -> Result<FolderSuggest
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_app_reorder_projects(
+pub fn app_reorder_projects(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<Vec<FolderSuggestion>> {
@@ -37,7 +38,7 @@ pub fn dev_app_reorder_projects(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_app_remove_project(state: State<'_, AppState>, path: String) -> Result<bool> {
+pub fn app_remove_project(state: State<'_, AppState>, path: String) -> Result<bool> {
     let conn = open(&state.data_dir)?;
     let removed = remove_project(&conn, &path)?;
     // The sidebar forgets the project. The remote row must go with it, or usage
@@ -48,20 +49,20 @@ pub fn dev_app_remove_project(state: State<'_, AppState>, path: String) -> Resul
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_app_get_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>> {
+pub fn app_get_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>> {
     let conn = open(&state.data_dir)?;
     get_setting(&conn, key.trim())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_app_set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<()> {
+pub fn app_set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<()> {
     let conn = open(&state.data_dir)?;
     set_setting(&conn, &key, &value)
 }
 
 /// Allowance readings saved as each account is refreshed. The usage page draws the line from these.
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_account_usage_history(state: State<'_, AppState>) -> Result<Vec<AccountUsageSample>> {
+pub fn account_usage_history(state: State<'_, AppState>) -> Result<Vec<AccountUsageSample>> {
     let conn = open(&state.data_dir)?;
     list_account_usage_samples(&conn)
 }
@@ -73,7 +74,7 @@ fn catalog_conn(state: &AppState) -> Result<super::Conn> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_mcp_catalog(
+pub fn mcp_catalog(
     state: State<'_, AppState>,
     project_path: String,
 ) -> Result<Vec<McpListRow>> {
@@ -82,7 +83,7 @@ pub fn dev_mcp_catalog(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_mcp_add(
+pub fn mcp_add(
     state: State<'_, AppState>,
     name: String,
     transport: String,
@@ -106,13 +107,13 @@ pub fn dev_mcp_add(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_mcp_set_default(state: State<'_, AppState>, name: String, enabled: bool) -> Result<()> {
+pub fn mcp_set_default(state: State<'_, AppState>, name: String, enabled: bool) -> Result<()> {
     let conn = catalog_conn(&state)?;
     set_mcp_default(&conn, &name, enabled)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_mcp_set_project(
+pub fn mcp_set_project(
     state: State<'_, AppState>,
     project_path: String,
     name: String,
@@ -123,23 +124,23 @@ pub fn dev_mcp_set_project(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_mcp_remove(state: State<'_, AppState>, name: String) -> Result<()> {
+pub fn mcp_remove(state: State<'_, AppState>, name: String) -> Result<()> {
     let conn = catalog_conn(&state)?;
     remove_mcp(&conn, &name)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_skill_states(
+pub fn skill_states(
     state: State<'_, AppState>,
     project_path: String,
     names: Vec<String>,
 ) -> Result<Vec<SkillState>> {
     let conn = catalog_conn(&state)?;
-    skill_states(&conn, project_path.trim(), &names)
+    catalog_skill_states(&conn, project_path.trim(), &names)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_skill_set_project(
+pub fn skill_set_project(
     state: State<'_, AppState>,
     project_path: String,
     name: String,

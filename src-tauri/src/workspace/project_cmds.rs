@@ -1,16 +1,20 @@
 //! Project list, open folder, create, clone, and delete.
-//! Command names stay `dev_*`. The React client calls those strings.
+//! Command names have no `dev_` prefix. The React client calls those strings.
 
 use std::path::Path;
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::workspace::git::{project_removal, remove_project_worktrees, GitTarget, ProjectRemoval};
+use crate::workspace::git::{
+    project_removal as inner_project_removal, remove_project_worktrees, GitTarget, ProjectRemoval,
+};
 use crate::workspace::off_main;
 use crate::workspace::paths::{expand_folder_path, path_string};
 use crate::workspace::project_location::ProjectsLocation;
 use crate::workspace::projects::{
-    clone_repo, create_project, delete_project, list_projects, suggest_folders, FolderSuggestion,
+    clone_repo as inner_clone_repo, create_project as inner_create_project,
+    delete_project as inner_delete_project, list_projects as inner_list_projects,
+    suggest_folders as inner_suggest_folders, FolderSuggestion,
 };
 use crate::error::Result;
 use crate::state::AppState;
@@ -23,12 +27,12 @@ fn project_roots(state: &AppState) -> [&Path; 2] {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_projects_root(state: State<'_, AppState>) -> String {
+pub fn projects_root(state: State<'_, AppState>) -> String {
     path_string(&state.projects_root)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_projects_location(state: State<'_, AppState>) -> ProjectsLocation {
+pub fn projects_location(state: State<'_, AppState>) -> ProjectsLocation {
     crate::workspace::project_location::published_location(
         &state.data_dir,
         &state.projects_root,
@@ -37,7 +41,7 @@ pub fn dev_projects_location(state: State<'_, AppState>) -> ProjectsLocation {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_projects(state: State<'_, AppState>) -> Result<Vec<FolderSuggestion>> {
+pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<FolderSuggestion>> {
     let data_dir = state.data_dir.clone();
     let roots = [
         state.projects_root.clone(),
@@ -81,13 +85,13 @@ fn list_projects_from(
         Ok(rows) => rows,
         Err(err) => {
             eprintln!("app database project list failed: {err}");
-            list_projects(&[roots[0].as_path(), roots[1].as_path()])
+            inner_list_projects(&[roots[0].as_path(), roots[1].as_path()])
         }
     }
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_opened_workspaces(state: State<'_, AppState>) -> Vec<String> {
+pub fn opened_workspaces(state: State<'_, AppState>) -> Vec<String> {
     state
         .opened_workspaces()
         .iter()
@@ -96,7 +100,7 @@ pub fn dev_opened_workspaces(state: State<'_, AppState>) -> Vec<String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_forget_workspace(state: State<'_, AppState>, path: String) -> Result<bool> {
+pub fn forget_workspace(state: State<'_, AppState>, path: String) -> Result<bool> {
     let root = expand_folder_path(&path)?;
     state.forget_workspace(&root)
 }
@@ -130,7 +134,7 @@ fn remember_project(state: &AppState, root: &Path) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_open_folder(app: AppHandle, path: String) -> Result<String> {
+pub async fn open_folder(app: AppHandle, path: String) -> Result<String> {
     off_main(move || {
         let root = expand_folder_path(&path)?;
         let state = app.state::<AppState>();
@@ -145,24 +149,24 @@ pub async fn dev_open_folder(app: AppHandle, path: String) -> Result<String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_suggest_folders(path: String) -> Vec<FolderSuggestion> {
-    suggest_folders(&path)
+pub fn suggest_folders(path: String) -> Vec<FolderSuggestion> {
+    inner_suggest_folders(&path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_create_project(app: AppHandle, name: String) -> Result<String> {
+pub fn create_project(app: AppHandle, name: String) -> Result<String> {
     let state = app.state::<AppState>();
-    let root = create_project(&state.projects_root, &name)?;
+    let root = inner_create_project(&state.projects_root, &name)?;
     let canon = state.register_workspace(&app, &root)?;
     remember_project(&state, &canon);
     Ok(path_string(&canon))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_clone_repo(app: AppHandle, url: String, name: Option<String>) -> Result<String> {
+pub async fn clone_repo(app: AppHandle, url: String, name: Option<String>) -> Result<String> {
     crate::state::run_blocking(move || {
         let state = app.state::<AppState>();
-        let root = clone_repo(&state.projects_root, &url, name.as_deref())?;
+        let root = inner_clone_repo(&state.projects_root, &url, name.as_deref())?;
         let canon = state.register_workspace(&app, &root)?;
         remember_project(&state, &canon);
         Ok(path_string(&canon))
@@ -171,7 +175,7 @@ pub async fn dev_clone_repo(app: AppHandle, url: String, name: Option<String>) -
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_project_removal(
+pub async fn project_removal(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<ProjectRemoval> {
@@ -183,13 +187,13 @@ pub async fn dev_project_removal(
     off_main(move || {
         let root = expand_folder_path(&path)?;
         let target = GitTarget::local_in(&root, &[roots[0].clone(), roots[1].clone()], &data_dir)?;
-        Ok(project_removal(&target, &data_dir, &[&roots[0], &roots[1]]))
+        Ok(inner_project_removal(&target, &data_dir, &[&roots[0], &roots[1]]))
     })
     .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_delete_project_worktrees(
+pub async fn delete_project_worktrees(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<Vec<String>> {
@@ -207,7 +211,7 @@ pub async fn dev_delete_project_worktrees(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_delete_project(state: State<'_, AppState>, path: String) -> Result<()> {
+pub fn delete_project(state: State<'_, AppState>, path: String) -> Result<()> {
     if crate::workspace::group::is_group(&state.data_dir, &path) {
         crate::workspace::group::delete_group(&state.data_dir, Path::new(&path))?;
         if let Ok(root) = expand_folder_path(&path) {
@@ -230,7 +234,7 @@ pub fn dev_delete_project(state: State<'_, AppState>, path: String) -> Result<()
     // App projects are deleted by the projects helper, which refuses anything outside
     // that folder. An added project asked to be deleted too, so its folder goes directly.
     let external = expand_folder_path(&path).ok();
-    let dest = match delete_project(&project_roots(&state), &path) {
+    let dest = match inner_delete_project(&project_roots(&state), &path) {
         Ok(dest) => dest,
         Err(_) => {
             if let Some(root) = external.as_deref() {
@@ -254,7 +258,7 @@ pub fn dev_delete_project(state: State<'_, AppState>, path: String) -> Result<()
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_project_groups(
+pub async fn list_project_groups(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::workspace::group::GroupRow>> {
     let data_dir = state.data_dir.clone();
@@ -266,7 +270,7 @@ pub async fn dev_list_project_groups(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_create_project_group(
+pub async fn create_project_group(
     app: AppHandle,
     name: String,
     paths: Vec<String>,
@@ -298,7 +302,7 @@ pub async fn dev_create_project_group(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_add_group_member(
+pub async fn add_group_member(
     state: State<'_, AppState>,
     group: String,
     path: String,
@@ -318,7 +322,7 @@ pub async fn dev_add_group_member(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_remove_group_member(
+pub async fn remove_group_member(
     state: State<'_, AppState>,
     group: String,
     path: String,
@@ -333,7 +337,7 @@ pub async fn dev_remove_group_member(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_delete_project_group(state: State<'_, AppState>, path: String) -> Result<()> {
+pub async fn delete_project_group(state: State<'_, AppState>, path: String) -> Result<()> {
     let data_dir = state.data_dir.clone();
     let removed = off_main(move || {
         let root = expand_folder_path(&path)?;

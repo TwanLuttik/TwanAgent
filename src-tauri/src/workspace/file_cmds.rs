@@ -1,5 +1,5 @@
 //! File, MCP, and skill commands.
-//! Local and remote projects share `WorkspaceFiles`. Command names stay `dev_*`.
+//! Local and remote projects share `WorkspaceFiles`. Command names have no `dev_` prefix.
 
 use tauri::State;
 
@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::state::AppState;
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_tree_signature(
+pub async fn tree_signature(
     state: State<'_, AppState>,
     workspace: String,
     known: Option<String>,
@@ -35,7 +35,7 @@ pub async fn dev_tree_signature(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_list_dir(
+pub async fn list_dir(
     state: State<'_, AppState>,
     workspace: String,
     path: Option<String>,
@@ -46,7 +46,7 @@ pub async fn dev_list_dir(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_grep(
+pub async fn grep(
     state: State<'_, AppState>,
     workspace: String,
     pattern: String,
@@ -60,7 +60,7 @@ pub async fn dev_grep(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_glob(
+pub async fn glob(
     state: State<'_, AppState>,
     workspace: String,
     pattern: String,
@@ -72,7 +72,7 @@ pub async fn dev_glob(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_read_file(
+pub async fn read_file(
     state: State<'_, AppState>,
     workspace: String,
     path: String,
@@ -88,7 +88,7 @@ pub async fn dev_read_file(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_read_pdf(
+pub async fn read_pdf(
     state: State<'_, AppState>,
     workspace: String,
     path: String,
@@ -98,38 +98,38 @@ pub async fn dev_read_pdf(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_read_user_mcp(path: String) -> Result<String> {
+pub fn read_user_mcp(path: String) -> Result<String> {
     crate::workspace::mcp::read_user_mcp(&path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_write_user_mcp(path: String, contents: String) -> Result<()> {
+pub fn write_user_mcp(path: String, contents: String) -> Result<()> {
     crate::workspace::mcp::write_user_mcp(&path, &contents)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_open_user_mcp(path: String) -> Result<()> {
+pub fn open_user_mcp(path: String) -> Result<()> {
     crate::workspace::mcp::open_user_mcp(&path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_mcp_auth_names() -> Result<Vec<String>> {
+pub fn mcp_auth_names() -> Result<Vec<String>> {
     crate::workspace::mcp::mcp_auth_names()
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_mcp_clear_auth(name: String) -> Result<()> {
+pub fn mcp_clear_auth(name: String) -> Result<()> {
     crate::workspace::mcp::mcp_clear_auth(&name)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_mcp_sign_in(name: String) -> Result<()> {
+pub async fn mcp_sign_in(name: String) -> Result<()> {
     let server = name.trim().to_string();
     off_main(move || crate::workspace::mcp_oauth::mcp_sign_in(&server)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_list_skill_files(
+pub fn list_skill_files(
     state: State<'_, AppState>,
     workspace: Option<String>,
 ) -> Result<Vec<crate::workspace::skills::SkillFileRow>> {
@@ -145,7 +145,7 @@ pub fn dev_list_skill_files(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_load_skill(
+pub fn load_skill(
     state: State<'_, AppState>,
     workspace: String,
     name: String,
@@ -161,17 +161,17 @@ pub fn dev_load_skill(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_read_user_skill(path: String) -> Result<String> {
+pub fn read_user_skill(path: String) -> Result<String> {
     crate::workspace::skills::read_user_skill(&path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_write_user_skill(path: String, contents: String) -> Result<()> {
+pub fn write_user_skill(path: String, contents: String) -> Result<()> {
     crate::workspace::skills::write_user_skill(&path, &contents)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_resolve_file(
+pub fn resolve_file(
     state: State<'_, AppState>,
     workspace: String,
     path: String,
@@ -180,7 +180,7 @@ pub fn dev_resolve_file(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_existing_files(
+pub async fn existing_files(
     state: State<'_, AppState>,
     workspace: String,
     paths: Vec<String>,
@@ -190,7 +190,7 @@ pub async fn dev_existing_files(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_file_preview(
+pub async fn file_preview(
     state: State<'_, AppState>,
     workspace: String,
     path: String,
@@ -200,7 +200,7 @@ pub async fn dev_file_preview(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_rename_path(
+pub async fn rename_path(
     state: State<'_, AppState>,
     workspace: String,
     path: String,
@@ -211,7 +211,7 @@ pub async fn dev_rename_path(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_move_paths(
+pub async fn move_paths(
     state: State<'_, AppState>,
     workspace: String,
     paths: Vec<String>,
@@ -222,7 +222,7 @@ pub async fn dev_move_paths(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_delete_paths(
+pub async fn delete_paths(
     state: State<'_, AppState>,
     workspace: String,
     paths: Vec<String>,
@@ -232,7 +232,7 @@ pub async fn dev_delete_paths(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_create_dir(
+pub async fn create_dir(
     state: State<'_, AppState>,
     workspace: String,
     parent: String,
@@ -243,7 +243,7 @@ pub async fn dev_create_dir(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_write_file(
+pub async fn write_file(
     state: State<'_, AppState>,
     workspace: String,
     path: String,
@@ -254,7 +254,7 @@ pub async fn dev_write_file(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_edit_file(
+pub async fn edit_file(
     state: State<'_, AppState>,
     workspace: String,
     path: String,

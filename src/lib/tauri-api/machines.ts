@@ -57,7 +57,7 @@ export type LanHost = { host: string; port: number; label: string };
 export type SshDefaults = { user: string; key_path?: string | null };
 
 export function discoverSsh(): Promise<LanHost[]> {
-  return invoke("dev_discover_ssh");
+  return invoke("discover_ssh");
 }
 
 export function onSshFound(fn: (host: LanHost) => void): Promise<UnlistenFn> {
@@ -65,15 +65,15 @@ export function onSshFound(fn: (host: LanHost) => void): Promise<UnlistenFn> {
 }
 
 export function sshDefaults(): Promise<SshDefaults> {
-  return invoke("dev_ssh_defaults");
+  return invoke("ssh_defaults");
 }
 
 export function remoteHome(id: string): Promise<string> {
-  return invoke("dev_remote_home", { id });
+  return invoke("remote_home", { id });
 }
 
 export function listMachines(): Promise<Machine[]> {
-  return invoke("dev_list_machines");
+  return invoke("list_machines");
 }
 
 export type MachineCard = {
@@ -94,7 +94,7 @@ export type MachineCard = {
 
 /** Limits plus one live CPU, memory, and disk sample. A stopped machine has no live sample. */
 export function machineCard(host: string, port = 22): Promise<MachineCard> {
-  return invoke("dev_machine_card", { host, port });
+  return invoke("machine_card", { host, port });
 }
 
 export function saveMachine(input: {
@@ -106,7 +106,7 @@ export function saveMachine(input: {
   keyPath?: string;
   secret?: string;
 }): Promise<Machine> {
-  return invoke("dev_save_machine", {
+  return invoke("save_machine", {
     name: input.name,
     user: input.user,
     host: input.host,
@@ -119,19 +119,19 @@ export function saveMachine(input: {
 }
 
 export function deleteMachine(id: string): Promise<void> {
-  return invoke("dev_delete_machine", { id });
+  return invoke("delete_machine", { id });
 }
 
 export function listRemoteProjects(): Promise<RemoteProject[]> {
-  return invoke("dev_list_remote_projects");
+  return invoke("list_remote_projects");
 }
 
 export function testMachine(id: string): Promise<TestMachineResult> {
-  return invoke("dev_test_machine", { id });
+  return invoke("test_machine", { id });
 }
 
 export function acceptHost(machineId: string, fingerprint: string, keyType: string): Promise<void> {
-  return invoke("dev_accept_host", {
+  return invoke("accept_host", {
     machineId,
     machine_id: machineId,
     fingerprint,
@@ -144,7 +144,7 @@ export type SeededProject = { workspace: string; name: string };
 
 /** Zip this folder, skipping ignored files, and unpack it as `~/projects/<name>` on the server. */
 export function seedProjectOnServer(workspace: string, serverId: string): Promise<SeededProject> {
-  return invoke("dev_seed_project_on_server", {
+  return invoke("seed_project_on_server", {
     workspace,
     serverId,
     server_id: serverId,
@@ -152,7 +152,7 @@ export function seedProjectOnServer(workspace: string, serverId: string): Promis
 }
 
 export function createRemoteProject(name: string, machineId: string, remotePath: string): Promise<string> {
-  return invoke("dev_create_remote_project", {
+  return invoke("create_remote_project", {
     name,
     machineId,
     machine_id: machineId,
@@ -162,7 +162,7 @@ export function createRemoteProject(name: string, machineId: string, remotePath:
 }
 
 export function cloneRemoteRepo(url: string, machineId: string, remotePath: string): Promise<string> {
-  return invoke("dev_clone_remote_repo", {
+  return invoke("clone_remote_repo", {
     url,
     machineId,
     machine_id: machineId,
@@ -172,12 +172,12 @@ export function cloneRemoteRepo(url: string, machineId: string, remotePath: stri
 }
 
 export function workspaceRemote(workspace: string): Promise<WorkspaceRemote | null> {
-  return invoke("dev_workspace_remote", { workspace });
+  return invoke("workspace_remote", { workspace });
 }
 
 /** Open the SSH session for a cloud project. False when it is local or the server did not answer. */
 export function warmWorkspaceLink(workspace: string): Promise<boolean> {
-  return invoke("dev_warm_workspace_link", { workspace });
+  return invoke("warm_workspace_link", { workspace });
 }
 
 export type AgentServer = {
@@ -249,21 +249,21 @@ export type ServerHostPush = {
 };
 
 export function listAgentServers(): Promise<AgentServer[]> {
-  return invoke("dev_list_agent_servers");
+  return invoke("list_agent_servers");
 }
 
 export function agentServerStatus(id: string): Promise<ServerInstallStatus> {
-  return invoke("dev_agent_server_status", { id });
+  return invoke("agent_server_status", { id });
 }
 
 /** Whether the machine answers. No SSH login, so the keychain is not touched. */
 export function agentServerOnline(id: string): Promise<boolean> {
-  return invoke("dev_agent_server_online", { id });
+  return invoke("agent_server_online", { id });
 }
 
 /** SSH to a machine that was just saved and see if the server program is there. Does not install it. */
 export function probeAgentServer(host: string, port = 22): Promise<ServerInstallStatus> {
-  return invoke("dev_probe_agent_server", { host, port });
+  return invoke("probe_agent_server", { host, port });
 }
 
 export type InstallProgress = {
@@ -274,7 +274,7 @@ export type InstallProgress = {
 };
 
 export function installAgentBinary(id: string): Promise<ServerInstallStatus> {
-  return invoke("dev_install_agent_binary", { id });
+  return invoke("install_agent_binary", { id });
 }
 
 export function onInstallProgress(fn: (event: InstallProgress) => void): Promise<UnlistenFn> {
@@ -290,7 +290,7 @@ export function installAgentServer(input: {
   keyPath?: string;
   secret?: string;
 }): Promise<AgentServer> {
-  return invoke("dev_install_agent_server", {
+  return invoke("install_agent_server", {
     name: input.name,
     user: input.user,
     host: input.host,
@@ -303,16 +303,16 @@ export function installAgentServer(input: {
 }
 
 export function renameAgentServer(id: string, name: string): Promise<AgentServer> {
-  return invoke("dev_rename_agent_server", { id, name });
+  return invoke("rename_agent_server", { id, name });
 }
 
 export function pairAgentServer(id: string): Promise<AgentServer> {
-  return invoke("dev_pair_agent_server", { id });
+  return invoke("pair_agent_server", { id });
 }
 
 /** `keep` forgets the server here. `wipe` deletes the token on the machine. `rotate` replaces it. */
 export function removeAgentServer(id: string, mode: "keep" | "wipe" | "rotate" = "keep"): Promise<void> {
-  return invoke("dev_remove_agent_server", {
+  return invoke("remove_agent_server", {
     id,
     wipe: mode === "wipe",
     rotate: mode === "rotate",
@@ -320,12 +320,12 @@ export function removeAgentServer(id: string, mode: "keep" | "wipe" | "rotate" =
 }
 
 export function serverStorage(id: string): Promise<ServerStorage> {
-  return invoke("dev_server_storage", { id });
+  return invoke("server_storage", { id });
 }
 
 /** CPU, memory, and disk the server process already stored. Does not measure on this call. */
 export function serverHost(id: string): Promise<ServerHost> {
-  return invoke("dev_server_host", { id });
+  return invoke("server_host", { id });
 }
 
 /** A sample the resident process just pushed on the live socket. */
@@ -334,7 +334,7 @@ export function onServerHost(fn: (ev: ServerHostPush) => void): Promise<Unlisten
 }
 
 export function serverProviderKeys(id: string): Promise<ServerProviderKeys> {
-  return invoke("dev_server_provider_keys", { id });
+  return invoke("server_provider_keys", { id });
 }
 
 export type ServerCli = {
@@ -346,15 +346,15 @@ export type ServerCli = {
 };
 
 export function serverClis(id: string): Promise<ServerCli[]> {
-  return invoke("dev_server_clis", { id });
+  return invoke("server_clis", { id });
 }
 
 export function updateServerCli(id: string, provider: string): Promise<ServerCli> {
-  return invoke("dev_update_server_cli", { id, provider });
+  return invoke("update_server_cli", { id, provider });
 }
 
 export function copyServerProviderKeys(id: string, providers: string[]): Promise<ServerProviderKeys> {
-  return invoke("dev_copy_server_provider_keys", { id, providers });
+  return invoke("copy_server_provider_keys", { id, providers });
 }
 
 export type RemoteSkillFile = {
@@ -380,27 +380,27 @@ export type ServerProject = {
 
 /** Folders that already exist on the server, including ones this Mac never added. */
 export function serverProjects(id: string): Promise<ServerProject[]> {
-  return invoke("dev_server_projects", { id });
+  return invoke("server_projects", { id });
 }
 
 export function serverGit(id: string): Promise<{ installed: boolean }> {
-  return invoke("dev_server_git", { id });
+  return invoke("server_git", { id });
 }
 
 export function installServerGit(id: string): Promise<{ installed: boolean }> {
-  return invoke("dev_install_server_git", { id });
+  return invoke("install_server_git", { id });
 }
 
 export function serverCapabilities(id: string): Promise<RemoteCapabilities> {
-  return invoke("dev_server_capabilities", { id });
+  return invoke("server_capabilities", { id });
 }
 
 export function workspaceCapabilities(workspace: string): Promise<RemoteCapabilities | null> {
-  return invoke("dev_workspace_capabilities", { workspace });
+  return invoke("workspace_capabilities", { workspace });
 }
 
 export function workspaceServerId(workspace: string): Promise<string | null> {
-  return invoke("dev_workspace_server_id", { workspace });
+  return invoke("workspace_server_id", { workspace });
 }
 
 /** Copy MCP configs and skills. `mcpName` signs in through the browser on this Mac first.
@@ -410,7 +410,7 @@ export function syncServerCapabilities(
   mcpName?: string,
   replaceConfigs = true,
 ): Promise<RemoteCapabilities> {
-  return invoke("dev_sync_server_capabilities", {
+  return invoke("sync_server_capabilities", {
     id,
     mcpName: mcpName ?? null,
     mcp_name: mcpName ?? null,
@@ -421,5 +421,5 @@ export function syncServerCapabilities(
 
 /** Replace `~/.grok/config.toml` on the paired machine. Does not copy OAuth or skills. */
 export function writeWorkspaceGrokConfig(workspace: string, contents: string): Promise<void> {
-  return invoke("dev_write_workspace_grok_config", { workspace, contents });
+  return invoke("write_workspace_grok_config", { workspace, contents });
 }

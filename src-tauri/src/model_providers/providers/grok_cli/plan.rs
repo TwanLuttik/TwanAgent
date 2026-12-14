@@ -271,7 +271,7 @@ fn plan_paths(workspace: &str) -> Option<(PathBuf, PathBuf)> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_grok_plan(workspace: String, session_id: String) -> GrokPlanSnapshot {
+pub fn grok_plan(workspace: String, session_id: String) -> GrokPlanSnapshot {
     let Some((home, path)) = plan_paths(&workspace) else {
         return GrokPlanSnapshot::missing();
     };
@@ -279,7 +279,7 @@ pub fn dev_grok_plan(workspace: String, session_id: String) -> GrokPlanSnapshot 
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_grok_plan_set(
+pub fn grok_plan_set(
     workspace: String,
     session_id: String,
     state: String,
@@ -290,7 +290,7 @@ pub fn dev_grok_plan_set(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_grok_plan_write(
+pub fn grok_plan_write(
     workspace: String,
     session_id: String,
     contents: String,
@@ -300,7 +300,7 @@ pub fn dev_grok_plan_write(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_grok_plan_edit(
+pub fn grok_plan_edit(
     workspace: String,
     session_id: String,
     old_string: String,

@@ -306,7 +306,7 @@ fn fold_once(
     };
     // The summary request is not the size of the next prompt.
     *prompt_tokens = 0;
-    *compaction = Some(super::dev_compaction(next));
+    *compaction = Some(super::compaction(next));
     if let Some(state) = compaction.as_ref() {
         persist_fold(
             app,
@@ -451,7 +451,7 @@ mod tests {
             json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "4", "name": "read_file", "arguments": "{}" }] }),
             json!({ "role": "tool", "tool_call_id": "4", "content": "last-file" }),
         ];
-        let state = super::super::dev_compaction(
+        let state = super::super::compaction(
             twanagent_service::compact::commit_fold(&mut stored, "Read the first files.", 5)
                 .unwrap(),
         );

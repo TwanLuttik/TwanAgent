@@ -13,18 +13,18 @@ mod billing;
 mod plan;
 
 pub use billing::{
-    __cmd__dev_xai_account_usage, __cmd__dev_xai_account_usage_cached,
-    __tauri_command_name_dev_xai_account_usage, __tauri_command_name_dev_xai_account_usage_cached,
-    account_usage, cached_account_usage, dev_xai_account_usage, dev_xai_account_usage_cached,
+    __cmd__xai_account_usage, __cmd__xai_account_usage_cached,
+    __tauri_command_name_xai_account_usage, __tauri_command_name_xai_account_usage_cached,
+    account_usage, cached_account_usage, xai_account_usage, xai_account_usage_cached,
     parse_billing, parse_subscription_tier, AccountUsage, AccountUsageWindow, BILLING_URL,
     PROVIDER_XAI, SETTINGS_URL, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_TOKEN_URL,
 };
 pub use plan::{
-    __cmd__dev_grok_plan, __cmd__dev_grok_plan_edit, __cmd__dev_grok_plan_set,
-    __cmd__dev_grok_plan_write, __tauri_command_name_dev_grok_plan,
-    __tauri_command_name_dev_grok_plan_edit, __tauri_command_name_dev_grok_plan_set,
-    __tauri_command_name_dev_grok_plan_write, dev_grok_plan, dev_grok_plan_edit, dev_grok_plan_set,
-    dev_grok_plan_write, edit_grok_plan_file, encode_session_cwd, grok_home, read_grok_plan,
+    __cmd__grok_plan, __cmd__grok_plan_edit, __cmd__grok_plan_set,
+    __cmd__grok_plan_write, __tauri_command_name_grok_plan,
+    __tauri_command_name_grok_plan_edit, __tauri_command_name_grok_plan_set,
+    __tauri_command_name_grok_plan_write, grok_plan, grok_plan_edit, grok_plan_set,
+    grok_plan_write, edit_grok_plan_file, encode_session_cwd, grok_home, read_grok_plan,
     session_exists_in, session_id_safe, write_grok_plan_file, write_grok_plan_state,
     GrokPlanSnapshot,
 };

@@ -7,7 +7,7 @@ use crate::secrets;
 use crate::state::AppState;
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_key_status(state: State<'_, AppState>) -> KeyStatus {
+pub fn key_status(state: State<'_, AppState>) -> KeyStatus {
     KeyStatus {
         saved: secrets::get_xai_key(&state.data_dir).is_some(),
         env: std::env::var("XAI_API_KEY")
@@ -38,12 +38,12 @@ fn store_runtime(data_dir: &std::path::Path, status: &grok_cli::DevRuntime) {
 
 /// The snapshot from the last launch, with no CLI or network. Null until one probe has finished.
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_runtime_cached(state: State<'_, AppState>) -> Option<grok_cli::DevRuntime> {
+pub fn runtime_cached(state: State<'_, AppState>) -> Option<grok_cli::DevRuntime> {
     cached_runtime(&state.data_dir)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_runtime(
+pub async fn runtime(
     state: State<'_, AppState>,
     force: Option<bool>,
 ) -> Result<grok_cli::DevRuntime> {
@@ -122,7 +122,7 @@ pub async fn dev_runtime(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_cli_info(state: State<'_, AppState>) -> Result<grok_cli::GrokCliInfo> {
+pub async fn cli_info(state: State<'_, AppState>) -> Result<grok_cli::GrokCliInfo> {
     let data_dir = state.data_dir.clone();
     let mut info = crate::state::run_blocking({
         let data_dir = data_dir.clone();
@@ -138,7 +138,7 @@ pub async fn dev_cli_info(state: State<'_, AppState>) -> Result<grok_cli::GrokCl
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_claude_cli_info(
+pub async fn claude_cli_info(
     state: State<'_, AppState>,
 ) -> Result<crate::anthropic::ClaudeCliInfo> {
     let data_dir = state.data_dir.clone();
@@ -153,7 +153,7 @@ pub async fn dev_claude_cli_info(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_minimax_cli_info(
+pub async fn minimax_cli_info(
     state: State<'_, AppState>,
 ) -> Result<crate::minimax::MinimaxCliInfo> {
     let data_dir = state.data_dir.clone();
@@ -175,7 +175,7 @@ async fn cli_update_version(
 
 /// Install the newer CLI with that CLI's own updater, then read the version that is now on disk.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_cli_update(
+pub async fn cli_update(
     state: State<'_, AppState>,
     provider: String,
 ) -> Result<grok_cli::GrokCliInfo> {
@@ -314,19 +314,19 @@ fn cli_info_fields(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_set_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
+pub fn set_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
     secrets::set_xai_key(&state.data_dir, &key)?;
-    Ok(dev_key_status(state))
+    Ok(key_status(state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_clear_key(state: State<'_, AppState>) -> Result<KeyStatus> {
+pub fn clear_key(state: State<'_, AppState>) -> Result<KeyStatus> {
     secrets::delete_xai_key(&state.data_dir)?;
-    Ok(dev_key_status(state))
+    Ok(key_status(state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_anthropic_key_status(state: State<'_, AppState>) -> KeyStatus {
+pub fn anthropic_key_status(state: State<'_, AppState>) -> KeyStatus {
     KeyStatus {
         saved: secrets::get_anthropic_key(&state.data_dir).is_some(),
         env: std::env::var("ANTHROPIC_API_KEY")
@@ -337,19 +337,19 @@ pub fn dev_anthropic_key_status(state: State<'_, AppState>) -> KeyStatus {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_set_anthropic_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
+pub fn set_anthropic_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
     secrets::set_anthropic_key(&state.data_dir, &key)?;
-    Ok(dev_anthropic_key_status(state))
+    Ok(anthropic_key_status(state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_clear_anthropic_key(state: State<'_, AppState>) -> Result<KeyStatus> {
+pub fn clear_anthropic_key(state: State<'_, AppState>) -> Result<KeyStatus> {
     secrets::delete_anthropic_key(&state.data_dir)?;
-    Ok(dev_anthropic_key_status(state))
+    Ok(anthropic_key_status(state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_minimax_key_status(state: State<'_, AppState>) -> KeyStatus {
+pub fn minimax_key_status(state: State<'_, AppState>) -> KeyStatus {
     KeyStatus {
         saved: secrets::get_minimax_key(&state.data_dir).is_some(),
         env: std::env::var("MINIMAX_API_KEY")
@@ -360,19 +360,19 @@ pub fn dev_minimax_key_status(state: State<'_, AppState>) -> KeyStatus {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_set_minimax_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
+pub fn set_minimax_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
     secrets::set_minimax_key(&state.data_dir, &key)?;
-    Ok(dev_minimax_key_status(state))
+    Ok(minimax_key_status(state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_clear_minimax_key(state: State<'_, AppState>) -> Result<KeyStatus> {
+pub fn clear_minimax_key(state: State<'_, AppState>) -> Result<KeyStatus> {
     secrets::delete_minimax_key(&state.data_dir)?;
-    Ok(dev_minimax_key_status(state))
+    Ok(minimax_key_status(state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_openai_key_status(state: State<'_, AppState>) -> KeyStatus {
+pub fn openai_key_status(state: State<'_, AppState>) -> KeyStatus {
     KeyStatus {
         saved: secrets::get_openai_key(&state.data_dir).is_some(),
         env: std::env::var("OPENAI_API_KEY")
@@ -383,13 +383,13 @@ pub fn dev_openai_key_status(state: State<'_, AppState>) -> KeyStatus {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_set_openai_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
+pub fn set_openai_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
     secrets::set_openai_key(&state.data_dir, &key)?;
-    Ok(dev_openai_key_status(state))
+    Ok(openai_key_status(state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_clear_openai_key(state: State<'_, AppState>) -> Result<KeyStatus> {
+pub fn clear_openai_key(state: State<'_, AppState>) -> Result<KeyStatus> {
     secrets::delete_openai_key(&state.data_dir)?;
-    Ok(dev_openai_key_status(state))
+    Ok(openai_key_status(state))
 }

@@ -249,7 +249,7 @@ fn remove_account(service: &str, account: &str) -> std::result::Result<(), Strin
         let _turn = keychain_turn()
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        dev_file_store(service, account, None)?;
+        file_store(service, account, None)?;
         forget_account(service, account);
         return Ok(());
     }
@@ -313,7 +313,7 @@ fn write_dev_account(service: &str, account: &str, value: &str) -> std::result::
     let _turn = keychain_turn()
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    dev_file_store(service, account, Some(value))?;
+    file_store(service, account, Some(value))?;
     forget_account(service, account);
     drop(_turn);
     match read_account(service, account)? {
@@ -370,7 +370,7 @@ fn read_security_cli(service: &str, account: &str) -> std::result::Result<Option
 
 #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
 fn read_dev_account(service: &str, account: &str) -> std::result::Result<Option<String>, String> {
-    match dev_file_lookup(service, account)? {
+    match file_lookup(service, account)? {
         DevHit::Value(value) => return Ok(Some(value)),
         DevHit::Absent => return Ok(None),
         DevHit::Unknown => {}
@@ -383,10 +383,10 @@ fn read_dev_account(service: &str, account: &str) -> std::result::Result<Option<
     };
     match &read {
         Ok(Some(value)) => {
-            let _ = dev_file_store(service, account, Some(value));
+            let _ = file_store(service, account, Some(value));
         }
         Ok(None) => {
-            let _ = dev_file_store(service, account, None);
+            let _ = file_store(service, account, None);
         }
         Err(_) => {}
     }
@@ -493,7 +493,7 @@ struct DevSecrets {
 }
 
 #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
-fn dev_secrets_path() -> std::result::Result<std::path::PathBuf, String> {
+fn debug_secrets_path() -> std::result::Result<std::path::PathBuf, String> {
     let dir = crate::state::app_data_dir();
     if dir.as_os_str().is_empty() {
         return Err("app data directory is not ready".into());
@@ -573,17 +573,17 @@ fn store_dev_secret(
 }
 
 #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
-fn dev_file_lookup(service: &str, account: &str) -> std::result::Result<DevHit, String> {
-    lookup_dev_secret(&dev_secrets_path()?, service, account)
+fn file_lookup(service: &str, account: &str) -> std::result::Result<DevHit, String> {
+    lookup_dev_secret(&debug_secrets_path()?, service, account)
 }
 
 #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
-fn dev_file_store(
+fn file_store(
     service: &str,
     account: &str,
     value: Option<&str>,
 ) -> std::result::Result<(), String> {
-    store_dev_secret(&dev_secrets_path()?, service, account, value)
+    store_dev_secret(&debug_secrets_path()?, service, account, value)
 }
 
 // Select the native credential explicitly: production must never use keyring's mock fallback.

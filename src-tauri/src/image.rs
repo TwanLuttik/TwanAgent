@@ -683,8 +683,8 @@ pub fn image_data_url(data_dir: &Path, path: &str) -> Result<String> {
     ))
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn dev_prepare_image(
+#[tauri::command(rename = "prepare_image", rename_all = "snake_case")]
+pub async fn prepare_chat_image(
     state: State<'_, AppState>,
     bytes_base64: String,
     name: String,
@@ -701,7 +701,7 @@ pub async fn dev_prepare_image(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_prepare_image_path(
+pub async fn prepare_image_path(
     state: State<'_, AppState>,
     path: String,
     conversation_id: Option<String>,
@@ -713,8 +713,8 @@ pub async fn dev_prepare_image_path(
     .await
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn dev_prepare_file(
+#[tauri::command(rename = "prepare_file", rename_all = "snake_case")]
+pub async fn prepare_chat_file(
     state: State<'_, AppState>,
     bytes_base64: String,
     name: String,
@@ -731,7 +731,7 @@ pub async fn dev_prepare_file(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_prepare_file_path(
+pub async fn prepare_file_path(
     state: State<'_, AppState>,
     path: String,
     conversation_id: Option<String>,
@@ -744,7 +744,7 @@ pub async fn dev_prepare_file_path(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_stage_drop_path(
+pub async fn stage_drop_path(
     state: State<'_, AppState>,
     path: String,
     conversation_id: Option<String>,
@@ -757,18 +757,18 @@ pub async fn dev_stage_drop_path(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_finalize_image(state: State<'_, AppState>, path: String) -> Result<PreparedImage> {
+pub async fn finalize_image(state: State<'_, AppState>, path: String) -> Result<PreparedImage> {
     let data_dir = state.data_dir.clone();
     crate::state::run_blocking(move || finalize_staged_image(&data_dir, &path)).await
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub fn dev_image_data_url(state: State<'_, AppState>, path: String) -> Result<String> {
+#[tauri::command(rename = "image_data_url", rename_all = "snake_case")]
+pub fn chat_image_data_url(state: State<'_, AppState>, path: String) -> Result<String> {
     image_data_url(&state.data_dir, &path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_set_space_corner_image(
+pub async fn set_space_corner_image(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<PreparedImage> {
@@ -776,13 +776,13 @@ pub async fn dev_set_space_corner_image(
     crate::state::run_blocking(move || copy_space_corner_image(&data_dir, &path)).await
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub fn dev_space_corner_image(state: State<'_, AppState>) -> Result<Option<PreparedImage>> {
+#[tauri::command(rename = "space_corner_image", rename_all = "snake_case")]
+pub fn load_space_corner_image(state: State<'_, AppState>) -> Result<Option<PreparedImage>> {
     space_corner_image(&state.data_dir)
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub fn dev_clear_space_corner_image(state: State<'_, AppState>) -> Result<()> {
+#[tauri::command(rename = "clear_space_corner_image", rename_all = "snake_case")]
+pub fn remove_space_corner_image(state: State<'_, AppState>) -> Result<()> {
     clear_space_corner_image(&state.data_dir)
 }
 

@@ -17,7 +17,7 @@ export function prepareImage(
   name: string,
   conversationId?: string,
 ): Promise<PreparedImage> {
-  return invoke("dev_prepare_image", {
+  return invoke("prepare_image", {
     bytesBase64,
     bytes_base64: bytesBase64,
     name,
@@ -30,7 +30,7 @@ export function prepareImagePath(
   path: string,
   conversationId?: string,
 ): Promise<PreparedImage> {
-  return invoke("dev_prepare_image_path", {
+  return invoke("prepare_image_path", {
     path,
     conversationId: conversationId ?? null,
     conversation_id: conversationId ?? null,
@@ -42,7 +42,7 @@ export function prepareFile(
   name: string,
   conversationId?: string,
 ): Promise<PreparedImage> {
-  return invoke("dev_prepare_file", {
+  return invoke("prepare_file", {
     bytesBase64,
     bytes_base64: bytesBase64,
     name,
@@ -55,7 +55,7 @@ export function prepareFilePath(
   path: string,
   conversationId?: string,
 ): Promise<PreparedImage> {
-  return invoke("dev_prepare_file_path", {
+  return invoke("prepare_file_path", {
     path,
     conversationId: conversationId ?? null,
     conversation_id: conversationId ?? null,
@@ -63,7 +63,7 @@ export function prepareFilePath(
 }
 
 export function stageDropPath(path: string, conversationId?: string): Promise<PreparedImage> {
-  return invoke("dev_stage_drop_path", {
+  return invoke("stage_drop_path", {
     path,
     conversationId: conversationId ?? null,
     conversation_id: conversationId ?? null,
@@ -71,21 +71,21 @@ export function stageDropPath(path: string, conversationId?: string): Promise<Pr
 }
 
 export function finalizeImage(path: string): Promise<PreparedImage> {
-  return invoke("dev_finalize_image", { path });
+  return invoke("finalize_image", { path });
 }
 
 export function imageDataUrl(path: string): Promise<string> {
-  return invoke("dev_image_data_url", { path });
+  return invoke("image_data_url", { path });
 }
 
 export function setSpaceCornerImage(path: string): Promise<PreparedImage> {
-  return invoke("dev_set_space_corner_image", { path });
+  return invoke("set_space_corner_image", { path });
 }
 
 export function spaceCornerImage(): Promise<PreparedImage | null> {
-  return invoke("dev_space_corner_image");
+  return invoke("space_corner_image");
 }
 
 export function clearSpaceCornerImage(): Promise<void> {
-  return invoke("dev_clear_space_corner_image");
+  return invoke("clear_space_corner_image");
 }

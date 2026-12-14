@@ -12,7 +12,7 @@ Status: `pending` | `in_progress` | `done` | `blocked`
 
 - The app still calls the service in-process for a local project. A project on another machine still runs there.
 - Desktop-only UI stays in the app: file-tree cache, previews, project-group trees, and the git panel.
-- `dev_*` invoke names stay. The module that used to be called `dev` is the local workspace, not a debug switch.
+- Invoke names do not use a `dev_` prefix. The module that used to be called `dev` is the local workspace, not a debug switch.
 - One conversation database. The desktop schema wins. It is versioned (`schema_migrations`, currently 15) and stores each message as columns. The server copy stores each message as a JSON `body` and has no version table. Pointing one caller at the other file without a migration would drop or misread chats.
 - One turn loop. `local_turn` is the door. Shell approval, plan approval, and a turn that survives a window reload stay on that path.
 
@@ -21,7 +21,7 @@ Status: `pending` | `in_progress` | `done` | `blocked`
 Status: `done`
 
 - `src/workspace.rs` (`OpenedRoots`) now lives in `src-tauri/src/workspace/opened.rs`. `OpenedRoots` and `remember_roots` are re-exported.
-- `crate::dev` is `crate::workspace`. Invoke names are still `dev_*`.
+- `crate::dev` is `crate::workspace`. Invoke names do not use a `dev_` prefix.
 - Rust type names `DevEntry`, `DevChatUsage`, and the rest stayed. JSON does not carry the Rust name.
 - Event `dev-local-turn` stayed.
 - `cargo test --offline --lib` in `src-tauri`: 501 passed, 1 failed, 1 ignored. The failure is `workspace::cmd::tests::run_command_leaves_a_background_job_running`. It looks for a detached `sleep 30` in `ps` and does not find one. The rename did not touch that command runner. Treat it as an environment failure unless it reproduces in a normal terminal.
@@ -42,7 +42,7 @@ Move, do not rewrite:
 
 Then delete the server's second `messages.body` writer. A server database that still has `body` and no message columns is migrated once on open. Existing desktop databases keep working with no rewrite.
 
-Desktop `dev_save_conversation` and the rest stay in the app. They take Tauri state and call the shared store. `appdb` is not this database. It lists projects on this machine.
+Desktop `save_conversation` and the rest stay in the app. They take Tauri state and call the shared store. `appdb` is not this database. It lists projects on this machine.
 
 Check: `cargo test --offline --lib` in `src-tauri` and in `src-tauri/service`. A test opens a server-shaped database (message `body`, no `schema_migrations`) and reads it back through the shared store.
 
@@ -82,12 +82,12 @@ Status: `done`
 
 Behaviors kept, with tests:
 
-- Shell approval still waits. `dev_local_turn_shell` answers only the command it names. A stale answer does not approve the next command. Test: `a_stale_shell_answer_does_not_approve_the_next_command`.
+- Shell approval still waits. `local_turn_shell` answers only the command it names. A stale answer does not approve the next command. Test: `a_stale_shell_answer_does_not_approve_the_next_command`.
 - Plan approval still waits. One answer is consumed. A second answer finds nothing waiting. Test: `a_plan_answer_is_consumed_once`.
-- The turn is stored on a process-wide map, not the window. `dev_local_turns` is what a reloaded page asks. Stopping the window does not cancel the turn.
+- The turn is stored on a process-wide map, not the window. `local_turns` is what a reloaded page asks. Stopping the window does not cancel the turn.
 
 ## 6. Thin command doors
 
 Status: `done`
 
-File commands in `file_cmds.rs` parse the invoke and call `WorkspaceFiles`. Local disk calls go through section 4. Turn commands in `local_turn` parse the invoke and call the door in section 5. `lib.rs` stays the registry. Names stay `dev_*`.
+File commands in `file_cmds.rs` parse the invoke and call `WorkspaceFiles`. Local disk calls go through section 4. Turn commands in `local_turn` parse the invoke and call the door in section 5. `lib.rs` stays the registry. Invoke names do not use a `dev_` prefix.

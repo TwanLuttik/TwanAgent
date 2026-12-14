@@ -115,7 +115,7 @@ fn emit_hosted_epoch(
 
 /// A paired cloud project runs the turn on that machine. The GUI only sends the prompt.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_hosted_turn(
+pub async fn hosted_turn(
     app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,
@@ -300,7 +300,7 @@ fn server_token(conn: &rusqlite::Connection, server_id: &str) -> Result<String> 
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_hosted_cancel(app: AppHandle, stream_id: String) {
+pub fn hosted_cancel(app: AppHandle, stream_id: String) {
     // The stream id is the conversation id for a hosted turn. The resident process kills the command.
     // The job stays so a late approval frame can still find it until the turn ends.
     if let Some(job) = hosted_job(&stream_id) {
@@ -578,7 +578,7 @@ fn machine_for_bot(
 /// The window that started the turn already has its own stream. This is for every other window.
 /// The socket is on the server's localhost. SSH forwards it here, so nothing is exposed.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_hosted_follow(
+pub async fn hosted_follow(
     app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,
@@ -1289,7 +1289,7 @@ fn task_parent_waiting(task_id: &str) -> bool {
 
 /// The user's answer to a shell prompt the resident server is waiting on.
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_hosted_shell_answer(conversation_id: String, allow: bool) -> Result<()> {
+pub fn hosted_shell_answer(conversation_id: String, allow: bool) -> Result<()> {
     let Some(job) = hosted_job(&conversation_id) else {
         return Err(Error::Other("that chat is not waiting on a command".into()));
     };
@@ -1308,7 +1308,7 @@ pub fn dev_hosted_shell_answer(conversation_id: String, allow: bool) -> Result<(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_hosted_unfollow(stream_id: String) {
+pub fn hosted_unfollow(stream_id: String) {
     if let Ok(mut map) = hosted_follows().lock() {
         let found = map
             .iter()
@@ -1386,7 +1386,7 @@ fn remember_hosted_conversation(
 
 /// The last server list. Transcript bodies are read one chat at a time.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_hosted_sidebar_cached(
+pub async fn hosted_sidebar_cached(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<(
@@ -1419,7 +1419,7 @@ pub async fn dev_hosted_sidebar_cached(
 /// A machine with no paired server is skipped quietly. A server that is offline,
 /// or an older server that has no usage log, is skipped.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_usage_sync(state: State<'_, AppState>) -> Result<usize> {
+pub async fn usage_sync(state: State<'_, AppState>) -> Result<usize> {
     let data_dir = state.data_dir.clone();
     let conn = crate::appdb::open(&data_dir)?;
     let projects = crate::remote::config::list_remote_projects(&conn)?;
@@ -1543,7 +1543,7 @@ fn usage_cursor_key(project_key: &str) -> String {
 
 /// The last transcript saved for one cloud chat. Null until that chat has been opened here.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_hosted_conversation_cached(
+pub async fn hosted_conversation_cached(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
@@ -1559,7 +1559,7 @@ pub async fn dev_hosted_conversation_cached(
 /// List, load, save, and delete chats on the paired server. The local mount is not the store.
 /// A list or a loaded chat is also written into the app database, marked as a cloud copy.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_hosted_call(
+pub async fn hosted_call(
     state: State<'_, AppState>,
     workspace: String,
     frame_json: String,

@@ -205,7 +205,7 @@ pub async fn collect_chat_round(
     if let Ok(mut map) = extra_tool_slot().lock() {
         map.insert(stream_id.clone(), extra_tools);
     }
-    let started = dev_chat_start(
+    let started = chat_start(
         app,
         state,
         stream_id.clone(),
@@ -248,7 +248,7 @@ fn wait_round(
     let started = std::time::Instant::now();
     loop {
         if started.elapsed() > Duration::from_secs(15 * 60) {
-            dev_chat_cancel(stream_id.to_string());
+            chat_cancel(stream_id.to_string());
             return CollectedRound {
                 text,
                 reasoning,
@@ -376,7 +376,7 @@ fn wait_round(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_web_search(
+pub async fn web_search(
     app: AppHandle,
     state: State<'_, AppState>,
     stream_id: String,
@@ -388,7 +388,7 @@ pub async fn dev_web_search(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_chat_cancel(stream_id: String) {
+pub fn chat_cancel(stream_id: String) {
     if let Ok(map) = streams().lock() {
         if let Some(existing) = map.get(&stream_id) {
             existing.store(true, Ordering::Relaxed);
@@ -397,7 +397,7 @@ pub fn dev_chat_cancel(stream_id: String) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_chat_start(
+pub async fn chat_start(
     app: AppHandle,
     state: State<'_, AppState>,
     stream_id: String,
@@ -954,7 +954,7 @@ mod tests {
         let id = format!("stop-{}", uuid::Uuid::new_v4());
         let flag = Arc::new(AtomicBool::new(false));
         streams().lock().unwrap().insert(id.clone(), flag.clone());
-        dev_chat_cancel(id.clone());
+        chat_cancel(id.clone());
         assert!(flag.load(Ordering::Relaxed));
         streams().lock().unwrap().remove(&id);
     }
@@ -964,7 +964,7 @@ mod tests {
         let id = format!("stop-{}", uuid::Uuid::new_v4());
         let flag = Arc::new(AtomicBool::new(false));
         streams().lock().unwrap().insert(id.clone(), flag.clone());
-        dev_chat_cancel(id.clone());
+        chat_cancel(id.clone());
         let again = streams().lock().unwrap().get(&id).cloned().unwrap();
         streams().lock().unwrap().insert(id.clone(), again.clone());
         assert!(again.load(Ordering::Relaxed));

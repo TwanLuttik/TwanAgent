@@ -131,7 +131,7 @@ fn emit(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_local_turns() -> Vec<LocalTurnInfo> {
+pub fn local_turns() -> Vec<LocalTurnInfo> {
     let Ok(map) = turns().lock() else {
         return Vec::new();
     };
@@ -146,7 +146,7 @@ pub fn dev_local_turns() -> Vec<LocalTurnInfo> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_local_turn_stop(conversation_id: String) {
+pub fn local_turn_stop(conversation_id: String) {
     let Some(turn) = turns()
         .lock()
         .ok()
@@ -175,13 +175,13 @@ pub fn dev_local_turn_stop(conversation_id: String) {
     };
     if let Ok(mut streams) = turn.child_streams.lock() {
         for stream_id in streams.drain(..) {
-            super::chat::dev_chat_cancel(stream_id);
+            super::chat::chat_cancel(stream_id);
         }
     };
     // The parent round uses the chat id. A compaction round uses compact:<chat id>.
     // Child rounds use their own ids, cancelled above. One click has to reach all of them.
-    super::chat::dev_chat_cancel(conversation_id.clone());
-    super::chat::dev_chat_cancel(format!("compact:{conversation_id}"));
+    super::chat::chat_cancel(conversation_id.clone());
+    super::chat::chat_cancel(format!("compact:{conversation_id}"));
     if let Ok(mut commands) = turn.commands.lock() {
         for command_id in commands.drain(..) {
             let _ = super::cmd::stop_command(&command_id);
@@ -190,7 +190,7 @@ pub fn dev_local_turn_stop(conversation_id: String) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_local_turn_shell(conversation_id: String, command: String, allow: bool) -> Result<()> {
+pub fn local_turn_shell(conversation_id: String, command: String, allow: bool) -> Result<()> {
     let turn = live(&conversation_id)
         .ok_or_else(|| Error::Other("that chat is not waiting on a command".into()))?;
     let mut waits = turn
@@ -208,7 +208,7 @@ pub fn dev_local_turn_shell(conversation_id: String, command: String, allow: boo
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dev_local_turn_plan(
+pub fn local_turn_plan(
     conversation_id: String,
     decision: String,
     note: Option<String>,
@@ -240,7 +240,7 @@ pub(crate) fn is_live(id: &str) -> bool {
 
 /// Start the turn and return. Events arrive on `dev-local-turn` until `idle`.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dev_local_turn_start(
+pub async fn local_turn_start(
     app: AppHandle,
     state: State<'_, AppState>,
     request: LocalTurnStart,
@@ -576,7 +576,7 @@ fn stored_messages(data_dir: &Path, workspace: &str, id: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub(super) fn dev_compaction(
+pub(super) fn compaction(
     state: twanagent_service::compact::Compaction,
 ) -> super::types::DevCompaction {
     super::types::DevCompaction {
@@ -808,10 +808,10 @@ mod tests {
                 Vec::new(),
             ),
         );
-        let err = dev_local_turn_shell(id.clone(), "echo old".into(), true).unwrap_err();
+        let err = local_turn_shell(id.clone(), "echo old".into(), true).unwrap_err();
         assert!(err.to_string().contains("not waiting on that command"));
         assert!(rx.try_recv().is_err());
-        dev_local_turn_shell(id, "echo next".into(), false).unwrap();
+        local_turn_shell(id, "echo next".into(), false).unwrap();
         assert_eq!(rx.try_recv().unwrap(), false);
     }
 
@@ -824,9 +824,9 @@ mod tests {
             id.clone(),
             parked_turn(Vec::new(), vec![PlanWait { tx }]),
         );
-        dev_local_turn_plan(id.clone(), "approve".into(), None).unwrap();
+        local_turn_plan(id.clone(), "approve".into(), None).unwrap();
         assert_eq!(rx.try_recv().unwrap().decision, "approve");
-        let err = dev_local_turn_plan(id, "approve".into(), None).unwrap_err();
+        let err = local_turn_plan(id, "approve".into(), None).unwrap_err();
         assert!(err.to_string().contains("not waiting on a plan"));
     }
 
