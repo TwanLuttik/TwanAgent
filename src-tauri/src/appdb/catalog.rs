@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::schema::{now_iso, path_key};
 use super::settings::{get_setting, set_setting};
-use crate::dev::mcp::mcp_name_ok;
+use crate::workspace::mcp::mcp_name_ok;
 use crate::error::{Error, Result};
 
 const IMPORTED_KEY: &str = "mcp_catalog_imported";
@@ -90,7 +90,7 @@ pub fn ensure_imported(conn: &Connection) -> Result<()> {
     if get_setting(conn, IMPORTED_KEY)?.is_some() {
         return Ok(());
     }
-    if crate::dev::paths::home_dir().is_none() {
+    if crate::workspace::paths::home_dir().is_none() {
         return Ok(());
     }
     let owned = read_home_configs();
@@ -205,7 +205,7 @@ pub fn remove_mcp(conn: &Connection, name: &str) -> Result<()> {
         return Err(Error::Other(format!("no MCP server named {name}")));
     }
     // The token is cleared before the row goes. A failed credential write leaves the server.
-    crate::dev::mcp::mcp_clear_auth(&name)?;
+    crate::workspace::mcp::mcp_clear_auth(&name)?;
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM mcp_project WHERE name = ?1", [&name])?;
     let gone = tx.execute("DELETE FROM mcp_servers WHERE name = ?1", [&name])?;
@@ -1155,7 +1155,7 @@ fn json_strings(text: &str) -> Vec<String> {
 fn read_home_configs() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for path in [".grok/config.toml", ".cursor/mcp.json", ".claude.json"] {
-        if let Ok(text) = crate::dev::mcp::read_user_mcp(path) {
+        if let Ok(text) = crate::workspace::mcp::read_user_mcp(path) {
             out.push((path.to_string(), text));
         }
     }
@@ -1333,7 +1333,7 @@ fn folded_skill_flag(rows: &[(String, bool)], name: &str) -> Option<bool> {
 }
 
 fn auth_names() -> HashSet<String> {
-    crate::dev::mcp::mcp_auth_names()
+    crate::workspace::mcp::mcp_auth_names()
         .unwrap_or_default()
         .into_iter()
         .collect()

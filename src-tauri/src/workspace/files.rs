@@ -11,9 +11,7 @@ use super::paths::{path_string, resolve_in_workspace};
 use super::types::{DevEntry, FilePreview, TreeSnapshot};
 use crate::error::{Error, Result};
 
-const READ_LIMIT: usize = 400_000;
 const PDF_READ_LIMIT: u64 = 80 * 1024 * 1024;
-const WRITE_LIMIT: usize = 2_000_000;
 const PREVIEW_BYTES: usize = 8_192;
 const PREVIEW_LINES: usize = 8;
 const PREVIEW_COLS: usize = 96;
@@ -209,24 +207,7 @@ pub fn read_file(workspace: &Path, rel: &str) -> Result<String> {
     if let Some((root, rel, _)) = group_file(workspace, rel)? {
         return read_file(&root, &rel);
     }
-    let path = resolve_in_workspace(workspace, rel)?;
-    if !path.is_file() {
-        return Err(Error::Other("not a file".into()));
-    }
-    let meta = fs::metadata(&path)?;
-    if meta.len() > READ_LIMIT as u64 {
-        return Err(Error::Other(format!(
-            "file is larger than {} bytes",
-            READ_LIMIT
-        )));
-    }
-    let mut file = fs::File::open(&path)?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
-    if buf.contains(&0) {
-        return Err(Error::Other("binary file".into()));
-    }
-    String::from_utf8(buf).map_err(|_| Error::Other("file is not valid UTF-8".into()))
+    twanagent_service::read_file(workspace, rel).map_err(Into::into)
 }
 
 /// A PDF as base64. The webview cannot fetch `asset://` itself, so the bytes come from here.
@@ -535,18 +516,10 @@ pub fn write_file(workspace: &Path, rel: &str, contents: &str) -> Result<()> {
     if let Some((root, rel, _)) = group_file(workspace, rel)? {
         return write_file(&root, &rel, contents);
     }
-    if contents.len() > WRITE_LIMIT {
-        return Err(Error::Other(format!(
-            "write is larger than {} bytes",
-            WRITE_LIMIT
-        )));
-    }
-    let path = resolve_in_workspace(workspace, rel)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let creating = !path.is_file();
-    fs::write(&path, contents)?;
+    let creating = twanagent_service::resolve_path(workspace, rel)
+        .map(|path| !path.is_file())
+        .unwrap_or(true);
+    twanagent_service::write_file(workspace, rel, contents).map_err(crate::error::Error::from)?;
     // A new file changes the tree. Rewriting one that already exists does not.
     if creating {
         bump_tree_generation();
@@ -557,7 +530,6 @@ pub fn write_file(workspace: &Path, rel: &str, contents: &str) -> Result<()> {
 const SEARCH_MATCHES: usize = 100;
 const SEARCH_FILES: usize = 200;
 const SEARCH_OUTPUT: usize = 40_000;
-const SEARCH_SNIPPET: usize = 240;
 
 /// Case-insensitive content search. Heavy trees are skipped. Lines come back as `path:line:text`.
 pub fn grep(workspace: &Path, pattern: &str, rel: &str, glob_pattern: &str) -> Result<String> {
@@ -565,44 +537,19 @@ pub fn grep(workspace: &Path, pattern: &str, rel: &str, glob_pattern: &str) -> R
     if pattern.is_empty() {
         return Err(Error::Other("pattern is empty".into()));
     }
-    let needle = pattern.to_ascii_lowercase();
     let glob_pattern = glob_pattern.trim();
     if let Some(hit) = super::group::hit(workspace, rel)? {
         return grep_group(pattern, glob_pattern, hit);
     }
-    let root = resolve_in_workspace(workspace, "")?;
-    let start = resolve_in_workspace(workspace, rel)?;
-    if !start.exists() {
-        return Err(Error::Other("path was not found".into()));
-    }
-    let mut hits = Vec::new();
-    let mut truncated = false;
-    if start.is_file() {
-        scan_search_file(
-            &root,
-            &start,
-            &needle,
-            glob_pattern,
-            &mut hits,
-            &mut truncated,
-        );
-    } else if start.is_dir() {
-        walk_grep(
-            &root,
-            &start,
-            &needle,
-            glob_pattern,
-            &mut hits,
-            &mut truncated,
-        )?;
-    } else {
-        return Err(Error::Other("path was not found".into()));
-    }
-    Ok(search_text(
-        &hits,
-        truncated || hits.len() >= SEARCH_MATCHES,
-        &grep_empty(pattern, rel.trim(), glob_pattern),
-    ))
+    twanagent_service::search_grep(
+        workspace,
+        &twanagent_service::GrepQuery {
+            pattern: pattern.to_string(),
+            path: rel.to_string(),
+            glob: glob_pattern.to_string(),
+        },
+    )
+    .map_err(Into::into)
 }
 
 /// Path search. `*` stays in one segment. `**` crosses folders. Heavy trees are skipped.
@@ -614,151 +561,14 @@ pub fn glob(workspace: &Path, pattern: &str, rel: &str) -> Result<String> {
     if let Some(hit) = super::group::hit(workspace, rel)? {
         return glob_group(pattern, hit);
     }
-    let root = resolve_in_workspace(workspace, "")?;
-    let start = resolve_in_workspace(workspace, rel)?;
-    if !start.is_dir() {
-        return Err(Error::Other("path is not a folder".into()));
-    }
-    let mut hits = Vec::new();
-    let mut truncated = false;
-    walk_glob(&root, &start, pattern, &mut hits, &mut truncated)?;
-    hits.sort();
-    Ok(search_text(
-        &hits,
-        truncated || hits.len() >= SEARCH_FILES,
-        "No files.",
-    ))
-}
-
-fn walk_grep(
-    root: &Path,
-    dir: &Path,
-    needle: &str,
-    glob_pattern: &str,
-    hits: &mut Vec<String>,
-    truncated: &mut bool,
-) -> Result<()> {
-    if hits.len() >= SEARCH_MATCHES {
-        *truncated = true;
-        return Ok(());
-    }
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return Ok(()),
-    };
-    let mut rows: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
-    rows.sort_by_key(|entry| entry.file_name());
-    for entry in rows {
-        if hits.len() >= SEARCH_MATCHES {
-            *truncated = true;
-            return Ok(());
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if TREE_SKIP.contains(&name.as_str()) {
-            continue;
-        }
-        let full = entry.path();
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(_) => continue,
-        };
-        if meta.is_dir() {
-            walk_grep(root, &full, needle, glob_pattern, hits, truncated)?;
-        } else if meta.is_file() {
-            scan_search_file(root, &full, needle, glob_pattern, hits, truncated);
-        }
-    }
-    Ok(())
-}
-
-fn scan_search_file(
-    root: &Path,
-    path: &Path,
-    needle: &str,
-    glob_pattern: &str,
-    hits: &mut Vec<String>,
-    truncated: &mut bool,
-) {
-    if hits.len() >= SEARCH_MATCHES {
-        *truncated = true;
-        return;
-    }
-    let rel = search_rel(root, path);
-    if !twanagent_service::matches_glob(glob_pattern, &rel) {
-        return;
-    }
-    let Ok(text) = read_file(root, &rel) else {
-        return;
-    };
-    for (index, line) in text.lines().enumerate() {
-        if hits.len() >= SEARCH_MATCHES {
-            *truncated = true;
-            return;
-        }
-        if line.to_ascii_lowercase().contains(needle) {
-            hits.push(format!("{rel}:{}:{}", index + 1, search_clip(line)));
-        }
-    }
-}
-
-fn walk_glob(
-    root: &Path,
-    dir: &Path,
-    pattern: &str,
-    hits: &mut Vec<String>,
-    truncated: &mut bool,
-) -> Result<()> {
-    if hits.len() >= SEARCH_FILES {
-        *truncated = true;
-        return Ok(());
-    }
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return Ok(()),
-    };
-    let mut rows: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
-    rows.sort_by_key(|entry| entry.file_name());
-    for entry in rows {
-        if hits.len() >= SEARCH_FILES {
-            *truncated = true;
-            return Ok(());
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if TREE_SKIP.contains(&name.as_str()) {
-            continue;
-        }
-        let full = entry.path();
-        let rel = search_rel(root, &full);
-        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-        if twanagent_service::matches_glob(pattern, &rel) {
-            hits.push(rel);
-        }
-        if is_dir {
-            walk_glob(root, &full, pattern, hits, truncated)?;
-        }
-    }
-    Ok(())
-}
-
-fn search_rel(root: &Path, path: &Path) -> String {
-    crate::paths::relative_to(root, path)
-        .unwrap_or_else(|| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })
-        .replace('\\', "/")
-}
-
-fn search_clip(line: &str) -> String {
-    let trimmed = line.trim();
-    let mut chars = trimmed.chars();
-    let taken: String = chars.by_ref().take(SEARCH_SNIPPET).collect();
-    if chars.next().is_some() {
-        format!("{taken}…")
-    } else {
-        taken
-    }
+    twanagent_service::search_glob(
+        workspace,
+        &twanagent_service::GlobQuery {
+            pattern: pattern.to_string(),
+            path: rel.to_string(),
+        },
+    )
+    .map_err(Into::into)
 }
 
 /// Names the pattern and glob so a miss is not mistaken for a skipped file type.
@@ -798,20 +608,10 @@ fn search_text(hits: &[String], truncated: bool, empty: &str) -> String {
 }
 
 pub fn edit_file(workspace: &Path, rel: &str, old: &str, new: &str) -> Result<()> {
-    if old.is_empty() {
-        return Err(Error::Other("old_string is empty".into()));
+    if let Some((root, rel, _)) = group_file(workspace, rel)? {
+        return edit_file(&root, &rel, old, new);
     }
-    let current = read_file(workspace, rel)?;
-    let matches = current.matches(old).count();
-    if matches == 0 {
-        return Err(Error::Other("old_string was not found".into()));
-    }
-    if matches > 1 {
-        return Err(Error::Other(format!(
-            "old_string matched {matches} times — make it unique"
-        )));
-    }
-    write_file(workspace, rel, &current.replacen(old, new, 1))
+    twanagent_service::edit_file(workspace, rel, old, new).map_err(Into::into)
 }
 
 fn group_file(workspace: &Path, rel: &str) -> Result<Option<(PathBuf, String, String)>> {

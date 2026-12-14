@@ -10,7 +10,7 @@ use super::event::{
     apply_thinking, apply_tool, finished_thinking, finished_tools, StreamPiece, ThinkingAccum,
     ToolAccum,
 };
-use crate::dev::types::{DevChatEvent, DevChatUsage};
+use crate::workspace::types::{DevChatEvent, DevChatUsage};
 use crate::error::{Error, Result};
 
 /// Hold text and reasoning this long before emitting, unless the buffer is large.
@@ -244,7 +244,7 @@ impl<'a> StreamSession<'a> {
         // The coalesced buffer is one paint. The local turn wants each piece so a
         // reloaded window can append it instead of replacing the reply.
         for piece in split_progress(&text) {
-            crate::dev::chat::note_round_piece(self.stream_id, "delta", &piece);
+            crate::workspace::chat::note_round_piece(self.stream_id, "delta", &piece);
         }
         self.emit(DevChatEvent {
             stream_id: self.stream_id.into(),
@@ -265,7 +265,7 @@ impl<'a> StreamSession<'a> {
         };
         self.emitted_reasoning = true;
         for piece in split_progress(&text) {
-            crate::dev::chat::note_round_piece(self.stream_id, "reasoning", &piece);
+            crate::workspace::chat::note_round_piece(self.stream_id, "reasoning", &piece);
         }
         self.emit(DevChatEvent {
             stream_id: self.stream_id.into(),
@@ -282,7 +282,7 @@ impl<'a> StreamSession<'a> {
 
     fn emit(&self, event: DevChatEvent) {
         if event.kind != "delta" && event.kind != "reasoning" {
-            crate::dev::chat::publish_round_event(&event);
+            crate::workspace::chat::publish_round_event(&event);
         }
         let _ = self.app.emit("dev-chat", event);
     }

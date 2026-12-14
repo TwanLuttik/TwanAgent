@@ -12,16 +12,14 @@ use super::{
     emit_saved, record_round_usage, save, stopped, stopped_flag, LiveTurn, CONTEXT_LIMIT_MESSAGE,
 };
 
-pub(super) fn build_prompt(
+pub(super) fn agent_instructions(
     workspace: &Path,
-    transcript: &[Value],
-    compaction: Option<&super::super::types::DevCompaction>,
     system: &str,
     permission: &str,
     model: &str,
     plan: bool,
     conversation_id: &str,
-) -> Vec<Value> {
+) -> String {
     let base = if system.trim().is_empty() {
         let perm = match permission {
             "approve-all" => "File edits and shell commands run without asking.",
@@ -50,6 +48,20 @@ pub(super) fn build_prompt(
     } else {
         format!("{base}\n{block}")
     };
+    base
+}
+
+pub(super) fn build_prompt(
+    workspace: &Path,
+    transcript: &[Value],
+    compaction: Option<&super::super::types::DevCompaction>,
+    system: &str,
+    permission: &str,
+    model: &str,
+    plan: bool,
+    conversation_id: &str,
+) -> Vec<Value> {
+    let base = agent_instructions(workspace, system, permission, model, plan, conversation_id);
     let held = compaction.map(super::service_compaction);
     let context = twanagent_service::compact::messages_for_context(transcript, held.as_ref());
     let mut messages = vec![json!({ "role": "system", "content": base })];
@@ -382,21 +394,21 @@ mod tests {
         let workspace = dir.path().join("proj");
         std::fs::create_dir_all(&workspace).unwrap();
         let ws = workspace.to_str().unwrap();
-        let row = crate::dev::Conversation {
+        let row = crate::workspace::Conversation {
             id: "c1".into(),
             title: "Hello".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
             kind: "chat".into(),
             messages: vec![json!({ "role": "user", "content": "hi" })],
-            context_usage: Some(crate::dev::DevChatUsage {
+            context_usage: Some(crate::workspace::types::DevChatUsage {
                 prompt_tokens: 400_000,
                 completion_tokens: 10,
                 total_tokens: 400_010,
                 cache_read_tokens: 0,
                 cache_creation_tokens: 0,
             }),
-            compaction: Some(crate::dev::DevCompaction {
+            compaction: Some(crate::workspace::types::DevCompaction {
                 summary: "Read the first files.".into(),
                 through: 5,
             }),
@@ -411,7 +423,7 @@ mod tests {
             instructions: String::new(),
             parent_id: None,
         };
-        let store = crate::dev::conv::conv_store_dir(dir.path(), ws);
+        let store = crate::workspace::conv::conv_store_dir(dir.path(), ws);
         crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))
             .unwrap();
         let (tokens, compaction, window) = load_budget(dir.path(), ws, "c1");

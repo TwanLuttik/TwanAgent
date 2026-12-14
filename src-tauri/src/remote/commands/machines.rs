@@ -244,7 +244,7 @@ pub async fn dev_clone_remote_repo(
 ) -> Result<String> {
     let state = app.state::<AppState>();
     let work = super::server_work(&state);
-    let url = crate::dev::projects::validate_git_url_public(&url)?.to_string();
+    let url = crate::workspace::projects::validate_git_url_public(&url)?.to_string();
     let remote_path = config::validate_remote_path(&remote_path)?;
     let name = remote_path
         .rsplit('/')
@@ -318,7 +318,7 @@ fn register_remote_project(
         let canon = state.register_workspace(app, &mount)?;
         let conn = super::open_db(&state)?;
         let _ = crate::appdb::add_project_named(&conn, &canon, Some(name));
-        return Ok(crate::dev::path_string(&canon));
+        return Ok(crate::workspace::path_string(&canon));
     }
     let id = uuid::Uuid::new_v4().to_string();
     let mount = super::super::mount::mount_dir(&state.data_dir, &id);
@@ -329,7 +329,7 @@ fn register_remote_project(
     let canon = state.register_workspace(app, &mount)?;
     let conn = super::open_db(&state)?;
     let _ = crate::appdb::add_project_named(&conn, &canon, Some(name));
-    Ok(crate::dev::path_string(&canon))
+    Ok(crate::workspace::path_string(&canon))
 }
 
 /// Copy the open folder onto a paired server and open that copy as the project.
@@ -342,7 +342,7 @@ pub async fn dev_seed_project_on_server(
 ) -> Result<super::super::seed::SeededProject> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
-        let root = crate::dev::paths::expand_folder_path(&workspace)?;
+        let root = crate::workspace::paths::expand_folder_path(&workspace)?;
         if !root.is_dir() {
             return Err(Error::Other("open a project folder first".into()));
         }
@@ -408,7 +408,7 @@ pub async fn dev_workspace_remote(
 ) -> Result<Option<super::WorkspaceRemote>> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
-        let root = crate::dev::paths::expand_folder_path(&workspace)?;
+        let root = crate::workspace::paths::expand_folder_path(&workspace)?;
         let conn = super::work_db(&work)?;
         let Some(project) = config::remote_project_by_mount(&conn, &root)? else {
             return Ok(None);
@@ -451,7 +451,7 @@ pub async fn dev_warm_workspace_link(
 ) -> Result<bool> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
-        let root = crate::dev::paths::expand_folder_path(&workspace)?;
+        let root = crate::workspace::paths::expand_folder_path(&workspace)?;
         let conn = super::work_db(&work)?;
         let Some(project) = config::remote_project_by_mount(&conn, &root)? else {
             return Ok(false);

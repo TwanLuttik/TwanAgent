@@ -119,6 +119,11 @@ pub trait Workspace {
 
 pub trait ToolHost {
     fn allow_shell(&self, command: &str) -> bool;
+    /// A tool this process runs itself. `None` leaves the workspace tools in charge.
+    /// Git, plan, subagents, journey notes, and web search use this on the desktop.
+    fn extra(&self, _name: &str, _arguments: &str) -> Option<String> {
+        None
+    }
 }
 
 pub struct LocalWorkspace {
@@ -180,6 +185,9 @@ pub fn dispatch(
             .unwrap_or("")
             .to_string()
     };
+    if let Some(text) = host.extra(name, arguments) {
+        return Ok(text);
+    }
     if permission == "read-only" && matches!(name, "write_file" | "edit_file" | "run_command") {
         return Ok(format!("Error: {name} is blocked in read-only mode."));
     }
@@ -387,5 +395,26 @@ mod tests {
             std::fs::read_to_string(dir.path().join("ticket.rs")).unwrap(),
             "fn checked_in() { true }\n"
         );
+    }
+
+    #[test]
+    fn an_extra_tool_answers_before_the_unknown_tool_message() {
+        let dir = tempfile::tempdir().unwrap();
+        struct Extra;
+        impl ToolHost for Extra {
+            fn allow_shell(&self, _command: &str) -> bool {
+                false
+            }
+            fn extra(&self, name: &str, _arguments: &str) -> Option<String> {
+                (name == "git_status").then(|| "clean".into())
+            }
+        }
+        let workspace = LocalWorkspace {
+            root: dir.path().to_path_buf(),
+        };
+        let found = dispatch(&workspace, &Extra, "approve-all", "git_status", "{}").unwrap();
+        assert_eq!(found, "clean");
+        let missing = dispatch(&workspace, &Extra, "approve-all", "not_a_tool", "{}").unwrap();
+        assert_eq!(missing, "Unknown tool: not_a_tool");
     }
 }

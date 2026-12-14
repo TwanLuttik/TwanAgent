@@ -8,7 +8,7 @@ use super::{
     set_mcp_project, set_setting, set_skill_project, skill_states, AccountUsageSample, McpDraft,
     McpListRow, SkillState,
 };
-use crate::dev::{expand_folder_path, FolderSuggestion};
+use crate::workspace::{expand_folder_path, FolderSuggestion};
 use crate::error::Result;
 use crate::state::AppState;
 
@@ -66,7 +66,7 @@ pub fn dev_account_usage_history(state: State<'_, AppState>) -> Result<Vec<Accou
     list_account_usage_samples(&conn)
 }
 
-fn catalog_conn(state: &AppState) -> Result<rusqlite::Connection> {
+fn catalog_conn(state: &AppState) -> Result<super::Conn> {
     let conn = open(&state.data_dir)?;
     ensure_imported(&conn)?;
     Ok(conn)

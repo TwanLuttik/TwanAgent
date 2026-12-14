@@ -159,7 +159,7 @@ pub async fn dev_sync_server_capabilities(
     let data_dir = work.data_dir.clone();
     crate::state::run_blocking(move || {
         if !signed.trim().is_empty() {
-            crate::dev::mcp_oauth::mcp_sign_in(signed.trim())?;
+            crate::workspace::mcp_oauth::mcp_sign_in(signed.trim())?;
         }
         let bundle = local_capability_bundle(&data_dir, replace)?;
         let conn = super::work_db(&work)?;
@@ -176,7 +176,7 @@ fn local_capability_bundle(
     data_dir: &std::path::Path,
     replace_configs: bool,
 ) -> Result<serde_json::Value> {
-    let home = crate::dev::paths::home_dir()
+    let home = crate::workspace::paths::home_dir()
         .ok_or_else(|| Error::Other("home folder is unknown".into()))?;
     let creds = std::fs::read_to_string(
         crate::grok_cli::grok_home()
@@ -192,13 +192,13 @@ fn local_capability_bundle(
     let conn = crate::appdb::open(data_dir)?;
     crate::appdb::ensure_imported(&conn)?;
     if crate::appdb::catalog_imported(&conn)? {
-        let existing = crate::dev::mcp::read_user_mcp(".grok/config.toml").unwrap_or_default();
+        let existing = crate::workspace::mcp::read_user_mcp(".grok/config.toml").unwrap_or_default();
         mcp.insert(
             ".grok/config.toml".to_string(),
             serde_json::Value::String(crate::appdb::grok_config_from_catalog(&conn, &existing)?),
         );
         for rel in [".cursor/mcp.json", ".claude.json"] {
-            let Ok(text) = crate::dev::mcp::read_user_mcp(rel) else {
+            let Ok(text) = crate::workspace::mcp::read_user_mcp(rel) else {
                 continue;
             };
             let Some(cleared) = clear_mcp_servers_json(&text) else {
@@ -207,20 +207,20 @@ fn local_capability_bundle(
             mcp.insert(rel.to_string(), serde_json::Value::String(cleared));
         }
     } else {
-        for rel in crate::dev::mcp::USER_MCP_FILES {
-            if let Ok(text) = crate::dev::mcp::read_user_mcp(rel) {
+        for rel in crate::workspace::mcp::USER_MCP_FILES {
+            if let Ok(text) = crate::workspace::mcp::read_user_mcp(rel) {
                 mcp.insert((*rel).to_string(), serde_json::Value::String(text));
             }
         }
     }
     let grok = crate::grok_cli::grok_home().unwrap_or_else(|| home.join(".grok"));
-    let skills = crate::dev::skills::collect_skill_files(&home, &grok, None);
+    let skills = crate::workspace::skills::collect_skill_files(&home, &grok, None);
     let mut copied = Vec::new();
     for row in skills {
         if !row.home {
             continue;
         }
-        let Ok(contents) = crate::dev::skills::read_user_skill(&row.read_path) else {
+        let Ok(contents) = crate::workspace::skills::read_user_skill(&row.read_path) else {
             continue;
         };
         copied.push(serde_json::json!({

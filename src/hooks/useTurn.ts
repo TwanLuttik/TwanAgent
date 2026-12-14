@@ -2,7 +2,7 @@ import { type Dispatch, type RefObject, type SetStateAction } from "react";
 
 /** Chats the user just stopped. Late tool events must not turn the stop button back on. */
 const stoppedChats = new Set<string>();
-import { nextTopSort } from "../lib/all-projects";
+import { finishedSidebarTime, nextTopSort } from "../lib/all-projects";
 import { botHomeSnapshot, upsertBotHome } from "../lib/bot-homes";
 import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
@@ -557,6 +557,13 @@ function rememberChatSettings(
 
 /** Model id captured when a turn starts. Later composer changes do not rewrite that turn. */
 const turnModelByChat = new Map<string, string>();
+
+function noteConversationFinished(id: string, at: string) {
+  const rows = finishedSidebarTime(conversationsRef.current, id, at);
+  if (rows === conversationsRef.current) return;
+  conversationsRef.current = rows;
+  setConversations(rows);
+}
 
 function noteSentModel(chatId: string, modelId: string) {
   const sent = modelId.trim();
@@ -1631,6 +1638,7 @@ async function runTurn(
       ac.signal.removeEventListener("abort", onAbort);
       unlisten?.();
       if (turnEpoch.get(id) !== epoch) return;
+      noteConversationFinished(id, nowIso());
       stoppedChats.delete(id);
       if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
       clearRunning(id);
@@ -1750,6 +1758,7 @@ async function runTurn(
     }
     if (visible()) setFlash({ kind: "err", text: String(e) });
   } finally {
+    if (turnEpoch.get(id) === epoch) noteConversationFinished(id, nowIso());
     // Dropping the live entry first lets a deferred disk paint put the pre-send list back.
     keepShownTranscript(id, latestMessages);
     stoppedChats.delete(id);

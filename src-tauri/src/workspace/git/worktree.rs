@@ -136,7 +136,7 @@ pub fn external_worktree_root(data_dir: &Path, main_path: &Path) -> PathBuf {
         .unwrap_or_else(|| "project".into());
     let folder = projects::sanitize_project_name(&name).unwrap_or_else(|_| "project".into());
     let id =
-        crate::dev::paths::workspace_id(&crate::paths::native_source(&main_path.to_string_lossy()));
+        crate::workspace::paths::workspace_id(&crate::paths::native_source(&main_path.to_string_lossy()));
     data_dir.join(WORKTREE_DIR).join(format!("{folder}-{id}"))
 }
 
@@ -397,7 +397,7 @@ struct SizeCacheEntry {
 }
 
 fn size_cache_key(path: &str) -> String {
-    format!("dir-size.{}", crate::dev::paths::workspace_id(path))
+    format!("dir-size.{}", crate::workspace::paths::workspace_id(path))
 }
 
 fn read_size_cache(data_dir: &Path, path: &str) -> Option<SizeCacheEntry> {
@@ -566,7 +566,7 @@ pub fn remove_project_worktrees(target: &GitTarget, data_dir: &Path) -> Result<V
     for row in listed.iter().filter(|row| !row.main && !row.bare) {
         match git_run(target, &["worktree", "remove", "--", &row.path]) {
             Ok(_) => {
-                let _ = crate::dev::project_location::drop_project_chats(data_dir, &row.path);
+                let _ = crate::workspace::project_location::drop_project_chats(data_dir, &row.path);
                 removed.push(row.path.clone());
             }
             Err(_) => blocked.push(row.path.clone()),
@@ -670,7 +670,7 @@ fn file_identity(meta: &fs::Metadata) -> Option<u64> {
 
 fn app_data_size(data_dir: &Path, workspace: &Path) -> u64 {
     let id =
-        crate::dev::paths::workspace_id(&crate::paths::native_source(&workspace.to_string_lossy()));
+        crate::workspace::paths::workspace_id(&crate::paths::native_source(&workspace.to_string_lossy()));
     dir_size(&data_dir.join("dev").join(id))
 }
 

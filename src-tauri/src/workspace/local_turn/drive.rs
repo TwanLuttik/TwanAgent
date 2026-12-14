@@ -6,25 +6,16 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use super::super::types::DevToolCall;
-use super::context::{
-    build_prompt, context_failure_text, fit_prompt, load_budget, recover_overflow, Fit,
-};
 use super::subagent::{emit_subagent, spawn_subagent};
 use super::tools::{
-    ask_plan, cap_tool_text, capability_roots, commit_files, create_group_chat, git_target,
-    group_or_repo, list_group_chats, read_group_chat, run_shell, search, todo_text, turn_tools,
-    update_journey,
+    ask_plan, commit_files, create_group_chat, git_target, group_or_repo, list_group_chats,
+    read_group_chat, run_shell, search, todo_text, update_journey,
 };
-use super::{
-    assistant_value, close_dangling, emit, fail, hold_provider_outage, keep_partial,
-    normalize_permission, parse_args, publish, record_round_usage, retryable_model_error,
-    round_is_empty, stopped, str_arg, LiveTurn, LocalTurnStart, ProviderHold,
-    CONTEXT_LIMIT_MESSAGE, EMPTY_REPLY,
-};
+use super::{emit, parse_args, str_arg, LiveTurn};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
-fn turn_catalog(data_dir: &Path, project: &str) -> twanagent_service::capabilities::TurnCatalog {
+pub(super) fn turn_catalog(data_dir: &Path, project: &str) -> twanagent_service::capabilities::TurnCatalog {
     let Ok(conn) = crate::appdb::open(data_dir) else {
         eprintln!("mcp catalog was not opened");
         return twanagent_service::capabilities::TurnCatalog::default();
@@ -63,454 +54,6 @@ fn turn_catalog(data_dir: &Path, project: &str) -> twanagent_service::capabiliti
     }
 }
 
-pub(super) fn drive(
-    app: &AppHandle,
-    data_dir: &Path,
-    workspace: &Path,
-    request: &LocalTurnStart,
-    live: &Arc<LiveTurn>,
-) {
-    let id = request.conversation_id.trim();
-    let home = crate::dev::paths::home_dir().unwrap_or_default();
-    let roots = capability_roots(workspace);
-    let catalog = turn_catalog(data_dir, &request.workspace);
-    let _capabilities =
-        twanagent_service::capabilities::install_catalog(id, &roots, &home, &catalog);
-    let model = if request.model.trim().is_empty() {
-        "grok-4.6".to_string()
-    } else {
-        request.model.trim().to_string()
-    };
-    let provider = crate::model_providers::registry::find(&model);
-    let plan = crate::model_providers::registry::plan_mode(provider);
-    let permission = normalize_permission(&request.permission);
-    let mut transcript = super::prepare_transcript(
-        live,
-        data_dir,
-        &request.workspace,
-        id,
-        request.messages.clone(),
-    );
-    let (mut prompt_tokens, mut compaction, saved_window) =
-        load_budget(data_dir, &request.workspace, id);
-    let window = request
-        .context_window
-        .filter(|value| *value > 0)
-        .unwrap_or(saved_window);
-    let mut overflow_retries = 0u8;
-    let mut model_tries = 0u8;
-    let mut outage_tries = 0u32;
-    // No tool-round cap. Compaction bounds context, and the user stops a runaway turn.
-    loop {
-        if stopped(live) {
-            emit(app, id, "stopped", None, None, None);
-            return;
-        }
-        close_dangling(&mut transcript);
-        match fit_prompt(
-            app,
-            data_dir,
-            workspace,
-            &request.workspace,
-            id,
-            &model,
-            &request.effort,
-            window,
-            &live.cancel,
-            live,
-            &mut transcript,
-            &mut compaction,
-            &mut prompt_tokens,
-            None,
-        ) {
-            Fit::Ready => {}
-            Fit::Stopped => {
-                emit(app, id, "stopped", None, None, None);
-                return;
-            }
-            Fit::TooBig => {
-                fail(app, id, &mut transcript, CONTEXT_LIMIT_MESSAGE);
-                publish(
-                    app,
-                    data_dir,
-                    &request.workspace,
-                    id,
-                    live,
-                    &transcript,
-                    None,
-                    compaction.as_ref(),
-                );
-                return;
-            }
-        }
-        let prompt = build_prompt(
-            workspace,
-            &transcript,
-            compaction.as_ref(),
-            &request.system,
-            &permission,
-            &model,
-            plan,
-            id,
-        );
-        let round = match stream_round(
-            app,
-            id,
-            id,
-            None,
-            &model,
-            &request.effort,
-            window,
-            prompt,
-            &live.cancel,
-            request.journey_id.clone(),
-            false,
-            turn_tools(workspace, id),
-        )
-        .await_round()
-        {
-            Ok(round) => round,
-            Err(err) => {
-                let message = err.to_string();
-                if recover_overflow(
-                    app,
-                    data_dir,
-                    workspace,
-                    &request.workspace,
-                    id,
-                    &model,
-                    &request.effort,
-                    window,
-                    &live.cancel,
-                    live,
-                    &mut transcript,
-                    &mut compaction,
-                    &mut prompt_tokens,
-                    &mut overflow_retries,
-                    &message,
-                    None,
-                ) {
-                    continue;
-                }
-                if stopped(live) {
-                    publish(
-                        app,
-                        data_dir,
-                        &request.workspace,
-                        id,
-                        live,
-                        &transcript,
-                        None,
-                        compaction.as_ref(),
-                    );
-                    emit(app, id, "stopped", None, None, None);
-                    return;
-                }
-                match hold_provider_outage(app, id, &live.cancel, &mut outage_tries, &message) {
-                    ProviderHold::Retry => continue,
-                    ProviderHold::Stopped => {
-                        publish(
-                            app,
-                            data_dir,
-                            &request.workspace,
-                            id,
-                            live,
-                            &transcript,
-                            None,
-                            compaction.as_ref(),
-                        );
-                        emit(app, id, "stopped", None, None, None);
-                        return;
-                    }
-                    ProviderHold::Pass => {}
-                }
-                if model_tries < 1 && retryable_model_error(&message) {
-                    model_tries = 1;
-                    continue;
-                }
-                let text = context_failure_text(&message);
-                fail(app, id, &mut transcript, text);
-                publish(
-                    app,
-                    data_dir,
-                    &request.workspace,
-                    id,
-                    live,
-                    &transcript,
-                    None,
-                    compaction.as_ref(),
-                );
-                return;
-            }
-        };
-        record_round_usage(
-            data_dir,
-            &request.workspace,
-            id,
-            &model,
-            round.usage.as_ref(),
-        );
-        if stopped(live) || round.error.as_deref() == Some("Stopped.") {
-            keep_partial(&mut transcript, &round, &model);
-            publish(
-                app,
-                data_dir,
-                &request.workspace,
-                id,
-                live,
-                &transcript,
-                round.usage.as_ref(),
-                compaction.as_ref(),
-            );
-            emit(app, id, "stopped", None, None, None);
-            return;
-        }
-        if let Some(error) = round.error.clone() {
-            if recover_overflow(
-                app,
-                data_dir,
-                workspace,
-                &request.workspace,
-                id,
-                &model,
-                &request.effort,
-                window,
-                &live.cancel,
-                live,
-                &mut transcript,
-                &mut compaction,
-                &mut prompt_tokens,
-                &mut overflow_retries,
-                &error,
-                None,
-            ) {
-                continue;
-            }
-            if stopped(live) {
-                publish(
-                    app,
-                    data_dir,
-                    &request.workspace,
-                    id,
-                    live,
-                    &transcript,
-                    round.usage.as_ref(),
-                    compaction.as_ref(),
-                );
-                emit(app, id, "stopped", None, None, None);
-                return;
-            }
-            match hold_provider_outage(app, id, &live.cancel, &mut outage_tries, &error) {
-                ProviderHold::Retry => continue,
-                ProviderHold::Stopped => {
-                    publish(
-                        app,
-                        data_dir,
-                        &request.workspace,
-                        id,
-                        live,
-                        &transcript,
-                        round.usage.as_ref(),
-                        compaction.as_ref(),
-                    );
-                    emit(app, id, "stopped", None, None, None);
-                    return;
-                }
-                ProviderHold::Pass => {}
-            }
-            if model_tries < 1 && retryable_model_error(&error) {
-                model_tries = 1;
-                continue;
-            }
-            let text = context_failure_text(&error);
-            fail(app, id, &mut transcript, text);
-            publish(
-                app,
-                data_dir,
-                &request.workspace,
-                id,
-                live,
-                &transcript,
-                round.usage.as_ref(),
-                compaction.as_ref(),
-            );
-            return;
-        }
-        if let Some(usage) = round.usage.as_ref() {
-            prompt_tokens = usage.prompt_tokens;
-        }
-        overflow_retries = 0;
-        outage_tries = 0;
-        // A blank round is usually a dropped final message or a one-off empty completion.
-        // Ask once more before ending the turn. The webview loop already did this.
-        if round_is_empty(&round) && model_tries < 1 && !stopped(live) {
-            model_tries = 1;
-            continue;
-        }
-        model_tries = 0;
-        if round.tool_calls.is_empty() {
-            if round_is_empty(&round) {
-                fail(app, id, &mut transcript, EMPTY_REPLY);
-            } else {
-                transcript.push(assistant_value(
-                    &round.text,
-                    &round.reasoning,
-                    &[],
-                    &round.thinking,
-                    &round.reasoning_items,
-                    &model,
-                ));
-                // The full transcript save is large after a tool round. Send the
-                // answer by itself first, or the window keeps the tool list and
-                // the reply appears only on the next launch.
-                if !round.text.trim().is_empty() {
-                    emit(app, id, "reply", Some(round.text.clone()), None, None);
-                }
-            }
-            publish(
-                app,
-                data_dir,
-                &request.workspace,
-                id,
-                live,
-                &transcript,
-                round.usage.as_ref(),
-                compaction.as_ref(),
-            );
-            emit(app, id, "done", None, None, None);
-            return;
-        }
-        transcript.push(assistant_value(
-            &round.text,
-            &round.reasoning,
-            &round.tool_calls,
-            &round.thinking,
-            &round.reasoning_items,
-            &model,
-        ));
-        publish(
-            app,
-            data_dir,
-            &request.workspace,
-            id,
-            live,
-            &transcript,
-            round.usage.as_ref(),
-            compaction.as_ref(),
-        );
-        let mut contents = Vec::with_capacity(round.tool_calls.len());
-        let mut spawn_waits: Vec<(usize, std::thread::JoinHandle<String>)> = Vec::new();
-        for call in &round.tool_calls {
-            if stopped(live) {
-                contents.push("Skipped: stopped.".to_string());
-                continue;
-            }
-            emit(
-                app,
-                id,
-                "tool",
-                Some(call.name.clone()),
-                Some(call.clone()),
-                None,
-            );
-            if call.name == "spawn_subagent" && request.allow_spawn {
-                let app_child = app.clone();
-                let conversation_id = id.to_string();
-                let workspace_child = workspace.to_path_buf();
-                let data_child = data_dir.to_path_buf();
-                let workspace_key = request.workspace.clone();
-                let arguments = call.arguments.clone();
-                let call_id = call.id.clone();
-                let permission_child = permission.clone();
-                let journey_child = request.journey_id.clone();
-                let model_child = model.clone();
-                let effort_child = request.effort.clone();
-                let window_child = request.context_window;
-                let live_child = live.clone();
-                let plan_child = plan;
-                let index = contents.len();
-                spawn_waits.push((
-                    index,
-                    std::thread::spawn(move || {
-                        spawn_subagent(
-                            &app_child,
-                            &conversation_id,
-                            &workspace_child,
-                            &data_child,
-                            &workspace_key,
-                            &arguments,
-                            &call_id,
-                            &permission_child,
-                            journey_child.as_deref(),
-                            plan_child,
-                            true,
-                            &model_child,
-                            &effort_child,
-                            window_child,
-                            &live_child,
-                        )
-                    }),
-                ));
-                contents.push(String::new());
-                continue;
-            }
-            contents.push(run_tool(
-                app,
-                id,
-                id,
-                workspace,
-                data_dir,
-                &request.workspace,
-                call,
-                &permission,
-                request.journey_id.as_deref(),
-                plan,
-                request.allow_spawn,
-                &model,
-                &request.effort,
-                request.context_window,
-                live,
-            ));
-        }
-        for (index, wait) in spawn_waits {
-            let summary = wait
-                .join()
-                .unwrap_or_else(|_| "Error: the subagent stopped unexpectedly".into());
-            if let Some(slot) = contents.get_mut(index) {
-                *slot = summary;
-            }
-        }
-        for (call, content) in round.tool_calls.iter().zip(contents.iter()) {
-            if content.starts_with("Wrote ")
-                || content.starts_with("Edited ")
-                || content.starts_with("Committed ")
-                || call.name == "run_command"
-            {
-                emit(app, id, "refresh", None, None, None);
-            }
-            let stored = if content.is_empty() {
-                "Error: the command did not finish.".to_string()
-            } else {
-                cap_tool_text(&content)
-            };
-            transcript.push(json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": stored,
-            }));
-            publish(
-                app,
-                data_dir,
-                &request.workspace,
-                id,
-                live,
-                &transcript,
-                None,
-                compaction.as_ref(),
-            );
-        }
-    }
-}
 
 pub(super) struct Round {
     pub(super) text: String,
@@ -542,6 +85,8 @@ pub(super) struct RoundWait {
     /// A compaction summary must not paint the chat as if the model were answering.
     quiet: bool,
     extra_tools: Vec<Value>,
+    /// When set, parent chunks go here instead of the chat event. The service loop emits them.
+    relay: Option<std::sync::mpsc::Sender<(String, String)>>,
 }
 
 impl RoundWait {
@@ -559,6 +104,7 @@ impl RoundWait {
             journey_id,
             quiet,
             extra_tools,
+            relay,
         } = self;
         let state = app.state::<AppState>();
         let progress_app = app.clone();
@@ -601,6 +147,16 @@ impl RoundWait {
             }),
             move |progress| {
                 if quiet || progress.text.is_empty() {
+                    return;
+                }
+                if let Some(relay) = relay.as_ref() {
+                    if progress.kind == "delta" {
+                        streamed_text_progress.store(true, Ordering::Relaxed);
+                    }
+                    if progress.kind == "reasoning" {
+                        streamed_reasoning_progress.store(true, Ordering::Relaxed);
+                    }
+                    let _ = relay.send((progress.kind.to_string(), progress.text.clone()));
                     return;
                 }
                 if let Some(child_id) = progress_child.as_deref() {
@@ -682,7 +238,41 @@ pub(super) fn stream_round(
         journey_id,
         quiet,
         extra_tools,
+        relay: None,
     }
+}
+
+/// Stream on another thread and report chunks here, so the service loop can emit them.
+pub(super) fn await_round_reporting(
+    wait: RoundWait,
+    mut report: impl FnMut(&str, &str),
+) -> Result<Round> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut wait = wait;
+    wait.relay = Some(tx);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = wait.await_round();
+        let _ = done_tx.send(result);
+    });
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(5)) {
+            Ok((kind, text)) => report(&kind, &text),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if worker.is_finished() {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = worker.join();
+    while let Ok((kind, text)) = rx.try_recv() {
+        report(&kind, &text);
+    }
+    done_rx
+        .try_recv()
+        .unwrap_or_else(|_| Err(Error::Other("the model round stopped unexpectedly".into())))
 }
 
 pub(super) fn dispatch_file(
@@ -1017,7 +607,7 @@ mod tests {
         fs::write(api.join("hello.txt"), "hello from api\n").unwrap();
         let data = tempfile::tempdir().unwrap();
         let groups = tempfile::tempdir().unwrap();
-        let row = crate::dev::group::create_group(
+        let row = crate::workspace::group::create_group(
             data.path(),
             groups.path(),
             "apps",

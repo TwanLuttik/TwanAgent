@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::schema::{now_iso, path_key};
 use super::settings::{get_setting, set_setting};
 use super::sidebar::clear_sidebar;
-use crate::dev::{expand_folder_path, path_string, FolderSuggestion};
+use crate::workspace::{expand_folder_path, path_string, FolderSuggestion};
 use crate::error::{Error, Result};
 
 const LEGACY_IMPORTED_KEY: &str = "projects.legacy_imported";

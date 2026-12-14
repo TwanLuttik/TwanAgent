@@ -300,6 +300,12 @@ pub fn submit_streaming<W: Write>(
                             command,
                             description,
                         },
+                        // A local chat paints these. The hosted socket stays on the old frames.
+                        TurnEvent::Reasoning(_)
+                        | TurnEvent::Tool { .. }
+                        | TurnEvent::Refresh
+                        | TurnEvent::Reply(_)
+                        | TurnEvent::Saved { .. } => return,
                     };
                     if !record_live(&live_dir, &chat_id, turn_epoch, &frame) {
                         return;
@@ -812,20 +818,25 @@ fn run_bot_thread(
 }
 
 fn bot_event_frame(id: &str, event: TurnEvent) -> Option<ServerFrame> {
-    Some(match event {
-        TurnEvent::Delta(text) => ServerFrame::Delta { text },
-        TurnEvent::Status(text) => ServerFrame::Status { text },
-        TurnEvent::Error(message) => ServerFrame::Error { message },
-        TurnEvent::Done(conversation) => ServerFrame::Done { conversation },
+    match event {
+        TurnEvent::Delta(text) => Some(ServerFrame::Delta { text }),
+        TurnEvent::Status(text) => Some(ServerFrame::Status { text }),
+        TurnEvent::Error(message) => Some(ServerFrame::Error { message }),
+        TurnEvent::Done(conversation) => Some(ServerFrame::Done { conversation }),
         TurnEvent::ShellApproval {
             command,
             description,
-        } => ServerFrame::ShellApproval {
+        } => Some(ServerFrame::ShellApproval {
             conversation_id: id.to_string(),
             command,
             description,
-        },
-    })
+        }),
+        TurnEvent::Reasoning(_)
+        | TurnEvent::Tool { .. }
+        | TurnEvent::Refresh
+        | TurnEvent::Reply(_)
+        | TurnEvent::Saved { .. } => None,
+    }
 }
 
 /// Shell and cancel name a turn id. They do not need the project the turn was started in.
@@ -1618,11 +1629,13 @@ mod tests {
                     }),
                     serde_json::json!({ "role": "tool", "tool_call_id": "1", "content": "only-file" }),
                 ],
-                context_usage: Some(serde_json::json!({
-                    "prompt_tokens": 500_333,
-                    "completion_tokens": 1,
-                    "total_tokens": 500_334
-                })),
+                context_usage: Some(crate::store::ChatUsage {
+                    prompt_tokens: 500_333,
+                    completion_tokens: 1,
+                    total_tokens: 500_334,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                }),
                 compaction: None,
                 journey_id: None,
                 sort_order: 0,

@@ -579,7 +579,7 @@ fn cap_transcript(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::group::create_group;
+    use crate::workspace::group::create_group;
     use std::fs;
 
     fn temp_dir() -> tempfile::TempDir {
@@ -633,7 +633,7 @@ mod tests {
         fs::create_dir(&api).unwrap();
         fs::create_dir(&web).unwrap();
         let created = create_group(data.path(), projects.path(), "apps", &[api, web]).unwrap();
-        let layout = crate::dev::group::layout(std::path::Path::new(&created.path)).unwrap();
+        let layout = crate::workspace::group::layout(std::path::Path::new(&created.path)).unwrap();
         (data, projects, api_root, web_root, layout)
     }
 

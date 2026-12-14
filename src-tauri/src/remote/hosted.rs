@@ -69,7 +69,7 @@ fn emit_live_socket(
 ) {
     let _ = app.emit(
         "dev-live-socket",
-        crate::dev::types::DevLiveSocketEvent {
+        crate::workspace::types::DevLiveSocketEvent {
             stream_id: stream_id.to_string(),
             conversation_id: conversation_id.to_string(),
             port,
@@ -99,7 +99,7 @@ fn emit_hosted_epoch(
 ) {
     let _ = app.emit(
         "dev-chat",
-        crate::dev::types::DevChatEvent {
+        crate::workspace::types::DevChatEvent {
             stream_id: stream_id.to_string(),
             kind: kind.to_string(),
             text,
@@ -1038,7 +1038,7 @@ fn note_watched_task(
     } else {
         "done"
     };
-    crate::dev::bot_home::note_task(app, data_dir, &job.pool, &bot_id, task_id, status);
+    crate::workspace::bot_home::note_task(app, data_dir, &job.pool, &bot_id, task_id, status);
 }
 
 fn bot_settings(job: &HostedJob, id: &str) -> (String, String, String, Option<u64>) {
@@ -1080,7 +1080,7 @@ fn answer_remote_start_task(
         return;
     };
     let (model, effort, permission, window) = bot_settings(&job, &bot_id);
-    let answer = crate::dev::bot_home::begin_project_turn(
+    let answer = crate::workspace::bot_home::begin_project_turn(
         &app,
         &data_dir,
         &job.pool,
@@ -1324,62 +1324,20 @@ pub fn dev_hosted_unfollow(stream_id: String) {
 
 fn summary_from_hosted(
     row: &twanagent_service::ConversationSummary,
-) -> crate::dev::ConversationSummary {
-    crate::dev::ConversationSummary {
-        id: row.id.clone(),
-        title: row.title.clone(),
-        created_at: row.created_at.clone(),
-        updated_at: row.updated_at.clone(),
-        kind: if row.kind.is_empty() {
-            "chat".into()
-        } else {
-            row.kind.clone()
-        },
-        journey_id: row.journey_id.clone(),
-        sort_order: row.sort_order,
-        effort: row.effort.clone(),
-        model: row.model.clone(),
-        models_used: row.models_used.clone(),
-        context_window: row.context_window,
-        permission: row.permission.clone(),
-        archived: row.archived,
-        preview: String::new(),
-        instructions: row.instructions.clone(),
-        parent_id: row.parent_id.clone(),
+) -> crate::workspace::ConversationSummary {
+    let mut summary = row.clone();
+    if summary.kind.is_empty() {
+        summary.kind = "chat".into();
     }
+    summary
 }
 
-fn conversation_from_hosted(row: &twanagent_service::Conversation) -> crate::dev::Conversation {
-    crate::dev::Conversation {
-        id: row.id.clone(),
-        title: row.title.clone(),
-        created_at: row.created_at.clone(),
-        updated_at: row.updated_at.clone(),
-        kind: if row.kind.is_empty() {
-            "chat".into()
-        } else {
-            row.kind.clone()
-        },
-        messages: row.messages.clone(),
-        context_usage: row
-            .context_usage
-            .as_ref()
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
-        compaction: row
-            .compaction
-            .as_ref()
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
-        journey_id: row.journey_id.clone(),
-        sort_order: row.sort_order,
-        effort: row.effort.clone(),
-        model: row.model.clone(),
-        models_used: row.models_used.clone(),
-        context_window: row.context_window,
-        permission: row.permission.clone(),
-        archived: row.archived,
-        instructions: row.instructions.clone(),
-        parent_id: row.parent_id.clone(),
+fn conversation_from_hosted(row: &twanagent_service::Conversation) -> crate::workspace::Conversation {
+    let mut conversation = row.clone();
+    if conversation.kind.is_empty() {
+        conversation.kind = "chat".into();
     }
+    conversation
 }
 
 fn remember_hosted_value(data_dir: &std::path::Path, workspace: &str, value: &serde_json::Value) {
@@ -1432,8 +1390,8 @@ pub async fn dev_hosted_sidebar_cached(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<(
-    Vec<crate::dev::ConversationSummary>,
-    Vec<crate::dev::Journey>,
+    Vec<crate::workspace::ConversationSummary>,
+    Vec<crate::workspace::Journey>,
 )> {
     let data_dir = state.data_dir.clone();
     crate::state::run_blocking(move || {
@@ -1589,7 +1547,7 @@ pub async fn dev_hosted_conversation_cached(
     state: State<'_, AppState>,
     workspace: String,
     id: String,
-) -> Result<Option<crate::dev::Conversation>> {
+) -> Result<Option<crate::workspace::Conversation>> {
     let data_dir = state.data_dir.clone();
     crate::state::run_blocking(move || {
         let conn = crate::appdb::open(&data_dir)?;

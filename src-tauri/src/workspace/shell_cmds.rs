@@ -3,7 +3,7 @@
 
 use tauri::{AppHandle, Emitter, State};
 
-use crate::dev::off_main;
+use crate::workspace::off_main;
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
@@ -23,8 +23,8 @@ fn browser_url(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod url_tests {
     use super::browser_url;
-    use crate::dev::commands::{named_project_rows, same_project_path};
-    use crate::dev::projects::FolderSuggestion;
+    use crate::workspace::commands::{named_project_rows, same_project_path};
+    use crate::workspace::projects::FolderSuggestion;
     use crate::remote::config::RemoteProject;
 
     #[test]
@@ -68,13 +68,13 @@ pub fn dev_reveal_folder(state: State<'_, AppState>, path: String) -> Result<()>
     if crate::remote::project_for_workspace(&state, &root)?.is_some() {
         return Err(Error::Other("this project lives on a server".into()));
     }
-    crate::dev::mcp::open_path(&root)
+    crate::workspace::mcp::open_path(&root)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_open_url(url: String) -> Result<()> {
     let url = browser_url(&url)?;
-    let status = crate::dev::mcp::open_with(&url);
+    let status = crate::workspace::mcp::open_with(&url);
     match status {
         Ok(code) if code.success() => Ok(()),
         Ok(_) => Err(Error::Other("could not open the link".into())),
@@ -84,7 +84,7 @@ pub fn dev_open_url(url: String) -> Result<()> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_stop_command(id: String) -> Result<()> {
-    crate::dev::cmd::stop_command(&id)
+    crate::workspace::cmd::stop_command(&id)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -107,7 +107,7 @@ pub async fn dev_run_command(
             }
             let _ = app.emit(
                 "dev-command",
-                crate::dev::types::DevCommandEvent {
+                crate::workspace::types::DevCommandEvent {
                     stream_id: stream.clone(),
                     kind: kind.into(),
                     text,
@@ -117,7 +117,7 @@ pub async fn dev_run_command(
         };
         emit("start", None, None);
         let Some(project) = remote else {
-            let text = crate::dev::cmd::run_command_streaming(&root, &command, &stream, |chunk| {
+            let text = crate::workspace::cmd::run_command_streaming(&root, &command, &stream, |chunk| {
                 emit("data", Some(chunk.to_string()), None);
             })?;
             emit("exit", None, None);

@@ -3,9 +3,9 @@
 
 use tauri::State;
 
-use crate::dev::off_main;
-use crate::dev::types::{DevEntry, FilePreview, TreeSnapshot};
-use crate::dev::workspace_fs::WorkspaceFiles;
+use crate::workspace::off_main;
+use crate::workspace::types::{DevEntry, FilePreview, TreeSnapshot};
+use crate::workspace::workspace_fs::WorkspaceFiles;
 use crate::error::Result;
 use crate::state::AppState;
 
@@ -99,40 +99,40 @@ pub async fn dev_read_pdf(
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_read_user_mcp(path: String) -> Result<String> {
-    crate::dev::mcp::read_user_mcp(&path)
+    crate::workspace::mcp::read_user_mcp(&path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_write_user_mcp(path: String, contents: String) -> Result<()> {
-    crate::dev::mcp::write_user_mcp(&path, &contents)
+    crate::workspace::mcp::write_user_mcp(&path, &contents)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_open_user_mcp(path: String) -> Result<()> {
-    crate::dev::mcp::open_user_mcp(&path)
+    crate::workspace::mcp::open_user_mcp(&path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_mcp_auth_names() -> Result<Vec<String>> {
-    crate::dev::mcp::mcp_auth_names()
+    crate::workspace::mcp::mcp_auth_names()
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_mcp_clear_auth(name: String) -> Result<()> {
-    crate::dev::mcp::mcp_clear_auth(&name)
+    crate::workspace::mcp::mcp_clear_auth(&name)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dev_mcp_sign_in(name: String) -> Result<()> {
     let server = name.trim().to_string();
-    off_main(move || crate::dev::mcp_oauth::mcp_sign_in(&server)).await
+    off_main(move || crate::workspace::mcp_oauth::mcp_sign_in(&server)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_list_skill_files(
     state: State<'_, AppState>,
     workspace: Option<String>,
-) -> Result<Vec<crate::dev::skills::SkillFileRow>> {
+) -> Result<Vec<crate::workspace::skills::SkillFileRow>> {
     let root = match workspace
         .as_deref()
         .map(str::trim)
@@ -141,7 +141,7 @@ pub fn dev_list_skill_files(
         Some(path) => Some(state.require_workspace(path)?),
         None => None,
     };
-    crate::dev::skills::list_skill_files(root.as_deref())
+    crate::workspace::skills::list_skill_files(root.as_deref())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -151,7 +151,7 @@ pub fn dev_load_skill(
     name: String,
 ) -> Result<String> {
     let root = state.require_workspace(&workspace)?;
-    let home = crate::dev::paths::home_dir().unwrap_or_default();
+    let home = crate::workspace::paths::home_dir().unwrap_or_default();
     let conn = crate::appdb::open(&state.data_dir)?;
     crate::appdb::ensure_imported(&conn)?;
     let disabled = crate::appdb::disabled_skill_names(&conn, &workspace)?;
@@ -162,12 +162,12 @@ pub fn dev_load_skill(
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_read_user_skill(path: String) -> Result<String> {
-    crate::dev::skills::read_user_skill(&path)
+    crate::workspace::skills::read_user_skill(&path)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_write_user_skill(path: String, contents: String) -> Result<()> {
-    crate::dev::skills::write_user_skill(&path, &contents)
+    crate::workspace::skills::write_user_skill(&path, &contents)
 }
 
 #[tauri::command(rename_all = "snake_case")]

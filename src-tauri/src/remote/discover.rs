@@ -62,7 +62,7 @@ pub fn local_user() -> String {
 }
 
 pub fn default_key_path() -> Option<String> {
-    let home = crate::dev::paths::home_dir()?;
+    let home = crate::workspace::paths::home_dir()?;
     for name in ["id_ed25519", "id_rsa"] {
         let path = home.join(".ssh").join(name);
         if path.is_file() {
@@ -173,7 +173,7 @@ fn resolve_ssh(host: &str) -> Option<SocketAddr> {
 /// Hostnames from `~/.ssh/config`. These are the servers the user already uses,
 /// including ones that are not on the current LAN.
 pub fn known_ssh_hosts() -> Vec<(String, String)> {
-    let Some(home) = crate::dev::paths::home_dir() else {
+    let Some(home) = crate::workspace::paths::home_dir() else {
         return Vec::new();
     };
     let Ok(text) = std::fs::read_to_string(home.join(".ssh").join("config")) else {

@@ -755,7 +755,7 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 fn inside(root: &Path, path: &Path) -> bool {
-    path == root || path.starts_with(root)
+    crate::paths::is_under(path, root)
 }
 
 #[cfg(test)]
@@ -1034,11 +1034,18 @@ mod tests {
 }
 
 fn normalize(rel: &str) -> Result<PathBuf> {
+    if rel.contains('\0') {
+        return Err(Error::Other("invalid path".into()));
+    }
     let trimmed = rel.trim();
     if trimmed.is_empty() || trimmed == "." {
         return Ok(PathBuf::new());
     }
-    if trimmed.starts_with('/') || trimmed.starts_with('\\') || Path::new(trimmed).is_absolute() {
+    if trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || Path::new(trimmed).is_absolute()
+        || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
+    {
         return Err(Error::Other(
             "path must be relative to the workspace".into(),
         ));

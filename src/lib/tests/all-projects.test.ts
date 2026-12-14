@@ -42,6 +42,7 @@ import {
   sidebarThreads,
   withRemoteServers,
   nextTopSort,
+  finishedSidebarTime,
   orderSidebarChats,
   archiveTargets,
   chatSelectionKey,
@@ -74,6 +75,20 @@ function journey(id: string, title = id): JourneySummary {
     collapsed: false,
   };
 }
+
+describe("finishedSidebarTime", () => {
+  it("moves the sidebar clock to the finish and leaves an older stamp alone", () => {
+    const rows = [
+      { ...chat("live", "Now"), updated_at: "2026-04-02T10:00:00Z" },
+      { ...chat("done", "Done"), updated_at: "2026-04-02T12:00:00Z" },
+    ];
+    const finished = finishedSidebarTime(rows, "live", "2026-04-02T10:12:00Z");
+    assert.equal(finished[0]?.updated_at, "2026-04-02T10:12:00Z");
+    assert.equal(finished[1], rows[1]);
+    assert.equal(finishedSidebarTime(finished, "done", "2026-04-02T11:00:00Z"), finished);
+    assert.equal(finishedSidebarTime(rows, "missing", "2026-04-02T10:12:00Z"), rows);
+  });
+});
 
 describe("orderSidebarChats", () => {
   it("keeps the stored place until finished order is on", () => {

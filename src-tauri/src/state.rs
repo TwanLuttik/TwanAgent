@@ -32,7 +32,7 @@ pub fn app_data_dir() -> PathBuf {
 impl AppState {
     pub fn load(data_dir: PathBuf) -> Self {
         let _ = APP_DATA_DIR.set(data_dir.clone());
-        let location = crate::dev::project_location::prepare(&data_dir);
+        let location = crate::workspace::project_location::prepare(&data_dir);
         let opened = OpenedRoots::load(&data_dir, location.root.clone());
         if let Ok(conn) = appdb::open(&data_dir) {
             let opened_paths: Vec<String> = opened
@@ -40,7 +40,7 @@ impl AppState {
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect();
-            if let Err(err) = crate::dev::group::load(&data_dir) {
+            if let Err(err) = crate::workspace::group::load(&data_dir) {
                 eprintln!("project groups were not loaded: {err}");
             }
             if let Err(err) = appdb::import_legacy_projects(

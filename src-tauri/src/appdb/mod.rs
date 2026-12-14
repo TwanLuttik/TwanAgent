@@ -17,7 +17,7 @@ pub use projects::{
     add_project, add_project_named, import_legacy_projects, list_projects, project_key_public,
     remove_project, rename_project_path, reorder_projects,
 };
-pub use schema::{db_path, delete_provider_key, get_provider_key, open, set_provider_key};
+pub use schema::{db_path, delete_provider_key, get_provider_key, open, set_provider_key, Conn};
 pub use settings::{
     forget_project_paths, get_account_usage, get_actions, get_pull_requests, get_setting,
     list_account_usage_samples, previous_paths_for, project_path_moves, remember_project_move,
@@ -39,8 +39,34 @@ mod tests {
 
     use rusqlite::Connection;
 
-    use crate::dev::path_string;
+    use crate::workspace::path_string;
     use tempfile::tempdir;
+
+    #[test]
+    fn the_app_database_reuses_a_connection() {
+        let data = tempdir().unwrap();
+        let first = schema::open_cached(data.path()).unwrap();
+        first
+            .execute_batch("CREATE TEMP TABLE marker (id INTEGER);")
+            .unwrap();
+        // A second checkout must not wait on the first.
+        let second = schema::open_cached(data.path()).unwrap();
+        assert!(second
+            .query_row("SELECT COUNT(*) FROM temp.marker", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .is_err());
+        drop(first);
+        let third = schema::open_cached(data.path()).unwrap();
+        third
+            .query_row("SELECT COUNT(*) FROM temp.marker", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        drop(second);
+        drop(third);
+        schema::clear_cached(data.path());
+    }
 
     #[test]
     fn projects_roundtrip_and_are_unique_by_path() {
@@ -74,7 +100,7 @@ mod tests {
         let to = tempdir().unwrap();
         let conn = open(data.path()).unwrap();
         let added = add_project(&conn, from.path()).unwrap();
-        let chat = crate::dev::ConversationSummary {
+        let chat = crate::workspace::ConversationSummary {
             id: "c1".into(),
             title: "Hello".into(),
             created_at: "t0".into(),
@@ -178,7 +204,7 @@ mod tests {
     fn sidebar_index_replaces_one_project_and_keeps_the_other() {
         let data = tempdir().unwrap();
         let conn = open(data.path()).unwrap();
-        let chat = crate::dev::ConversationSummary {
+        let chat = crate::workspace::ConversationSummary {
             id: "c1".into(),
             title: "Hello".into(),
             created_at: "t0".into(),
@@ -196,7 +222,7 @@ mod tests {
             instructions: String::new(),
             parent_id: None,
         };
-        let journey = crate::dev::Journey {
+        let journey = crate::workspace::Journey {
             id: "j1".into(),
             title: "Work".into(),
             created_at: "t0".into(),
@@ -217,7 +243,7 @@ mod tests {
         assert!(!sidebar_is_cloud(&conn, "/app/alpha").unwrap());
         replace_sidebar_source(&conn, "/app/alpha", &[chat.clone()], &[], true).unwrap();
         assert!(sidebar_is_cloud(&conn, "/app/alpha").unwrap());
-        let transcript = crate::dev::Conversation {
+        let transcript = crate::workspace::Conversation {
             id: chat.id.clone(),
             title: chat.title.clone(),
             created_at: chat.created_at.clone(),
@@ -252,8 +278,8 @@ mod tests {
         assert!(sidebar_cached(&conn, "/app/beta").unwrap());
     }
 
-    fn chat(id: &str, title: &str, updated_at: &str) -> crate::dev::ConversationSummary {
-        crate::dev::ConversationSummary {
+    fn chat(id: &str, title: &str, updated_at: &str) -> crate::workspace::ConversationSummary {
+        crate::workspace::ConversationSummary {
             id: id.into(),
             title: title.into(),
             created_at: "t0".into(),
@@ -277,7 +303,7 @@ mod tests {
     fn upsert_sidebar_conversation_updates_one_row_and_does_not_mark_uncached() {
         let data = tempdir().unwrap();
         let conn = open(data.path()).unwrap();
-        let journey = crate::dev::Journey {
+        let journey = crate::workspace::Journey {
             id: "j1".into(),
             title: "Work".into(),
             created_at: "t0".into(),

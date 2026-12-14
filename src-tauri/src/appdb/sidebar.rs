@@ -20,8 +20,8 @@ pub fn sidebar_cached(conn: &Connection, project: &str) -> Result<bool> {
 pub fn replace_sidebar(
     conn: &Connection,
     project: &str,
-    conversations: &[crate::dev::ConversationSummary],
-    journeys: &[crate::dev::Journey],
+    conversations: &[crate::workspace::ConversationSummary],
+    journeys: &[crate::workspace::Journey],
 ) -> Result<()> {
     replace_sidebar_source(conn, project, conversations, journeys, false)
 }
@@ -32,7 +32,7 @@ pub fn replace_sidebar(
 pub fn upsert_sidebar_conversation(
     conn: &Connection,
     project: &str,
-    row: &crate::dev::ConversationSummary,
+    row: &crate::workspace::ConversationSummary,
 ) -> Result<()> {
     let key = project_key(project);
     conn.execute(
@@ -76,7 +76,7 @@ pub fn upsert_sidebar_conversation(
             row.permission,
             if row.archived { 1 } else { 0 },
             row.preview,
-            crate::dev::models_used_to_db(&row.models_used),
+            crate::workspace::models_used_to_db(&row.models_used),
             row.instructions.trim(),
             row.parent_id
                 .as_deref()
@@ -90,8 +90,8 @@ pub fn upsert_sidebar_conversation(
 pub fn replace_sidebar_source(
     conn: &Connection,
     project: &str,
-    conversations: &[crate::dev::ConversationSummary],
-    journeys: &[crate::dev::Journey],
+    conversations: &[crate::workspace::ConversationSummary],
+    journeys: &[crate::workspace::Journey],
     cloud: bool,
 ) -> Result<()> {
     let key = project_key(project);
@@ -130,7 +130,7 @@ pub fn replace_sidebar_source(
                 row.permission,
                 if row.archived { 1 } else { 0 },
                 row.preview,
-                crate::dev::models_used_to_db(&row.models_used),
+                crate::workspace::models_used_to_db(&row.models_used),
                 row.instructions.trim(),
                 row.parent_id
                     .as_deref()
@@ -181,7 +181,7 @@ pub fn sidebar_is_cloud(conn: &Connection, project: &str) -> Result<bool> {
 pub fn sidebar_transcript_by_id(
     conn: &Connection,
     id: &str,
-) -> Result<Option<crate::dev::Conversation>> {
+) -> Result<Option<crate::workspace::Conversation>> {
     let id = id.trim();
     if id.is_empty() {
         return Ok(None);
@@ -204,7 +204,7 @@ pub fn sidebar_transcript(
     conn: &Connection,
     project: &str,
     id: &str,
-) -> Result<Option<crate::dev::Conversation>> {
+) -> Result<Option<crate::workspace::Conversation>> {
     let body: Option<String> = conn
         .query_row(
             "SELECT body FROM sidebar_transcripts WHERE project_path = ?1 AND id = ?2",
@@ -221,7 +221,7 @@ pub fn sidebar_transcript(
 pub fn save_sidebar_transcript(
     conn: &Connection,
     project: &str,
-    conversation: &crate::dev::Conversation,
+    conversation: &crate::workspace::Conversation,
 ) -> Result<()> {
     let body = serde_json::to_string(conversation)?;
     conn.execute(
@@ -234,14 +234,14 @@ pub fn save_sidebar_transcript(
 
 /// Every indexed project, in sidebar order, with the chats and journeys already copied into app.db.
 /// A project that has never been indexed is left out. The caller still reads that project's store.
-pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::dev::SidebarProject>> {
+pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::workspace::SidebarProject>> {
     let projects = list_projects(conn)?;
     let mut chats = conn.prepare(
         "SELECT project_path, id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview, models_used, instructions, parent_id
          FROM sidebar_conversations ORDER BY project_path ASC, sort_order ASC, id ASC",
     )?;
     let chat_rows = chats.query_map([], conversation_summary_row)?;
-    let mut by_chat: std::collections::HashMap<String, Vec<crate::dev::ConversationSummary>> =
+    let mut by_chat: std::collections::HashMap<String, Vec<crate::workspace::ConversationSummary>> =
         std::collections::HashMap::new();
     for row in chat_rows {
         let (key, summary) = row?;
@@ -252,7 +252,7 @@ pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::dev::SidebarProj
          FROM sidebar_journeys ORDER BY project_path ASC, sort_order ASC, id ASC",
     )?;
     let journey_rows = journeys_stmt.query_map([], journey_row)?;
-    let mut by_journey: std::collections::HashMap<String, Vec<crate::dev::Journey>> =
+    let mut by_journey: std::collections::HashMap<String, Vec<crate::workspace::Journey>> =
         std::collections::HashMap::new();
     for row in journey_rows {
         let (key, journey) = row?;
@@ -277,7 +277,7 @@ pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::dev::SidebarProj
         if cloud {
             conversations.retain(|row| !is_local_cloud_draft(row));
         }
-        out.push(crate::dev::SidebarProject {
+        out.push(crate::workspace::SidebarProject {
             path: project.path,
             name: project.name,
             remote: cloud,
@@ -288,18 +288,18 @@ pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::dev::SidebarProj
     Ok(out)
 }
 
-fn is_local_cloud_draft(row: &crate::dev::ConversationSummary) -> bool {
+fn is_local_cloud_draft(row: &crate::workspace::ConversationSummary) -> bool {
     let title = row.title.trim();
     title.is_empty() || title == "New chat"
 }
 
 fn conversation_summary_row(
     row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<(String, crate::dev::ConversationSummary)> {
+) -> rusqlite::Result<(String, crate::workspace::ConversationSummary)> {
     let window: Option<i64> = row.get(10)?;
     Ok((
         row.get(0)?,
-        crate::dev::ConversationSummary {
+        crate::workspace::ConversationSummary {
             id: row.get(1)?,
             title: row.get(2)?,
             created_at: row.get(3)?,
@@ -313,7 +313,7 @@ fn conversation_summary_row(
             permission: row.get(11)?,
             archived: row.get::<_, i64>(12)? != 0,
             preview: row.get(13)?,
-            models_used: crate::dev::models_used_from_db(row.get(14)?),
+            models_used: crate::workspace::models_used_from_db(row.get(14)?),
             instructions: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
             parent_id: row
                 .get::<_, Option<String>>(16)?
@@ -323,10 +323,10 @@ fn conversation_summary_row(
     ))
 }
 
-fn journey_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, crate::dev::Journey)> {
+fn journey_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, crate::workspace::Journey)> {
     Ok((
         row.get(0)?,
-        crate::dev::Journey {
+        crate::workspace::Journey {
             id: row.get(1)?,
             title: row.get(2)?,
             created_at: row.get(3)?,
@@ -342,8 +342,8 @@ pub fn sidebar_for(
     conn: &Connection,
     project: &str,
 ) -> Result<(
-    Vec<crate::dev::ConversationSummary>,
-    Vec<crate::dev::Journey>,
+    Vec<crate::workspace::ConversationSummary>,
+    Vec<crate::workspace::Journey>,
 )> {
     let key = project_key(project);
     let mut chats = conn.prepare(
@@ -352,7 +352,7 @@ pub fn sidebar_for(
     )?;
     let chat_rows = chats.query_map([&key], |row| {
         let window: Option<i64> = row.get(9)?;
-        Ok(crate::dev::ConversationSummary {
+        Ok(crate::workspace::ConversationSummary {
             id: row.get(0)?,
             title: row.get(1)?,
             created_at: row.get(2)?,
@@ -366,7 +366,7 @@ pub fn sidebar_for(
             permission: row.get(10)?,
             archived: row.get::<_, i64>(11)? != 0,
             preview: row.get(12)?,
-            models_used: crate::dev::models_used_from_db(row.get(13)?),
+            models_used: crate::workspace::models_used_from_db(row.get(13)?),
             instructions: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
             parent_id: row
                 .get::<_, Option<String>>(15)?
@@ -383,7 +383,7 @@ pub fn sidebar_for(
          FROM sidebar_journeys WHERE project_path = ?1 ORDER BY sort_order ASC, id ASC",
     )?;
     let journey_rows = journeys_stmt.query_map([&key], |row| {
-        Ok(crate::dev::Journey {
+        Ok(crate::workspace::Journey {
             id: row.get(0)?,
             title: row.get(1)?,
             created_at: row.get(2)?,

@@ -254,7 +254,7 @@ pub async fn dev_sidebar_snapshot(
     state: State<'_, AppState>,
 ) -> Result<Vec<super::types::SidebarProject>> {
     let data_dir = state.data_dir.clone();
-    crate::dev::commands::off_main(move || {
+    crate::workspace::commands::off_main(move || {
         let conn = crate::appdb::open(&data_dir)?;
         crate::appdb::sidebar_snapshot(&conn)
     })
@@ -268,7 +268,7 @@ pub async fn dev_list_conversations(
 ) -> Result<Vec<ConversationSummary>> {
     let data_dir = state.data_dir.clone();
     let remote = remote_workspace(&state, &workspace);
-    crate::dev::commands::off_main(move || {
+    crate::workspace::commands::off_main(move || {
         list_conversations_blocking(&data_dir, &workspace, remote)
     })
     .await
@@ -280,26 +280,48 @@ fn list_conversations_blocking(
     remote: bool,
 ) -> Result<Vec<ConversationSummary>> {
     let conn = crate::appdb::open(data_dir)?;
-    if crate::appdb::sidebar_cached(&conn, workspace)? {
+    if remote {
+        if !crate::appdb::sidebar_cached(&conn, workspace)? {
+            return Ok(Vec::new());
+        }
         let rows = crate::appdb::sidebar_for(&conn, workspace)?.0;
         // A cloud cache written before the server answered can still hold an empty
         // "New chat" from the local mount. That row is not a cloud chat.
-        if remote {
-            return Ok(rows
-                .into_iter()
-                .filter(|row| !is_local_cloud_draft(row))
-                .collect());
+        return Ok(rows
+            .into_iter()
+            .filter(|row| !is_local_cloud_draft(row))
+            .collect());
+    }
+    // The index is written when the prompt is saved. The project database moves
+    // `updated_at` when the turn finishes. Read that clock, or the sidebar stays
+    // on the first prompt.
+    let fresh = load_summaries(data_dir, workspace)?;
+    if crate::appdb::sidebar_cached(&conn, workspace)? {
+        let cached = crate::appdb::sidebar_for(&conn, workspace)?.0;
+        if finish_times_match(&cached, &fresh) {
+            return Ok(cached);
         }
-        return Ok(rows);
     }
-    if remote {
-        return Ok(Vec::new());
-    }
-    let rows = load_summaries(data_dir, workspace)?;
     let journeys = store::with_conn(&conv_store_dir(data_dir, workspace), store::list_journeys)
         .unwrap_or_default();
-    let _ = crate::appdb::replace_sidebar(&conn, workspace, &rows, &journeys);
-    Ok(rows)
+    let _ = crate::appdb::replace_sidebar(&conn, workspace, &fresh, &journeys);
+    Ok(fresh)
+}
+
+/// True when every cached row still has the finish time stored on the chat.
+fn finish_times_match(
+    cached: &[ConversationSummary],
+    fresh: &[ConversationSummary],
+) -> bool {
+    if cached.len() != fresh.len() {
+        return false;
+    }
+    cached.iter().all(|row| {
+        fresh
+            .iter()
+            .find(|next| next.id == row.id)
+            .is_some_and(|next| next.updated_at == row.updated_at)
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -314,7 +336,7 @@ pub async fn dev_get_conversation(
     let data_dir = state.data_dir.clone();
     // A cloud chat is not in the mount database. The id finds the copy saved from the server.
     let remote = workspace.trim().is_empty() || remote_workspace(&state, &workspace);
-    crate::dev::commands::off_main(move || {
+    crate::workspace::commands::off_main(move || {
         if remote {
             let conn = crate::appdb::open(&data_dir)?;
             return crate::appdb::sidebar_transcript_by_id(&conn, &id)?
@@ -343,7 +365,7 @@ pub async fn dev_save_conversation(
 ) -> Result<Conversation> {
     let data_dir = state.data_dir.clone();
     let saved_workspace = workspace.clone();
-    let saved = crate::dev::commands::off_main(move || {
+    let saved = crate::workspace::commands::off_main(move || {
         let dir = conv_store_dir(&data_dir, &workspace);
         store::with_conn(&dir, |conn| store::save_conversation(conn, &conversation))?;
         // Hand back the place the database kept. The payload's sort_order is often the default zero.
@@ -432,7 +454,7 @@ pub async fn dev_list_journeys(
 ) -> Result<Vec<Journey>> {
     let data_dir = state.data_dir.clone();
     let remote = remote_workspace(&state, &workspace);
-    crate::dev::commands::off_main(move || list_journeys_blocking(&data_dir, &workspace, remote))
+    crate::workspace::commands::off_main(move || list_journeys_blocking(&data_dir, &workspace, remote))
         .await
 }
 
@@ -599,7 +621,7 @@ pub fn dev_update_journey_knowledge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::types::DevChatUsage;
+    use crate::workspace::types::DevChatUsage;
 
     fn temp_ws() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

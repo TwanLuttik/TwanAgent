@@ -249,7 +249,7 @@ pub(crate) fn lift_project(
                     archived: full.archived,
                     tasks,
                 },
-                &|id| crate::dev::local_turn::is_live(id),
+                &|id| crate::workspace::local_turn::is_live(id),
             )?;
             crate::store::delete_conversation(conn, &row.id)?;
             removed.push(row.id.clone());
@@ -915,7 +915,7 @@ fn emit_bot(
 ) {
     let _ = app.emit(
         "dev-chat",
-        crate::dev::types::DevChatEvent {
+        crate::workspace::types::DevChatEvent {
             stream_id: id.to_string(),
             kind: kind.to_string(),
             text,
@@ -1040,7 +1040,7 @@ fn insert_local_task(
     effort: &str,
     permission: &str,
     context_window: Option<u64>,
-) -> Result<crate::dev::Conversation> {
+) -> Result<crate::workspace::Conversation> {
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err(Error::Other("prompt is empty".into()));
@@ -1050,7 +1050,7 @@ fn insert_local_task(
         return Err(Error::Other("bot id is empty".into()));
     }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let conversation = crate::dev::Conversation {
+    let conversation = crate::workspace::Conversation {
         id: uuid::Uuid::new_v4().to_string(),
         title: local_task_title(title, prompt),
         created_at: now.clone(),
@@ -1124,11 +1124,11 @@ fn begin_local_project_turn(
             })
         }
     };
-    crate::dev::local_turn::spawn_local_turn(
+    crate::workspace::local_turn::spawn_local_turn(
         app,
         data_dir,
         path,
-        crate::dev::local_turn::LocalTurnStart {
+        crate::workspace::local_turn::LocalTurnStart {
             workspace: project.to_string(),
             conversation_id: conversation.id.clone(),
             messages: vec![serde_json::json!({ "role": "user", "content": prompt.trim() })],
@@ -1512,7 +1512,12 @@ fn run_local_bot(
                             Some(serde_json::json!(conversation)),
                         );
                     }
-                    twanagent_service::TurnEvent::ShellApproval { .. } => {}
+                    twanagent_service::TurnEvent::ShellApproval { .. }
+                    | twanagent_service::TurnEvent::Reasoning(_)
+                    | twanagent_service::TurnEvent::Tool { .. }
+                    | twanagent_service::TurnEvent::Refresh
+                    | twanagent_service::TurnEvent::Reply(_)
+                    | twanagent_service::TurnEvent::Saved { .. } => {}
                 },
                 |frame| {
                     if let ServerFrame::StartTask {
@@ -1838,7 +1843,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let desktop = crate::dev::conv::conv_store_dir(&data, &project_path);
+        let desktop = crate::workspace::conv::conv_store_dir(&data, &project_path);
         let row = crate::store::with_conn(&desktop, |conn| {
             crate::store::get_conversation(conn, &saved.id)
         })
@@ -1990,7 +1995,7 @@ mod tests {
         let data = root.path().join("data");
         let store = data.join("dev").join("proj");
         fs::create_dir_all(&store).unwrap();
-        let bot = crate::dev::Conversation {
+        let bot = crate::workspace::Conversation {
             id: "bot-1".into(),
             title: "Ada".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
@@ -2010,7 +2015,7 @@ mod tests {
             instructions: "Be brief.".into(),
             parent_id: None,
         };
-        let task = crate::dev::Conversation {
+        let task = crate::workspace::Conversation {
             id: "task-1".into(),
             title: "Fix".into(),
             created_at: "2026-01-01T00:00:00Z".into(),

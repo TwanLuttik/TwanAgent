@@ -9,6 +9,30 @@ export type ProjectSidebarData = {
 
 export type ProjectChatGroup = ProjectRow & ProjectSidebarData;
 
+/**
+ * Move one chat's sidebar clock to when that turn finished.
+ * An older stamp, including the first prompt, is left behind. The same list
+ * comes back when nothing changed.
+ */
+export function finishedSidebarTime<T extends { id: string; updated_at?: string }>(
+  rows: readonly T[],
+  id: string,
+  at: string,
+): T[] {
+  const stamp = at.trim();
+  const nextMs = Date.parse(stamp);
+  if (!id || !Number.isFinite(nextMs)) return rows as T[];
+  let changed = false;
+  const next = rows.map((row) => {
+    if (row.id !== id) return row;
+    const prevMs = Date.parse(row.updated_at ?? "");
+    if (Number.isFinite(prevMs) && prevMs >= nextMs) return row;
+    changed = true;
+    return { ...row, updated_at: stamp };
+  });
+  return changed ? next : (rows as T[]);
+}
+
 /** Manual keeps the stored place. Finished sorts by the last update, newest first. */
 export type SidebarChatOrder = "manual" | "finished";
 

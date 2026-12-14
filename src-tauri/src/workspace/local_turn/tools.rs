@@ -107,7 +107,7 @@ fn emit_command(
         conversation_id,
         kind,
         Some(text.to_string()),
-        Some(crate::dev::types::DevToolCall {
+        Some(crate::workspace::types::DevToolCall {
             id: command_id.to_string(),
             name: "run_command".into(),
             arguments: description.to_string(),
@@ -552,7 +552,7 @@ mod tests {
     fn a_normal_project_can_list_and_read_other_chats() {
         let data = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
-        let key = crate::dev::paths::path_string(project.path());
+        let key = crate::workspace::paths::path_string(project.path());
         let prompt = group_prompt(project.path());
         assert!(prompt.contains("other chats"), "{prompt}");
         assert!(
@@ -579,7 +579,7 @@ mod tests {
         assert!(required.iter().any(|name| name.as_str() == Some("id")));
         assert!(!required.iter().any(|name| name.as_str() == Some("alias")));
 
-        let current = crate::dev::group_chats::create_project_chat(
+        let current = crate::workspace::group_chats::create_project_chat(
             data.path(),
             &key,
             "Current",
@@ -590,7 +590,7 @@ mod tests {
             "",
         )
         .unwrap();
-        let other = crate::dev::group_chats::create_project_chat(
+        let other = crate::workspace::group_chats::create_project_chat(
             data.path(),
             &key,
             "Login bug",

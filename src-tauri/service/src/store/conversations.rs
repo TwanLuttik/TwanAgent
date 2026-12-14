@@ -1,10 +1,10 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{
-    insert_conversation, load_messages, load_messages_tail, next_sort, replace_messages_from,
-    row_to_conversation, sync_messages,
+    insert_conversation, load_messages, load_messages_tail, models_used_from_db, next_sort,
+    replace_messages_from, row_to_conversation, sync_messages,
 };
-use crate::dev::{Conversation, ConversationSummary, DevChatUsage, DevCompaction};
+use super::{ChatUsage, Compaction, Conversation, ConversationSummary};
 use crate::error::{Error, Result};
 
 struct ConvHead {
@@ -73,7 +73,7 @@ fn summary_from_head(head: ConvHead) -> ConversationSummary {
             .filter(|value| *value > 0),
         permission: head.permission.filter(|value| !value.trim().is_empty()),
         archived: head.archived,
-        models_used: crate::dev::models_used_from_db(head.models_used),
+        models_used: models_used_from_db(head.models_used),
         preview: String::new(),
         instructions: head.instructions.trim().to_string(),
         parent_id: head
@@ -84,7 +84,7 @@ fn summary_from_head(head: ConvHead) -> ConversationSummary {
 }
 
 /// One sidebar line. Newlines and extra spaces collapse, and a long line is cut.
-pub(crate) fn clip_sidebar_line(text: &str) -> String {
+pub fn clip_sidebar_line(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     const MAX: usize = 96;
     let mut chars = flat.chars();
@@ -190,7 +190,7 @@ fn reply_series_for(conn: &Connection, id: &str) -> Result<Vec<String>> {
     for row in rows {
         models.push(row?);
     }
-    Ok(twanagent_service::registry::collapse_used_models(models))
+    Ok(crate::registry::collapse_used_models(models))
 }
 
 fn reply_series_map(conn: &Connection) -> Result<std::collections::HashMap<String, Vec<String>>> {
@@ -209,12 +209,11 @@ fn reply_series_map(conn: &Connection) -> Result<std::collections::HashMap<Strin
         grouped.entry(id).or_default().push(model);
     }
     for models in grouped.values_mut() {
-        *models = twanagent_service::registry::collapse_used_models(std::mem::take(models));
+        *models = crate::registry::collapse_used_models(std::mem::take(models));
     }
     Ok(grouped)
 }
 
-#[cfg(test)]
 pub fn list_conversations(conn: &Connection) -> Result<Vec<Conversation>> {
     let mut stmt = conn.prepare(&format!("{HEAD_SQL} ORDER BY sort_order ASC, id ASC"))?;
     let heads = stmt.query_map([], map_head)?;
@@ -322,8 +321,8 @@ pub fn save_conversation(conn: &Connection, conv: &Conversation) -> Result<()> {
     result
 }
 
-/// Write `messages[from_index..]` and bump `updated_at`.
-/// The sidebar mark is not derived from these rows. A prompt send writes that list.
+/// Write `messages[from_index..]` and move `updated_at` forward.
+/// A prompt save must not put the clock back to the first message. The later stamp wins.
 /// `from_index` is the first sort_order to replace. Earlier rows stay as they are.
 /// `context_usage` is the last model round. Leave it `None` to keep the stored snapshot.
 pub fn save_conversation_suffix_with_usage(
@@ -332,10 +331,12 @@ pub fn save_conversation_suffix_with_usage(
     updated_at: &str,
     messages: &[serde_json::Value],
     from_index: usize,
-    context_usage: Option<&DevChatUsage>,
+    context_usage: Option<&ChatUsage>,
 ) -> Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| {
+        let stored = stored_updated_at(conn, id)?;
+        let updated_at = keep_later_timestamp(stored.as_deref(), updated_at);
         let usage = context_usage.map(serde_json::to_string).transpose()?;
         let n = if usage.is_some() {
             conn.execute(
@@ -363,14 +364,40 @@ pub fn save_conversation_suffix_with_usage(
     result
 }
 
-fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()> {
-    let existing: Option<String> = conn
+/// The sidebar clock is when the chat last finished. An older payload, such as the
+/// first prompt still held in memory, must not replace that.
+fn keep_later_timestamp(stored: Option<&str>, incoming: &str) -> String {
+    let incoming = incoming.trim();
+    let Some(stored) = stored.map(str::trim).filter(|value| !value.is_empty()) else {
+        return incoming.to_string();
+    };
+    if incoming.is_empty() {
+        return stored.to_string();
+    }
+    match (
+        chrono::DateTime::parse_from_rfc3339(stored),
+        chrono::DateTime::parse_from_rfc3339(incoming),
+    ) {
+        (Ok(left), Ok(right)) if left >= right => stored.to_string(),
+        (Ok(_), Ok(_)) => incoming.to_string(),
+        _ if stored >= incoming => stored.to_string(),
+        _ => incoming.to_string(),
+    }
+}
+
+fn stored_updated_at(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(conn
         .query_row(
-            "SELECT id FROM conversations WHERE id = ?1",
-            [&conv.id],
+            "SELECT updated_at FROM conversations WHERE id = ?1",
+            [id],
             |row| row.get(0),
         )
-        .optional()?;
+        .optional()?)
+}
+
+fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()> {
+    let existing = stored_updated_at(conn, &conv.id)?;
+    let updated_at = keep_later_timestamp(existing.as_deref(), &conv.updated_at);
     let usage = conv
         .context_usage
         .as_ref()
@@ -419,7 +446,7 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
              WHERE id = ?13",
             params![
                 conv.title,
-                conv.updated_at,
+                updated_at,
                 kind,
                 usage,
                 compaction,
@@ -446,7 +473,7 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
 pub fn set_conversation_compaction(
     conn: &Connection,
     id: &str,
-    compaction: &DevCompaction,
+    compaction: &Compaction,
 ) -> Result<()> {
     let raw = serde_json::to_string(compaction)?;
     let n = conn.execute(
@@ -470,8 +497,23 @@ pub fn set_conversation_archived(conn: &Connection, id: &str, archived: bool) ->
     Ok(())
 }
 
+/// Server archive. Also bumps `updated_at`. The desktop flag leaves that column alone.
+pub fn set_archived(conn: &Connection, id: &str, archived: bool) -> Result<()> {
+    let n = conn.execute(
+        "UPDATE conversations SET archived = ?1, updated_at = ?2 WHERE id = ?3",
+        params![if archived { 1 } else { 0 }, super::now_iso(), id],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound("conversation not found".into()));
+    }
+    Ok(())
+}
+
 pub fn delete_conversation(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+    let n = conn.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+    if n == 0 {
+        return Err(Error::NotFound("conversation not found".into()));
+    }
     Ok(())
 }
 

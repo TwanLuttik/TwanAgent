@@ -419,7 +419,7 @@ fn import_location_json(data_dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::conv::load_conversations;
+    use crate::workspace::conv::load_conversations;
     use std::fs;
 
     fn temp_dir() -> tempfile::TempDir {
@@ -638,7 +638,7 @@ mod tests {
         let path = display_path(project.path());
         let conn = crate::appdb::open(data.path()).unwrap();
         crate::appdb::add_project(&conn, project.path()).unwrap();
-        let chat = crate::dev::ConversationSummary {
+        let chat = crate::workspace::ConversationSummary {
             id: "c1".into(),
             title: "Gone".into(),
             created_at: "t".into(),

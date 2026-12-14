@@ -5,11 +5,11 @@ use std::path::Path;
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::dev::git::{project_removal, remove_project_worktrees, GitTarget, ProjectRemoval};
-use crate::dev::off_main;
-use crate::dev::paths::{expand_folder_path, path_string};
-use crate::dev::project_location::ProjectsLocation;
-use crate::dev::projects::{
+use crate::workspace::git::{project_removal, remove_project_worktrees, GitTarget, ProjectRemoval};
+use crate::workspace::off_main;
+use crate::workspace::paths::{expand_folder_path, path_string};
+use crate::workspace::project_location::ProjectsLocation;
+use crate::workspace::projects::{
     clone_repo, create_project, delete_project, list_projects, suggest_folders, FolderSuggestion,
 };
 use crate::error::Result;
@@ -29,7 +29,7 @@ pub fn dev_projects_root(state: State<'_, AppState>) -> String {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_projects_location(state: State<'_, AppState>) -> ProjectsLocation {
-    crate::dev::project_location::published_location(
+    crate::workspace::project_location::published_location(
         &state.data_dir,
         &state.projects_root,
         &state.legacy_projects_root,
@@ -106,10 +106,10 @@ pub fn same_project_path(left: &str, right: &str) -> bool {
 }
 
 fn is_linked_worktree(root: &Path) -> bool {
-    let Ok(target) = crate::dev::git::GitTarget::local(root) else {
+    let Ok(target) = crate::workspace::git::GitTarget::local(root) else {
         return false;
     };
-    let Ok(rows) = crate::dev::git::git_worktrees(&target) else {
+    let Ok(rows) = crate::workspace::git::git_worktrees(&target) else {
         return false;
     };
     let Ok(canon) = std::fs::canonicalize(root) else {
@@ -208,14 +208,14 @@ pub async fn dev_delete_project_worktrees(
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dev_delete_project(state: State<'_, AppState>, path: String) -> Result<()> {
-    if crate::dev::group::is_group(&state.data_dir, &path) {
-        crate::dev::group::delete_group(&state.data_dir, Path::new(&path))?;
+    if crate::workspace::group::is_group(&state.data_dir, &path) {
+        crate::workspace::group::delete_group(&state.data_dir, Path::new(&path))?;
         if let Ok(root) = expand_folder_path(&path) {
             let _ = state.forget_workspace(&root);
         }
         return Ok(());
     }
-    if crate::dev::group::member_of(&state.data_dir, &path).is_some() {
+    if crate::workspace::group::member_of(&state.data_dir, &path).is_some() {
         return Err(crate::error::Error::Other(
             "remove this project from its group first".into(),
         ));
@@ -234,7 +234,7 @@ pub fn dev_delete_project(state: State<'_, AppState>, path: String) -> Result<()
         Ok(dest) => dest,
         Err(_) => {
             if let Some(root) = external.as_deref() {
-                let _ = std::fs::remove_dir_all(crate::dev::git::external_worktree_root(
+                let _ = std::fs::remove_dir_all(crate::workspace::git::external_worktree_root(
                     &state.data_dir,
                     root,
                 ));
@@ -245,10 +245,10 @@ pub fn dev_delete_project(state: State<'_, AppState>, path: String) -> Result<()
             return Ok(());
         }
     };
-    let mut wipe = crate::dev::project_location::forget_project(&state.data_dir, &path);
+    let mut wipe = crate::workspace::project_location::forget_project(&state.data_dir, &path);
     wipe.push(path_string(&dest));
     for item in wipe {
-        let _ = std::fs::remove_dir_all(crate::dev::conv::conv_dir(&state.data_dir, &item));
+        let _ = std::fs::remove_dir_all(crate::workspace::conv::conv_dir(&state.data_dir, &item));
     }
     Ok(())
 }
@@ -256,11 +256,11 @@ pub fn dev_delete_project(state: State<'_, AppState>, path: String) -> Result<()
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dev_list_project_groups(
     state: State<'_, AppState>,
-) -> Result<Vec<crate::dev::group::GroupRow>> {
+) -> Result<Vec<crate::workspace::group::GroupRow>> {
     let data_dir = state.data_dir.clone();
     off_main(move || {
-        crate::dev::group::load(&data_dir)?;
-        crate::dev::group::list_groups(&data_dir)
+        crate::workspace::group::load(&data_dir)?;
+        crate::workspace::group::list_groups(&data_dir)
     })
     .await
 }
@@ -270,7 +270,7 @@ pub async fn dev_create_project_group(
     app: AppHandle,
     name: String,
     paths: Vec<String>,
-) -> Result<crate::dev::group::GroupRow> {
+) -> Result<crate::workspace::group::GroupRow> {
     off_main(move || {
         let state = app.state::<AppState>();
         let mut folders = Vec::new();
@@ -283,7 +283,7 @@ pub async fn dev_create_project_group(
             }
             folders.push(root);
         }
-        let mut row = crate::dev::group::create_group(
+        let mut row = crate::workspace::group::create_group(
             &state.data_dir,
             &state.projects_root,
             &name,
@@ -302,7 +302,7 @@ pub async fn dev_add_group_member(
     state: State<'_, AppState>,
     group: String,
     path: String,
-) -> Result<crate::dev::group::GroupMemberRow> {
+) -> Result<crate::workspace::group::GroupMemberRow> {
     let folder = expand_folder_path(&path)?;
     if crate::remote::project_for_workspace(&state, &folder)?.is_some() {
         return Err(crate::error::Error::Other(
@@ -312,7 +312,7 @@ pub async fn dev_add_group_member(
     let data_dir = state.data_dir.clone();
     off_main(move || {
         let group = expand_folder_path(&group)?;
-        crate::dev::group::add_member(&data_dir, &group, &folder)
+        crate::workspace::group::add_member(&data_dir, &group, &folder)
     })
     .await
 }
@@ -327,7 +327,7 @@ pub async fn dev_remove_group_member(
     off_main(move || {
         let group = expand_folder_path(&group)?;
         let folder = expand_folder_path(&path)?;
-        crate::dev::group::remove_member(&data_dir, &group, &folder)
+        crate::workspace::group::remove_member(&data_dir, &group, &folder)
     })
     .await
 }
@@ -337,7 +337,7 @@ pub async fn dev_delete_project_group(state: State<'_, AppState>, path: String) 
     let data_dir = state.data_dir.clone();
     let removed = off_main(move || {
         let root = expand_folder_path(&path)?;
-        crate::dev::group::delete_group(&data_dir, &root)?;
+        crate::workspace::group::delete_group(&data_dir, &root)?;
         Ok(root)
     })
     .await?;

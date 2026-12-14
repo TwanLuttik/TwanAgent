@@ -206,7 +206,7 @@ fn prefix_git_header(rest: &str, alias: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev::group::create_group;
+    use crate::workspace::group::create_group;
     use std::fs;
     use std::process::Command;
 
@@ -254,7 +254,7 @@ mod tests {
             &[api.clone(), web.clone()],
         )
         .unwrap();
-        let layout = crate::dev::group::layout(std::path::Path::new(&created.path)).unwrap();
+        let layout = crate::workspace::group::layout(std::path::Path::new(&created.path)).unwrap();
         let rows = status(&layout, false).unwrap();
         let paths: Vec<_> = rows.iter().map(|row| row.path.as_str()).collect();
         assert!(paths.contains(&"api/file.txt"), "{paths:?}");
@@ -294,7 +294,7 @@ mod tests {
             &[api.clone(), web.clone()],
         )
         .unwrap();
-        let layout = crate::dev::group::layout(std::path::Path::new(&created.path)).unwrap();
+        let layout = crate::workspace::group::layout(std::path::Path::new(&created.path)).unwrap();
         commit_one(&layout, "ship", &["api/ship.txt".into()]).unwrap();
         let out = Command::new("git")
             .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])

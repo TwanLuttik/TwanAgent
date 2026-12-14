@@ -147,7 +147,7 @@ fn haiku_uses_a_fixed_thinking_budget_and_newer_models_stay_adaptive() {
 }
 
 fn sample_tools(include_journey: bool) -> serde_json::Value {
-    crate::dev::chat::tools_json(include_journey)
+    crate::workspace::chat::tools_json(include_journey)
 }
 
 #[test]

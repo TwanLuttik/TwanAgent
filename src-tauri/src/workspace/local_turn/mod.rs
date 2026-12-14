@@ -4,6 +4,7 @@
 
 mod context;
 mod drive;
+mod service_turn;
 mod subagent;
 mod tools;
 
@@ -196,15 +197,12 @@ pub fn dev_local_turn_shell(conversation_id: String, command: String, allow: boo
         .shell
         .lock()
         .map_err(|_| Error::Other("shell wait is busy".into()))?;
-    if waits.is_empty() {
-        return Err(Error::Other("that chat is not waiting on a command".into()));
-    }
-    let index = waits
-        .iter()
-        .position(|wait| wait.command == command)
-        .unwrap_or(0);
-    let at = index.min(waits.len() - 1);
-    let wait = waits.remove(at);
+    let Some(index) = waits.iter().position(|wait| wait.command == command) else {
+        return Err(Error::Other(
+            "that chat is not waiting on that command".into(),
+        ));
+    };
+    let wait = waits.remove(index);
     let _ = wait.tx.send(allow);
     Ok(())
 }
@@ -294,7 +292,7 @@ pub(crate) fn spawn_local_turn(
     let workspace = workspace.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drive::drive(&app_for_turn, &data_dir, &workspace, &request, &live_turn)
+            service_turn::run(&app_for_turn, &data_dir, &workspace, &request, &live_turn)
         }));
         let panicked = outcome.is_err();
         if let Err(panic) = outcome {
@@ -312,7 +310,7 @@ pub(crate) fn spawn_local_turn(
                 .is_some_and(|slot| !Arc::ptr_eq(slot, &live_turn))
         });
         if !replaced {
-            crate::dev::bot_home::note_finished_task(
+            crate::workspace::bot_home::note_finished_task(
                 &app_for_turn,
                 &data_dir,
                 &request.workspace,
@@ -331,29 +329,6 @@ pub(crate) fn spawn_local_turn(
             }
         }
     });
-}
-
-fn fail(app: &AppHandle, id: &str, transcript: &mut Vec<Value>, error: &str) {
-    emit(app, id, "error", Some(error.to_string()), None, None);
-    transcript.push(json!({
-        "role": "assistant",
-        "content": format!("{FAILURE_PREFIX}{error}"),
-        "error": true,
-    }));
-}
-
-fn keep_partial(transcript: &mut Vec<Value>, round: &Round, model: &str) {
-    if round.text.trim().is_empty() && round.reasoning.trim().is_empty() {
-        return;
-    }
-    transcript.push(assistant_value(
-        &round.text,
-        &round.reasoning,
-        &[],
-        &round.thinking,
-        &round.reasoning_items,
-        model,
-    ));
 }
 
 fn assistant_value(
@@ -601,28 +576,6 @@ fn stored_messages(data_dir: &Path, workspace: &str, id: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn publish(
-    app: &AppHandle,
-    data_dir: &Path,
-    workspace: &str,
-    id: &str,
-    live: &LiveTurn,
-    messages: &[Value],
-    usage: Option<&super::types::DevChatUsage>,
-    compaction: Option<&super::types::DevCompaction>,
-) {
-    let saved = live.saved_len.load(Ordering::Relaxed);
-    // `saved_len` past this list means the client did not send the prefix.
-    // Writing from the short length would delete it.
-    if saved > messages.len() {
-        return;
-    }
-    let from = saved.min(messages.len());
-    save(data_dir, workspace, id, messages, from, usage);
-    emit_saved(app, id, messages, from, usage, compaction);
-    live.saved_len.store(messages.len(), Ordering::Relaxed);
-}
-
 pub(super) fn dev_compaction(
     state: twanagent_service::compact::Compaction,
 ) -> super::types::DevCompaction {
@@ -642,7 +595,7 @@ fn save(
 ) {
     let dir = super::conv::conv_store_dir(data_dir, workspace);
     let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let _ = crate::store::with_conn(&dir, |conn| {
+    let saved = crate::store::with_conn(&dir, |conn| {
         crate::store::save_conversation_suffix_with_usage(
             conn,
             id,
@@ -652,6 +605,11 @@ fn save(
             usage,
         )
     });
+    // The sidebar index is not this table. Copy the finish time across, or the
+    // list keeps the stamp from the first prompt.
+    if saved.is_ok() {
+        let _ = super::conv::index_saved_conversation(data_dir, workspace, id);
+    }
 }
 
 fn emit_saved(
@@ -810,6 +768,68 @@ mod tests {
 
     use super::*;
 
+    struct RemoveTurn(String);
+
+    impl Drop for RemoveTurn {
+        fn drop(&mut self) {
+            if let Ok(mut map) = turns().lock() {
+                map.remove(&self.0);
+            }
+        }
+    }
+
+    fn parked_turn(shell: Vec<ShellWait>, plan: Vec<PlanWait>) -> Arc<LiveTurn> {
+        Arc::new(LiveTurn {
+            workspace: PathBuf::new(),
+            started_at: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            shell: Mutex::new(shell),
+            plan: Mutex::new(plan),
+            children: Mutex::new(Vec::new()),
+            child_streams: Mutex::new(Vec::new()),
+            commands: Mutex::new(Vec::new()),
+            service_tier: String::new(),
+            saved_len: AtomicUsize::new(0),
+        })
+    }
+
+    #[test]
+    fn a_stale_shell_answer_does_not_approve_the_next_command() {
+        let id = "stale-shell-answer".to_string();
+        let _remove = RemoveTurn(id.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        turns().lock().unwrap().insert(
+            id.clone(),
+            parked_turn(
+                vec![ShellWait {
+                    command: "echo next".into(),
+                    tx,
+                }],
+                Vec::new(),
+            ),
+        );
+        let err = dev_local_turn_shell(id.clone(), "echo old".into(), true).unwrap_err();
+        assert!(err.to_string().contains("not waiting on that command"));
+        assert!(rx.try_recv().is_err());
+        dev_local_turn_shell(id, "echo next".into(), false).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), false);
+    }
+
+    #[test]
+    fn a_plan_answer_is_consumed_once() {
+        let id = "plan-answer-once".to_string();
+        let _remove = RemoveTurn(id.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        turns().lock().unwrap().insert(
+            id.clone(),
+            parked_turn(Vec::new(), vec![PlanWait { tx }]),
+        );
+        dev_local_turn_plan(id.clone(), "approve".into(), None).unwrap();
+        assert_eq!(rx.try_recv().unwrap().decision, "approve");
+        let err = dev_local_turn_plan(id, "approve".into(), None).unwrap_err();
+        assert!(err.to_string().contains("not waiting on a plan"));
+    }
+
     #[test]
     fn a_missing_tool_result_is_closed() {
         let mut messages = vec![json!({
@@ -833,7 +853,7 @@ mod tests {
             workspace.to_str().unwrap(),
             "9d5099c0-f864-48d7-9754-e1a5aecd0ed0",
             "MiniMax-M3",
-            Some(&crate::dev::types::DevChatUsage {
+            Some(&crate::workspace::types::DevChatUsage {
                 prompt_tokens: 1200,
                 completion_tokens: 80,
                 total_tokens: 1280,
@@ -942,7 +962,7 @@ mod tests {
         let workspace = dir.path().join("proj");
         std::fs::create_dir_all(&workspace).unwrap();
         let ws = workspace.to_str().unwrap();
-        let row = crate::dev::Conversation {
+        let row = crate::workspace::Conversation {
             id: "tail".into(),
             title: "Hello".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
@@ -967,7 +987,7 @@ mod tests {
             instructions: String::new(),
             parent_id: None,
         };
-        let store = crate::dev::conv::conv_store_dir(dir.path(), ws);
+        let store = crate::workspace::conv::conv_store_dir(dir.path(), ws);
         crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))
             .unwrap();
         let stored = stored_messages(dir.path(), ws, "tail");

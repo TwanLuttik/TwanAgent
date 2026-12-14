@@ -1031,7 +1031,7 @@ fn spawn_host_watch(app: AppHandle, machine: Machine, secret: Option<String>, to
                         );
                         let _ = app.emit(
                             "dev-live-socket",
-                            crate::dev::types::DevLiveSocketEvent {
+                            crate::workspace::types::DevLiveSocketEvent {
                                 stream_id: machine.id.clone(),
                                 conversation_id: "host".into(),
                                 port: incoming.port,

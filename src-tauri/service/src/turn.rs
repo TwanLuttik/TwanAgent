@@ -52,6 +52,24 @@ impl TurnGate {
         (nonce, wait)
     }
 
+    /// `false` when this command is not the one waiting. A stale click must not
+    /// approve the next command, so the name is checked before the wait is woken.
+    pub fn answer_shell(&self, command: &str, allow: bool) -> bool {
+        let waiting = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        let Some((waiting, _)) = waiting else {
+            return false;
+        };
+        if waiting != command {
+            return false;
+        }
+        self.shell.answer(allow);
+        true
+    }
+
     /// `false` when nothing is waiting, or the nonce is from an older `start_task`.
     pub fn answer_task(&self, nonce: u64, answer: crate::bots::TaskAnswer) -> bool {
         let Ok(mut slot) = self.task.lock() else {
@@ -184,10 +202,16 @@ pub trait ScriptedModel {
     fn steps(&self) -> Vec<ModelStep>;
 }
 
+type ExtraHook = Arc<dyn Fn(&str, &str, &str) -> Option<String> + Send + Sync>;
+
 struct PermissionHost {
     permission: String,
     /// Set while a live turn is waiting for the desktop to approve one command.
     ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+    /// Desktop tools this process does not run: git, plan, subagents, journey notes, web search.
+    extra: Option<ExtraHook>,
+    /// Tool id for the `extra` call that is running. Spawned subagents get the id directly.
+    call_id: Mutex<String>,
 }
 
 impl ToolHost for PermissionHost {
@@ -203,6 +227,17 @@ impl ToolHost for PermissionHost {
             }
             _ => false,
         }
+    }
+
+    fn extra(&self, name: &str, arguments: &str) -> Option<String> {
+        let hook = self.extra.as_ref()?;
+        let id = self
+            .call_id
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        hook(&id, name, arguments)
     }
 }
 
@@ -252,6 +287,8 @@ pub fn run_scripted_turn(
     let host = PermissionHost {
         permission: request.permission.clone(),
         ask: None,
+        extra: None,
+        call_id: Mutex::new(String::new()),
     };
     for step in model.steps() {
         match step {
@@ -261,6 +298,7 @@ pub fn run_scripted_turn(
                 arguments,
             } => {
                 conversation.messages.push(assistant_message(
+                    "",
                     "",
                     &[],
                     &[],
@@ -277,6 +315,7 @@ pub fn run_scripted_turn(
             ModelStep::Text(text) => {
                 conversation.messages.push(assistant_message(
                     &text,
+                    "",
                     &[],
                     &[],
                     &request.model,
@@ -359,13 +398,14 @@ pub fn run_live_turn_gated(
             )
         },
         ask,
+        None,
         cancel.clone(),
         on_event,
         Some(&mut prepare),
     )
 }
 
-fn run_live_turn_with(
+pub fn run_live_turn_with(
     service: &ProjectService,
     request: &TurnRequest,
     workspace: &dyn Workspace,
@@ -374,6 +414,7 @@ fn run_live_turn_with(
         &mut dyn FnMut(&str),
     ) -> Result<crate::model::Round>,
     ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+    extra: Option<ExtraHook>,
     cancel: Option<Arc<AtomicBool>>,
     mut on_event: impl FnMut(TurnEvent),
     mut prepare: Option<&mut dyn FnMut()>,
@@ -392,6 +433,7 @@ fn run_live_turn_with(
         Err(err) => return Err(err),
     };
     remember_turn_models(&mut conversation, request);
+    let mut saved_len = conversation.messages.len();
     if !request.already_prompted {
         conversation
             .messages
@@ -417,16 +459,21 @@ fn run_live_turn_with(
     let host = PermissionHost {
         permission: request.permission.clone(),
         ask,
+        extra: extra.clone(),
+        call_id: Mutex::new(String::new()),
     };
     let model_name = model_id(request).to_string();
     // No tool-round cap. Compaction bounds context, and the user stops a runaway turn.
     loop {
-        if cancel
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
-            return finish_cancelled(service, &mut conversation, &mut on_event);
+        if cancelled(&cancel) {
+            return finish_cancelled(
+                service,
+                &mut conversation,
+                &mut saved_len,
+                &mut on_event,
+            );
         }
+        let folded = compaction.clone();
         match fit_prompt(
             service,
             &model_name,
@@ -437,9 +484,28 @@ fn run_live_turn_with(
             &mut compaction,
             &mut prompt_tokens,
         ) {
-            Fit::Ready => {}
-            Fit::Stopped => return finish_cancelled(service, &mut conversation, &mut on_event),
-            Fit::TooBig => return stop_for_context(service, &mut conversation, &mut on_event),
+            Fit::Ready => {
+                if compaction != folded {
+                    saved_len = 0;
+                    emit_saved(&conversation, &mut saved_len, &mut on_event);
+                }
+            }
+            Fit::Stopped => {
+                return finish_cancelled(
+                    service,
+                    &mut conversation,
+                    &mut saved_len,
+                    &mut on_event,
+                )
+            }
+            Fit::TooBig => {
+                return stop_for_context(
+                    service,
+                    &mut conversation,
+                    &mut saved_len,
+                    &mut on_event,
+                )
+            }
         }
         if let Some(prepare) = prepare.as_mut() {
             prepare();
@@ -456,12 +522,20 @@ fn run_live_turn_with(
             prompt.insert(0, json!({ "role": "system", "content": block }));
         }
         let mut saw_delta = false;
+        let mut saw_reasoning = false;
         let mut noted_thinking = false;
         let round = match complete(&prompt, &mut |text| {
             if text == crate::model::THINKING_PING {
                 if !noted_thinking {
                     noted_thinking = true;
                     on_event(TurnEvent::Status("Thinking".into()));
+                }
+                return;
+            }
+            if let Some(rest) = text.strip_prefix(crate::REASONING_MARK) {
+                if !rest.is_empty() {
+                    saw_reasoning = true;
+                    on_event(TurnEvent::Reasoning(rest.to_string()));
                 }
                 return;
             }
@@ -486,27 +560,47 @@ fn run_live_turn_with(
                 ) {
                     continue;
                 }
-                if cancel
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
-                {
-                    return finish_cancelled(service, &mut conversation, &mut on_event);
+                if cancelled(&cancel) {
+                    return finish_cancelled(
+                        service,
+                        &mut conversation,
+                        &mut saved_len,
+                        &mut on_event,
+                    );
                 }
                 match hold_transient_provider(&cancel, &mut on_event, &mut outage_tries, &message) {
                     ProviderHold::Retry => continue,
                     ProviderHold::Stopped => {
-                        return finish_cancelled(service, &mut conversation, &mut on_event)
+                        return finish_cancelled(
+                            service,
+                            &mut conversation,
+                            &mut saved_len,
+                            &mut on_event,
+                        )
                     }
                     ProviderHold::Pass => {}
                 }
                 return stop_with_message(
                     service,
                     &mut conversation,
+                    &mut saved_len,
                     &mut on_event,
                     &context_failure_text(&message),
                 );
             }
         };
+        if cancelled(&cancel) {
+            push_partial(&mut conversation, &round, &model_name);
+            remember_compaction(&mut conversation, &compaction);
+            conversation.updated_at = now();
+            let _ = service.save_conversation(&conversation);
+            return finish_cancelled(
+                service,
+                &mut conversation,
+                &mut saved_len,
+                &mut on_event,
+            );
+        }
         if let Some(message) = round.error.clone() {
             if recover_overflow(
                 service,
@@ -521,22 +615,30 @@ fn run_live_turn_with(
             ) {
                 continue;
             }
-            if cancel
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            {
-                return finish_cancelled(service, &mut conversation, &mut on_event);
+            if cancelled(&cancel) {
+                return finish_cancelled(
+                    service,
+                    &mut conversation,
+                    &mut saved_len,
+                    &mut on_event,
+                );
             }
             match hold_transient_provider(&cancel, &mut on_event, &mut outage_tries, &message) {
                 ProviderHold::Retry => continue,
                 ProviderHold::Stopped => {
-                    return finish_cancelled(service, &mut conversation, &mut on_event)
+                    return finish_cancelled(
+                        service,
+                        &mut conversation,
+                        &mut saved_len,
+                        &mut on_event,
+                    )
                 }
                 ProviderHold::Pass => {}
             }
             return stop_with_message(
                 service,
                 &mut conversation,
+                &mut saved_len,
                 &mut on_event,
                 &context_failure_text(&message),
             );
@@ -548,15 +650,23 @@ fn run_live_turn_with(
             conversation.context_usage = Some(usage_value(usage));
         }
         overflow_retries = 0;
+        if !saw_reasoning && !round.reasoning.trim().is_empty() {
+            on_event(TurnEvent::Reasoning(round.reasoning.trim().to_string()));
+        }
         if round.tool_calls.is_empty() {
             crate::files::set_command_cancel(None);
-            let text = if round.text.trim().is_empty() && !saw_delta {
+            let reply = round.text.clone();
+            let text = if reply.trim().is_empty() && !saw_delta {
                 "Done.".to_string()
             } else {
-                round.text
+                reply.clone()
             };
+            if !reply.trim().is_empty() {
+                on_event(TurnEvent::Reply(reply));
+            }
             conversation.messages.push(assistant_message(
                 &text,
+                &round.reasoning,
                 &round.reasoning_items,
                 &round.thinking,
                 &model_name,
@@ -565,6 +675,7 @@ fn run_live_turn_with(
             remember_compaction(&mut conversation, &compaction);
             conversation.updated_at = now();
             service.save_conversation(&conversation)?;
+            emit_saved(&conversation, &mut saved_len, &mut on_event);
             let mut shown = conversation.clone();
             shown.messages = public_messages(&conversation);
             on_event(TurnEvent::Done(shown));
@@ -577,6 +688,7 @@ fn run_live_turn_with(
             .collect();
         let mut message = assistant_message(
             &round.text,
+            &round.reasoning,
             &round.reasoning_items,
             &round.thinking,
             &model_name,
@@ -584,18 +696,19 @@ fn run_live_turn_with(
         );
         message["tool_calls"] = serde_json::Value::Array(calls);
         conversation.messages.push(message);
+        let extra_hook = extra.clone();
+        let mut pending_spawns: Vec<(usize, std::thread::JoinHandle<String>)> = Vec::new();
+        let mut outputs: Vec<Option<String>> = Vec::new();
         for call in &round.tool_calls {
-            if cancel
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            {
-                conversation.messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": "Skipped: stopped.",
-                }));
+            if cancelled(&cancel) {
+                outputs.push(Some("Skipped: stopped.".into()));
                 continue;
             }
+            on_event(TurnEvent::Tool {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
             let status = tool_status(&call.name, &call.arguments);
             on_event(TurnEvent::Status(status.clone()));
             if let Some(text) = crate::capabilities::call(
@@ -603,12 +716,28 @@ fn run_live_turn_with(
                 &call.name,
                 &call.arguments,
             ) {
-                conversation.messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": cap_tool_text(&text),
-                }));
+                outputs.push(Some(cap_tool_text(&text)));
                 continue;
+            }
+            if call.name == "spawn_subagent" {
+                if let Some(hook) = extra_hook.clone() {
+                    let id = call.id.clone();
+                    let name = call.name.clone();
+                    let arguments = call.arguments.clone();
+                    let index = outputs.len();
+                    pending_spawns.push((
+                        index,
+                        std::thread::spawn(move || {
+                            hook(&id, &name, &arguments)
+                                .unwrap_or_else(|| format!("Unknown tool: {name}"))
+                        }),
+                    ));
+                    outputs.push(None);
+                    continue;
+                }
+            }
+            if let Ok(mut slot) = host.call_id.lock() {
+                *slot = call.id.clone();
             }
             let result = if call.name == "run_command" {
                 let mut note = |line: &str| {
@@ -636,20 +765,38 @@ fn run_live_turn_with(
                 Ok(result) => result,
                 Err(err) => format!("Error: {err}"),
             };
+            if refreshes(&call.name, &result) {
+                on_event(TurnEvent::Refresh);
+            }
+            outputs.push(Some(cap_tool_text(&result)));
+        }
+        for (index, handle) in pending_spawns {
+            let text = handle
+                .join()
+                .unwrap_or_else(|_| "Error: the subagent stopped unexpectedly".into());
+            if let Some(slot) = outputs.get_mut(index) {
+                *slot = Some(text);
+            }
+        }
+        for (call, content) in round.tool_calls.iter().zip(outputs) {
+            let stored = content.unwrap_or_else(|| "Error: the command did not finish.".into());
             conversation.messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call.id,
-                "content": cap_tool_text(&result),
+                "content": stored,
             }));
         }
         remember_compaction(&mut conversation, &compaction);
         conversation.updated_at = now();
         service.save_conversation(&conversation)?;
-        if cancel
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
-            return finish_cancelled(service, &mut conversation, &mut on_event);
+        emit_saved(&conversation, &mut saved_len, &mut on_event);
+        if cancelled(&cancel) {
+            return finish_cancelled(
+                service,
+                &mut conversation,
+                &mut saved_len,
+                &mut on_event,
+            );
         }
     }
 }
@@ -754,30 +901,20 @@ fn model_id(request: &TurnRequest) -> &str {
     }
 }
 
-fn stored_prompt_tokens(usage: &Option<serde_json::Value>) -> u64 {
-    usage
-        .as_ref()
-        .and_then(|value| value.get("prompt_tokens"))
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0)
+fn stored_prompt_tokens(usage: &Option<crate::store::ChatUsage>) -> u64 {
+    usage.as_ref().map(|value| value.prompt_tokens).unwrap_or(0)
 }
 
-fn stored_compaction(value: &Option<serde_json::Value>) -> Option<crate::compact::Compaction> {
+fn stored_compaction(value: &Option<crate::store::Compaction>) -> Option<crate::compact::Compaction> {
     let value = value.as_ref()?;
-    let summary = value
-        .get("summary")
-        .and_then(|item| item.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let through = value
-        .get("through")
-        .and_then(|item| item.as_u64())
-        .unwrap_or(0);
-    if summary.is_empty() || through == 0 {
+    let summary = value.summary.trim().to_string();
+    if summary.is_empty() || value.through == 0 {
         None
     } else {
-        Some(crate::compact::Compaction { summary, through })
+        Some(crate::compact::Compaction {
+            summary,
+            through: value.through,
+        })
     }
 }
 
@@ -785,18 +922,20 @@ fn remember_compaction(
     conversation: &mut Conversation,
     compaction: &Option<crate::compact::Compaction>,
 ) {
-    conversation.compaction = compaction
-        .as_ref()
-        .and_then(|state| serde_json::to_value(state).ok());
+    conversation.compaction = compaction.as_ref().map(|state| crate::store::Compaction {
+        summary: state.summary.clone(),
+        through: state.through,
+    });
 }
 
-fn usage_value(usage: crate::model::RoundUsage) -> serde_json::Value {
-    json!({
-        "prompt_tokens": usage.prompt_tokens,
-        "completion_tokens": usage.completion_tokens,
-        "total_tokens": usage.prompt_tokens.saturating_add(usage.completion_tokens),
-        "cache_read_tokens": usage.cache_read_tokens,
-    })
+fn usage_value(usage: crate::model::RoundUsage) -> crate::store::ChatUsage {
+    crate::store::ChatUsage {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.prompt_tokens.saturating_add(usage.completion_tokens),
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_creation_tokens: 0,
+    }
 }
 
 enum ProviderHold {
@@ -913,11 +1052,13 @@ fn context_failure_text(message: &str) -> String {
 
 fn clear_prompt_measure(conversation: &mut Conversation, prompt_tokens: &mut u64) {
     *prompt_tokens = 0;
-    conversation.context_usage = Some(json!({
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0
-    }));
+    conversation.context_usage = Some(crate::store::ChatUsage {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+    });
 }
 
 fn cancelled(cancel: &Option<Arc<AtomicBool>>) -> bool {
@@ -929,14 +1070,22 @@ fn cancelled(cancel: &Option<Arc<AtomicBool>>) -> bool {
 fn stop_for_context(
     service: &ProjectService,
     conversation: &mut Conversation,
+    saved_len: &mut usize,
     on_event: &mut impl FnMut(TurnEvent),
 ) -> Result<Conversation> {
-    stop_with_message(service, conversation, on_event, CONTEXT_LIMIT_MESSAGE)
+    stop_with_message(
+        service,
+        conversation,
+        saved_len,
+        on_event,
+        CONTEXT_LIMIT_MESSAGE,
+    )
 }
 
 fn stop_with_message(
     service: &ProjectService,
     conversation: &mut Conversation,
+    saved_len: &mut usize,
     on_event: &mut impl FnMut(TurnEvent),
     message: &str,
 ) -> Result<Conversation> {
@@ -948,10 +1097,59 @@ fn stop_with_message(
     }));
     conversation.updated_at = now();
     service.save_conversation(conversation)?;
+    emit_saved(conversation, saved_len, on_event);
     on_event(TurnEvent::Error(message.to_string()));
     // The error is already on the transcript and the live tail. `Err` would make
     // `submit_streaming` record that same failure a second time.
     Ok(conversation.clone())
+}
+
+fn push_partial(conversation: &mut Conversation, round: &crate::model::Round, model: &str) {
+    if round.text.trim().is_empty() && round.reasoning.trim().is_empty() {
+        return;
+    }
+    conversation.messages.push(assistant_message(
+        &round.text,
+        &round.reasoning,
+        &round.reasoning_items,
+        &round.thinking,
+        model,
+        None,
+    ));
+}
+
+fn refreshes(name: &str, result: &str) -> bool {
+    name == "run_command"
+        || result.starts_with("Wrote ")
+        || result.starts_with("Edited ")
+        || result.starts_with("Committed ")
+}
+
+fn emit_saved(
+    conversation: &Conversation,
+    saved_len: &mut usize,
+    on_event: &mut impl FnMut(TurnEvent),
+) {
+    if *saved_len > conversation.messages.len() {
+        *saved_len = 0;
+    }
+    let from = *saved_len;
+    if from == conversation.messages.len() {
+        return;
+    }
+    on_event(TurnEvent::Saved {
+        messages: conversation.messages[from..].to_vec(),
+        from_index: from,
+        context_usage: conversation
+            .context_usage
+            .as_ref()
+            .and_then(|usage| serde_json::to_value(usage).ok()),
+        compaction: conversation
+            .compaction
+            .as_ref()
+            .and_then(|state| serde_json::to_value(state).ok()),
+    });
+    *saved_len = conversation.messages.len();
 }
 
 fn fit_prompt(
@@ -1134,11 +1332,13 @@ fn record_round_usage(
 fn finish_cancelled(
     service: &ProjectService,
     conversation: &mut Conversation,
+    saved_len: &mut usize,
     on_event: &mut impl FnMut(TurnEvent),
 ) -> Result<Conversation> {
     crate::files::set_command_cancel(None);
     conversation.updated_at = now();
     service.save_conversation(conversation)?;
+    emit_saved(conversation, saved_len, on_event);
     let mut shown = conversation.clone();
     shown.messages = public_messages(conversation);
     // Done, not an error. The client clears the running line and keeps this transcript.
@@ -1157,12 +1357,16 @@ fn command_progress(base: &str, line: &str) -> String {
 
 fn assistant_message(
     text: &str,
+    reasoning: &str,
     reasoning_items: &[serde_json::Value],
     thinking: &[serde_json::Value],
     model: &str,
     tool_calls: Option<serde_json::Value>,
 ) -> serde_json::Value {
     let mut message = json!({ "role": "assistant", "content": text });
+    if !reasoning.trim().is_empty() {
+        message["reasoning"] = serde_json::Value::String(reasoning.trim().to_string());
+    }
     if !reasoning_items.is_empty() {
         message["reasoning_items"] = serde_json::Value::Array(reasoning_items.to_vec());
     }
@@ -1425,6 +1629,8 @@ mod tests {
             let host = PermissionHost {
                 permission: "ask".into(),
                 ask: Some(ask),
+                extra: None,
+                call_id: Mutex::new(String::new()),
             };
             crate::tools::dispatch(
                 &workspace,
@@ -1520,6 +1726,7 @@ mod tests {
             },
             None,
             None,
+            None,
             |_| {},
             None,
         )
@@ -1563,11 +1770,13 @@ mod tests {
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 kind: "chat".into(),
                 messages,
-                context_usage: Some(json!({
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": 1,
-                    "total_tokens": prompt_tokens + 1
-                })),
+                context_usage: Some(crate::store::ChatUsage {
+                    prompt_tokens,
+                    completion_tokens: 1,
+                    total_tokens: prompt_tokens + 1,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                }),
                 compaction: None,
                 journey_id: None,
                 sort_order: 0,
@@ -1632,6 +1841,7 @@ mod tests {
             },
             None,
             None,
+            None,
             |_| {},
             None,
         )
@@ -1644,7 +1854,7 @@ mod tests {
         assert!(last.contains("last-file"));
         assert!(!last.contains("first-file"));
         assert_eq!(
-            saved.compaction.as_ref().unwrap()["summary"],
+            saved.compaction.as_ref().unwrap().summary,
             "Read the first files."
         );
         assert!(saved
@@ -1703,6 +1913,7 @@ mod tests {
             },
             None,
             None,
+            None,
             |_| {},
             None,
         )
@@ -1755,6 +1966,7 @@ mod tests {
                 calls += 1;
                 Ok(text_round("should not run"))
             },
+            None,
             None,
             None,
             |event| {
@@ -1818,6 +2030,7 @@ mod tests {
     fn assistant_messages_keep_signed_thinking_beside_reasoning() {
         let message = assistant_message(
             "hi",
+            "",
             &[json!({"type": "reasoning"})],
             &[json!({
                 "type": "thinking",
@@ -1861,5 +2074,99 @@ mod tests {
         });
         assert_eq!(wait.wait(&cancel, Duration::from_secs(2)), Some(true));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_different_command_name_does_not_approve() {
+        let gate = TurnGate::new();
+        let cancel = gate.cancel.clone();
+        let shell = gate.shell.clone();
+        if let Ok(mut slot) = gate.pending.lock() {
+            *slot = Some(("echo next".into(), "Run echo".into()));
+        }
+        let handle = std::thread::spawn(move || shell.wait(&cancel, Duration::from_secs(2)));
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!gate.answer_shell("echo old", true));
+        assert!(gate.answer_shell("echo next", false));
+        assert_eq!(handle.join().unwrap(), Some(false));
+    }
+
+    #[test]
+    fn a_tool_round_emits_reasoning_a_card_a_refresh_a_reply_and_a_save() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let service = ProjectService::open(&project, root.path().join("store")).unwrap();
+        let mut calls = 0u8;
+        let mut events = Vec::new();
+        run_live_turn_with(
+            &service,
+            &TurnRequest {
+                conversation_id: "c1".into(),
+                prompt: "write the note".into(),
+                model: "grok-4".into(),
+                effort: String::new(),
+                permission: "approve-all".into(),
+                project: String::new(),
+                context_window: None,
+                service_tier: String::new(),
+                models_used: Vec::new(),
+                already_prompted: false,
+            },
+            &LocalWorkspace { root: project },
+            &mut |_messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
+                calls += 1;
+                if calls == 1 {
+                    on_delta(&format!("{}plan the edit", crate::REASONING_MARK));
+                    return Ok(crate::model::Round {
+                        text: String::new(),
+                        tool_calls: vec![crate::model::ToolCall {
+                            id: "w1".into(),
+                            name: "write_file".into(),
+                            arguments: r#"{"path":"note.txt","contents":"hi"}"#.into(),
+                        }],
+                        error: None,
+                        usage: None,
+                        reasoning: "plan the edit".into(),
+                        reasoning_items: Vec::new(),
+                        thinking: Vec::new(),
+                    });
+                }
+                Ok(text_round("All set."))
+            },
+            None,
+            None,
+            None,
+            |event| events.push(event),
+            None,
+        )
+        .unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TurnEvent::Reasoning(text) if text == "plan the edit"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TurnEvent::Tool { name, .. } if name == "write_file"
+        )));
+        assert!(events.iter().any(|event| matches!(event, TurnEvent::Refresh)));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TurnEvent::Reply(text) if text == "All set."
+        )));
+        assert!(events.iter().any(|event| match event {
+            TurnEvent::Saved { messages, .. } => messages.iter().any(|message| {
+                message["reasoning"] == "plan the edit"
+                    || message["content"].as_str().unwrap_or("").contains("Wrote")
+                    || message["content"] == "All set."
+            }),
+            _ => false,
+        }));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            TurnEvent::Delta(text) if text.contains(crate::REASONING_MARK)
+        )));
+        let stored = service.get_conversation("c1").unwrap();
+        assert!(stored.messages.iter().any(|message| message["reasoning"] == "plan the edit"));
     }
 }

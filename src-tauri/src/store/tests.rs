@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 use tempfile::tempdir;
 
 use super::{json_path, *};
-use crate::dev::{Conversation, DevChatUsage, SidebarItem};
+use crate::workspace::types::{DevChatUsage, DevCompaction, SidebarItem};
+use crate::workspace::Conversation;
 
 fn conv(id: &str, title: &str, messages: Vec<Value>) -> Conversation {
     Conversation {
@@ -209,7 +210,7 @@ fn save_keeps_compaction_until_a_new_one_is_written() {
     let dir = tempdir().unwrap();
     let conn = open(dir.path()).unwrap();
     let mut row = conv("c1", "Hello", vec![json!({"role":"user","content":"hi"})]);
-    row.compaction = Some(crate::dev::DevCompaction {
+    row.compaction = Some(DevCompaction {
         summary: "Fixed login.".into(),
         through: 4,
     });
@@ -220,7 +221,7 @@ fn save_keeps_compaction_until_a_new_one_is_written() {
     let loaded = get_conversation(&conn, "c1").unwrap();
     assert_eq!(loaded.compaction.as_ref().unwrap().summary, "Fixed login.");
     assert_eq!(loaded.compaction.as_ref().unwrap().through, 4);
-    row.compaction = Some(crate::dev::DevCompaction {
+    row.compaction = Some(DevCompaction {
         summary: "Also added tests.".into(),
         through: 8,
     });
@@ -238,7 +239,7 @@ fn a_turn_can_replace_the_stored_summary_without_rewriting_the_row() {
     set_conversation_compaction(
         &conn,
         "c1",
-        &crate::dev::DevCompaction {
+        &DevCompaction {
             summary: "Read the first files.".into(),
             through: 5,
         },

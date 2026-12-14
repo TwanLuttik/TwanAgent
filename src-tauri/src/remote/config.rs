@@ -522,7 +522,7 @@ mod tests {
     use super::*;
     use crate::appdb;
 
-    fn conn() -> (tempfile::TempDir, Connection) {
+    fn conn() -> (tempfile::TempDir, crate::appdb::Conn) {
         let dir = tempfile::tempdir().unwrap();
         let conn = appdb::open(dir.path()).unwrap();
         (dir, conn)

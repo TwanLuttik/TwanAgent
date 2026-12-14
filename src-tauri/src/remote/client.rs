@@ -754,7 +754,7 @@ async fn authenticate(
 }
 
 fn default_private_key() -> Result<russh::keys::PrivateKey> {
-    let home = crate::dev::paths::home_dir()
+    let home = crate::workspace::paths::home_dir()
         .ok_or_else(|| Error::Other("home folder is unknown".into()))?;
     for name in ["id_ed25519", "id_rsa", "id_ecdsa"] {
         let path = home.join(".ssh").join(name);

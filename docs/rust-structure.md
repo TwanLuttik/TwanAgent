@@ -19,15 +19,17 @@ Checked: `cargo test --offline --lib` in `src-tauri`. 337 passed, 0 failed, 1 ig
 - `dev/git.rs` keeps status, diff, commit, and the git process runner. Worktrees and removal sizes are `dev/git/worktree.rs`. Pull requests are `dev/git/pull_request.rs`.
 - `twanagent_service::Error` converts into the app `Error` with `From`. `NotFound` stays `NotFound` instead of becoming a plain string.
 - `command_surface.rs` lists every invoke name registered in `lib.rs` and checks the list is unique snake case.
+- `remote/commands/` is split into machines, capabilities, and servers. `ServerWork` and the SSH helpers live in `commands/mod.rs`. Invoke names did not change.
+- The running app reuses `app.db` connections. `appdb::open` checks one out for the startup data directory and returns it on drop. Other directories still open a fresh file.
+
+## Kept
+
+- Provider files (`anthropic.rs`, `grok_cli.rs`, `minimax.rs`) stay large. Login, catalog, and the HTTP call are one file on purpose.
+- Command functions keep the `dev_` prefix. The invoke name is the function name. A `rename` attribute on every command would be a wide diff for no behavior change.
 
 ## Not done
 
-- `remote/commands.rs` is still one file. Machines, pairing, install, and capabilities share `ServerWork` and the SSH helpers. Splitting it means making that helper module first. Command names would not change.
-- `local_turn.rs` still owns the turn loop and `run_tool`. The tool schemas moved. The match that runs a tool did not, because it closes over the live turn, subagents, and plan approval.
-- The desktop turn loop and `twanagent-service`'s turn loop are still two implementations. Merging them is a behavior change, not a move.
-- `app.db` is not cached on `AppState`. A current file skips the big migration, but each command still opens a connection.
-- Provider files (`anthropic.rs`, `grok_cli.rs`, `minimax.rs`) are still large. Login, catalog, and the HTTP call stay together on purpose.
-- Command functions still use the `dev_` prefix. Renaming them needs `#[tauri::command(rename = "dev_...")]` on every one. Not worth a wide diff.
+Nothing in this split is still open. The turn worker is tracked in `docs/rust-overhaul.md`.
 
 ## Rule for the next command
 

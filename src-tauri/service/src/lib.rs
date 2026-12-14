@@ -14,11 +14,12 @@ pub mod host;
 mod keys;
 mod live;
 mod model;
+mod paths;
 mod providers;
 mod realtime;
 mod search;
 mod session;
-mod store;
+pub mod store;
 pub mod tools;
 mod turn;
 mod usage_log;
@@ -29,8 +30,12 @@ pub use codec::{
     decode_frame, encode_frame, ClientFrame, ServerFrame, PROTOCOL_MARK, PROTOCOL_VERSION,
 };
 pub use error::{Error, Result};
-pub use files::{numbered_lines, parse_line_int, refuse_shell_file_edit};
+pub use files::{
+    edit_file, numbered_lines, parse_line_int, read_file, refuse_shell_file_edit,
+    resolve as resolve_path, write_file,
+};
 pub use keys::{provider_keys_from_env, KeyFile, ProviderKeys};
+pub use paths::{is_under, native_source, relative_to, same_dir, slash_path};
 pub use live::LiveFrame;
 pub use realtime::{
     ensure_started, subscribe_text, subscribe_text_with, LIVE_PORT, SOCKET_VERSION,
@@ -39,11 +44,14 @@ pub use search::{
     glob as search_glob, glob_match, grep as search_grep, matches_glob, GlobQuery, GrepQuery,
 };
 pub use session::serve;
-pub use store::{Conversation, ConversationSummary};
+pub use store::{
+    ChatUsage, Compaction, Conversation, ConversationSummary, Journey, SidebarItem,
+};
+pub use model::{Round, RoundUsage, ToolCall};
 pub use turn::{
     bare_status_error, budget_fit, budget_recover, fold_steps, provider_retry_pause,
-    provider_retry_status, transient_provider_error, Fit, FoldStep, ModelStep, ScriptedModel,
-    TurnGate, TurnRequest,
+    provider_retry_status, run_live_turn_with, transient_provider_error, Fit, FoldStep,
+    ModelStep, ScriptedModel, TurnGate, TurnRequest,
 };
 
 /// `twanagent-server --version` prints this. It is the service crate version, not the app version.
@@ -52,11 +60,35 @@ pub use turn::{
 /// A null keeps the next string in the binary from being read as part of the version.
 pub const VERSION: &str = concat!(env!("TWANAGENT_SERVER_VERSION_BAKED"), "\0");
 
-/// One line the GUI paints while a hosted turn runs. Tool results stay on the server.
+/// A reasoning chunk from the model. The private mark keeps it off the reply text.
+pub const REASONING_MARK: char = '\u{E001}';
+
+/// One line the GUI paints while a turn runs.
+///
+/// Hosted clients still receive status, delta, done, and error. Reply, save,
+/// refresh, tool cards, and reasoning are for a local chat that paints those frames.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnEvent {
     Status(String),
     Delta(String),
+    Reasoning(String),
+    /// One tool card. The tool has not finished.
+    Tool {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    /// The workspace changed. The file tree should read again.
+    Refresh,
+    /// The final answer, ahead of the transcript save that carries it.
+    Reply(String),
+    /// New transcript rows. `from_index` is where they start in the full list.
+    Saved {
+        messages: Vec<serde_json::Value>,
+        from_index: usize,
+        context_usage: Option<serde_json::Value>,
+        compaction: Option<serde_json::Value>,
+    },
     Done(Conversation),
     Error(String),
     /// Ask mode. The command has not run. The desktop answers on the live socket.

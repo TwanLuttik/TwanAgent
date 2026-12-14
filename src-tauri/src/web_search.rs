@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
-use crate::dev::types::DevWebSearchEvent;
+use crate::workspace::types::DevWebSearchEvent;
 use crate::error::{Error, Result};
 use crate::grok_cli::{self, GrokAuth};
 

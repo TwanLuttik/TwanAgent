@@ -654,7 +654,7 @@ fn leftover_file_key(data_dir: &Path) -> Option<String> {
     })
 }
 
-fn open_keys(data_dir: &Path) -> Result<rusqlite::Connection> {
+fn open_keys(data_dir: &Path) -> Result<crate::appdb::Conn> {
     appdb::open(data_dir)
 }
 

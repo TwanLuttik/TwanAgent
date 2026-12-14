@@ -1,95 +1,21 @@
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::paths::is_under;
 
+/// One walk, owned by `twanagent-service`. A symlink is checked before a new file is created under it.
 pub fn resolve_in_workspace(root: &Path, rel: &str) -> Result<PathBuf> {
-    let root =
-        fs::canonicalize(root).map_err(|_| Error::Other("workspace folder is missing".into()))?;
-    if !root.is_dir() {
-        return Err(Error::Other("workspace is not a folder".into()));
-    }
-    let rel = normalize_rel(rel)?;
-    if rel.as_os_str().is_empty() {
-        return Ok(root);
-    }
-    let joined = root.join(&rel);
-    if let Ok(canon) = fs::canonicalize(&joined) {
-        ensure_inside(&root, &canon)?;
-        return Ok(canon);
-    }
-    let mut ancestor = joined.parent().unwrap_or(root.as_path()).to_path_buf();
-    let mut missing = vec![joined
-        .file_name()
-        .ok_or_else(|| Error::Other("invalid path".into()))?
-        .to_os_string()];
-    while !ancestor.exists() {
-        if let Some(name) = ancestor.file_name() {
-            missing.push(name.to_os_string());
-        }
-        match ancestor.parent() {
-            Some(parent) => ancestor = parent.to_path_buf(),
-            None => break,
-        }
-    }
-    let ancestor = fs::canonicalize(&ancestor).unwrap_or_else(|_| root.clone());
-    ensure_inside(&root, &ancestor)?;
-    missing.reverse();
-    let mut out = ancestor;
-    for part in missing {
-        out.push(part);
-    }
-    ensure_inside(&root, &out)?;
-    Ok(out)
-}
-
-fn normalize_rel(rel: &str) -> Result<PathBuf> {
     if rel.contains('\0') {
         return Err(Error::Other("invalid path".into()));
     }
-    let trimmed = rel.trim();
-    if trimmed.is_empty() || trimmed == "." {
-        return Ok(PathBuf::new());
+    let canon =
+        fs::canonicalize(root).map_err(|_| Error::Other("workspace folder is missing".into()))?;
+    if !canon.is_dir() {
+        return Err(Error::Other("workspace is not a folder".into()));
     }
-    if trimmed.starts_with('/')
-        || trimmed.starts_with('\\')
-        || Path::new(trimmed).is_absolute()
-        || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
-    {
-        return Err(Error::Other(
-            "path must be relative to the workspace".into(),
-        ));
-    }
-    let path = Path::new(trimmed);
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => out.push(part),
-            Component::ParentDir => {
-                if !out.pop() {
-                    return Err(Error::Other("path is outside the workspace".into()));
-                }
-            }
-            _ => {
-                return Err(Error::Other(
-                    "path must be relative to the workspace".into(),
-                ))
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn ensure_inside(root: &Path, path: &Path) -> Result<()> {
-    if path == root || is_under(path, root) {
-        Ok(())
-    } else {
-        Err(Error::Other("path is outside the workspace".into()))
-    }
+    twanagent_service::resolve_path(&canon, rel).map_err(Into::into)
 }
 
 pub(crate) fn workspace_id(root: &str) -> String {

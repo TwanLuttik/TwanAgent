@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::dev::types::{DevChatUsage, DevToolCall};
+use crate::workspace::types::{DevChatUsage, DevToolCall};
 
 /// Signed thinking that must be replayed unchanged. Only Anthropic emits it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

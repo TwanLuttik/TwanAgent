@@ -2,7 +2,7 @@
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::dev::git::{
+use crate::workspace::git::{
     fetch_action_runs, git_branch_pull_request, git_branches, git_commit, git_create_branch,
     git_diff, git_discard, git_file_at, git_identity, git_ignored, git_label, git_log,
     git_pull_request_checkout, git_pull_requests, git_remote_url, git_set_identity, git_show,
@@ -11,9 +11,9 @@ use crate::dev::git::{
     GitActionsSnapshot, GitBranchPullRequest, GitCommit, GitIdentity, GitIgnored, GitPullRequest,
     GitRepoSummary, GitTarget, GitWorktree, GitWorktreeAdd,
 };
-use crate::dev::paths::{expand_folder_path, path_string};
-use crate::dev::types::{GitBranches, GitChange};
-use crate::dev::{off_main, same_project_path};
+use crate::workspace::paths::{expand_folder_path, path_string};
+use crate::workspace::types::{GitBranches, GitChange};
+use crate::workspace::{off_main, same_project_path};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
@@ -25,7 +25,7 @@ pub async fn dev_git_status(
 ) -> Result<Vec<GitChange>> {
     let with_stats = stats.unwrap_or(true);
     if let Some(layout) = group_layout(&state, &workspace)? {
-        return off_main(move || crate::dev::group_git::status(&layout, with_stats)).await;
+        return off_main(move || crate::workspace::group_git::status(&layout, with_stats)).await;
     }
     let target = git_target(&state, &workspace)?;
     off_main(move || git_status_with(&target, with_stats)).await
@@ -34,7 +34,7 @@ pub async fn dev_git_status(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dev_git_ignored(state: State<'_, AppState>, workspace: String) -> Result<GitIgnored> {
     if let Some(layout) = group_layout(&state, &workspace)? {
-        return off_main(move || crate::dev::group_git::ignored(&layout)).await;
+        return off_main(move || crate::workspace::group_git::ignored(&layout)).await;
     }
     let target = git_target(&state, &workspace)?;
     off_main(move || git_ignored(&target)).await
@@ -48,7 +48,7 @@ pub async fn dev_git_diff(
 ) -> Result<String> {
     if let Some(layout) = group_layout(&state, &workspace)? {
         let rel = path.unwrap_or_default();
-        return off_main(move || crate::dev::group_git::diff(&layout, &rel)).await;
+        return off_main(move || crate::workspace::group_git::diff(&layout, &rel)).await;
     }
     let target = git_target(&state, &workspace)?;
     let rel = path.unwrap_or_default();
@@ -101,7 +101,7 @@ pub async fn dev_git_stage(
     paths: Vec<String>,
 ) -> Result<Vec<GitChange>> {
     if let Some(layout) = group_layout(&state, &workspace)? {
-        return off_main(move || crate::dev::group_git::stage(&layout, &paths)).await;
+        return off_main(move || crate::workspace::group_git::stage(&layout, &paths)).await;
     }
     let target = git_target(&state, &workspace)?;
     off_main(move || git_stage(&target, &paths)).await
@@ -114,7 +114,7 @@ pub async fn dev_git_unstage(
     paths: Vec<String>,
 ) -> Result<Vec<GitChange>> {
     if let Some(layout) = group_layout(&state, &workspace)? {
-        return off_main(move || crate::dev::group_git::unstage(&layout, &paths)).await;
+        return off_main(move || crate::workspace::group_git::unstage(&layout, &paths)).await;
     }
     let target = git_target(&state, &workspace)?;
     off_main(move || git_unstage(&target, &paths)).await
@@ -127,7 +127,7 @@ pub async fn dev_git_discard(
     paths: Vec<String>,
 ) -> Result<Vec<GitChange>> {
     if let Some(layout) = group_layout(&state, &workspace)? {
-        return off_main(move || crate::dev::group_git::discard(&layout, &paths)).await;
+        return off_main(move || crate::workspace::group_git::discard(&layout, &paths)).await;
     }
     let target = git_target(&state, &workspace)?;
     off_main(move || git_discard(&target, &paths)).await
@@ -140,7 +140,7 @@ pub async fn dev_git_commit(
     message: String,
 ) -> Result<String> {
     if group_layout(&state, &workspace)?.is_some() {
-        return Err(Error::Other(crate::dev::group_git::OPEN_REPO.into()));
+        return Err(Error::Other(crate::workspace::group_git::OPEN_REPO.into()));
     }
     let target = git_target(&state, &workspace)?;
     off_main(move || git_commit(&target, &message)).await
@@ -251,11 +251,11 @@ pub async fn dev_git_pull_requests_cached(
     let target = git_target(&state, &workspace)?;
     let data_dir = state.data_dir.clone();
     off_main(move || {
-        let remote = match crate::dev::git::git_remote_url(&target) {
+        let remote = match crate::workspace::git::git_remote_url(&target) {
             Some(url) => url,
             None => return Ok(Vec::new()),
         };
-        let Some(repo) = crate::dev::git::github_repo_slug(&remote) else {
+        let Some(repo) = crate::workspace::git::github_repo_slug(&remote) else {
             return Ok(Vec::new());
         };
         let Ok(conn) = crate::appdb::open(&data_dir) else {
@@ -409,7 +409,7 @@ pub async fn dev_git_worktree_rename(
     let from = path.clone();
     let renamed = off_main(move || {
         let added = git_worktree_rename(&target, &from, &branch)?;
-        crate::dev::project_location::relocate_project_records(&data_dir, &from, &added.opened)?;
+        crate::workspace::project_location::relocate_project_records(&data_dir, &from, &added.opened)?;
         Ok(added)
     })
     .await?;
@@ -450,7 +450,7 @@ pub async fn dev_git_worktree_remove(
     let data_dir = state.data_dir.clone();
     let forgotten = path.clone();
     let _ =
-        off_main(move || crate::dev::project_location::drop_project_chats(&data_dir, &forgotten))
+        off_main(move || crate::workspace::project_location::drop_project_chats(&data_dir, &forgotten))
             .await;
     Ok(rows)
 }
@@ -464,7 +464,7 @@ pub async fn dev_git_file_at(
 ) -> Result<String> {
     if let Some(layout) = group_layout(&state, &workspace)? {
         let revision = revision.unwrap_or_else(|| "HEAD".into());
-        return off_main(move || crate::dev::group_git::file_at(&layout, &path, &revision)).await;
+        return off_main(move || crate::workspace::group_git::file_at(&layout, &path, &revision)).await;
     }
     let target = git_target(&state, &workspace)?;
     let revision = revision.unwrap_or_else(|| "HEAD".into());
@@ -478,9 +478,9 @@ pub async fn dev_git_project_summary(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<GitRepoSummary> {
-    let root = crate::dev::paths::expand_folder_path(&path)?;
+    let root = crate::workspace::paths::expand_folder_path(&path)?;
     if crate::remote::project_for_workspace(&state, &root)?.is_some() {
-        return Ok(crate::dev::git::GitRepoSummary {
+        return Ok(crate::workspace::git::GitRepoSummary {
             repo: false,
             current: None,
             detached: false,
@@ -502,15 +502,15 @@ pub async fn dev_git_project_summary(
 fn group_layout(
     state: &AppState,
     workspace: &str,
-) -> Result<Option<crate::dev::group::GroupLayout>> {
+) -> Result<Option<crate::workspace::group::GroupLayout>> {
     let root = state.require_workspace(workspace)?;
-    Ok(crate::dev::group::layout(&root))
+    Ok(crate::workspace::group::layout(&root))
 }
 
 fn git_target(state: &AppState, workspace: &str) -> Result<GitTarget> {
     let root = state.require_workspace(workspace)?;
-    if crate::dev::group::layout(&root).is_some() {
-        return Err(crate::dev::group_git::open_member_error());
+    if crate::workspace::group::layout(&root).is_some() {
+        return Err(crate::workspace::group_git::open_member_error());
     }
     let Some(project) = crate::remote::project_for_workspace(state, &root)? else {
         return GitTarget::local_in(

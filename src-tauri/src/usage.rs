@@ -60,7 +60,7 @@ pub fn db_folder(data_dir: &Path) -> PathBuf {
 pub fn open_db_folder(data_dir: &Path) -> Result<()> {
     let folder = db_folder(data_dir);
     std::fs::create_dir_all(&folder)?;
-    crate::dev::open_path(&folder)
+    crate::workspace::open_path(&folder)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -465,7 +465,7 @@ pub fn cloud_usage(data_dir: &Path) -> Result<Vec<CloudUsageProject>> {
         let Some(project) = grouped.get_mut(&project_path) else {
             continue;
         };
-        let Ok(conversation) = serde_json::from_str::<crate::dev::Conversation>(&body) else {
+        let Ok(conversation) = serde_json::from_str::<crate::workspace::Conversation>(&body) else {
             continue;
         };
         let Some(usage) = conversation.context_usage else {

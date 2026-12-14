@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -7,18 +10,142 @@ use crate::error::{Error, Result};
 
 const SCHEMA_VERSION: i64 = 3;
 const DB_FILE: &str = "app.db";
+/// Idle connections kept for the running app. A command checks one out and
+/// returns it on drop, so the next command does not open `app.db` again.
+const IDLE_CAP: usize = 4;
 
 pub fn db_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DB_FILE)
 }
 
-pub fn open(data_dir: &Path) -> Result<Connection> {
+/// One `app.db` connection. Derefs to [`Connection`].
+///
+/// The process data directory reuses a small pool. Every other directory,
+/// including tests, gets a connection that closes on drop.
+pub struct Conn {
+    conn: Option<Connection>,
+    recycle: Option<PathBuf>,
+}
+
+impl Conn {
+    fn fresh(conn: Connection) -> Self {
+        Self {
+            conn: Some(conn),
+            recycle: None,
+        }
+    }
+
+    fn pooled(conn: Connection, key: PathBuf) -> Self {
+        Self {
+            conn: Some(conn),
+            recycle: Some(key),
+        }
+    }
+}
+
+impl Deref for Conn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("app database connection")
+    }
+}
+
+impl DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("app database connection")
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let (Some(key), Some(conn)) = (self.recycle.take(), self.conn.take()) else {
+            return;
+        };
+        let mut pools = pools().lock().unwrap_or_else(|err| err.into_inner());
+        let slot = pools.entry(key).or_default();
+        if slot.len() < IDLE_CAP {
+            slot.push(conn);
+        }
+    }
+}
+
+fn pools() -> &'static Mutex<HashMap<PathBuf, Vec<Connection>>> {
+    static POOLS: OnceLock<Mutex<HashMap<PathBuf, Vec<Connection>>>> = OnceLock::new();
+    POOLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Held only while the first connection for a directory is created.
+fn create_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn cache_key(dir: &Path) -> PathBuf {
+    fs::canonicalize(dir).unwrap_or_else(|_| {
+        if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(dir))
+                .unwrap_or_else(|_| dir.to_path_buf())
+        }
+    })
+}
+
+fn is_process_db(dir: &Path) -> bool {
+    let app = crate::state::app_data_dir();
+    if app.as_os_str().is_empty() {
+        return false;
+    }
+    cache_key(&app) == cache_key(dir)
+}
+
+fn checkout(key: &Path) -> Option<Connection> {
+    let mut pools = pools().lock().unwrap_or_else(|err| err.into_inner());
+    pools.get_mut(key).and_then(|slot| slot.pop())
+}
+
+pub fn open(data_dir: &Path) -> Result<Conn> {
     fs::create_dir_all(data_dir)?;
+    if is_process_db(data_dir) {
+        return open_cached(data_dir);
+    }
+    Ok(Conn::fresh(open_new(data_dir)?))
+}
+
+/// Checkout a migrated connection for `data_dir`. The app uses this for its
+/// own data directory. A second checkout while the first is still held opens
+/// another connection, so callers do not deadlock.
+pub(crate) fn open_cached(data_dir: &Path) -> Result<Conn> {
+    fs::create_dir_all(data_dir)?;
+    let key = cache_key(data_dir);
+    if let Some(conn) = checkout(&key) {
+        return Ok(Conn::pooled(conn, key));
+    }
+    let _guard = create_lock().lock().map_err(|_| {
+        Error::Other("app database create lock poisoned".into())
+    })?;
+    if let Some(conn) = checkout(&key) {
+        return Ok(Conn::pooled(conn, key));
+    }
+    Ok(Conn::pooled(open_new(data_dir)?, key))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_cached(data_dir: &Path) {
+    let key = cache_key(data_dir);
+    let mut pools = pools().lock().unwrap_or_else(|err| err.into_inner());
+    pools.remove(&key);
+}
+
+fn open_new(data_dir: &Path) -> Result<Connection> {
     let path = db_path(data_dir);
     let conn = Connection::open(&path)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
-    // Migrations are not free, and almost every command opens this file.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // Migrations are not free. A pooled connection already ran them.
     // A fresh file still migrates. A file left at the current version does not.
     if !schema_ready(&conn)? {
         init_schema(&conn)?;

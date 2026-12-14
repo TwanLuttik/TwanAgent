@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn body_is_messages_shaped_and_drops_plan_tools() {
-        let tools = crate::dev::chat::tools_json_for(false, false);
+        let tools = crate::workspace::chat::tools_json_for(false, false);
         let body = to_minimax_body(
             &serde_json::json!([
                 { "role": "system", "content": "You are MiniMax." },

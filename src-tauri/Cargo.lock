@@ -5851,6 +5851,7 @@ dependencies = [
  "sysinfo",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]

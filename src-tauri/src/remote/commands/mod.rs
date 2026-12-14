@@ -6,7 +6,7 @@ use super::config::{self, Machine};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
-pub(super) fn open_db(state: &AppState) -> Result<rusqlite::Connection> {
+pub(super) fn open_db(state: &AppState) -> Result<crate::appdb::Conn> {
     crate::appdb::open(&state.data_dir)
 }
 
@@ -23,7 +23,7 @@ pub(super) fn server_work(state: &AppState) -> ServerWork {
     }
 }
 
-pub(super) fn work_db(work: &ServerWork) -> Result<rusqlite::Connection> {
+pub(super) fn work_db(work: &ServerWork) -> Result<crate::appdb::Conn> {
     crate::appdb::open(&work.data_dir)
 }
 
