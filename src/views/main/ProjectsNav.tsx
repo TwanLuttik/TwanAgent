@@ -17,7 +17,6 @@ import { linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedW
 import { NewChatMenu } from "./AppChrome";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
-import { BotsNav } from "./BotsNav";
 import { SidebarProjects } from "./SidebarProjects";
 import { ThreadList } from "./ThreadList";
 import { SidebarSearch } from "./SidebarSearch";
@@ -463,7 +462,6 @@ export function ProjectsNav({
     <>
       {dev && uiKit ? <UiKitScreen onClose={() => setUiKit(false)} /> : null}
       <SidebarSearch query={query} onQuery={setQuery} />
-      <BotsNav query={query} />
       <div className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-1 pb-1">
         <ListSwitch
           value={list}

@@ -48,20 +48,6 @@ pub enum SocketMessage {
         command: String,
         description: String,
     },
-    /// The bot is waiting. The desktop answers with `start_task_result`.
-    StartTask {
-        title: String,
-        prompt: String,
-        project: String,
-        #[serde(default)]
-        nonce: u64,
-    },
-    /// A task conversation exists on the bot's machine.
-    TaskStarted {
-        conversation_id: String,
-        title: String,
-        project: String,
-    },
 }
 
 struct Conn {
@@ -147,26 +133,6 @@ fn frame_json(frame: &LiveFrame) -> Option<String> {
         } => SocketMessage::ShellApproval {
             command: command.clone(),
             description: description.clone(),
-        },
-        LiveFrame::StartTask {
-            title,
-            prompt,
-            project,
-            nonce,
-        } => SocketMessage::StartTask {
-            title: title.clone(),
-            prompt: prompt.clone(),
-            project: project.clone(),
-            nonce: *nonce,
-        },
-        LiveFrame::TaskStarted {
-            conversation_id,
-            title,
-            project,
-        } => SocketMessage::TaskStarted {
-            conversation_id: conversation_id.clone(),
-            title: title.clone(),
-            project: project.clone(),
         },
     };
     serde_json::to_string(&message).ok()
@@ -454,8 +420,8 @@ fn with_conversation_epoch(text: &str, conversation_id: &str, epoch: u64) -> Str
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
         return text.to_string();
     };
-    // `watch` is the chat or bot this push belongs to. A task event already
-    // carries its own conversation id, and that id must not be replaced.
+    // `watch` is the chat this push belongs to. A frame that already
+    // carries its own conversation id must not have that id replaced.
     value["watch"] = serde_json::Value::String(conversation_id.to_string());
     if value.get("conversation_id").is_none() {
         value["conversation_id"] = serde_json::Value::String(conversation_id.to_string());
@@ -724,7 +690,7 @@ mod tests {
                     serde_json::json!({
                         "id": "r1",
                         "project": "",
-                        "frame": { "type": "list_bots" },
+                        "frame": { "type": "host_stats" },
                     })
                     .to_string()
                     .into(),
@@ -733,7 +699,7 @@ mod tests {
                 .unwrap();
             let reply = next_socket_json(&mut socket).await;
             assert_eq!(reply["id"], "r1");
-            assert_eq!(reply["frame"]["type"], "bots");
+            assert_eq!(reply["frame"]["type"], "host_stats");
         });
     }
 

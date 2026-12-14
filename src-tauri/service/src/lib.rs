@@ -4,8 +4,6 @@
 //! functions for a project that lives on another Mac or a Linux box. A turn is a prompt.
 //! Tools run here, next to the files. The GUI only renders what comes back.
 
-pub mod bot;
-pub use bot as bots;
 pub mod capabilities;
 mod codec;
 pub mod compact;
@@ -223,10 +221,9 @@ fn decode_call_frame(
             .cloned()
             .unwrap_or(serde_json::Value::Null),
     )?;
-    // A bot is not a project. `--call` may send `/` or an empty path for a store frame.
+    // Host samples belong to the machine, not to a project.
     if project.is_empty() || project == "/" {
-        // Host samples belong to the machine, the same way a bot is not a project.
-        if !crate::bots::is_bot_store(&frame) && !matches!(frame, ClientFrame::HostStats) {
+        if !matches!(frame, ClientFrame::HostStats) {
             return Err(Error::Other("project is empty".into()));
         }
         return Ok((
@@ -293,14 +290,7 @@ pub fn serve_frame(service: &ProjectService, keys: &KeyFile, bytes: &[u8]) -> Re
         return Err(Error::Other("frame header is short".into()));
     }
     let (frame, service) = decode_call_frame(service, keys, bytes)?;
-    if matches!(frame, ClientFrame::SubmitPrompt(_))
-        || matches!(
-            frame,
-            ClientFrame::SubmitBotPrompt { .. }
-                | ClientFrame::AppendBotStatus { .. }
-                | ClientFrame::StartTaskResult { .. }
-        )
-    {
+    if matches!(frame, ClientFrame::SubmitPrompt(_)) {
         return Err(Error::Other("a turn is sent to the resident server".into()));
     }
     let response = session::handle_frame(&service, keys, frame, None);

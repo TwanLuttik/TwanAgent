@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Bar, BarChart } from "recharts";
-import { BotAvatar } from "../components/BotAvatar";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../components/ContextMenu";
 import { GridLoader } from "../components/GridLoader";
 import { Symbol } from "../components/Symbol";
@@ -241,9 +240,6 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                 <div className="flex items-center gap-4 text-muted">
                   <GridLoader label="Loading" />
                   <GridLoader size={16} label="Loading larger" />
-                  <BotAvatar seed="twan-agent" />
-                  <BotAvatar seed="backrooms" />
-                  <BotAvatar seed="raveport" />
                 </div>
                 <ChartContainer config={CHART} className="aspect-auto h-40 w-full">
                   <BarChart data={CHART_ROWS}>

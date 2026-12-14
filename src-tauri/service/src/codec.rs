@@ -53,77 +53,8 @@ pub enum ClientFrame {
     UsageSince {
         since_id: i64,
     },
-    /// Bots stored on this machine. Not a project store call.
-    ListBots,
-    /// Copies that are not the home yet. A list uses these only to finish a move that stopped.
-    ListPlacing,
-    GetBot {
-        id: String,
-    },
-    SaveBot(crate::bots::BotRecord),
-    DeleteBot {
-        id: String,
-        /// Task ids already removed on another machine. This machine deletes the rest.
-        #[serde(default)]
-        cleared: Vec<String>,
-    },
-    /// A bot turn. The catalog is the projects this bot may start work in.
-    SubmitBotPrompt {
-        id: String,
-        prompt: String,
-        #[serde(default)]
-        model: String,
-        #[serde(default)]
-        effort: String,
-        #[serde(default)]
-        permission: String,
-        #[serde(default)]
-        context_window: Option<u64>,
-        #[serde(default)]
-        catalog: Vec<crate::bots::CatalogProject>,
-    },
-    /// One file inside `bots/<id>/`. `bytes` is base64. `..` and an absolute path are refused.
-    PutBotFile {
-        id: String,
-        path: String,
-        bytes: String,
-    },
-    ListBotFiles {
-        id: String,
-    },
-    /// One notes file. `..` and an absolute path are refused. Bytes come back base64.
-    GetBotFile {
-        id: String,
-        path: String,
-    },
-    /// Remove the record and the notes only. Task conversations stay where they are.
-    DeleteBotHome {
-        id: String,
-    },
-    /// The desktop finished starting a task the bot asked for.
-    StartTaskResult {
-        id: String,
-        /// The nonce from `StartTask`. A late result for an older wait is ignored.
-        #[serde(default)]
-        nonce: u64,
-        ok: bool,
-        #[serde(default)]
-        conversation_id: String,
-        #[serde(default)]
-        title: String,
-        #[serde(default)]
-        error: String,
-    },
     /// Stored CPU, memory, and disk. Not a project call. The resident process writes the rows.
     HostStats,
-    /// A task finished. Append the hidden note and run one bot turn when the bot is idle.
-    AppendBotStatus {
-        id: String,
-        task_id: String,
-        status: String,
-        #[serde(default)]
-        catalog: Vec<crate::bots::CatalogProject>,
-    },
 }
 
 /// Frames the server sends. `status` is display text. The tool already ran on the server.
@@ -168,39 +99,10 @@ pub enum ServerFrame {
     Usage {
         rows: Vec<crate::usage_log::UsageRow>,
     },
-    Bots {
-        rows: Vec<crate::bots::BotSummary>,
-    },
-    Bot(crate::bots::BotRecord),
-    BotFiles {
-        files: Vec<crate::bots::BotFile>,
-    },
-    /// `bytes` is base64. The path is the one the desktop asked to read.
-    BotFileBytes {
-        path: String,
-        bytes: String,
-    },
-    /// The bot is waiting. The project is not on this machine.
-    StartTask {
-        bot_id: String,
-        /// Echoed on `StartTaskResult`. A mismatch is not this wait.
-        #[serde(default)]
-        nonce: u64,
-        title: String,
-        prompt: String,
-        project: String,
-    },
     /// The latest sample, plus a thinned day of history. Empty until the server has recorded one.
     HostStats {
         latest: Option<crate::host::HostSample>,
         history: Vec<crate::host::HostSample>,
-    },
-    /// A task was created on this machine.
-    TaskStarted {
-        bot_id: String,
-        conversation_id: String,
-        title: String,
-        project: String,
     },
 }
 
@@ -261,25 +163,6 @@ mod tests {
         assert!(!text.contains("read_file"));
         assert!(text.contains("read the note"));
         assert_eq!(PROTOCOL_VERSION, 1);
-    }
-
-    #[test]
-    fn a_bot_frame_roundtrips_without_a_new_protocol_version() {
-        let frame = ClientFrame::ListBots;
-        let bytes = encode_frame(&frame).unwrap();
-        let (decoded, _): (ClientFrame, _) = decode_frame(&bytes).unwrap();
-        assert_eq!(decoded, frame);
-        assert_eq!(PROTOCOL_VERSION, 1);
-        let server = ServerFrame::StartTask {
-            bot_id: "bot-1".into(),
-            nonce: 4,
-            title: "Fix".into(),
-            prompt: "do it".into(),
-            project: "/work/app".into(),
-        };
-        let bytes = encode_frame(&server).unwrap();
-        let (decoded, _): (ServerFrame, _) = decode_frame(&bytes).unwrap();
-        assert_eq!(decoded, server);
     }
 
     #[test]

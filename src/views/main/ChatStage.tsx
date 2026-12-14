@@ -1,10 +1,8 @@
-import { startTransition, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
 import { afterInput } from "../../lib/after-input";
 import { isSameProject } from "../../lib/all-projects";
-import { botHomeSnapshot, subscribeBotHomes, taskOpenPath } from "../../lib/bot-homes";
-import { isBotChat } from "../../lib/bot-thread";
 import { overlayCoversChat } from "../../lib/overlay";
 import { holdPaneSelection, paneProjectFollow } from "../../lib/pane-follow";
 import { filePanePending } from "../../lib/pane-sessions";
@@ -30,7 +28,6 @@ import { Symbol } from "../../components/Symbol";
 import { isMacOS, isWindows, WindowButtons } from "../../components/WindowButtons";
 import { CenterTabs } from "./AppChrome";
 import { useMain, useSidebar } from "./context";
-import { BotInfoPane } from "./BotInfoPane";
 import { ChatColumn } from "./ChatColumn";
 import { SplitRow } from "./SplitChatPane";
 
@@ -71,21 +68,17 @@ export function ChatStage() {
     focusSplitPane,
     closeChatTab,
     runningTurns,
-    shellWaits,
     paneCollapsed,
     setPaneCollapsed,
     sidebarCollapsed,
     setSidebarCollapsed,
     workspace,
   } = useMain();
-  const { openProjectFromSidebar, openSidebarChat, rememberOpenedProject } = useSidebar();
+  const { openProjectFromSidebar, rememberOpenedProject } = useSidebar();
   const fullPage = overlayCoversChat(overlay);
   const settingsOpen = overlay.kind === "settings";
   const settingsSection = SETTINGS_TABS.find((row) => row.id === settingsTab);
   const chatHidden = fullPage || settingsOpen;
-  const botHomes = useSyncExternalStore(subscribeBotHomes, botHomeSnapshot, botHomeSnapshot);
-  const botView = isBotChat(activeId, [], allProjectGroups, botHomes.bots);
-  const homeBot = botHomes.bots.find((row) => row.id === activeId);
   // A new chat has no transcript yet. The files pane stays with a real conversation.
   const newChat = !activeId && messages.length === 0 && !openingId;
   const [paneWorkspace, setPaneWorkspace] = useState(workspace);
@@ -238,11 +231,7 @@ export function ChatStage() {
             className="flex min-h-0 min-w-0 flex-1 flex-col"
             style={chatHidden ? { display: "none" } : undefined}
           >
-          {botView ? (
-            <div className="flex min-h-0 min-w-0 flex-1" data-drop-chat={activeId || undefined}>
-              <ChatColumn paneClosed />
-            </div>
-          ) : editor.focus === "file" && editor.activePath && opened ? (
+          {editor.focus === "file" && editor.activePath && opened ? (
             <Editor
               workspace={workspace}
               path={editor.activePath}
@@ -284,24 +273,7 @@ export function ChatStage() {
           )}
           </div>
         </div>
-        {botView && !chatHidden ? (
-          <BotInfoPane
-            botId={activeId}
-            groups={allProjectGroups}
-            runningTurns={runningTurns}
-            waitingIds={new Set(shellWaits.map((row) => row.chatId))}
-            messages={messages}
-            onOpenTask={(id) => {
-              const task = homeBot?.tasks.find((row) => row.id === id);
-              const project = task ? taskOpenPath(task) : "";
-              if (project) void openSidebarChat(project, id);
-              else void openChat(id);
-            }}
-            homeBot={homeBot}
-            machines={botHomes.machines}
-          />
-        ) : null}
-        {!botView && paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden && paneCollapsed ? (
+        {paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden && paneCollapsed ? (
           <button
             type="button"
             aria-label="Show files"
@@ -312,7 +284,7 @@ export function ChatStage() {
             <Symbol name="sidebar.right" className="size-3.5" />
           </button>
         ) : null}
-        {!botView && paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden ? (
+        {paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden ? (
           <div
             ref={paneSlotRef}
             data-pane-sliding={paneSliding ? "" : undefined}

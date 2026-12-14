@@ -3,7 +3,6 @@ import { type Dispatch, type RefObject, type SetStateAction } from "react";
 /** Chats the user just stopped. Late tool events must not turn the stop button back on. */
 const stoppedChats = new Set<string>();
 import { expectSidebarChat, finishedSidebarTime, nextTopSort } from "../lib/all-projects";
-import { botHomeSnapshot, upsertBotHome } from "../lib/bot-homes";
 import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
@@ -400,7 +399,7 @@ function applyDetachedEvent(
     return;
   }
   if (event.kind === "shell" && event.text) {
-    // A background task asks on the bot row. That listener owns the answer.
+    // A child chat is answered by the session listener, not this turn.
     const parent = conversationsRef.current.find((row) => row.id === id)?.parent_id?.trim();
     if (parent) return;
     const command = event.text;
@@ -1138,11 +1137,6 @@ async function continueWithPending(finishedId: string, ws: string, latestMessage
 
 function flushPending(chatId: string) {
   if (!chatId || chatShouldQueue(turnsRef.current, chatId)) return;
-  const homeBot = botHomeSnapshot().bots.find((row) => row.id === chatId);
-  if (homeBot) {
-    void drainHomeBot(homeBot);
-    return;
-  }
   if (!workspace) return;
   void continueWithPending(chatId, workspace, messages);
 }
@@ -1260,20 +1254,6 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   const text = forced ? forced : expandProjectMentions(typed, mentionProjects).trim();
   const images = persistableImages(heldImages);
   if (!canSendPrompt(text, images)) return;
-  const homeBot = targetId ? botHomeSnapshot().bots.find((row) => row.id === targetId) : undefined;
-  if (homeBot) {
-    if (images.length) {
-      setFlash({ kind: "err", text: "A bot prompt is text only." });
-      return;
-    }
-    const signedIn = providerReadyFor(modelRef.current, runtime?.providers, runtime?.ready);
-    if (!signedIn.ready) {
-      setFlash({ kind: "err", text: signedIn.hint || "Sign in before sending." });
-      return;
-    }
-    await sendHomeBot(homeBot, text);
-    return;
-  }
   const blocked = linkSendBlock({
     hasWorkspace: Boolean(workspace),
     known: remoteKnownRef.current,
@@ -1808,120 +1788,12 @@ async function runTurn(
   await continueWithPending(id, ws, latestMessages);
 }
 
-async function sendHomeBot(bot: { id: string; home: string }, text: string) {
-  const id = bot.id;
-  if (chatShouldQueue(turnsRef.current, id)) {
-    setPending(enqueuePending(pendingRef.current, id, text, []));
-    return;
-  }
-  const liveMessages = liveByChatRef.current.get(id)?.messages;
-  const base =
-    liveMessages && liveMessages.length ? liveMessages : activeIdRef.current === id ? messages : [];
-  const next = [...base, userMessage(text, [])];
-  rememberLive(id, { messages: next, streamText: "", streamReasoning: "", liveTools: [], activity: null });
-  if (activeIdRef.current === id) {
-    stickToBottomRef.current = true;
-    setMessages(next);
-    setStreamText("");
-    setRunningActivity(null);
-  }
-  clearPrompt(id);
-  const ac = new AbortController();
-  turnsRef.current.get(id)?.abort();
-  turnsRef.current.set(id, ac);
-  busyRef.current = true;
-  setBusy(true);
-  const startedAt = Date.now();
-  startRunningTurn(id, startedAt);
-  if (activeIdRef.current === id) {
-    setRunningId(id);
-    runningIdRef.current = id;
-    abortRef.current = ac;
-    setTurnStartedAt(startedAt);
-  }
-  let unlisten: (() => void) | undefined;
-  let finishWait: (() => void) | undefined;
-  const finished = new Promise<void>((resolve) => {
-    finishWait = resolve;
-  });
-  const onAbort = () => {
-    void api.botCancel(id);
-    finishWait?.();
-  };
-  ac.signal.addEventListener("abort", onAbort);
-  try {
-    unlisten = await api.onChat((ev) => {
-      if (ev.stream_id !== id) return;
-      if (ev.kind === "delta" && ev.text) {
-        const live = liveByChatRef.current.get(id);
-        const streamText = `${live?.streamText ?? ""}` + ev.text;
-        rememberLive(id, { streamText });
-        if (activeIdRef.current === id) setStreamText(streamText);
-      } else if (ev.kind === "status") {
-        const activity = activityFromTurnStatus(ev.text);
-        rememberLive(id, { activity });
-        markRunning(id, { activity });
-        if (activeIdRef.current === id) setRunningActivity(activity);
-      } else if (ev.kind === "error" && activeIdRef.current === id) {
-        setFlash({ kind: "err", text: ev.text || "the bot could not finish" });
-      } else if (ev.kind === "done") {
-        const incoming = (ev.conversation?.messages as ChatMessage[] | undefined) ?? [];
-        if (incoming.length) {
-          rememberLive(id, { messages: incoming, streamText: "", streamReasoning: "", liveTools: [], activity: null });
-          if (activeIdRef.current === id) {
-            setMessages(incoming);
-            setStreamText("");
-            setRunningActivity(null);
-          }
-        }
-        void api.getBot(id, bot.home).then((record) => {
-          upsertBotHome(record);
-        }).catch(() => undefined);
-      } else if (ev.kind === "idle") {
-        finishWait?.();
-      }
-    });
-    await api.botPrompt(
-      id,
-      bot.home,
-      text,
-      modelRef.current,
-      effortRef.current,
-      permissionRef.current,
-      contextWindowRef.current || undefined,
-    );
-    await finished;
-  } catch (e) {
-    if (activeIdRef.current === id) setFlash({ kind: "err", text: String(e) });
-  } finally {
-    ac.signal.removeEventListener("abort", onAbort);
-    unlisten?.();
-    if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
-    clearRunning(id);
-    syncRunningFromTurns();
-    if (activeIdRef.current === id) {
-      setTurnStartedAt(0);
-      runningIdRef.current = "";
-      setRunningId("");
-    }
-  }
-  await drainHomeBot(bot);
-}
-
-async function drainHomeBot(bot: { id: string; home: string }) {
-  if (chatShouldQueue(turnsRef.current, bot.id)) return;
-  const queued = takeLivePending(bot.id);
-  if (!queued?.item) return;
-  await sendHomeBot(bot, queued.item.text);
-}
-
 function stop(targetId = activeIdRef.current) {
   const visibleId = targetId || activeIdRef.current;
   const target = visibleId ? turnsRef.current.get(visibleId) : undefined;
   const parentId = visibleId ? subagentParentId(visibleId) : "";
   const parentTurn = parentId ? turnsRef.current.get(parentId) : undefined;
   (target ?? parentTurn ?? (visibleId === activeIdRef.current ? abortRef.current : null))?.abort();
-  if (visibleId && botHomeSnapshot().bots.some((row) => row.id === visibleId)) void api.botCancel(visibleId);
   if (!visibleId) return;
   // The button follows this map. Clear it on the click. A late tool event must not put it back
   // while the request is still closing.

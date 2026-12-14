@@ -2,7 +2,7 @@
 //!
 //! SSH only opens the tunnel and starts the resident process. Prompts, store
 //! calls, and live frames share the socket. A reply carries the request id.
-//! A push carries the conversation or bot id and has no request id.
+//! A push carries the conversation id and has no request id.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};

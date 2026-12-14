@@ -197,7 +197,7 @@ pub fn run_round(
     )
 }
 
-/// One model round with the given tools. A bot passes its notes tools, not the project tools.
+/// One model round with the given tools.
 /// `cancel` aborts the provider call. The body read used to ignore it, so Stop left the last
 /// tool status ("Running …") up until the socket closed on its own.
 pub fn run_round_with(

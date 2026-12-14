@@ -1111,9 +1111,6 @@ export function MainView() {
     applyWorkspace,
     assignDraftProject,
     startNewChat,
-    createBot,
-    openBot,
-    removeBot,
     openSidebarChat,
     openProjectFromSidebar,
     switchToProject,
@@ -1699,9 +1696,6 @@ export function MainView() {
     closeDocs,
     sidebarReady,
     startNewChat,
-    createBot,
-    openBot,
-    removeBot,
     toggleProjectCollapsed,
     workspace,
   };
@@ -1760,9 +1754,6 @@ export function MainView() {
       closeDocs,
       sidebarReady,
       startNewChat,
-      createBot,
-      openBot,
-      removeBot,
       toggleProjectCollapsed,
       workspace,
     };
@@ -1783,9 +1774,6 @@ export function MainView() {
     live.reorderChats = reorderChats;
     live.reorderProjects = reorderProjects;
     live.startNewChat = startNewChat;
-    live.createBot = createBot;
-    live.openBot = openBot;
-    live.removeBot = removeBot;
     live.toggleProjectCollapsed = toggleProjectCollapsed;
     live.closeSettings = closeSettings;
     live.closeDocs = closeDocs;

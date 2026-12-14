@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -20,13 +20,6 @@ pub struct TurnGate {
     pub shell: ShellWait,
     /// Set while ask mode is waiting. The session publishes this, then the turn waits.
     pub pending: Arc<Mutex<Option<(String, String)>>>,
-    /// The desktop's answer to one `start_task`. A nonce stops a late result filling the next wait.
-    task: Mutex<Option<ArmedTask>>,
-}
-
-struct ArmedTask {
-    nonce: u64,
-    wait: crate::bots::TaskWait,
 }
 
 impl TurnGate {
@@ -35,21 +28,7 @@ impl TurnGate {
             cancel: Arc::new(AtomicBool::new(false)),
             shell: ShellWait::new(),
             pending: Arc::new(Mutex::new(None)),
-            task: Mutex::new(None),
         }
-    }
-
-    /// Arm the one wait this turn can have. The nonce is what `start_task` echoes.
-    pub fn arm_task(&self) -> (u64, crate::bots::TaskWait) {
-        let nonce = NEXT_TASK_NONCE.fetch_add(1, Ordering::Relaxed);
-        let wait = crate::bots::TaskWait::new();
-        if let Ok(mut slot) = self.task.lock() {
-            *slot = Some(ArmedTask {
-                nonce,
-                wait: wait.clone(),
-            });
-        }
-        (nonce, wait)
     }
 
     /// `false` when this command is not the one waiting. A stale click must not
@@ -69,25 +48,7 @@ impl TurnGate {
         self.shell.answer(allow);
         true
     }
-
-    /// `false` when nothing is waiting, or the nonce is from an older `start_task`.
-    pub fn answer_task(&self, nonce: u64, answer: crate::bots::TaskAnswer) -> bool {
-        let Ok(mut slot) = self.task.lock() else {
-            return false;
-        };
-        let Some(pending) = slot.as_ref() else {
-            return false;
-        };
-        if pending.nonce != nonce {
-            return false;
-        }
-        pending.wait.answer(answer);
-        *slot = None;
-        true
-    }
 }
-
-static NEXT_TASK_NONCE: AtomicU64 = AtomicU64::new(1);
 
 struct ShellState {
     /// Bumped by each `wait`. Zero before the first wait.

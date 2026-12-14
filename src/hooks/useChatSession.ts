@@ -5,8 +5,6 @@ import { noteCommandStream } from "../lib/command-run";
 import { insertCompactionEvent } from "../lib/compact";
 import { parseChatUsage, putChatUsage, type ChatUsage } from "../lib/context";
 import type { ChatMessage, ConversationActivity, LiveToolRow } from "../lib/core";
-import { botHomeSnapshot } from "../lib/bot-homes";
-import { BOT_STATUS_PREFIX } from "../lib/bot-thread";
 import { clearLiveStream, setLiveStream } from "../lib/live-stream";
 import { forgetSidebarChat, isArchivedConversation, isLocalCloudDraft, isSameProject, preferredOpenConversation, unlistedSidebarChats } from "../lib/all-projects";
 import { emptySubagentDock } from "../lib/subagent";
@@ -143,40 +141,6 @@ export function useChatSession(input: SessionInput) {
       if (row) return false;
       return !turnsRef.current.has(id);
     };
-    const sameTranscript = (left: ChatMessage[], right: ChatMessage[]) => {
-      if (left.length !== right.length) return false;
-      return left.every((row, index) => row.role === right[index]?.role && row.content === right[index]?.content);
-    };
-    const refreshBot = async (id: string) => {
-      if (chatById(id)?.kind !== "bot" || turnsRef.current.has(id)) return;
-      const ws = workspaceRef.current;
-      if (!ws) return;
-      try {
-        const full = await api.getConversation(ws, id);
-        if (gone || turnsRef.current.has(id)) return;
-        const stored = (full.messages as ChatMessage[]) ?? [];
-        const screen = activeIdRef.current === id ? screenMessagesRef.current : [];
-        const shown = shownMessagesRef.current.get(id) ?? [];
-        const base = shown.length >= screen.length ? shown : screen;
-        const hasNewNote = stored.some(
-          (row) =>
-            String(row.content ?? "").trim().startsWith(BOT_STATUS_PREFIX) &&
-            !base.some((kept) => kept.content === row.content),
-        );
-        if (!hasNewNote && stored.length <= base.length) return;
-        shownMessagesRef.current.set(id, stored);
-        const live = liveByChatRef.current.get(id);
-        if (live) {
-          liveByChatRef.current.set(id, { ...live, messages: stored, streamText: "", streamReasoning: "" });
-        }
-        if (activeIdRef.current === id && !sameTranscript(stored, screenMessagesRef.current)) {
-          setMessages(stored);
-          clearLiveStream();
-        }
-      } catch {
-        // The next open reads the note from disk.
-      }
-    };
     void api.onChat((event) => {
       if (gone) return;
       const id = event.stream_id;
@@ -186,24 +150,6 @@ export function useChatSession(input: SessionInput) {
         void confirmShellRef.current(command, id).then((ok) => {
           void api.hostedShellAnswer(id, ok);
         });
-        return;
-      }
-      const home = botHomeSnapshot().bots.find((row) => row.id === id);
-      if (!home) return;
-      if (event.kind === "delta" && event.text && activeIdRef.current === id) {
-        const text = event.text;
-        setLiveStream((prev) => ({ streamText: `${prev.streamText}${text}` }));
-        return;
-      }
-      if (event.kind === "done" || event.kind === "idle") {
-        void api.getBot(id, home.home).then((record) => {
-          if (gone || turnsRef.current.has(id)) return;
-          const stored = (record.messages as ChatMessage[]) ?? [];
-          if (activeIdRef.current === id && stored.length) {
-            setMessages(stored);
-            clearLiveStream();
-          }
-        }).catch(() => undefined);
       }
     }).then((stop) => {
       if (gone) stop();
@@ -218,15 +164,7 @@ export function useChatSession(input: SessionInput) {
         void confirmShellRef.current(command, id).then((ok) => {
           void api.localTurnShell(id, command, ok);
         });
-        return;
       }
-      if (chatById(id)?.kind !== "bot" || turnsRef.current.has(id)) return;
-      if (event.kind === "delta" && event.text && activeIdRef.current === id) {
-        const text = event.text;
-        setLiveStream((prev) => ({ streamText: `${prev.streamText}${text}` }));
-        return;
-      }
-      if (event.kind === "saved" || event.kind === "idle") void refreshBot(id);
     }).then((stop) => {
       if (gone) stop();
       else stops.push(stop);

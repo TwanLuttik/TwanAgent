@@ -1384,6 +1384,6 @@ mod host_stats_tests {
         let message = "unknown variant `host_stats`, expected `hello` or `list_conversations`";
         assert!(process_lacks_host_stats(message));
         assert!(!process_lacks_host_stats("the server did not answer"));
-        assert!(!process_lacks_host_stats("unknown variant `list_bots`"));
+        assert!(!process_lacks_host_stats("unknown variant `list_widgets`"));
     }
 }

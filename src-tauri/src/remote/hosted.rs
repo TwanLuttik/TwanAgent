@@ -445,37 +445,6 @@ fn decode_server_reply(bytes: &[u8], stderr: &str) -> Result<(ServerFrame, usize
     Err(Error::Other("the server reply was not a frame".into()))
 }
 
-/// One bot store frame. The project path is empty because a bot is not a project.
-pub(crate) fn call_bot_store(
-    data_dir: &std::path::Path,
-    pool: &crate::remote::ssh::Pool,
-    server_id: &str,
-    frame: &ClientFrame,
-) -> Result<ServerFrame> {
-    if !twanagent_service::bots::is_bot_store(frame) {
-        return Err(Error::Other("that frame is not a bot store call".into()));
-    }
-    let conn = crate::appdb::open(data_dir)?;
-    let server = crate::remote::agent_server::list_servers(&conn, |_| false)?
-        .into_iter()
-        .find(|row| row.id == server_id)
-        .ok_or_else(|| Error::Other("that server is offline or not paired".into()))?;
-    if !server.paired || !crate::remote::commands::machine_reachable(&server.host, server.port) {
-        return Err(Error::Other("that server is offline or not paired".into()));
-    }
-    let machine = machine_for_bot(&conn, &server)?;
-    let token = server_token(&conn, &server.id)?;
-    let secret = machine
-        .secret_account
-        .as_deref()
-        .and_then(crate::secrets::get_ssh_secret);
-    match exec_oneshot(pool, &machine, secret.as_deref(), &token, "/", frame, 60) {
-        Ok(ServerFrame::Error { message }) => Err(bot_reply_error(message)),
-        Ok(other) => Ok(other),
-        Err(err) => Err(bot_reply_error(err.to_string())),
-    }
-}
-
 /// One resident `--call`. Store frames and a saved task conversation share this.
 pub(crate) fn exec_resident_frame(
     pool: &crate::remote::ssh::Pool,
@@ -514,64 +483,8 @@ fn exec_oneshot(
     }
 }
 
-/// Hand one frame to the resident process and wait only for the ack.
-pub(crate) fn feed_frame(
-    pool: &crate::remote::ssh::Pool,
-    machine: &crate::remote::config::Machine,
-    secret: Option<&str>,
-    token: &str,
-    remote_path: &str,
-    frame: &ClientFrame,
-) -> Result<()> {
-    feed_resident(pool, machine, secret, token, remote_path, frame)
-}
-
-/// A bot frame for one paired server. The project is empty because a bot is not a project.
-pub(crate) fn feed_bot_on_server(
-    data_dir: &std::path::Path,
-    pool: &crate::remote::ssh::Pool,
-    server_id: &str,
-    frame: &ClientFrame,
-) -> Result<()> {
-    let conn = crate::appdb::open(data_dir)?;
-    let server = crate::remote::agent_server::list_servers(&conn, |_| false)?
-        .into_iter()
-        .find(|row| row.id == server_id)
-        .ok_or_else(|| Error::Other("that server is offline or not paired".into()))?;
-    let machine = machine_for_bot(&conn, &server)?;
-    let token = server_token(&conn, &server.id)?;
-    let secret = machine
-        .secret_account
-        .as_deref()
-        .and_then(crate::secrets::get_ssh_secret);
-    feed_resident(pool, &machine, secret.as_deref(), &token, "", frame)
-}
-
 pub(crate) fn server_token_for(conn: &rusqlite::Connection, server_id: &str) -> Result<String> {
     server_token(conn, server_id)
-}
-
-fn bot_reply_error(message: String) -> Error {
-    if twanagent_service::bots::server_needs_update(&message) {
-        Error::Other(twanagent_service::bots::update_server_message().to_string())
-    } else {
-        Error::Other(message)
-    }
-}
-
-fn machine_for_bot(
-    conn: &rusqlite::Connection,
-    server: &crate::remote::agent_server::AgentServer,
-) -> Result<crate::remote::config::Machine> {
-    if let Some(id) = server.machine_id.as_deref() {
-        if let Some(machine) = crate::remote::config::machine_by_id(conn, id)? {
-            return Ok(machine);
-        }
-    }
-    crate::remote::config::list_machines(conn)?
-        .into_iter()
-        .find(|row| row.host.eq_ignore_ascii_case(&server.host) && row.port == server.port)
-        .ok_or_else(|| Error::Other("that server is offline or not paired".into()))
 }
 
 /// Follow a turn that is already running on the server.
@@ -939,7 +852,6 @@ async fn read_live_socket(
                     None,
                     epoch,
                 );
-                note_watched_task(app, cache_dir, conversation_id, &None, true);
             }
             "shell_approval" => {
                 let command = value
@@ -949,25 +861,6 @@ async fn read_live_socket(
                     .to_string();
                 emit_hosted_epoch(app, stream_id, "shell_approval", Some(command), None, epoch);
             }
-            "start_task" => {
-                emit_hosted_epoch(app, stream_id, kind, None, Some(value.clone()), epoch);
-                let title = text_field(&value, "title");
-                let prompt = text_field(&value, "prompt");
-                let project = text_field(&value, "project");
-                let nonce = value
-                    .get("nonce")
-                    .and_then(|item| item.as_u64())
-                    .unwrap_or(0);
-                let bot_id = conversation_id.to_string();
-                let app = app.clone();
-                let data_dir = cache_dir.to_path_buf();
-                std::thread::spawn(move || {
-                    answer_remote_start_task(app, data_dir, bot_id, nonce, title, prompt, project);
-                });
-            }
-            "task_started" => {
-                emit_hosted_epoch(app, stream_id, kind, None, Some(value.clone()), epoch);
-            }
             "done" => {
                 let conversation = value.get("conversation").cloned();
                 if let Some(saved) = conversation.as_ref().filter(|row| !row.is_null()) {
@@ -975,7 +868,6 @@ async fn read_live_socket(
                 }
                 emit_hosted_epoch(app, stream_id, "done", None, conversation.clone(), epoch);
                 emit_hosted_epoch(app, stream_id, "idle", None, None, epoch);
-                note_watched_task(app, cache_dir, conversation_id, &conversation, false);
             }
             _ => {}
         }
@@ -983,309 +875,6 @@ async fn read_live_socket(
     Ok(())
 }
 
-fn text_field(value: &serde_json::Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(|item| item.as_str())
-        .unwrap_or("")
-        .to_string()
-}
-
-fn task_failed(conversation: &serde_json::Value) -> bool {
-    let Some(messages) = conversation
-        .get("messages")
-        .and_then(|item| item.as_array())
-    else {
-        return true;
-    };
-    messages.iter().rev().any(|message| {
-        message.get("role").and_then(|role| role.as_str()) == Some("assistant")
-            && (message.get("error").and_then(|flag| flag.as_bool()) == Some(true)
-                || message
-                    .get("content")
-                    .and_then(|text| text.as_str())
-                    .is_some_and(|text| text.starts_with("Couldn't")))
-    })
-}
-
-fn task_parents() -> &'static Mutex<std::collections::HashMap<String, String>> {
-    static PARENTS: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
-    PARENTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-fn take_task_parent(task_id: &str) -> Option<String> {
-    task_parents()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(task_id))
-}
-
-fn note_watched_task(
-    app: &AppHandle,
-    data_dir: &std::path::Path,
-    task_id: &str,
-    conversation: &Option<serde_json::Value>,
-    failed: bool,
-) {
-    let Some(bot_id) = take_task_parent(task_id) else {
-        return;
-    };
-    let Some(job) = hosted_job(task_id) else {
-        return;
-    };
-    let status = if failed || conversation.as_ref().is_some_and(task_failed) {
-        "failed"
-    } else {
-        "done"
-    };
-    crate::workspace::bot::note_task(app, data_dir, &job.pool, &bot_id, task_id, status);
-}
-
-fn bot_settings(job: &HostedJob, id: &str) -> (String, String, String, Option<u64>) {
-    let frame = ClientFrame::GetBot { id: id.into() };
-    let Ok(ServerFrame::Bot(record)) = exec_oneshot(
-        &job.pool,
-        &job.machine,
-        job.secret.as_deref(),
-        &job.token,
-        "",
-        &frame,
-        30,
-    ) else {
-        return (String::new(), String::new(), "ask".into(), None);
-    };
-    let permission = if record.permission.trim().is_empty() {
-        "ask".into()
-    } else {
-        record.permission
-    };
-    (
-        record.model,
-        record.effort,
-        permission,
-        record.context_window,
-    )
-}
-
-fn answer_remote_start_task(
-    app: AppHandle,
-    data_dir: std::path::PathBuf,
-    bot_id: String,
-    nonce: u64,
-    title: String,
-    prompt: String,
-    project: String,
-) {
-    let Some(job) = hosted_job(&bot_id) else {
-        return;
-    };
-    let (model, effort, permission, window) = bot_settings(&job, &bot_id);
-    let answer = crate::workspace::bot::begin_project_turn(
-        &app,
-        &data_dir,
-        &job.pool,
-        &bot_id,
-        &title,
-        &prompt,
-        &project,
-        &model,
-        &effort,
-        &permission,
-        window,
-    );
-    let frame = ClientFrame::StartTaskResult {
-        id: bot_id,
-        nonce,
-        ok: answer.ok,
-        conversation_id: answer.conversation_id,
-        title: answer.title,
-        error: answer.error,
-    };
-    let _ = feed_resident(
-        &job.pool,
-        &job.machine,
-        job.secret.as_deref(),
-        &job.token,
-        "",
-        &frame,
-    );
-}
-
-/// Send a prompt to the bot's server and follow that bot id.
-pub(crate) fn submit_bot_prompt(
-    app: &AppHandle,
-    data_dir: &std::path::Path,
-    pool: &std::sync::Arc<crate::remote::ssh::Pool>,
-    home: &str,
-    id: &str,
-    prompt: &str,
-    model: &str,
-    effort: &str,
-    permission: &str,
-    context_window: Option<u64>,
-    catalog: Vec<twanagent_service::bots::CatalogProject>,
-) -> Result<()> {
-    let conn = crate::appdb::open(data_dir)?;
-    let server = crate::remote::agent_server::list_servers(&conn, |_| false)?
-        .into_iter()
-        .find(|row| row.id == home)
-        .ok_or_else(|| Error::Other("that server is offline or not paired".into()))?;
-    let machine = machine_for_bot(&conn, &server)?;
-    let token = server_token(&conn, &server.id)?;
-    let secret = machine
-        .secret_account
-        .as_deref()
-        .and_then(crate::secrets::get_ssh_secret);
-    let frame = ClientFrame::SubmitBotPrompt {
-        id: id.into(),
-        prompt: prompt.into(),
-        model: model.into(),
-        effort: effort.into(),
-        permission: if permission.trim().is_empty() {
-            "ask".into()
-        } else {
-            permission.trim().into()
-        },
-        context_window,
-        catalog,
-    };
-    remember_hosted_job(
-        id,
-        HostedJob {
-            pool: pool.clone(),
-            machine: machine.clone(),
-            secret: secret.clone(),
-            token: token.clone(),
-            remote_path: String::new(),
-        },
-    );
-    if !chat_already_joined(id) {
-        let stop = Arc::new(AtomicBool::new(false));
-        if let Ok(mut map) = hosted_follows().lock() {
-            map.insert(
-                id.to_string(),
-                FollowSlot {
-                    stream_id: id.to_string(),
-                    stop: stop.clone(),
-                },
-            );
-        }
-        let app = app.clone();
-        let chat_id = id.to_string();
-        let cache_dir = data_dir.to_path_buf();
-        let watch_token = token.clone();
-        let incoming = live_listen(pool, &machine, secret.as_deref(), &watch_token, &chat_id);
-        tauri::async_runtime::spawn(async move {
-            if let Err(err) = read_live_socket(
-                &app,
-                &chat_id,
-                incoming,
-                &chat_id,
-                &watch_token,
-                &stop,
-                &cache_dir,
-                "",
-            )
-            .await
-            {
-                emit_hosted(&app, &chat_id, "error", Some(err.to_string()), None);
-            }
-            emit_hosted(&app, &chat_id, "idle", None, None);
-        });
-    }
-    feed_resident(pool, &machine, secret.as_deref(), &token, "", &frame)
-}
-
-/// Follow a task this app just started on a server, and tell its bot when the task ends.
-pub(crate) fn follow_started_task(
-    app: &AppHandle,
-    pool: &std::sync::Arc<crate::remote::ssh::Pool>,
-    machine: &crate::remote::config::Machine,
-    secret: Option<&str>,
-    token: &str,
-    remote_path: &str,
-    task_id: &str,
-    bot_id: &str,
-    data_dir: &std::path::Path,
-) {
-    if let Ok(mut map) = task_parents().lock() {
-        map.insert(task_id.to_string(), bot_id.to_string());
-    }
-    remember_hosted_job(
-        task_id,
-        HostedJob {
-            pool: pool.clone(),
-            machine: machine.clone(),
-            secret: secret.map(str::to_string),
-            token: token.to_string(),
-            remote_path: remote_path.to_string(),
-        },
-    );
-    if chat_already_joined(task_id) {
-        return;
-    }
-    let stop = Arc::new(AtomicBool::new(false));
-    if let Ok(mut map) = hosted_follows().lock() {
-        map.insert(
-            task_id.to_string(),
-            FollowSlot {
-                stream_id: task_id.to_string(),
-                stop: stop.clone(),
-            },
-        );
-    }
-    let app = app.clone();
-    let pool = pool.clone();
-    let machine = machine.clone();
-    let secret = secret.map(str::to_string);
-    let token = token.to_string();
-    let chat_id = task_id.to_string();
-    let cache_dir = data_dir.to_path_buf();
-    tauri::async_runtime::spawn(async move {
-        let mut attempt = 0u32;
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let incoming = live_listen(&pool, &machine, secret.as_deref(), &token, &chat_id);
-            let _ = read_live_socket(
-                &app, &chat_id, incoming, &chat_id, &token, &stop, &cache_dir, "",
-            )
-            .await;
-            if !task_parent_waiting(&chat_id) || stop.load(Ordering::Relaxed) {
-                break;
-            }
-            if !task_follow_retries(attempt) {
-                note_watched_task(&app, &cache_dir, &chat_id, &None, true);
-                break;
-            }
-            attempt += 1;
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
-        if let Ok(mut map) = hosted_follows().lock() {
-            if map
-                .get(&chat_id)
-                .is_some_and(|slot| slot.stream_id == chat_id)
-            {
-                map.remove(&chat_id);
-            }
-        }
-    });
-}
-
-const TASK_FOLLOW_TRIES: u32 = 5;
-
-/// A lost socket is tried again. The last miss writes the failed note.
-fn task_follow_retries(attempt: u32) -> bool {
-    attempt + 1 < TASK_FOLLOW_TRIES
-}
-
-fn task_parent_waiting(task_id: &str) -> bool {
-    task_parents()
-        .lock()
-        .ok()
-        .is_some_and(|map| map.contains_key(task_id))
-}
 
 /// The user's answer to a shell prompt the resident server is waiting on.
 #[tauri::command(rename_all = "snake_case")]
@@ -1734,12 +1323,5 @@ mod tests {
         assert!(text.contains("read the note"));
         assert!(!text.contains("read_file"));
         assert!(!text.contains("run_command"));
-    }
-
-    #[test]
-    fn a_lost_task_follow_retries_before_the_failed_note() {
-        assert!(task_follow_retries(0));
-        assert!(task_follow_retries(TASK_FOLLOW_TRIES - 2));
-        assert!(!task_follow_retries(TASK_FOLLOW_TRIES - 1));
     }
 }

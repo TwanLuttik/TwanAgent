@@ -6,7 +6,6 @@ export * from "./tauri-api/git.ts";
 export * from "./tauri-api/shell.ts";
 export * from "./tauri-api/machines.ts";
 export * from "./tauri-api/conversations.ts";
-export * from "./tauri-api/bots.ts";
 export * from "./tauri-api/images.ts";
 export * from "./tauri-api/speech.ts";
 export * from "./tauri-api/chat.ts";

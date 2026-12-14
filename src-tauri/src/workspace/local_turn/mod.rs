@@ -233,11 +233,6 @@ fn live(id: &str) -> Option<Arc<LiveTurn>> {
     turns().lock().ok().and_then(|map| map.get(id).cloned())
 }
 
-/// True while a local turn for this chat is still running.
-pub(crate) fn is_live(id: &str) -> bool {
-    live(id).is_some_and(|turn| !turn.cancel.load(Ordering::Relaxed))
-}
-
 /// Start the turn and return. Events arrive on `dev-local-turn` until `idle`.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn local_turn_start(
@@ -294,7 +289,6 @@ pub(crate) fn spawn_local_turn(
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             service_turn::run(&app_for_turn, &data_dir, &workspace, &request, &live_turn)
         }));
-        let panicked = outcome.is_err();
         if let Err(panic) = outcome {
             let text = panic
                 .downcast_ref::<String>()
@@ -302,22 +296,6 @@ pub(crate) fn spawn_local_turn(
                 .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_string()))
                 .unwrap_or_else(|| "the turn stopped unexpectedly".into());
             emit(&app_for_turn, &id, "error", Some(text), None, None);
-        }
-        // A replaced turn was cancelled so a newer one could run. It must not
-        // mark the task failed, and it must not start the bot's reply.
-        let replaced = turns().lock().ok().is_some_and(|map| {
-            map.get(&id)
-                .is_some_and(|slot| !Arc::ptr_eq(slot, &live_turn))
-        });
-        if !replaced {
-            crate::workspace::bot::note_finished_task(
-                &app_for_turn,
-                &data_dir,
-                &request.workspace,
-                &id,
-                live_turn.cancel.load(Ordering::Relaxed),
-                panicked,
-            );
         }
         emit(&app_for_turn, &id, "idle", None, None, None);
         if let Ok(mut map) = turns().lock() {

@@ -36,20 +36,6 @@ pub enum LiveFrame {
         command: String,
         description: String,
     },
-    /// The bot is waiting for this app to start a task on another machine.
-    StartTask {
-        title: String,
-        prompt: String,
-        project: String,
-        #[serde(default)]
-        nonce: u64,
-    },
-    /// A task conversation was created on the bot's machine.
-    TaskStarted {
-        conversation_id: String,
-        title: String,
-        project: String,
-    },
 }
 
 impl From<&ServerFrame> for Option<LiveFrame> {
@@ -70,28 +56,6 @@ impl From<&ServerFrame> for Option<LiveFrame> {
             } => Some(LiveFrame::ShellApproval {
                 command: command.clone(),
                 description: description.clone(),
-            }),
-            ServerFrame::StartTask {
-                title,
-                prompt,
-                project,
-                nonce,
-                ..
-            } => Some(LiveFrame::StartTask {
-                title: title.clone(),
-                prompt: prompt.clone(),
-                project: project.clone(),
-                nonce: *nonce,
-            }),
-            ServerFrame::TaskStarted {
-                conversation_id,
-                title,
-                project,
-                ..
-            } => Some(LiveFrame::TaskStarted {
-                conversation_id: conversation_id.clone(),
-                title: title.clone(),
-                project: project.clone(),
             }),
             _ => None,
         }
@@ -473,10 +437,6 @@ pub fn resume(data_dir: &Path, id: &str) -> Result<Option<LiveResume>> {
                 description = why;
             }
             LiveFrame::Done { .. } | LiveFrame::Error { .. } => return Ok(None),
-            LiveFrame::StartTask { .. } | LiveFrame::TaskStarted { .. } => {
-                command.clear();
-                description.clear();
-            }
         }
     }
     Ok(Some(LiveResume {

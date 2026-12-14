@@ -1,5 +1,4 @@
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { botHomeSnapshot, publishBotHomes, upsertBotHome, withoutConversationIds } from "../lib/bot-homes";
 import { isMacOS } from "../components/WindowButtons";
 import { scrollChatToEnd } from "../lib/chat-scroll";
 import { TRANSCRIPT_PAGE_MESSAGES, cachedTranscript, cachedTranscriptIsLoaded, openedTranscriptIsCurrent, rememberShownTranscript, transcriptTailIsComplete } from "../lib/chat-window";
@@ -45,7 +44,7 @@ import { getLiveStream, setLiveStream, setSecondaryLiveStream } from "../lib/liv
 import { closeTabChat, focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache, type TabItem } from "../lib/split-pane";
 import { shellSessions } from "../lib/shell-terminal";
 
-import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, forgetUnsavedDraft, liveTurnMessages, mergeHostedTranscript, messagesShowStream, modelIdForPersist, patchRunningTurn, rememberComposerChipChat, transcriptKeepingLiveTurn, turnModelForOpenedChat, type PendingMessage, type RunningTurn } from "../lib/turn";
+import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, liveTurnMessages, mergeHostedTranscript, messagesShowStream, modelIdForPersist, patchRunningTurn, rememberComposerChipChat, transcriptKeepingLiveTurn, turnModelForOpenedChat, type PendingMessage, type RunningTurn } from "../lib/turn";
 import { publishWorktreeList, worktreeForPath, worktreeListsFor } from "../lib/worktree";
 import { parsePermissionMode, type PermissionMode } from "../lib/permission";
 import { emptyGrokPlan, grokPlanFromPayload, planModeEngaged, type GrokPlan } from "../lib/plan";
@@ -58,8 +57,6 @@ import {
   loadEffort,
   loadModel,
   loadPermission,
-  saveComposerDraft,
-  saveComposerPastes,
   pushRecentWorkspace,
   removeRecentWorkspace,
   saveCollapsedProjects,
@@ -249,18 +246,6 @@ export function useLibrary(deps: LibraryDeps) {
     });
     return () => registerHostedTailReset(null);
   }, []);
-  useEffect(() => {
-    let cancel = false;
-    void refreshBotHomes()
-      .then((listed) => {
-        if (cancel || listed.lifted.length === 0) return;
-        setAllProjectGroups((prev) => withoutConversationIds(prev, listed.lifted));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancel = true;
-    };
-  }, [setAllProjectGroups]);
   const persistGen = useRef(new Map<string, number>());
   const persistTrail = useRef<ReturnType<typeof createPersistQueue<PersistPayload>> | null>(null);
   const shownMessages = useRef(new Map<string, ChatMessage[]>());
@@ -635,119 +620,9 @@ async function ensureChatPlan(path: string, id: string, modelId: string | null |
   }
 }
 
-/** New chats share the empty composer id. Drop it so the next one starts blank. */
-function forgetEmptyComposer() {
-  saveComposerDraft("", "");
-  saveComposerPastes("", []);
-  setDrafts(forgetUnsavedDraft);
-  setPastesByChat(forgetUnsavedDraft);
-  setDraftImages(forgetUnsavedDraft);
-}
-
-async function refreshBotHomes() {
-  const listed = await api.listBots();
-  let machines = [{ id: "", name: "This Mac", ready: true }];
-  try {
-    const rows = await api.listBotMachines();
-    if (rows.length > 0) machines = rows;
-  } catch {
-    // This Mac still works when a server list does not.
-  }
-  publishBotHomes(listed.bots, machines);
-  return listed;
-}
-
-async function createBot(home: string, name: string, instructions: string) {
-  const title = name.trim();
-  const persona = instructions.trim();
-  if (!title || !persona) return;
-  try {
-    const row = await api.createBotHome(home, title, persona);
-    upsertBotHome(row);
-    await openBot(row.id);
-  } catch (e) {
-    setFlash({ kind: "err", text: String(e) });
-  }
-}
-
-async function openBot(id: string) {
-  if (!id) return;
-  closeOverlays();
-  stickToBottomRef.current = true;
-  setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
-  const generation = ++openGeneration.current;
-  activeIdRef.current = id;
-  openingChatRef.current = id;
-  setOpeningId(id);
-  try {
-    const home = botHomeSnapshot().bots.find((row) => row.id === id)?.home ?? "";
-    const record = await api.getBot(id, home);
-    if (generation !== openGeneration.current) return;
-    const messages = Array.isArray(record.messages) ? (record.messages as ChatMessage[]) : [];
-    upsertBotHome(record);
-    setActiveId(id);
-    setMessages(messages);
-    setStreamText("");
-    setStreamReasoning("");
-    setLiveTools([]);
-    setRunningActivity(null);
-    setTurnStartedAt(0);
-    paintedChatsRef.current.add(id);
-    requestAnimationFrame(() => scrollChatToEnd(scroller.current, stickToBottomRef.current));
-  } catch (e) {
-    if (generation !== openGeneration.current) return;
-    setFlash({ kind: "err", text: String(e) });
-  } finally {
-    if (generation === openGeneration.current) {
-      openingChatRef.current = "";
-      setOpeningId("");
-    }
-  }
-}
-
-async function removeBot(id: string, home = "") {
-  if (!id) return;
-  const stored = home || botHomeSnapshot().bots.find((row) => row.id === id)?.home || "";
-  try {
-    await api.deleteBot(id, stored);
-  } catch (e) {
-    setFlash({ kind: "err", text: String(e) });
-    return;
-  }
-  const current = botHomeSnapshot();
-  publishBotHomes(
-    current.bots.filter((row) => row.id !== id),
-    current.machines,
-  );
-  if (activeIdRef.current === id) await blankChat();
-}
-
 async function startNewChat() {
   closeOverlays();
   setNewThreadOpen(true);
-}
-
-/** Leave the open chat. Used when that chat itself is going away. */
-async function blankChat() {
-  setNewThreadOpen(false);
-  if (!runningWsRef.current) hideSubagents();
-  // A new chat stays off every project until the first prompt. The selector
-  // only chooses where that prompt will be saved.
-  stickToBottomRef.current = true;
-  activeIdRef.current = "";
-  setActiveId("");
-  setMessages([]);
-  setStreamText("");
-  setStreamReasoning("");
-  setLiveTools([]);
-  setRunningActivity(null);
-  setTurnStartedAt(0);
-  hideSubagents();
-  retargetForegroundTurn("");
-  setEditor((prev) => selectChatTab(prev));
-  // Every unsaved chat shares the empty id. A prompt that was just sent, or one
-  // still sitting there, must not appear in the next new chat.
-  forgetEmptyComposer();
 }
 
 async function openSidebarChat(path: string, id: string) {
@@ -2080,9 +1955,6 @@ async function reorderChats(fromId: string, toId: string, path = workspace) {
     applyWorkspace,
     assignDraftProject,
     startNewChat,
-    createBot,
-    openBot,
-    removeBot,
     openSidebarChat,
     openProjectFromSidebar,
     switchToProject,

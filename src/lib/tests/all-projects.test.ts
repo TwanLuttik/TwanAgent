@@ -40,7 +40,6 @@ import {
   runningBadgeWindow,
   visibleConversations,
   isProjectChat,
-  sidebarBots,
   sidebarThreads,
   withRemoteServers,
   nextTopSort,
@@ -956,45 +955,6 @@ describe("archived conversations", () => {
     assert.equal(isProjectChat(chat("live")), true);
     assert.equal(isProjectChat({ ...chat("bot"), kind: "bot" }), false);
     assert.equal(isProjectChat({ ...chat("task"), parent_id: "bot" }), false);
-  });
-});
-
-describe("sidebar bots", () => {
-  const groups = [
-    {
-      name: "Orca",
-      path: "/work/orca",
-      conversations: [
-        { ...chat("live"), updated_at: "2026-01-02T00:00:00Z" },
-        { ...chat("ada"), kind: "bot", title: "Ada", updated_at: "2026-01-01T00:00:00Z" },
-        { ...chat("task"), parent_id: "ada", updated_at: "2026-01-03T00:00:00Z" },
-        { ...chat("old-bot"), kind: "bot", title: "Old", archived: true },
-      ],
-    },
-    {
-      name: "Notes",
-      path: "/work/notes",
-      conversations: [{ ...chat("bea"), kind: "bot", title: "Bea", updated_at: "2026-02-01T00:00:00Z" }],
-    },
-  ];
-
-  it("lists bots above the projects, newest first, and hides archived ones", () => {
-    assert.deepEqual(
-      sidebarBots(groups).map((row) => row.id),
-      ["bea", "ada"],
-    );
-    assert.deepEqual(sidebarBots(groups)[1], {
-      id: "ada",
-      title: "Ada",
-      path: "/work/orca",
-      project: "Orca",
-      mark: "",
-    });
-  });
-
-  it("marks a bot that needs you ahead of one that is only running", () => {
-    assert.equal(sidebarBots(groups, { task: true })[1]?.mark, "running");
-    assert.equal(sidebarBots(groups, { task: true }, new Set(["task"]))[1]?.mark, "needs-you");
   });
 });
 

@@ -80,55 +80,6 @@ export function isProjectChat(row: { kind?: string | null; parent_id?: string | 
   return row.kind !== "subagent" && row.kind !== "bot" && !row.parent_id?.trim();
 }
 
-export type SidebarBot = {
-  id: string;
-  title: string;
-  path: string;
-  project: string;
-  /** A task is waiting on the user, or still running. Empty when the bot is idle. */
-  mark: "" | "running" | "needs-you";
-};
-
-/**
- * Bots across every project, newest update first.
- * A task that needs the user wins over one that is only running.
- */
-export function sidebarBots<
-  T extends {
-    id: string;
-    title?: string;
-    kind?: string | null;
-    parent_id?: string | null;
-    archived?: boolean;
-    updated_at?: string;
-  },
->(
-  groups: { name: string; path: string; conversations: T[] }[],
-  runningIds: Readonly<Record<string, unknown>> = {},
-  needsYouIds: ReadonlySet<string> = new Set(),
-): SidebarBot[] {
-  const rows: (SidebarBot & { updated: string })[] = [];
-  for (const group of groups) {
-    const tasks = group.conversations.filter((row) => Boolean(row.parent_id?.trim()) && row.archived !== true);
-    for (const row of group.conversations) {
-      if (row.kind !== "bot" || row.archived === true) continue;
-      const children = tasks.filter((task) => task.parent_id === row.id);
-      const needsYou = children.some((task) => needsYouIds.has(task.id));
-      const running = children.some((task) => task.id in runningIds);
-      rows.push({
-        id: row.id,
-        title: (row.title || "Bot").trim() || "Bot",
-        path: group.path,
-        project: group.name,
-        mark: needsYou ? "needs-you" : running ? "running" : "",
-        updated: row.updated_at ?? "",
-      });
-    }
-  }
-  rows.sort((a, b) => (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : a.title.localeCompare(b.title)));
-  return rows.map(({ updated: _updated, ...bot }) => bot);
-}
-
 export type SidebarThread = {
   id: string;
   title: string;
