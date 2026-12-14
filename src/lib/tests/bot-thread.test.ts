@@ -86,6 +86,26 @@ describe("bot thread", () => {
     );
   });
 
+  it("pins a saved running task above finished work, newest first", () => {
+    assert.deepEqual(
+      botPaneTasks(
+        [
+          { id: "old", title: "Alpha", updated_at: "", status: "done" },
+          { id: "now", title: "Zebra", updated_at: "", status: "running" },
+          { id: "mid", title: "Middle", updated_at: "", status: "done" },
+        ],
+        [],
+        {},
+        new Set(),
+      ),
+      [
+        { id: "now", title: "Zebra", updatedAt: "", preview: "", status: "running" },
+        { id: "mid", title: "Middle", updatedAt: "", preview: "", status: "done" },
+        { id: "old", title: "Alpha", updatedAt: "", preview: "", status: "done" },
+      ],
+    );
+  });
+
   it("knows a bot chat from either list", () => {
     assert.equal(isBotChat("b", [{ id: "b", kind: "bot" }], []), true);
     assert.equal(isBotChat("b", [], [{ conversations: [{ id: "b", kind: "bot" }] }]), true);

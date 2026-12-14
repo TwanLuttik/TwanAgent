@@ -51,24 +51,6 @@ pub(super) fn agent_instructions(
     base
 }
 
-pub(super) fn build_prompt(
-    workspace: &Path,
-    transcript: &[Value],
-    compaction: Option<&super::super::types::DevCompaction>,
-    system: &str,
-    permission: &str,
-    model: &str,
-    plan: bool,
-    conversation_id: &str,
-) -> Vec<Value> {
-    let base = agent_instructions(workspace, system, permission, model, plan, conversation_id);
-    let held = compaction.map(super::service_compaction);
-    let context = twanagent_service::compact::messages_for_context(transcript, held.as_ref());
-    let mut messages = vec![json!({ "role": "system", "content": base })];
-    messages.extend(twanagent_service::compact::api_messages(&context));
-    messages
-}
-
 pub(super) use twanagent_service::{Fit, FoldStep};
 
 pub(super) fn context_failure_text(message: &str) -> &str {
@@ -77,26 +59,6 @@ pub(super) fn context_failure_text(message: &str) -> &str {
     } else {
         message
     }
-}
-
-/// The next prompt is measured from the last stored round, not from the webview.
-pub(super) fn load_budget(
-    data_dir: &Path,
-    workspace: &str,
-    id: &str,
-) -> (u64, Option<super::super::types::DevCompaction>, u64) {
-    let dir = super::super::conv::conv_store_dir(data_dir, workspace);
-    let Ok(row) = crate::store::with_conn(&dir, |conn| crate::store::get_conversation(conn, id))
-    else {
-        return (0, None, 0);
-    };
-    let tokens = row
-        .context_usage
-        .as_ref()
-        .map(|usage| usage.prompt_tokens)
-        .unwrap_or(0);
-    let window = row.context_window.filter(|value| *value > 0).unwrap_or(0);
-    (tokens, row.compaction, window)
 }
 
 pub(super) fn fit_prompt(
@@ -369,113 +331,19 @@ mod tests {
 
     #[test]
     fn the_system_prompt_forbids_shell_file_edits_for_every_model() {
-        let prompt = build_prompt(
+        let text = agent_instructions(
             Path::new("workspace"),
-            &[],
-            None,
             "",
             "approve-all",
             "any-model",
             false,
             "chat",
         );
-        let text = prompt[0]["content"].as_str().unwrap();
         assert!(text.contains("edit_file"), "{text}");
         assert!(text.contains("write_file"), "{text}");
         assert!(
             text.contains("Never change file contents from the shell"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn the_next_round_starts_from_the_stored_prompt_and_summary() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().join("proj");
-        std::fs::create_dir_all(&workspace).unwrap();
-        let ws = workspace.to_str().unwrap();
-        let row = crate::workspace::Conversation {
-            id: "c1".into(),
-            title: "Hello".into(),
-            created_at: "2026-01-01T00:00:00Z".into(),
-            updated_at: "2026-01-01T00:00:00Z".into(),
-            kind: "chat".into(),
-            messages: vec![json!({ "role": "user", "content": "hi" })],
-            context_usage: Some(crate::workspace::types::DevChatUsage {
-                prompt_tokens: 400_000,
-                completion_tokens: 10,
-                total_tokens: 400_010,
-                cache_read_tokens: 0,
-                cache_creation_tokens: 0,
-            }),
-            compaction: Some(crate::workspace::types::DevCompaction {
-                summary: "Read the first files.".into(),
-                through: 5,
-            }),
-            journey_id: None,
-            sort_order: 0,
-            effort: None,
-            model: None,
-            models_used: Vec::new(),
-            context_window: None,
-            permission: None,
-            archived: false,
-            instructions: String::new(),
-            parent_id: None,
-        };
-        let store = crate::workspace::conv::conv_store_dir(dir.path(), ws);
-        crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))
-            .unwrap();
-        let (tokens, compaction, window) = load_budget(dir.path(), ws, "c1");
-        assert_eq!(tokens, 400_000);
-        assert_eq!(window, 0);
-        let compaction = compaction.expect("summary");
-        assert_eq!(compaction.summary, "Read the first files.");
-        assert_eq!(compaction.through, 5);
-        let (missing, none, missing_window) = load_budget(dir.path(), ws, "missing");
-        assert_eq!(missing, 0);
-        assert!(none.is_none());
-        assert_eq!(missing_window, 0);
-    }
-
-    #[test]
-    fn the_model_prompt_sends_the_summary_instead_of_the_folded_reads() {
-        let mut stored = vec![
-            json!({ "role": "user", "content": "find the crash" }),
-            json!({ "role": "assistant", "content": "", "reasoning": "private thought", "tool_calls": [{ "id": "1", "name": "read_file", "arguments": "{}" }] }),
-            json!({ "role": "tool", "tool_call_id": "1", "content": "first-file" }),
-            json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "2", "name": "read_file", "arguments": "{}" }] }),
-            json!({ "role": "tool", "tool_call_id": "2", "content": "second-file" }),
-            json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "3", "name": "read_file", "arguments": "{}" }] }),
-            json!({ "role": "tool", "tool_call_id": "3", "content": "third-file" }),
-            json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "4", "name": "read_file", "arguments": "{}" }] }),
-            json!({ "role": "tool", "tool_call_id": "4", "content": "last-file" }),
-        ];
-        let state = super::super::compaction(
-            twanagent_service::compact::commit_fold(&mut stored, "Read the first files.", 5)
-                .unwrap(),
-        );
-        let prompt = build_prompt(
-            Path::new("workspace"),
-            &stored,
-            Some(&state),
-            "",
-            "ask",
-            "grok-4.7",
-            false,
-            "chat",
-        );
-        let rendered = serde_json::to_string(&prompt).unwrap();
-        assert!(rendered.contains("Read the first files."));
-        assert!(!rendered.contains("private thought"));
-        assert!(!rendered.contains("Conversation compacted"));
-        assert!(!rendered.contains("first-file"));
-        assert!(rendered.contains("last-file"));
-        assert!(prompt
-            .iter()
-            .any(|msg| msg["tool_calls"][0]["id"].as_str() == Some("4")));
-        assert!(prompt
-            .iter()
-            .all(|msg| msg["tool_calls"][0]["id"].as_str() != Some("1")));
     }
 }

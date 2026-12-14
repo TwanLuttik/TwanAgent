@@ -58,15 +58,19 @@ export function BotInfoPane({
   const bot = group?.conversations.find((row) => row.id === botId);
   const recordTasks = homeBot?.tasks ?? [];
   const taskRows = recordTasks.length
-    ? recordTasks.map((task) => ({ id: task.id, title: task.title, updated_at: "", preview: "" }))
+    ? recordTasks.map((task) => ({
+        id: task.id,
+        title: task.title,
+        updated_at: "",
+        preview: "",
+        status: task.status,
+      }))
     : (group?.conversations ?? []).filter((row) => row.parent_id === botId && row.archived !== true);
-  const tasks = botPaneTasks(taskRows, botThreadItems(Array.isArray(messages) ? messages : []), runningTurns, waitingIds).map(
-    (task) => {
-      const saved = recordTasks.find((row) => row.id === task.id);
-      if (!saved || task.status === "running" || task.status === "needs-you") return task;
-      if (saved.status === "failed") return { ...task, status: "failed" as const };
-      return task;
-    },
+  const tasks = botPaneTasks(
+    taskRows,
+    botThreadItems(Array.isArray(messages) ? messages : []),
+    runningTurns,
+    waitingIds,
   );
   const instructions = (homeBot?.instructions ?? bot?.instructions)?.trim() ?? "";
   const title = homeBot?.title?.trim() || bot?.title?.trim() || "Bot";
@@ -84,21 +88,16 @@ export function BotInfoPane({
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
-        {homeBot ? (
-          <HomeSelect bot={homeBot} machines={machines} disabled={blocked} />
-        ) : null}
         <h3 className="m-0 text-[11px] font-medium text-muted">Instructions</h3>
         {instructions ? (
-          <p className="mt-1.5 mb-0 rounded-[8px] bg-panel px-2.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-ink">
-            {instructions}
-          </p>
+          <p className="mt-1.5 mb-0 text-[13px] leading-relaxed whitespace-pre-wrap text-ink">{instructions}</p>
         ) : (
           <p className="mt-1.5 mb-0 text-[13px] text-muted">No instructions yet.</p>
         )}
         <div className="mt-5 mb-1.5 flex items-baseline justify-between gap-2">
           <h3 className="m-0 text-[11px] font-medium text-muted">Tasks</h3>
           <p className="m-0 text-[11px] text-muted">
-            {tasks.length === 0 ? "None yet" : running ? `${running} live · ${tasks.length}` : String(tasks.length)}
+            {tasks.length === 0 ? "None yet" : running ? `${running} running` : String(tasks.length)}
           </p>
         </div>
         {tasks.length === 0 ? (
@@ -112,25 +111,38 @@ export function BotInfoPane({
             ))}
           </ul>
         )}
+        {homeBot ? (
+          <HomeSelect bot={homeBot} machines={machines} disabled={blocked} reason={moveReason(tasks)} />
+        ) : null}
       </div>
     </aside>
   );
+}
+
+function moveReason(tasks: readonly BotPaneTask[]): string {
+  const live = tasks.filter((task) => task.status === "running" || task.status === "needs-you");
+  if (live.length === 1) return `${live[0].title} is still running.`;
+  if (live.length > 1) return `${live.length} tasks are still running.`;
+  return "A task is still running.";
 }
 
 function HomeSelect({
   bot,
   machines,
   disabled,
+  reason,
 }: {
   bot: DesktopBot;
   machines: readonly BotMachine[];
   disabled: boolean;
+  reason: string;
 }) {
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState("");
   const options = machineChoices(machines, { id: bot.home, name: bot.home_name });
+  if (options.length < 2) return null;
   return (
-    <div className="mb-5">
+    <div className="mt-5">
       <h3 className="m-0 text-[11px] font-medium text-muted">Machine</h3>
       <div className="mt-1.5">
         <OptionSelect
@@ -157,7 +169,7 @@ function HomeSelect({
           }}
         />
       </div>
-      {disabled && !moving ? <p className="mt-1.5 mb-0 text-[12px] text-muted">A task is still running.</p> : null}
+      {disabled && !moving ? <p className="mt-1.5 mb-0 text-[12px] leading-relaxed text-muted">{reason}</p> : null}
       {error ? <p className="mt-1.5 mb-0 text-[12px] text-err">{error}</p> : null}
     </div>
   );
@@ -178,15 +190,20 @@ function TaskButton({
       type="button"
       onClick={() => onOpen?.(task.id)}
       title={task.preview || task.title}
-      className="flex w-full cursor-pointer items-start gap-2 rounded-[8px] px-2 py-1.5 text-left hover:bg-wash"
+      aria-label={task.status === "done" ? task.title : `${task.title}, ${STATUS_LABEL[task.status]}`}
+      className={`flex w-full cursor-pointer items-start gap-2 rounded-[8px] px-2 py-1.5 text-left hover:bg-wash ${
+        task.status === "running" || task.status === "needs-you" ? "bg-wash" : ""
+      }`}
     >
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] text-ink">{task.title}</span>
-        <span className="mt-0.5 block truncate text-[11px] text-muted">
-          {age ? <span className="tabular-nums">{age}</span> : null}
-          {age && task.preview ? <span className="px-1 text-muted/50">·</span> : null}
-          {task.preview}
-        </span>
+        <span className="block text-[13px] leading-5 text-ink line-clamp-2">{task.title}</span>
+        {age || task.preview ? (
+          <span className="mt-0.5 block truncate text-[11px] text-muted">
+            {age ? <span className="tabular-nums">{age}</span> : null}
+            {age && task.preview ? <span className="px-1 text-muted/50">·</span> : null}
+            {task.preview}
+          </span>
+        ) : null}
       </span>
       <TaskMark status={task.status} />
     </button>
@@ -194,6 +211,7 @@ function TaskButton({
 }
 
 function TaskMark({ status }: { status: BotTaskStatus }) {
+  if (status === "done") return null;
   return (
     <span className={`flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] ${STATUS_COLOR[status]}`}>
       {status === "running" ? <GridLoader label="Running" /> : null}

@@ -1,7 +1,7 @@
 mod opened;
 pub use opened::{remember_roots, OpenedRoots};
 
-pub mod bot_home;
+pub mod bot;
 pub mod chat;
 pub(crate) mod cmd;
 pub mod commands;

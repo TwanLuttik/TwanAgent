@@ -310,7 +310,7 @@ pub(crate) fn spawn_local_turn(
                 .is_some_and(|slot| !Arc::ptr_eq(slot, &live_turn))
         });
         if !replaced {
-            crate::workspace::bot_home::note_finished_task(
+            crate::workspace::bot::note_finished_task(
                 &app_for_turn,
                 &data_dir,
                 &request.workspace,

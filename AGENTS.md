@@ -32,6 +32,14 @@ A phase is one value. Do not add a second boolean for the same lifecycle.
 
 Leave wire formats, database columns, and the Grok CLI plan file alone. Those stay compatible with the server and the CLI.
 
+## Bots
+
+A bot runs on this Mac and on a paired server. Shared logic lives in `src-tauri/service/src/bot/`. The desktop and `twanagent-server` both call that module. Do not copy a bot helper into either side.
+
+`src-tauri/src/workspace/bot/` is the desktop door. It places a bot on a machine and starts a task in a local project store. Those two are the only bot behaviors that stay in the app.
+
+The notes folder is `bots/<id>/`. The record is `bot-records/<id>.json`. Task chats stay in the project store.
+
 ## File size
 
 A view or component that keeps growing gets split into files. `MainView.tsx` wires the screen together. The shell, sidebar, chat stage, and each new screen live in `src/views/main/` as their own components. Do not add another screen inline in `MainView.tsx`.

@@ -13,9 +13,9 @@ export type BotPaneTask = {
   status: BotTaskStatus;
 };
 
-/** Tasks this bot has run, newest finished work last. A live wait or turn wins over a saved note. */
+/** Tasks this bot has run. A live wait or turn comes first, then a saved running task. */
 export function botPaneTasks(
-  rows: readonly { id: string; title?: string; updated_at?: string; preview?: string }[],
+  rows: readonly { id: string; title?: string; updated_at?: string; preview?: string; status?: string }[],
   items: readonly BotThreadItem[],
   runningIds: Readonly<Record<string, unknown>> = {},
   waitingIds: ReadonlySet<string> = new Set(),
@@ -25,15 +25,23 @@ export function botPaneTasks(
     if (item.kind !== "task" || !item.conversationId) continue;
     noted.set(item.conversationId, item.status);
   }
-  const tasks = rows.map((row) => {
+  const tasks = rows.map((row, index) => {
     const saved = noted.get(row.id);
+    const recorded = typeof row.status === "string" ? row.status.trim() : "";
+    const recordKnown = typeof row.status === "string";
     const status: BotTaskStatus = waitingIds.has(row.id)
       ? "needs-you"
       : row.id in runningIds
         ? "running"
-        : saved === "failed"
+        : saved === "failed" || recorded === "failed"
           ? "failed"
-          : "done";
+          : saved === "done" || recorded === "done"
+            ? "done"
+            : recordKnown && (recorded === "" || recorded === "running")
+              ? "running"
+              : saved === "needs-you"
+                ? "needs-you"
+                : "done";
     const title = row.title?.trim() || "Task";
     const preview = row.preview?.trim() || "";
     return {
@@ -42,6 +50,7 @@ export function botPaneTasks(
       updatedAt: row.updated_at ?? "",
       preview: preview && preview !== title ? preview : "",
       status,
+      index,
     };
   });
   const rank = (status: BotTaskStatus) => (status === "needs-you" ? 0 : status === "running" ? 1 : 2);
@@ -49,9 +58,9 @@ export function botPaneTasks(
     const order = rank(a.status) - rank(b.status);
     if (order !== 0) return order;
     if (a.updatedAt !== b.updatedAt) return a.updatedAt < b.updatedAt ? 1 : -1;
-    return a.title.localeCompare(b.title);
+    return b.index - a.index;
   });
-  return tasks;
+  return tasks.map(({ index: _index, ...task }) => task);
 }
 
 export type BotThreadItem =

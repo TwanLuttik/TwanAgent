@@ -1038,7 +1038,7 @@ fn note_watched_task(
     } else {
         "done"
     };
-    crate::workspace::bot_home::note_task(app, data_dir, &job.pool, &bot_id, task_id, status);
+    crate::workspace::bot::note_task(app, data_dir, &job.pool, &bot_id, task_id, status);
 }
 
 fn bot_settings(job: &HostedJob, id: &str) -> (String, String, String, Option<u64>) {
@@ -1080,7 +1080,7 @@ fn answer_remote_start_task(
         return;
     };
     let (model, effort, permission, window) = bot_settings(&job, &bot_id);
-    let answer = crate::workspace::bot_home::begin_project_turn(
+    let answer = crate::workspace::bot::begin_project_turn(
         &app,
         &data_dir,
         &job.pool,
