@@ -474,7 +474,7 @@ pub fn parse_pull_request_states(text: &str) -> Option<HashMap<u32, PullRequestI
     Some(out)
 }
 
-/// Fetch one open pull request and check it out in a worktree inside the project.
+/// Fetch one open pull request and check it out in a worktree under the app data directory.
 pub fn git_pull_request_checkout(target: &GitTarget, number: u32) -> Result<GitWorktreeAdd> {
     if target.remote.is_some() {
         return Err(Error::Other(

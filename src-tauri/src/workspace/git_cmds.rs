@@ -20,6 +20,7 @@ use crate::workspace::git::{
     git_switch as inner_git_switch, git_sync as inner_git_sync, git_unstage as inner_git_unstage,
     git_worktree_add as inner_git_worktree_add, git_worktree_remove as inner_git_worktree_remove,
     git_worktree_rename as inner_git_worktree_rename, git_worktrees as inner_git_worktrees,
+    relocate_nested_worktrees,
     github_repo_slug, GitActionRun, GitActionsSnapshot, GitBranchPullRequest, GitCommit,
     GitCreatedPullRequest, GitIdentity, GitIgnored, GitPullRequest, GitPullRequestDraft,
     GitPullRequestPage, GitRepoSummary, GitTarget, GitWorktree, GitWorktreeAdd,
@@ -210,13 +211,28 @@ pub async fn git_show(
     off_main(move || inner_git_show(&target, &hash)).await
 }
 
+/// A checkout left inside the project moves under app data, and its chats follow.
+fn park_nested_worktrees(target: &GitTarget, data_dir: &std::path::Path) {
+    let Ok(moved) = relocate_nested_worktrees(target) else {
+        return;
+    };
+    for (from, to) in moved {
+        let _ = crate::workspace::project_location::relocate_project_records(data_dir, &from, &to);
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn git_worktrees(
     state: State<'_, AppState>,
     workspace: String,
 ) -> Result<Vec<GitWorktree>> {
     let target = git_target(&state, &workspace)?;
-    off_main(move || inner_git_worktrees(&target)).await
+    let data_dir = state.data_dir.clone();
+    off_main(move || {
+        park_nested_worktrees(&target, &data_dir);
+        inner_git_worktrees(&target)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -401,7 +417,12 @@ pub async fn git_pull_request_checkout(
 ) -> Result<GitWorktreeAdd> {
     let state = app.state::<AppState>();
     let target = git_target(&state, &workspace)?;
-    let added = off_main(move || inner_git_pull_request_checkout(&target, number)).await?;
+    let data_dir = state.data_dir.clone();
+    let added = off_main(move || {
+        park_nested_worktrees(&target, &data_dir);
+        inner_git_pull_request_checkout(&target, number)
+    })
+    .await?;
     let root = expand_folder_path(&added.opened)?;
     let state = app.state::<AppState>();
     let canon = state.register_workspace(&app, &root)?;
@@ -421,7 +442,12 @@ pub async fn git_worktree_add(
     let state = app.state::<AppState>();
     let target = git_target(&state, &workspace)?;
     let create = create.unwrap_or(true);
-    let added = off_main(move || inner_git_worktree_add(&target, &branch, create)).await?;
+    let data_dir = state.data_dir.clone();
+    let added = off_main(move || {
+        park_nested_worktrees(&target, &data_dir);
+        inner_git_worktree_add(&target, &branch, create)
+    })
+    .await?;
     let root = expand_folder_path(&added.opened)?;
     let state = app.state::<AppState>();
     // A linked checkout is a child of its repo, not another project in the sidebar.

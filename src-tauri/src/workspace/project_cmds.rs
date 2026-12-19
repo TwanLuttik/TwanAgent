@@ -236,7 +236,15 @@ pub fn delete_project(state: State<'_, AppState>, path: String) -> Result<()> {
     // that folder. An added project asked to be deleted too, so its folder goes directly.
     let external = expand_folder_path(&path).ok();
     let dest = match inner_delete_project(&project_roots(&state), &path) {
-        Ok(dest) => dest,
+        Ok(dest) => {
+            if let Some(root) = external.as_deref() {
+                let _ = std::fs::remove_dir_all(crate::workspace::git::external_worktree_root(
+                    &state.data_dir,
+                    root,
+                ));
+            }
+            dest
+        }
         Err(_) => {
             if let Some(root) = external.as_deref() {
                 let _ = std::fs::remove_dir_all(crate::workspace::git::external_worktree_root(
