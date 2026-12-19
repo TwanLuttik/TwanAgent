@@ -677,7 +677,13 @@ mod tests {
         assert!(folder.contains("feat-login"), "{folder}");
         let opened = std::fs::canonicalize(&moved.workspace).unwrap();
         let repo_real = std::fs::canonicalize(&repo).unwrap();
-        assert!(opened.starts_with(&repo_real), "{opened:?} {repo_real:?}");
+        assert!(
+            !opened.starts_with(&repo_real),
+            "worktree landed inside the project: {}",
+            opened.display()
+        );
+        assert!(opened.starts_with(std::fs::canonicalize(&data).unwrap()));
+        assert!(!repo.join("worktrees").exists());
         assert!(moved
             .worktrees
             .iter()
