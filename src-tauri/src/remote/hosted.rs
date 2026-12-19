@@ -875,7 +875,6 @@ async fn read_live_socket(
     Ok(())
 }
 
-
 /// The user's answer to a shell prompt the resident server is waiting on.
 #[tauri::command(rename_all = "snake_case")]
 pub fn hosted_shell_answer(conversation_id: String, allow: bool) -> Result<()> {
@@ -921,7 +920,9 @@ fn summary_from_hosted(
     summary
 }
 
-fn conversation_from_hosted(row: &twanagent_service::Conversation) -> crate::workspace::Conversation {
+fn conversation_from_hosted(
+    row: &twanagent_service::Conversation,
+) -> crate::workspace::Conversation {
     let mut conversation = row.clone();
     if conversation.kind.is_empty() {
         conversation.kind = "chat".into();

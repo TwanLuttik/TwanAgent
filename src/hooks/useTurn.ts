@@ -1,8 +1,12 @@
 import { type Dispatch, type RefObject, type SetStateAction } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 
 /** Chats the user just stopped. Late tool events must not turn the stop button back on. */
 const stoppedChats = new Set<string>();
-import { expectSidebarChat, finishedSidebarTime, nextTopSort } from "../lib/all-projects";
+/** A send is still opening a checkout. A second Enter must not add another one. */
+const placingChats = new Set<string>();
+let placingNewChat = false;
+import { expectSidebarChat, finishedSidebarTime, isSameProject, nextTopSort } from "../lib/all-projects";
 import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
@@ -62,8 +66,12 @@ import {
 } from "../lib/plan";
 import { providerProfile, providerReadyFor } from "../lib/provider";
 import {
+  chatCheckout,
+  findStoredChat,
   freshWorktreeName,
+  moveChatRecord,
   hideOpenWorktreeMarker,
+  placeEditingChat,
   promptWithWorktreeName,
   rememberWorktreeName,
   takeWorktreeName,
@@ -87,6 +95,9 @@ import { getLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
 import { rememberSplitPane, splitPaneCache } from "../lib/split-pane";
 import {
   chatShouldQueue,
+  NEW_THREAD_DRAFT,
+  promptImageKey,
+  sentPromptText,
   clearPendingForChat,
   closeDanglingToolCalls,
   clearUnseenFinished,
@@ -98,6 +109,7 @@ import {
   mergeFinishedTranscript,
   mergeHostedTranscript,
   messagesForSend,
+  movedConversation,
   messagesShowStream,
   modelForTurn,
   rememberComposerChipChat,
@@ -116,6 +128,9 @@ import {
   type RunningTurn,
 } from "../lib/turn";
 import {
+  chatHomeFromTabs,
+  clearFolderChatPointer,
+  loadOpenTabs,
   saveComposerDraft,
   saveComposerPastes,
   saveContextWindow,
@@ -126,7 +141,7 @@ import {
   loadOpenAiSpeed,
 } from "../lib/prefs";
 import * as api from "../lib/tauri";
-import type { ConversationSummary, Model, Runtime } from "../lib/tauri";
+import type { ConversationSummary, GitWorktree, Model, Runtime } from "../lib/tauri";
 
 const subagentSaves = new Map<string, Promise<void>>();
 
@@ -169,7 +184,7 @@ export type TurnDeps = {
     ws?: string,
     usage?: ChatUsage,
     compaction?: { summary: string; through: number } | null,
-    options?: { flush?: boolean },
+    options?: { flush?: boolean; touch?: boolean },
   ) => Promise<void>;
   setFlash: (flash: { kind: "ok" | "err"; text: string } | null) => void;
   setModel: Update<string>;
@@ -204,6 +219,8 @@ export type TurnDeps = {
   openSeededProjectRef?: RefObject<((path: string, name: string) => void) | null>;
   /** Rename the open linked worktree once a reply names a branch. */
   adoptWorktreeName?: (ws: string, branch: string) => void;
+  /** Point this chat at the linked checkout an editing send just created. */
+  placeChatOnWorktree?: (from: string, to: string, worktrees: GitWorktree[], chatId: string) => void;
   setShellQueue: Update<ShellRequest[]>;
   setPlanQueue: Update<PlanRequest[]>;
   planByChatRef: RefObject<Map<string, GrokPlan>>;
@@ -259,7 +276,7 @@ export function bindTurn(deps: TurnDeps) {
     workspace, activeId, messages, draft, draftPastes, draftsRef, draftImagesRef, mentionFiles, mentionProjects, runtime, models,
     conversations, usageByChat, compactionByChat, persist, setFlash, setModel, setEffort, setContextWindow, setPermission, setDraftImages,
     setPendingByChat, setEditingPending, setFolderOpen, setActiveId, setBusy, setRunningId, setRunningTurns, setUnseenFinished, setMessages, setConversations, setDrafts, setPastesByChat, setTurnStartedAt,
-    setStreamText, setStreamReasoning, setLiveTools, setRunningActivity, setSubagents, setExpandedAgents, setUsageByChat, setUsageTick, bumpFiles, adoptWorktreeName,
+    setStreamText, setStreamReasoning, setLiveTools, setRunningActivity, setSubagents, setExpandedAgents, setUsageByChat, setUsageTick, bumpFiles, adoptWorktreeName, placeChatOnWorktree,
     setShellQueue, setPlanQueue, planByChatRef, onPlanChange, permissionRef, modelRef, effortRef, contextWindowRef, conversationsRef, activeIdRef, runningIdRef, runningWsRef, busyRef, abortRef, turnsRef, pendingRef, editingRef,
     deletedIdsRef, mcpServersRef, skillsRef, remoteRef, remoteKnownRef, linkReadyRef, turnMessagesRef, turnLiveRef, liveByChatRef, shownMessagesRef, sideChatIdRef, subagentsByChatRef, stickToBottomRef, viewingChatRef,
     openSeededProjectRef,
@@ -928,6 +945,17 @@ async function addPromptImages(files: File[], chatId = activeId) {
   await work;
 }
 
+async function pickPromptImages(chatId = activeId) {
+  const picked = await open({
+    multiple: true,
+    title: "Add photos",
+    filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif"] }],
+  });
+  if (!picked) return;
+  const paths = (Array.isArray(picked) ? picked : [picked]).filter((path) => typeof path === "string" && path);
+  if (paths.length) await addPromptImagePaths(paths, chatId);
+}
+
 async function addPromptImagePaths(paths: string[], chatId = activeId) {
   const images = attachmentPathsFromDrop(paths);
   if (!images.length) return;
@@ -1234,24 +1262,50 @@ function partialReply(id: string): { text: string; reasoning: string } {
   return { text: live?.streamText ?? "", reasoning: live?.streamReasoning ?? "" };
 }
 
+async function placeEditingSend(
+  folder: string,
+  permission: string,
+  remote: boolean,
+  chatWorkspace = "",
+): Promise<{ workspace: string; created: boolean; worktrees: GitWorktree[] } | null> {
+  try {
+    return await placeEditingChat(
+      {
+        workspace: folder,
+        permission,
+        chatWorkspace,
+        remote,
+      },
+      {
+        list: (path) => api.gitWorktrees(path),
+        add: (path, branch) => api.gitWorktreeAdd(path, branch),
+      },
+    );
+  } catch (e) {
+    setFlash({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    return null;
+  }
+}
+
   let seeding = false;
 
 async function send(targetId = activeIdRef.current, textOverride?: string, runOnServerId?: string) {
   if (seeding) return;
-  const forced = typeof textOverride === "string" ? textOverride.trim() : "";
-  const sendingSide = Boolean(targetId) && targetId !== activeIdRef.current;
-  const imageKey = sendingSide ? targetId : activeIdRef.current;
-  if (!forced) await waitPrepares(imageKey);
-  const heldImages = imagesForChat(draftImagesRef.current, forced ? "new-thread" : imageKey);
+  const active = activeIdRef.current;
+  const imageKey = promptImageKey(targetId, textOverride, active);
+  const override = sentPromptText(targetId, textOverride);
+  const sendingSide = Boolean(targetId) && targetId !== active;
+  await waitPrepares(imageKey);
+  const heldImages = imagesForChat(draftImagesRef.current, imageKey);
   // Keep the short `[name]` in the stored message. The model copy swaps it for the full path.
   // `#project` becomes `project name (path)` the same way, so the model can use that folder.
   // A choice button sends its letter and leaves whatever is in the composer.
-  const typed = forced
-    ? forced
+  const typed = override !== null
+    ? override
     : sendingSide
       ? expandFileMentions(draftForChat(draftsRef.current, targetId), mentionFiles)
       : expandFileMentions(expandPasteTokens(draftForChat(draftsRef.current, imageKey) || draft, draftPastes), mentionFiles);
-  const text = forced ? forced : expandProjectMentions(typed, mentionProjects).trim();
+  const text = override !== null ? override : expandProjectMentions(typed, mentionProjects).trim();
   const images = persistableImages(heldImages);
   if (!canSendPrompt(text, images)) return;
   const blocked = linkSendBlock({
@@ -1270,6 +1324,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   }
   const sendingChat = targetId ? conversationsRef.current.find((row) => row.id === targetId) : undefined;
   const focusedChip = !targetId || targetId === activeIdRef.current;
+  const sendPermission = focusedChip ? permissionRef.current : sendingChat?.permission || permissionRef.current;
   const sendingModel = focusedChip ? modelRef.current : sendingChat?.model || modelRef.current;
   const signedIn = providerReadyFor(sendingModel, runtime?.providers, runtime?.ready);
   if (!signedIn.ready) {
@@ -1280,6 +1335,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     });
     return;
   }
+  if (imageKey === NEW_THREAD_DRAFT) commitImages(NEW_THREAD_DRAFT, []);
   let ws = workspace;
   try {
     ws = await api.openFolder(ws);
@@ -1293,7 +1349,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     serverId: runOnServerId ?? "",
     emptyChat: !targetId || (targetId === activeIdRef.current && messages.length === 0),
     localProject: !hostedTurnStaysOnServer(remoteRef.current),
-    forcedText: Boolean(forced),
+    forcedText: override !== null && imageKey !== NEW_THREAD_DRAFT,
   });
   if (copyToServer && runOnServerId) {
     seeding = true;
@@ -1316,12 +1372,34 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     }
     seeding = false;
   }
+  const placingKey = targetId || "";
+  if ((placingKey && placingChats.has(placingKey)) || (!placingKey && placingNewChat)) {
+    if (placingKey) {
+      setPending(enqueuePending(pendingRef.current, placingKey, text, images));
+      if (override === null || imageKey === NEW_THREAD_DRAFT) clearPrompt(placingKey);
+    }
+    return;
+  }
+  if (placingKey) placingChats.add(placingKey);
+  else placingNewChat = true;
   let id = targetId;
+  let turnStarted = false;
+  try {
   let createdNew = false;
+  const treeFrom = ws;
+  let editingTree: { created: boolean; worktrees: GitWorktree[] } | null = null;
+  const remoteSend = hostedCopy || hostedTurnStaysOnServer(remoteRef.current) || Boolean(remoteRef.current);
+  if (!id) {
+    const placed = await placeEditingSend(treeFrom, sendPermission, remoteSend);
+    if (!placed) return;
+    ws = placed.workspace;
+    editingTree = placed;
+  }
   if (!id) {
     createdNew = true;
     const now = nowIso();
     id = newConversationId();
+    placingChats.add(id);
     expectSidebarChat(id);
     const chosenModel = modelRef.current;
     const chosenEffort = effortRef.current;
@@ -1343,9 +1421,15 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     // A paired cloud project creates the chat on the server from the prompt.
     // Writing the empty row locally is what shows a second "New chat".
     if (!(hostedCopy || hostedTurnStaysOnServer(remoteRef.current))) {
-      const saved = await api.saveConversation(ws, { ...created, messages: [] });
-      // The database places a new chat above the list. The payload's zero is not that place.
-      if (typeof saved.sort_order === "number") created = { ...created, sort_order: saved.sort_order };
+      try {
+        const saved = await api.saveConversation(ws, { ...created, messages: [] });
+        // The database places a new chat above the list. The payload's zero is not that place.
+        if (typeof saved.sort_order === "number") created = { ...created, sort_order: saved.sort_order };
+      } catch (e) {
+        if (editingTree?.created) await api.gitWorktreeRemove(treeFrom, ws).catch(() => undefined);
+        setFlash({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+        return;
+      }
     }
     const carried = hostedCopy ? [] : conversationsRef.current;
     conversationsRef.current = [created, ...carried.filter((row) => row.id !== id)];
@@ -1364,8 +1448,47 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   // The empty prompt can be on screen while this chat still has messages.
   // Clearing the draft first, then sending the blank list, drops that history.
   const onScreen = turnAppliesToChat(id, activeIdRef.current);
+  const hostedNow = hostedCopy || hostedTurnStaysOnServer(remoteRef.current);
+  if (!hostedNow && id && chatShouldQueue(turnsRef.current, id)) {
+    setPending(enqueuePending(pendingRef.current, id, text, images));
+    if (override === null || imageKey === NEW_THREAD_DRAFT) clearPrompt(id);
+    return;
+  }
   // A chat created by this send has no history yet. The transcript on screen
   // belongs to the conversation the new thread was opened over.
+  // The row's folder is the checkout, not whichever linked tree is open.
+  let movedFrom = "";
+  if (!createdNew && id && !remoteSend) {
+    let listed = worktreeListsFor(treeFrom);
+    if (!listed.length) {
+      try {
+        listed = await api.gitWorktrees(treeFrom);
+      } catch {
+        listed = [];
+      }
+    }
+    const source = await findStoredChat(
+      {
+        id,
+        open: treeFrom,
+        remembered: chatCheckout(id),
+        tabHome: chatHomeFromTabs(id, loadOpenTabs()),
+        worktrees: listed,
+      },
+      async (path) => {
+        await api.getConversation(path, id, undefined, true);
+        return true;
+      },
+    );
+    if (!source) {
+      setFlash({ kind: "err", text: "Chat not found in this repo." });
+      return;
+    }
+    ws = source;
+  } else if (!createdNew && id) {
+    const known = chatCheckout(id);
+    if (known) ws = known;
+  }
   let history = createdNew ? [] : onScreen ? closeDanglingToolCalls(messages) : [];
   if (!createdNew && id) {
     const pendingTranscript = transcriptLoad(id);
@@ -1389,17 +1512,65 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
       }
     }
   }
-  if (onScreen) stickToBottomRef.current = true;
-  if (!forced) clearPrompt(id);
-  // A cloud chat runs one turn at a time. Queueing behind it leaves the next
-  // message under the reply that is already on screen, including a turn that
-  // never finishes. Sending replaces that turn.
-  const hostedNow = hostedCopy || hostedTurnStaysOnServer(remoteRef.current);
-  if (!hostedNow && chatShouldQueue(turnsRef.current, id)) {
-    setPending(enqueuePending(pendingRef.current, id, text, images));
-    return;
+  if (!createdNew && id) {
+    const placed = await placeEditingSend(treeFrom, sendPermission, remoteSend, remoteSend ? "" : ws);
+    if (!placed) return;
+    editingTree = placed;
+    if (placed.created && !isSameProject(ws, placed.workspace)) {
+      let stored: Awaited<ReturnType<typeof api.getConversation>>;
+      const storedAt = ws;
+      try {
+        stored = await api.getConversation(storedAt, id);
+      } catch (e) {
+        await api.gitWorktreeRemove(storedAt, placed.workspace).catch(() => undefined);
+        setFlash({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+        return;
+      }
+      const record = movedConversation(stored, history);
+      const messages = closeDanglingToolCalls(record.messages as ChatMessage[]);
+      let savedMove = false;
+      const moveError = await moveChatRecord(storedAt, placed.workspace, id, { ...record, messages }, {
+        save: async (path, conversation) => {
+          await api.saveConversation(path, conversation);
+          savedMove = true;
+        },
+        remove: (path, chat) => api.deleteConversation(path, chat),
+      });
+      if (moveError) {
+        if (!savedMove) await api.gitWorktreeRemove(storedAt, placed.workspace).catch(() => undefined);
+        setFlash({ kind: "err", text: moveError });
+        return;
+      }
+      clearFolderChatPointer(storedAt, id);
+      history = messages;
+      movedFrom = storedAt;
+      ws = placed.workspace;
+    } else {
+      ws = placed.workspace;
+    }
   }
+  const followFrom = movedFrom || treeFrom;
+  if (id && editingTree && !isSameProject(followFrom, ws)) {
+    placeChatOnWorktree?.(followFrom, ws, editingTree.worktrees, id);
+  }
+  if (id && movedFrom && !isSameProject(movedFrom, ws)) clearFolderChatPointer(movedFrom, id);
+  if (id && !isSameProject(treeFrom, ws)) clearFolderChatPointer(treeFrom, id);
+  if (onScreen) stickToBottomRef.current = true;
+  if (override === null || imageKey === NEW_THREAD_DRAFT) clearPrompt(id);
+  // The turn registers itself before the first await. Follow-ups queue on that,
+  // so this lock must not stay held for the whole reply.
+  placingNewChat = false;
+  if (targetId) placingChats.delete(targetId);
+  if (id) placingChats.delete(id);
+  turnStarted = true;
   await runTurn(ws, id, [...history, userMessage(promptWithWorktreeName(text, history, id, ws), images)], undefined, hostedCopy);
+  } finally {
+    if (!turnStarted) {
+      placingNewChat = false;
+      if (targetId) placingChats.delete(targetId);
+      if (id) placingChats.delete(id);
+    }
+  }
 }
 
 async function runTurn(
@@ -1916,6 +2087,7 @@ function noteSubagent(parentId: string, workspace: string, event: SubagentEvent,
     pickPermission,
     addPromptImages,
     addPromptImagePaths,
+    pickPromptImages,
     beginPendingEdit,
     savePendingEdit,
     closePendingEdit,

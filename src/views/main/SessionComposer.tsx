@@ -35,6 +35,7 @@ export const SessionComposer = memo(function SessionComposer({
   const {
     activeId,
     addPromptImages,
+    pickPromptImages,
     contextWindow,
     conversations,
     draft,
@@ -183,12 +184,6 @@ export const SessionComposer = memo(function SessionComposer({
         setNewThreadOpen(false);
         void send("", text, runServer);
         setChatDraft(threadDraft, "");
-        setDraftImages((prev: Record<string, ChatImage[]>) => {
-          if (!prev[threadDraft]) return prev;
-          const next = { ...prev };
-          delete next[threadDraft];
-          return next;
-        });
       }}
       onStop={() => stop(boundId)}
       busy={chatHasRunningTurn(runningTurns, boundId)}
@@ -265,6 +260,7 @@ export const SessionComposer = memo(function SessionComposer({
         setDraftImages((prev: Record<string, ChatImage[]>) => setImagesForChat(prev, boundId, next))
       }
       onAddImages={(files) => void addPromptImages(files, boundId)}
+      onPickImages={() => void pickPromptImages(boundId)}
       todos={todos}
       commandChatId={landing ? "" : boundId}
     />

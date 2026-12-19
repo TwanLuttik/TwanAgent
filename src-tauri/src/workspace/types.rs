@@ -72,10 +72,10 @@ fn git_repo_present() -> bool {
     true
 }
 
-pub use twanagent_service::store::{Conversation, ConversationSummary, Journey, SidebarItem};
 pub use twanagent_service::store::ChatUsage as DevChatUsage;
 pub use twanagent_service::store::Compaction as DevCompaction;
 pub(crate) use twanagent_service::store::{models_used_from_db, models_used_to_db};
+pub use twanagent_service::store::{Conversation, ConversationSummary, Journey, SidebarItem};
 
 #[cfg(test)]
 pub(crate) use twanagent_service::store::default_conversation_kind;

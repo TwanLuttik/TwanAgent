@@ -172,6 +172,7 @@ export function NewThreadModal() {
         <div
           role="dialog"
           aria-label={view === "source" ? "Where does this project live?" : "New thread"}
+          data-drop-chat="new-thread"
           className="rounded-[16px] border border-line/50 bg-canvas shadow-[0_24px_80px_-24px_rgb(0_0_0/0.65)]"
         >
           {view === "thread" ? (
@@ -295,7 +296,7 @@ export function NewThreadModal() {
                   ) : null}
                 </div>
                 <Symbol name="chevron.right" className="size-3 shrink-0 text-muted" />
-                <span className="text-[13px] text-ink">New thread</span>
+                <span className="px-1.5 py-1 text-[13px] text-ink">New thread</span>
               </div>
               <SessionComposer placement="thread" />
             </>

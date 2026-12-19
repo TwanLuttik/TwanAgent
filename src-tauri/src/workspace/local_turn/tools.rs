@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::{
     emit, parse_args, spawn_local_turn, stopped_flag, str_arg, LiveTurn, LocalTurnStart, PlanWait,
@@ -301,6 +301,56 @@ pub(super) fn read_group_chat(
     )
 }
 
+/// Where a new project chat runs. A blank name stays in `workspace`.
+/// A name is both the branch and the worktree folder.
+pub(super) fn place_for_new_chat(
+    workspace: &Path,
+    data_dir: &Path,
+    app_roots: &[PathBuf],
+    name: &str,
+) -> Result<NewChatPlace> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(NewChatPlace {
+            workspace: workspace.to_path_buf(),
+            worktrees: Vec::new(),
+            branched: false,
+            branch: String::new(),
+            main_name: String::new(),
+        });
+    }
+    let target = super::super::git::GitTarget::local_in(workspace, app_roots, data_dir)?;
+    let added = super::super::git::git_worktree_add(&target, name, true)?;
+    let opened = PathBuf::from(&added.opened);
+    let branch = added
+        .worktrees
+        .iter()
+        .find(|row| row.path == added.opened)
+        .and_then(|row| row.branch.clone())
+        .unwrap_or_else(|| name.to_string());
+    let main_name = added
+        .worktrees
+        .iter()
+        .find(|row| row.main)
+        .map(|row| folder_name(&row.path))
+        .unwrap_or_default();
+    Ok(NewChatPlace {
+        workspace: opened,
+        worktrees: added.worktrees,
+        branched: true,
+        branch,
+        main_name,
+    })
+}
+
+pub(super) struct NewChatPlace {
+    pub workspace: PathBuf,
+    pub worktrees: Vec<super::super::git::GitWorktree>,
+    pub branched: bool,
+    pub branch: String,
+    pub main_name: String,
+}
+
 pub(super) fn create_group_chat(
     app: &AppHandle,
     data_dir: &Path,
@@ -315,6 +365,38 @@ pub(super) fn create_group_chat(
 ) -> Result<String> {
     let message = str_arg(args, "message");
     let title = str_arg(args, "title");
+    let worktree_name = str_arg(args, "worktree").trim();
+    if !worktree_name.is_empty() && super::super::group::layout(workspace).is_some() {
+        return Err(Error::Other(
+            "a group cannot start a worktree chat. Create it in one project.".into(),
+        ));
+    }
+    let place = if worktree_name.is_empty() {
+        NewChatPlace {
+            workspace: workspace.to_path_buf(),
+            worktrees: Vec::new(),
+            branched: false,
+            branch: String::new(),
+            main_name: String::new(),
+        }
+    } else {
+        let state = app.state::<crate::state::AppState>();
+        let roots = vec![
+            state.projects_root.clone(),
+            state.legacy_projects_root.clone(),
+        ];
+        let placed = place_for_new_chat(workspace, data_dir, &roots, worktree_name)?;
+        let canon = state.register_workspace(app, &placed.workspace)?;
+        NewChatPlace {
+            workspace: canon,
+            ..placed
+        }
+    };
+    let chat_key = if place.branched {
+        super::super::paths::path_string(&place.workspace)
+    } else {
+        store_key(workspace, workspace_key)
+    };
     let created = if let Some(layout) = super::super::group::layout(workspace) {
         super::super::group_chats::create_member_chat(
             data_dir,
@@ -330,7 +412,7 @@ pub(super) fn create_group_chat(
     } else {
         super::super::group_chats::create_project_chat(
             data_dir,
-            store_key(workspace, workspace_key).as_str(),
+            &chat_key,
             title,
             message,
             model,
@@ -340,6 +422,7 @@ pub(super) fn create_group_chat(
         )?
     };
     let member = PathBuf::from(&created.workspace);
+    let system = worktree_system(&place);
     spawn_local_turn(
         app,
         data_dir,
@@ -352,21 +435,50 @@ pub(super) fn create_group_chat(
             effort: effort.to_string(),
             context_window,
             permission: permission.to_string(),
-            system: String::new(),
+            system,
             journey_id: None,
             allow_spawn: true,
             service_tier: service_tier.to_string(),
         },
     );
-    let _ = app.emit(
-        "dev-conversation-created",
-        serde_json::json!({
-            "workspace": created.workspace,
-            "conversation": created.summary,
-            "running": true,
-        }),
-    );
-    Ok(created_chat_line(&created))
+    let mut payload = serde_json::json!({
+        "workspace": created.workspace,
+        "conversation": created.summary,
+        "running": true,
+    });
+    if place.branched {
+        payload["worktrees"] = serde_json::to_value(&place.worktrees).unwrap_or(Value::Null);
+    }
+    let _ = app.emit("dev-conversation-created", payload);
+    let line = created_chat_line(&created);
+    if place.branched {
+        Ok(format!("{line}\t{}\t{}", place.branch, created.workspace))
+    } else {
+        Ok(line)
+    }
+}
+
+fn folder_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn worktree_system(place: &NewChatPlace) -> String {
+    if !place.branched || place.branch.is_empty() || place.main_name.is_empty() {
+        return String::new();
+    }
+    let name = folder_name(&place.workspace.to_string_lossy());
+    let name = if name.is_empty() {
+        place.branch.as_str()
+    } else {
+        name.as_str()
+    };
+    format!(
+        "This checkout is worktree {name} on branch {}. The main checkout is {}. Edits here do not change the other checkout.",
+        place.branch, place.main_name
+    )
 }
 
 fn created_chat_line(created: &super::super::group_chats::CreatedChat) -> String {
@@ -528,6 +640,55 @@ pub(super) fn strip_capability_lines(system: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_chat_checks_out_a_worktree_and_a_blank_name_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        let repo = projects.join("billing");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("README.md"), "hi").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "--local", "commit.gpgsign", "false"]);
+        git(&["config", "user.email", "dev@example.com"]);
+        git(&["config", "user.name", "Dev"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+        let data = dir.path().join("app-data");
+        let stay = place_for_new_chat(&repo, &data, &[projects.clone()], "  ").unwrap();
+        assert_eq!(stay.workspace, repo);
+        assert!(!stay.branched);
+        let moved = place_for_new_chat(&repo, &data, &[projects], "feat/login").unwrap();
+        assert!(moved.branched);
+        let folder = moved.workspace.to_string_lossy();
+        assert!(folder.contains("worktrees"), "{folder}");
+        assert!(folder.contains("feat-login"), "{folder}");
+        let opened = std::fs::canonicalize(&moved.workspace).unwrap();
+        let repo_real = std::fs::canonicalize(&repo).unwrap();
+        assert!(opened.starts_with(&repo_real), "{opened:?} {repo_real:?}");
+        assert!(moved
+            .worktrees
+            .iter()
+            .any(|row| row.branch.as_deref() == Some("feat/login")));
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "main");
+    }
 
     #[test]
     fn long_tool_text_keeps_head_and_tail() {

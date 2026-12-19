@@ -313,18 +313,12 @@ pub fn list_for_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn usage_record(
-    state: State<'_, AppState>,
-    event: UsageRecord,
-) -> Result<Option<UsageEvent>> {
+pub fn usage_record(state: State<'_, AppState>, event: UsageRecord) -> Result<Option<UsageEvent>> {
     record(&state.data_dir, event)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn usage_list(
-    state: State<'_, AppState>,
-    since: Option<String>,
-) -> Result<Vec<UsageEvent>> {
+pub fn usage_list(state: State<'_, AppState>, since: Option<String>) -> Result<Vec<UsageEvent>> {
     list_since(&state.data_dir, since.as_deref())
 }
 

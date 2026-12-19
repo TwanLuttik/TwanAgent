@@ -3,11 +3,11 @@
 
 use tauri::State;
 
+use crate::error::Result;
+use crate::state::AppState;
 use crate::workspace::off_main;
 use crate::workspace::types::{DevEntry, FilePreview, TreeSnapshot};
 use crate::workspace::workspace_fs::WorkspaceFiles;
-use crate::error::Result;
-use crate::state::AppState;
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn tree_signature(
@@ -145,11 +145,7 @@ pub fn list_skill_files(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn load_skill(
-    state: State<'_, AppState>,
-    workspace: String,
-    name: String,
-) -> Result<String> {
+pub fn load_skill(state: State<'_, AppState>, workspace: String, name: String) -> Result<String> {
     let root = state.require_workspace(&workspace)?;
     let home = crate::workspace::paths::home_dir().unwrap_or_default();
     let conn = crate::appdb::open(&state.data_dir)?;
@@ -171,11 +167,7 @@ pub fn write_user_skill(path: String, contents: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn resolve_file(
-    state: State<'_, AppState>,
-    workspace: String,
-    path: String,
-) -> Result<String> {
+pub fn resolve_file(state: State<'_, AppState>, workspace: String, path: String) -> Result<String> {
     WorkspaceFiles::open(&state, &workspace)?.resolve(&path)
 }
 

@@ -5,7 +5,8 @@ export type AppOverlay =
   | { kind: "servers" }
   | { kind: "usage" }
   | { kind: "docs" }
-  | { kind: "project"; path: string; name: string };
+  | { kind: "project"; path: string; name: string }
+  | { kind: "pull"; owner: string; repo: string; number: number };
 
 export type OverlayScreen = "settings" | "servers" | "usage" | "docs";
 
@@ -34,12 +35,35 @@ export function overlayFlags(overlay: AppOverlay): {
 
 /** Usage, servers, and project settings hide the chat and its tab bar. Settings does not: it is a tab. */
 export function overlayCoversChat(overlay: AppOverlay): boolean {
-  return overlay.kind === "usage" || overlay.kind === "servers" || overlay.kind === "project";
+  return (
+    overlay.kind === "usage" ||
+    overlay.kind === "servers" ||
+    overlay.kind === "project" ||
+    overlay.kind === "pull"
+  );
 }
 
 export function showOverlay(current: AppOverlay, kind: OverlayScreen): AppOverlay {
   if (current.kind === kind) return current;
   return { kind };
+}
+
+/** A pull request covers the chat. Opening the same one again keeps the screen. */
+export function openPullOverlay(
+  current: AppOverlay,
+  owner: string,
+  repo: string,
+  number: number,
+): AppOverlay {
+  if (
+    current.kind === "pull" &&
+    current.owner === owner &&
+    current.repo === repo &&
+    current.number === number
+  ) {
+    return current;
+  }
+  return { kind: "pull", owner, repo, number };
 }
 
 export function openProjectOverlay(current: AppOverlay, path: string, name: string): AppOverlay {

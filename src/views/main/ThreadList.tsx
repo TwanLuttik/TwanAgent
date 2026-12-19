@@ -106,7 +106,7 @@ export function ThreadList({
               event.preventDefault();
               setMenu({ x: event.clientX, y: event.clientY, thread });
             }}
-            className={`relative flex w-full min-w-0 cursor-pointer items-start rounded-[8px] px-2 py-1.5 text-left ${
+            className={`flex w-full min-w-0 cursor-pointer items-start rounded-[8px] px-2 py-1.5 text-left ${
               current ? "bg-select text-ink" : unseen ? "bg-warn/15 text-ink hover:bg-warn/25" : "text-ink hover:bg-wash"
             }`}
           >
@@ -122,35 +122,33 @@ export function ThreadList({
                   </span>
                 )}
               </span>
-              <span className="mt-0.5 flex min-w-0 items-center gap-1 pr-10 pl-[26px] text-[11px] leading-4 text-muted">
+              <span className="mt-0.5 flex min-w-0 items-center gap-1 pl-[26px] text-[11px] leading-4 text-muted">
                 <ProjectGlyph path={thread.path} remote={Boolean(thread.server)} />
                 <span className="min-w-0 flex-1 truncate">{place}</span>
+                {todo ? (
+                  <span className="shrink-0 tabular-nums text-muted">
+                    {todo.done}/{todo.total}
+                  </span>
+                ) : null}
+                {thread.machine ? (
+                  <MachineHover
+                    host={thread.machine.host}
+                    port={thread.machine.port}
+                    name={thread.server}
+                    online={thread.machine.online}
+                    className={`flex size-4 shrink-0 items-center justify-center ${
+                      thread.machine.online ? "text-muted" : "text-err"
+                    }`}
+                  >
+                    <Symbol name="server.rack" className="size-3.5" />
+                  </MachineHover>
+                ) : (
+                  <span title="This Mac" className="flex size-4 shrink-0 items-center justify-center text-muted">
+                    <Symbol name="desktopcomputer" className="size-3.5" />
+                  </span>
+                )}
+                {running ? <GridLoader label={activity || "Running"} /> : null}
               </span>
-            </span>
-            <span className="absolute right-1.5 bottom-1.5 flex items-center gap-1">
-              {todo ? (
-                <span className="shrink-0 text-[11px] tabular-nums text-muted">
-                  {todo.done}/{todo.total}
-                </span>
-              ) : null}
-              {thread.machine ? (
-                <MachineHover
-                  host={thread.machine.host}
-                  port={thread.machine.port}
-                  name={thread.server}
-                  online={thread.machine.online}
-                  className={`flex size-4 shrink-0 items-center justify-center ${
-                    thread.machine.online ? "text-muted" : "text-err"
-                  }`}
-                >
-                  <Symbol name="server.rack" className="size-3.5" />
-                </MachineHover>
-              ) : (
-                <span title="This Mac" className="flex size-4 shrink-0 items-center justify-center text-muted">
-                  <Symbol name="desktopcomputer" className="size-3.5" />
-                </span>
-              )}
-              {running ? <GridLoader label={activity || "Running"} /> : null}
             </span>
           </button>
         );

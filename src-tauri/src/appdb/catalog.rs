@@ -11,8 +11,8 @@ use serde_json::{Map, Value};
 
 use super::schema::{now_iso, path_key};
 use super::settings::{get_setting, set_setting};
-use crate::workspace::mcp::mcp_name_ok;
 use crate::error::{Error, Result};
+use crate::workspace::mcp::mcp_name_ok;
 
 const IMPORTED_KEY: &str = "mcp_catalog_imported";
 

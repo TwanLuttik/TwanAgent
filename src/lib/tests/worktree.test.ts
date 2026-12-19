@@ -9,6 +9,14 @@ import {
   rememberTabTitle,
   tabTitleFor,
   publishWorktreeChats,
+  publishedWorktreeChats,
+  withUnlistedWorktreeChats,
+  forgetWorktreeChat,
+  noteOpenWorktreeChats,
+  noteWorktreeChat,
+  acceptCreatedChat,
+  withLiveWorktreeChats,
+  worktreeChatsForThreads,
   linkedWorktrees,
   withoutLinkedWorktrees,
   publishWorktreeLists,
@@ -257,5 +265,95 @@ describe("groupProjectsByWorktree", () => {
     assert.equal(worktreeRepoKey("/work/other", null), "/work/other");
     assert.equal(worktreeForPath(login.path, list)?.branch, "feat/login");
     assert.equal(worktreeForPath("/work/missing", list), null);
+  });
+});
+
+describe("thread list worktree chats", () => {
+  const chat = (id: string, title: string, updated_at: string) => ({
+    id,
+    title,
+    created_at: updated_at,
+    updated_at,
+  });
+
+  it("shows a chat the model started on a new worktree without opening that checkout", () => {
+    publishWorktreeLists({});
+    publishWorktreeChats({});
+    const started = chat("fix-login", "Fix login", "2026-04-04T00:00:00Z");
+    assert.equal(noteWorktreeChat(login.path, started), false);
+    const mainPath = acceptCreatedChat(login.path, started, [main, login]);
+    assert.equal(mainPath, main.path);
+    const key = projectKey(login.path);
+    assert.equal(publishedWorktreeChats()[key]?.[0]?.id, "fix-login");
+    assert.equal(worktreeListsFor(main.path).some((row) => row.branch === "feat/login"), true);
+    publishWorktreeLists({});
+    publishWorktreeChats({});
+  });
+
+  it("does not put a deleted chat back when the checkout list is fetched again", () => {
+    const key = projectKey(login.path);
+    publishWorktreeChats({ [key]: [chat("thread-gone", "Gone", "2026-04-01T00:00:00Z")] });
+    forgetWorktreeChat("thread-gone");
+    const fetched = { [key]: [chat("thread-gone", "Gone", "2026-04-01T00:00:00Z")] };
+    const next = withUnlistedWorktreeChats(fetched, publishedWorktreeChats());
+    assert.deepEqual(next[key] ?? [], []);
+    assert.deepEqual(publishedWorktreeChats()[key] ?? [], []);
+  });
+
+  it("keeps the open checkout's live title and time, and does not copy another project's chats in", () => {
+    const listed = [chat("tree", "Old title", "2026-04-01T00:00:00Z")];
+    const live = [
+      chat("tree", "New title", "2026-04-02T00:00:00Z"),
+      chat("other-project", "Elsewhere", "2026-04-03T00:00:00Z"),
+    ];
+    const next = withLiveWorktreeChats(listed, live);
+    assert.equal(next[0]?.title, "New title");
+    assert.equal(next[0]?.updated_at, "2026-04-02T00:00:00Z");
+    assert.deepEqual(next.map((row) => row.id), ["tree"]);
+  });
+
+  it("keeps a newer open-checkout stamp and drops a forgotten id", () => {
+    publishWorktreeLists({ [main.path]: [main, login] });
+    publishWorktreeChats({
+      [login.path]: [
+        chat("tree", "Old title", "2026-04-01T00:00:00Z"),
+        chat("thread-open", "Open", "2026-04-01T00:00:00Z"),
+      ],
+    });
+    forgetWorktreeChat("thread-open");
+    noteOpenWorktreeChats(login.path, [
+      chat("tree", "New title", "2026-04-02T00:00:00Z"),
+      chat("thread-open", "Open", "2026-04-02T00:00:00Z"),
+    ]);
+    const key = projectKey(login.path);
+    const stored = publishedWorktreeChats()[key] ?? [];
+    assert.deepEqual(
+      stored.map((row) => [row.id, row.title, row.updated_at]),
+      [["tree", "New title", "2026-04-02T00:00:00Z"]],
+    );
+    noteOpenWorktreeChats(login.path, [chat("tree", "Old title", "2026-03-01T00:00:00Z")]);
+    assert.equal(publishedWorktreeChats()[key]?.[0]?.updated_at, "2026-04-02T00:00:00Z");
+    const listed = { [key]: [chat("tree", "Fetched", "2026-04-01T00:00:00Z")] };
+    const merged = withUnlistedWorktreeChats(listed, publishedWorktreeChats());
+    assert.equal(merged[key]?.[0]?.updated_at, "2026-04-02T00:00:00Z");
+    assert.equal(merged[key]?.[0]?.title, "New title");
+    publishWorktreeLists({});
+    publishWorktreeChats({});
+  });
+
+  it("leaves the main checkout out of the flat thread list", () => {
+    const mainKey = projectKey(main.path);
+    const linkedKey = projectKey(login.path);
+    const rows = worktreeChatsForThreads(
+      {
+        [mainKey]: [chat("main-chat", "On main", "2026-04-01T00:00:00Z")],
+        [linkedKey]: [chat("tree-chat", "On the branch", "2026-04-02T00:00:00Z")],
+      },
+      [login],
+    );
+    assert.deepEqual(
+      rows.map(([key]) => key),
+      [linkedKey],
+    );
   });
 });

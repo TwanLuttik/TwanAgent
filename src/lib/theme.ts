@@ -1,3 +1,5 @@
+import { reapplyUiDebug } from "./ui-debug.ts";
+
 export type ThemeMode = "light" | "dark";
 
 export type PresetId =
@@ -521,6 +523,7 @@ export function applyTheme(sel: ThemeSelection): void {
   root.style.colorScheme = mode;
   root.dataset.theme = sel.id;
   root.dataset.themeMode = mode;
+  reapplyUiDebug();
 }
 
 type StoredCustom = { mode: ThemeMode } & CustomColors;

@@ -10,6 +10,16 @@ export type ProjectSidebarData = {
 export type ProjectChatGroup = ProjectRow & ProjectSidebarData;
 
 /**
+ * A turn moves the sidebar clock. Opening a chat can save a notice or a
+ * backfilled reply time, and that save must keep the clock already on the row.
+ * An empty result tells the store to leave its column alone.
+ */
+export function sidebarUpdatedAt(touch: boolean | undefined, existing: string | undefined, now: string): string {
+  if (touch !== false) return now;
+  return existing?.trim() ?? "";
+}
+
+/**
  * Move one chat's sidebar clock to when that turn finished.
  * An older stamp, including the first prompt, is left behind. The same list
  * comes back when nothing changed.
@@ -75,9 +85,9 @@ export function isArchivedConversation(row: { archived?: boolean }): boolean {
   return row.archived === true;
 }
 
-/** A bot and a background task stay out of the project chat list. */
+/** A bot, a background task, and a stored issue conversation stay out of the project chat list. */
 export function isProjectChat(row: { kind?: string | null; parent_id?: string | null }): boolean {
-  return row.kind !== "subagent" && row.kind !== "bot" && !row.parent_id?.trim();
+  return row.kind !== "subagent" && row.kind !== "bot" && row.kind !== "issue" && !row.parent_id?.trim();
 }
 
 export type SidebarThread = {

@@ -25,6 +25,12 @@ const ICONS: Record<string, ReactNode> = {
   "star.fill": (
     <path d="m12 3.2 2.3 5.1 5.6.5-4.2 3.7 1.3 5.6L12 15.4 7 18.1l1.3-5.6L4.1 8.8l5.6-.5Z" fill="currentColor" />
   ),
+  checklist: (
+    <>
+      <path d="M4.2 6.2 5.7 7.7 8.2 4.8M4.2 12l1.5 1.5L8.2 10.6M4.2 17.8l1.5 1.5 2.5-2.9" {...stroke} />
+      <path d="M11 6.4h8.4M11 12h8.4M11 17.6h8.4" {...stroke} />
+    </>
+  ),
   externaldrive: (
     <>
       <rect x="2.6" y="7.4" width="18.8" height="8.4" rx="2.1" {...stroke} />
@@ -68,16 +74,18 @@ const ICONS: Record<string, ReactNode> = {
   ),
   book: (
     <>
-      <path d="M6.2 4.2h9.2A2.4 2.4 0 0 1 17.8 6.6V20.2H8.2A2 2 0 0 0 6.2 18.2Z" {...stroke} />
-      <path d="M6.2 4.2A2 2 0 0 0 4.2 6.2v12" {...stroke} />
-      <path d="M9.2 8.2h5.2M9.2 11.4h5.2" {...stroke} />
+      <path
+        d="M4.4 5.6c1.6-.8 3.4-1 5-.4.8.3 1.6.6 2.6.6s1.8-.3 2.6-.6c1.6-.6 3.4-.4 5 .4v13.2c-1.6-.8-3.4-1-5-.4-.8.3-1.6.6-2.6.6s-1.8-.3-2.6-.6c-1.6-.6-3.4-.4-5 .4Z"
+        {...stroke}
+      />
+      <path d="M12 5.8v13" {...stroke} />
     </>
   ),
   "book.fill": (
-    <>
-      <path d="M6.2 4.2h9.2A2.4 2.4 0 0 1 17.8 6.6V20.2H8.2A2 2 0 0 0 6.2 18.2Z" fill="currentColor" />
-      <path d="M6.2 4.2A2 2 0 0 0 4.2 6.2v12" {...stroke} />
-    </>
+    <path
+      d="M4.4 5.6c1.6-.8 3.4-1 5-.4.8.3 1.6.6 2.6.6s1.8-.3 2.6-.6c1.6-.6 3.4-.4 5 .4v13.2c-1.6-.8-3.4-1-5-.4-.8.3-1.6.6-2.6.6s-1.8-.3-2.6-.6c-1.6-.6-3.4-.4-5 .4Z"
+      fill="currentColor"
+    />
   ),
   doc: (
     <>
@@ -192,18 +200,18 @@ const ICONS: Record<string, ReactNode> = {
   ),
   "square.grid.2x2": (
     <>
-      <rect x="3.6" y="3.6" width="7.1" height="7.1" rx="1.4" {...stroke} />
-      <rect x="13.3" y="3.6" width="7.1" height="7.1" rx="1.4" {...stroke} />
-      <rect x="3.6" y="13.3" width="7.1" height="7.1" rx="1.4" {...stroke} />
-      <rect x="13.3" y="13.3" width="7.1" height="7.1" rx="1.4" {...stroke} />
+      <rect x="3.3" y="3.3" width="6.5" height="6.5" rx="1.5" {...stroke} />
+      <rect x="14.2" y="3.3" width="6.5" height="6.5" rx="1.5" {...stroke} />
+      <rect x="3.3" y="14.2" width="6.5" height="6.5" rx="1.5" {...stroke} />
+      <rect x="14.2" y="14.2" width="6.5" height="6.5" rx="1.5" {...stroke} />
     </>
   ),
   "square.grid.2x2.fill": (
     <>
-      <rect x="3.6" y="3.6" width="7.1" height="7.1" rx="1.4" fill="currentColor" />
-      <rect x="13.3" y="3.6" width="7.1" height="7.1" rx="1.4" fill="currentColor" />
-      <rect x="3.6" y="13.3" width="7.1" height="7.1" rx="1.4" fill="currentColor" />
-      <rect x="13.3" y="13.3" width="7.1" height="7.1" rx="1.4" fill="currentColor" />
+      <rect x="3.3" y="3.3" width="6.5" height="6.5" rx="1.5" fill="currentColor" />
+      <rect x="14.2" y="3.3" width="6.5" height="6.5" rx="1.5" fill="currentColor" />
+      <rect x="3.3" y="14.2" width="6.5" height="6.5" rx="1.5" fill="currentColor" />
+      <rect x="14.2" y="14.2" width="6.5" height="6.5" rx="1.5" fill="currentColor" />
     </>
   ),
   "chevron.left": <path d="M14.5 5.5 8.5 12l6 6.5" {...stroke} />,
@@ -784,23 +792,29 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M19.4 4.2v4.6h-4.6" {...stroke} />
     </>
   ),
+  "slider.horizontal.3": (
+    <>
+      <path d="M4.2 7.2h15.6M4.2 12h15.6M4.2 16.8h15.6" {...stroke} />
+      <circle cx="9" cy="7.2" r="1.7" fill="currentColor" />
+      <circle cx="15" cy="12" r="1.7" fill="currentColor" />
+      <circle cx="8" cy="16.8" r="1.7" fill="currentColor" />
+    </>
+  ),
   gearshape: (
     <>
-      <circle cx="12" cy="12" r="3.1" {...stroke} />
       <path
-        d="M12 3.4 13.1 5.6l2.4-.5 1.4 2.1 2.2.9-.3 2.4 1.8 1.5-1.8 1.5.3 2.4-2.2.9-1.4 2.1-2.4-.5L12 20.6l-1.1-2.2-2.4.5-1.4-2.1-2.2-.9.3-2.4L3.4 12l1.8-1.5-.3-2.4 2.2-.9 1.4-2.1 2.4.5Z"
+        d="M9.48 3.2 14.52 3.2 13.81 5.7A6.55 6.55 0 0 1 16.55 7.29L18.36 5.42 20.88 9.79 18.36 10.42A6.55 6.55 0 0 1 18.36 13.58L20.88 14.21 18.36 18.58 16.55 16.71A6.55 6.55 0 0 1 13.81 18.3L14.52 20.8 9.48 20.8 10.19 18.3A6.55 6.55 0 0 1 7.45 16.71L5.64 18.58 3.12 14.21 5.64 13.58A6.55 6.55 0 0 1 5.64 10.42L3.12 9.79 5.64 5.42 7.45 7.29A6.55 6.55 0 0 1 10.19 5.7Z"
         {...stroke}
       />
+      <circle cx="12" cy="12" r="2.55" {...stroke} />
     </>
   ),
   "gearshape.fill": (
-    <>
-      <path
-        fill="currentColor"
-        fillRule="evenodd"
-        d="M12 3.2 13.3 5.7l2.6-.5 1.5 2.3 2.4 1-.3 2.6 2 1.6-2 1.6.3 2.6-2.4 1-1.5 2.3-2.6-.5L12 20.8l-1.3-2.5-2.6.5-1.5-2.3-2.4-1 .3-2.6-2-1.6 2-1.6-.3-2.6 2.4-1 1.5-2.3 2.6.5Zm0 5.5a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6Z"
-      />
-    </>
+    <path
+      fill="currentColor"
+      fillRule="evenodd"
+      d="M9.48 3.2 14.52 3.2 13.81 5.7A6.55 6.55 0 0 1 16.55 7.29L18.36 5.42 20.88 9.79 18.36 10.42A6.55 6.55 0 0 1 18.36 13.58L20.88 14.21 18.36 18.58 16.55 16.71A6.55 6.55 0 0 1 13.81 18.3L14.52 20.8 9.48 20.8 10.19 18.3A6.55 6.55 0 0 1 7.45 16.71L5.64 18.58 3.12 14.21 5.64 13.58A6.55 6.55 0 0 1 5.64 10.42L3.12 9.79 5.64 5.42 7.45 7.29A6.55 6.55 0 0 1 10.19 5.7ZM14.55 12a2.55 2.55 0 1 1-5.1 0 2.55 2.55 0 1 1 5.1 0Z"
+    />
   ),
 };
 

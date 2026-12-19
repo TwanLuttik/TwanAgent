@@ -12,12 +12,14 @@ export function useDialogMotion(
   overlay: RefObject<HTMLElement | null>,
   panel: RefObject<HTMLElement | null>,
 ) {
-  const alive = useRef(false);
+  const exitShell = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const overlayNode = overlay.current;
     const panelNode = panel.current;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    alive.current = true;
+    // Strict Mode runs this cleanup once on mount. Drop that copy before paint.
+    exitShell.current?.remove();
+    exitShell.current = null;
     if (!reduce && overlayNode) {
       overlayNode.animate([{ opacity: 0 }, { opacity: 1 }], {
         duration: ENTER_MS,
@@ -33,14 +35,12 @@ export function useDialogMotion(
       );
     }
     return () => {
-      alive.current = false;
       if (reduce || !overlayNode) return;
-      // React has already taken the dialog out of the page by the time this
-      // cleanup runs. A hidden copy is shown only if the effect does not run
-      // again (a real close, not Strict Mode).
+      // The cleanup runs while the dialog is still in the page. Keep a copy,
+      // let it paint, then fade it. Starting the fade in this same turn ends
+      // on the first paint in WebKit, so the close looks instant.
       const shell = overlayNode.cloneNode(true) as HTMLElement;
       shell.style.pointerEvents = "none";
-      shell.style.visibility = "hidden";
       shell.style.opacity = "1";
       shell.setAttribute("aria-hidden", "true");
       const face = shell.querySelector("[data-dialog-panel]") as HTMLElement | null;
@@ -49,13 +49,10 @@ export function useDialogMotion(
         face.style.transform = "none";
       }
       document.body.appendChild(shell);
-      queueMicrotask(() => {
-        if (alive.current) {
-          shell.remove();
-          return;
-        }
-        shell.getAnimations({ subtree: true }).forEach((anim) => anim.cancel());
-        shell.style.visibility = "visible";
+      exitShell.current = shell;
+      requestAnimationFrame(() => {
+        if (!shell.isConnected) return;
+        exitShell.current = null;
         const fade = shell.animate([{ opacity: 1 }, { opacity: 0 }], {
           duration: EXIT_MS,
           easing: EASE,
@@ -70,7 +67,7 @@ export function useDialogMotion(
         );
         const remove = () => shell.remove();
         fade.onfinish = remove;
-        fade.oncancel = remove;
+        window.setTimeout(remove, EXIT_MS + 80);
       });
     };
   }, [overlay, panel]);

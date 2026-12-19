@@ -192,7 +192,8 @@ fn local_capability_bundle(
     let conn = crate::appdb::open(data_dir)?;
     crate::appdb::ensure_imported(&conn)?;
     if crate::appdb::catalog_imported(&conn)? {
-        let existing = crate::workspace::mcp::read_user_mcp(".grok/config.toml").unwrap_or_default();
+        let existing =
+            crate::workspace::mcp::read_user_mcp(".grok/config.toml").unwrap_or_default();
         mcp.insert(
             ".grok/config.toml".to_string(),
             serde_json::Value::String(crate::appdb::grok_config_from_catalog(&conn, &existing)?),

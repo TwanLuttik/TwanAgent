@@ -309,10 +309,7 @@ fn list_conversations_blocking(
 }
 
 /// True when every cached row still has the finish time stored on the chat.
-fn finish_times_match(
-    cached: &[ConversationSummary],
-    fresh: &[ConversationSummary],
-) -> bool {
+fn finish_times_match(cached: &[ConversationSummary], fresh: &[ConversationSummary]) -> bool {
     if cached.len() != fresh.len() {
         return false;
     }
@@ -448,14 +445,13 @@ pub fn delete_conversation(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn list_journeys(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> Result<Vec<Journey>> {
+pub async fn list_journeys(state: State<'_, AppState>, workspace: String) -> Result<Vec<Journey>> {
     let data_dir = state.data_dir.clone();
     let remote = remote_workspace(&state, &workspace);
-    crate::workspace::commands::off_main(move || list_journeys_blocking(&data_dir, &workspace, remote))
-        .await
+    crate::workspace::commands::off_main(move || {
+        list_journeys_blocking(&data_dir, &workspace, remote)
+    })
+    .await
 }
 
 fn list_journeys_blocking(data_dir: &Path, workspace: &str, remote: bool) -> Result<Vec<Journey>> {

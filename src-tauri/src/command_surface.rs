@@ -104,6 +104,9 @@ const REGISTERED: &[&str] = &[
     "git_pull_requests_cached",
     "git_pull_request_checkout",
     "git_branch_pull_request",
+    "git_pull_request_page",
+    "git_pull_request_draft",
+    "git_create_pull_request",
     "git_actions_cached",
     "git_actions",
     "git_worktree_add",
@@ -232,6 +235,13 @@ const REGISTERED: &[&str] = &[
     "speech_models",
     "speech_download",
     "transcribe",
+    "browser_open",
+    "browser_close",
+    "browser_place",
+    "browser_back",
+    "browser_forward",
+    "browser_reload",
+    "browser_go",
 ];
 
 #[cfg(test)]

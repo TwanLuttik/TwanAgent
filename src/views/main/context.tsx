@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { ProjectChatGroup } from "../../lib/all-projects";
 import type { TabItem, TabMenu } from "../../lib/split-pane";
 import type { ConversationSummary } from "../../lib/tauri";
+import type { BrowserState } from "../../lib/browser";
 import type { AppOverlay } from "../../lib/overlay";
 import type { TodoBadge } from "../../lib/todo";
 import type { RunningTurn } from "../../lib/turn";
@@ -12,6 +13,7 @@ type MainFn = (...args: any[]) => any;
 export type MainModel = {
   activeId: any;
   addPromptImages: MainFn;
+  pickPromptImages: MainFn;
   allProjectGroups: ProjectChatGroup[];
   answerPlan: MainFn;
   answerShell: MainFn;
@@ -42,6 +44,7 @@ export type MainModel = {
   closeServers: MainFn;
   closeSettings: MainFn;
   closeUsage: MainFn;
+  closePullRequest: MainFn;
   closeDocs: MainFn;
   collapsedProjects: any;
   composerDockRef: any;
@@ -59,6 +62,13 @@ export type MainModel = {
   editingPending: any;
   editMcpServer: MainFn;
   editor: any;
+  browser: BrowserState;
+  openBrowserLink: MainFn;
+  selectBrowserTab: MainFn;
+  closeBrowserTab: MainFn;
+  /** Leave the page and show the chat or the file that is about to open. */
+  blurBrowser: MainFn;
+  noteBrowserPage: MainFn;
   editSkill: MainFn;
   effort: any;
   expandedAgents: any;

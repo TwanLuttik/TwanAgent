@@ -48,6 +48,8 @@ html[data-theme-mode="light"] .btn-primary:hover {
 html {
   color-scheme: dark;
   background: transparent;
+  --ui-text: 13px;
+  --ui-radius: 1;
 }
 
 html,
@@ -72,18 +74,18 @@ body {
   background: transparent;
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--ui-text);
 }
 
 #app {
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: calc(10px * var(--ui-radius));
   background: var(--color-sidebar);
 }
 
 /* Usage, accounts, docs, and settings. Same surface as the composer, just set off the sidebar. */
 .sidebar-dock {
-  border-radius: 10px;
+  border-radius: calc(10px * var(--ui-radius));
   background: var(--color-panel);
   border: 1px solid color-mix(in oklab, var(--color-line) 35%, transparent);
   box-shadow: none;
@@ -94,6 +96,19 @@ html[data-theme-mode="light"] .sidebar-dock {
   border-color: color-mix(in oklab, var(--color-line) 35%, transparent);
   box-shadow: 0 6px 14px -12px rgb(0 0 0 / 0.1);
 }
+
+/* Dev UI debug. Defaults match the previous fixed sizes, so a release build looks the same. */
+.text-\[11px\] { font-size: calc(var(--ui-text) * 11 / 13); }
+.text-\[12px\] { font-size: calc(var(--ui-text) * 12 / 13); }
+.text-\[13px\] { font-size: var(--ui-text); }
+.text-\[14px\] { font-size: calc(var(--ui-text) * 14 / 13); }
+.text-\[15px\] { font-size: calc(var(--ui-text) * 15 / 13); }
+.rounded-\[6px\] { border-radius: calc(6px * var(--ui-radius)); }
+.rounded-\[8px\] { border-radius: calc(8px * var(--ui-radius)); }
+.rounded-\[10px\] { border-radius: calc(10px * var(--ui-radius)); }
+.rounded-\[12px\] { border-radius: calc(12px * var(--ui-radius)); }
+.rounded-\[16px\] { border-radius: calc(16px * var(--ui-radius)); }
+.rounded-tl-\[12px\] { border-top-left-radius: calc(12px * var(--ui-radius)); }
 
 /* Cloud projects. A soft glow on the right quarter, behind the server icon. */
 .cloud-zebra {
@@ -150,14 +165,14 @@ textarea.text-transparent::selection {
   position: relative;
   z-index: 0;
   display: flex;
-  height: 28px;
+  height: calc(28px * var(--ui-text) / 13px);
   width: max-content;
   min-width: 0;
   max-width: 18rem;
   flex-shrink: 0;
   align-items: center;
-  font-size: 13px;
-  line-height: 16px;
+  font-size: var(--ui-text);
+  line-height: calc(16px * var(--ui-text) / 13px);
   cursor: pointer;
 }
 
@@ -224,8 +239,8 @@ textarea.text-transparent::selection {
 }
 
 .chrome-tab-on .chrome-tab-face {
-  background: color-mix(in srgb, var(--color-ink) 10%, var(--color-sidebar));
-  border-color: color-mix(in srgb, var(--color-ink) 18%, transparent);
+  background: var(--color-canvas);
+  border-color: transparent;
 }
 
 .chrome-tab-off {
@@ -235,17 +250,15 @@ textarea.text-transparent::selection {
 .chrome-tab-face {
   position: absolute;
   inset: 0;
-  border: 1px solid color-mix(in srgb, var(--color-ink) 14%, transparent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-sidebar));
-  transition:
-    background-color 150ms ease,
-    border-color 150ms ease;
+  border: 0;
+  border-radius: calc(10px * var(--ui-radius));
+  background: var(--color-canvas);
+  transition: background-color 150ms ease;
 }
 
 .chrome-tab-face-off {
-  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-sidebar));
-  border-color: color-mix(in srgb, var(--color-ink) 14%, transparent);
+  background: var(--color-canvas);
+  border-color: transparent;
 }
 
 .chrome-tab-off {
@@ -257,8 +270,8 @@ textarea.text-transparent::selection {
 }
 
 .chrome-tab-off:hover .chrome-tab-face-off {
-  background: color-mix(in srgb, var(--color-ink) 12%, var(--color-sidebar));
-  border-color: color-mix(in srgb, var(--color-ink) 18%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-canvas));
+  border-color: transparent;
 }
 
 [data-tab-key],
@@ -323,7 +336,7 @@ textarea.text-transparent::selection {
   background: transparent;
   padding: 0;
   color: inherit;
-  font-size: 13px;
+  font-size: var(--ui-text);
   line-height: 1;
   opacity: 0;
 }

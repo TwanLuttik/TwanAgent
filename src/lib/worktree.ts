@@ -1,10 +1,14 @@
 import { folderName, projectKey, type ProjectRow } from "./core.ts";
-import type { ConversationSummary, GitPullRequest, GitWorktree } from "./tauri.ts";
+import { parsePermissionMode } from "./permission.ts";
+import { isLinkedWorktreePath } from "./project-sidebar.ts";
+import type { ConversationSummary, GitPullRequest, GitWorktree, GitWorktreeAdd } from "./tauri.ts";
 
 /** Lists the sidebar loaded, keyed by the main checkout. A turn reads this without asking git again. */
 const lists = new Map<string, GitWorktree[]>();
 /** Conversations of a linked checkout, keyed by that folder. The tab strip reads titles from here. */
 const chats = new Map<string, ConversationSummary[]>();
+/** Deleted this session. A fetch that started earlier must not put the row back. */
+const forgottenChatIds = new Set<string>();
 /** Last title painted for a chat. Switching checkouts must not replace it with "Chat". */
 const tabTitles = new Map<string, string>();
 const listeners = new Set<() => void>();
@@ -56,13 +60,66 @@ export function worktreeListsFor(workspace: string): GitWorktree[] {
   return [];
 }
 
+function withoutForgotten<T extends { id: string }>(rows: readonly T[]): T[] {
+  if (!forgottenChatIds.size) return rows as T[];
+  const next = rows.filter((row) => !row.id || !forgottenChatIds.has(row.id));
+  return next.length === rows.length ? (rows as T[]) : next;
+}
+
 export function publishWorktreeChats(next: Record<string, ConversationSummary[]>): void {
   chats.clear();
   for (const [key, rows] of Object.entries(next)) {
-    chats.set(projectKey(key), rows);
+    chats.set(projectKey(key), withoutForgotten(rows));
   }
   revision += 1;
   for (const listener of listeners) listener();
+}
+
+/** Drop one chat from every checkout copy. A later fetch keeps it out. */
+export function forgetWorktreeChat(id: string): boolean {
+  const clean = id.trim();
+  if (!clean) return false;
+  forgottenChatIds.add(clean);
+  let changed = false;
+  for (const [key, rows] of chats) {
+    if (!rows.some((row) => row.id === clean)) continue;
+    chats.set(
+      key,
+      rows.filter((row) => row.id !== clean),
+    );
+    changed = true;
+  }
+  if (changed) notifyWorktrees();
+  return changed;
+}
+
+/**
+ * Linked checkouts only. The open project's chats are already on its group,
+ * and a second copy is what puts a deleted thread back.
+ */
+export function worktreeChatsForThreads(
+  rows: Record<string, ConversationSummary[]>,
+  linked: readonly { path: string }[],
+): [string, ConversationSummary[]][] {
+  const keys = new Set(linked.map((row) => projectKey(row.path)));
+  return Object.entries(rows).filter(([key]) => keys.has(projectKey(key)));
+}
+
+/**
+ * The open checkout's live rows replace the fetched copy of the same id.
+ * Ids that exist only in the live list stay out. That list can still be the project being left.
+ */
+export function withLiveWorktreeChats<T extends { id: string }>(listed: readonly T[], live: readonly T[]): T[] {
+  if (!live.length) return listed as T[];
+  const byId = new Map(live.map((row) => [row.id, row]));
+  let changed = false;
+  const next = listed.map((row) => {
+    const fresh = byId.get(row.id);
+    if (!fresh || fresh === row) return row;
+    changed = true;
+    return fresh;
+  });
+  return changed ? next : (listed as T[]);
 }
 
 function notifyWorktrees() {
@@ -75,16 +132,22 @@ export function publishedWorktreeChats(): Record<string, ConversationSummary[]> 
   return Object.fromEntries(chats);
 }
 
-/** Chats this session just created on the open linked checkout. The caller already picked those rows. */
+/**
+ * Chats this session created or finished on the open linked checkout.
+ * A later clock replaces the stored row. An older one does not.
+ */
 export function noteOpenWorktreeChats(path: string, conversations: readonly ConversationSummary[]): void {
   if (!path || !conversations.length) return;
   if (!linkedWorktrees().some((row) => projectKey(row.path) === projectKey(path))) return;
   const key = projectKey(path);
   const current = chats.get(key) ?? [];
-  const known = new Set(current.map((row) => row.id));
-  const fresh = conversations.filter((row) => row.id && !known.has(row.id) && isSidebarChat(row));
-  if (!fresh.length) return;
-  chats.set(key, [...fresh, ...current]);
+  const next = withUnlistedWorktreeChats(
+    { [key]: current },
+    { [key]: conversations.filter((row) => isSidebarChat(row)) },
+  );
+  const rows = next[key] ?? [];
+  if (rows === current) return;
+  chats.set(key, rows);
   notifyWorktrees();
 }
 
@@ -92,8 +155,24 @@ function isSidebarChat(row: ConversationSummary): boolean {
   return row.kind !== "subagent" && row.kind !== "bot" && !row.parent_id?.trim() && row.archived !== true;
 }
 
+/**
+ * A chat the model just started. Publish its worktree list first, or the chat
+ * has no checkout to sit under and the sidebar drops it.
+ * Returns the main checkout, so the parent project can be expanded. Empty when
+ * this chat stayed in the current folder.
+ */
+export function acceptCreatedChat(
+  path: string,
+  chat: ConversationSummary,
+  worktrees?: readonly GitWorktree[] | null,
+): string {
+  if (worktrees?.length) publishWorktreeList(path, [...worktrees]);
+  noteWorktreeChat(path, chat);
+  return worktrees?.find((row) => row.main)?.path ?? "";
+}
+
 export function noteWorktreeChat(path: string, chat: ConversationSummary): boolean {
-  if (!path || !chat.id) return false;
+  if (!path || !chat.id || forgottenChatIds.has(chat.id)) return false;
   if (!linkedWorktrees().some((row) => projectKey(row.path) === projectKey(path))) return false;
   const key = projectKey(path);
   const current = chats.get(key) ?? [];
@@ -103,20 +182,48 @@ export function noteWorktreeChat(path: string, chat: ConversationSummary): boole
   return true;
 }
 
-/** Keep chats a fetch has not returned yet. The fetched rows stay in their order. */
+/** A later stamp wins. The same moment keeps the row already stored. */
+function newerWorktreeChat<T extends { updated_at?: string }>(current: T, incoming: T): T {
+  const left = Date.parse(current.updated_at ?? "");
+  const right = Date.parse(incoming.updated_at ?? "");
+  if (!Number.isFinite(right)) return current;
+  if (!Number.isFinite(left) || right > left) return incoming;
+  return current;
+}
+
+/** Keep chats a fetch has not returned yet, and take a newer stamp for one it has. */
 export function withUnlistedWorktreeChats(
   listed: Record<string, ConversationSummary[]>,
   live: Record<string, ConversationSummary[]>,
 ): Record<string, ConversationSummary[]> {
-  const next: Record<string, ConversationSummary[]> = { ...listed };
+  const next: Record<string, ConversationSummary[]> = {};
   let changed = false;
+  for (const [key, rows] of Object.entries(listed)) {
+    const kept = withoutForgotten(rows);
+    next[key] = kept;
+    if (kept !== rows) changed = true;
+  }
   for (const [key, rows] of Object.entries(live)) {
     const have = next[key] ?? [];
-    const known = new Set(have.map((row) => row.id));
-    const fresh = rows.filter((row) => row.id && !known.has(row.id));
-    if (!fresh.length) continue;
+    const incoming = withoutForgotten(rows);
+    let refreshed = have;
+    let listChanged = false;
+    if (incoming.length && have.length) {
+      const byId = new Map(incoming.map((row) => [row.id, row]));
+      const mapped = have.map((row) => {
+        const fresh = byId.get(row.id);
+        if (!fresh) return row;
+        const picked = newerWorktreeChat(row, fresh);
+        if (picked !== row) listChanged = true;
+        return picked;
+      });
+      if (listChanged) refreshed = mapped;
+    }
+    const known = new Set(refreshed.map((row) => row.id));
+    const fresh = incoming.filter((row) => row.id && !known.has(row.id));
+    if (!listChanged && !fresh.length) continue;
     changed = true;
-    next[key] = [...fresh, ...have];
+    next[key] = fresh.length ? [...fresh, ...refreshed] : refreshed;
   }
   return changed ? next : listed;
 }
@@ -456,7 +563,7 @@ export function promptWithWorktreeName(
   return `${text}\n\n${line}`;
 }
 
-export function worktreeForPath(path: string, worktrees: GitWorktree[] | null | undefined): GitWorktree | null {
+export function worktreeForPath(path: string, worktrees: readonly GitWorktree[] | null | undefined): GitWorktree | null {
   const key = projectKey(path);
   return worktrees?.find((row) => projectKey(row.path) === key) ?? null;
 }
@@ -466,6 +573,172 @@ function childOf(row: GitWorktree): WorktreeChild {
     path: row.path,
     name: folderName(row.path),
     branch: row.detached ? "detached" : row.branch?.trim() || "detached",
+  };
+}
+
+/** This chat's linked checkout, once an editing send created one. */
+const chatCheckouts = new Map<string, string>();
+
+export function chatCheckout(chatId: string): string {
+  return chatCheckouts.get(chatId) ?? "";
+}
+
+export function rememberChatCheckout(chatId: string, path: string): void {
+  if (chatId && path) chatCheckouts.set(chatId, path);
+}
+
+export function forgetChatCheckout(chatId: string): void {
+  chatCheckouts.delete(chatId);
+}
+
+export type EditingWorktreeRequest = {
+  workspace: string;
+  permission: string;
+  /** This chat's own checkout. The open folder is not one just because it is linked. */
+  chatWorkspace?: string;
+  /** A folder on another machine cannot grow a worktree here. */
+  remote?: boolean;
+};
+
+export type EditingWorktreeDeps = {
+  list: (workspace: string) => Promise<GitWorktree[]>;
+  add: (workspace: string, branch: string) => Promise<GitWorktreeAdd>;
+  /** Tests pin a branch. A send leaves this empty. */
+  branch?: string;
+};
+
+export type EditingWorktreePlace = {
+  workspace: string;
+  created: boolean;
+  worktrees: GitWorktree[];
+};
+
+/**
+ * Folders to probe before an editing send creates a checkout.
+ * A linked checkout wins over a main folder that may still hold a stale copy.
+ */
+export function chatLookupOrder(input: {
+  open: string;
+  remembered?: string;
+  tabHome?: string;
+  worktrees: readonly { path: string; main?: boolean; bare?: boolean }[];
+}): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (path: string | undefined) => {
+    const trimmed = path?.trim() ?? "";
+    if (!trimmed) return;
+    const key = projectKey(trimmed);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(trimmed);
+  };
+  const trees = input.worktrees;
+  if (input.remembered && isLinkedWorktreePath(input.remembered, trees)) add(input.remembered);
+  if (input.tabHome && isLinkedWorktreePath(input.tabHome, trees)) add(input.tabHome);
+  for (const row of trees) {
+    if (row.main || row.bare) continue;
+    add(row.path);
+  }
+  add(input.remembered);
+  add(input.tabHome);
+  for (const row of trees) add(row.path);
+  add(input.open);
+  return out;
+}
+
+/**
+ * The first folder in `chatLookupOrder` whose probe succeeds.
+ * One head read per linked checkout on a miss. A repo with many worktrees pays
+ * that before the first editing send from main; a hit stops the scan.
+ */
+export async function findStoredChat(
+  input: {
+    id: string;
+    open: string;
+    remembered?: string;
+    tabHome?: string;
+    worktrees: readonly { path: string; main?: boolean; bare?: boolean }[];
+  },
+  probe: (path: string) => Promise<boolean>,
+): Promise<string> {
+  if (!input.id.trim()) return "";
+  for (const path of chatLookupOrder(input)) {
+    try {
+      if (await probe(path)) return path;
+    } catch {
+      // Missing here. The row may still be on another checkout.
+    }
+  }
+  return "";
+}
+
+/** Copy the record, then drop the source. An error from either step is the message. */
+export async function moveChatRecord<T>(
+  from: string,
+  to: string,
+  id: string,
+  record: T,
+  deps: {
+    save: (workspace: string, record: T) => Promise<unknown>;
+    remove: (workspace: string, id: string) => Promise<void>;
+  },
+): Promise<string> {
+  try {
+    await deps.save(to, record);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  try {
+    await deps.remove(from, id);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return "";
+}
+
+/**
+ * Where this send runs. A message never creates a checkout. The worktree menu
+ * and the model do that. A read-only send on someone else's checkout uses the
+ * main folder. A remote folder, a folder that is not a git repo, and a chat
+ * that already has its own linked checkout stay put.
+ */
+export async function placeEditingChat(
+  request: EditingWorktreeRequest,
+  deps: EditingWorktreeDeps,
+): Promise<EditingWorktreePlace> {
+  const workspace = request.workspace.trim();
+  const known = request.chatWorkspace?.trim() ?? "";
+  if (request.remote || !workspace) {
+    return { workspace: known || workspace, created: false, worktrees: [] };
+  }
+  let listed = worktreeListsFor(workspace);
+  if (!listed.length && known) listed = worktreeListsFor(known);
+  if (!listed.length) {
+    try {
+      listed = await deps.list(workspace);
+    } catch {
+      // The row's folder is already known. A git error must not send the turn at the open checkout.
+      return { workspace: known || workspace, created: false, worktrees: [] };
+    }
+  }
+  if (known && (isLinkedWorktreePath(known, listed) || !listed.length)) {
+    return { workspace: known, created: false, worktrees: listed };
+  }
+  const openLinked = isLinkedWorktreePath(workspace, listed);
+  const mainPath = listed.find((row) => row.main)?.path ?? "";
+  if (parsePermissionMode(request.permission) === "read-only") {
+    return {
+      workspace: openLinked ? mainPath || workspace : workspace,
+      created: false,
+      worktrees: listed,
+    };
+  }
+  // A message does not check out a branch. Stay on the folder this chat already uses.
+  return {
+    workspace: known || workspace,
+    created: false,
+    worktrees: listed,
   };
 }
 

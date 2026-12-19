@@ -2,13 +2,18 @@
 
 use tauri::{AppHandle, Manager, State};
 
+use crate::error::{Error, Result};
+use crate::state::AppState;
 use crate::workspace::git::{
     fetch_action_runs, git_branch_pull_request as inner_git_branch_pull_request,
     git_branches as inner_git_branches, git_commit as inner_git_commit,
-    git_create_branch as inner_git_create_branch, git_diff as inner_git_diff,
+    git_create_branch as inner_git_create_branch,
+    git_create_pull_request as inner_git_create_pull_request, git_diff as inner_git_diff,
     git_discard as inner_git_discard, git_file_at as inner_git_file_at,
     git_identity as inner_git_identity, git_ignored as inner_git_ignored, git_label,
     git_log as inner_git_log, git_pull_request_checkout as inner_git_pull_request_checkout,
+    git_pull_request_draft as inner_git_pull_request_draft,
+    git_pull_request_page as inner_git_pull_request_page,
     git_pull_requests as inner_git_pull_requests, git_remote_url,
     git_set_identity as inner_git_set_identity, git_show as inner_git_show,
     git_stage as inner_git_stage, git_stash as inner_git_stash, git_status_with,
@@ -16,14 +21,12 @@ use crate::workspace::git::{
     git_worktree_add as inner_git_worktree_add, git_worktree_remove as inner_git_worktree_remove,
     git_worktree_rename as inner_git_worktree_rename, git_worktrees as inner_git_worktrees,
     github_repo_slug, GitActionRun, GitActionsSnapshot, GitBranchPullRequest, GitCommit,
-    GitIdentity, GitIgnored, GitPullRequest, GitRepoSummary, GitTarget, GitWorktree,
-    GitWorktreeAdd,
+    GitCreatedPullRequest, GitIdentity, GitIgnored, GitPullRequest, GitPullRequestDraft,
+    GitPullRequestPage, GitRepoSummary, GitTarget, GitWorktree, GitWorktreeAdd,
 };
 use crate::workspace::paths::{expand_folder_path, path_string};
 use crate::workspace::types::{GitBranches, GitChange};
 use crate::workspace::{off_main, same_project_path};
-use crate::error::{Error, Result};
-use crate::state::AppState;
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn git_status(
@@ -64,19 +67,13 @@ pub async fn git_diff(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn git_branches(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> Result<GitBranches> {
+pub async fn git_branches(state: State<'_, AppState>, workspace: String) -> Result<GitBranches> {
     let target = git_target(&state, &workspace)?;
     off_main(move || inner_git_branches(&target)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn git_summary(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> Result<GitRepoSummary> {
+pub async fn git_summary(state: State<'_, AppState>, workspace: String) -> Result<GitRepoSummary> {
     let target = git_target(&state, &workspace)?;
     off_main(move || git_label(&target)).await
 }
@@ -155,10 +152,7 @@ pub async fn git_commit(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn git_identity(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> Result<GitIdentity> {
+pub async fn git_identity(state: State<'_, AppState>, workspace: String) -> Result<GitIdentity> {
     let target = git_target(&state, &workspace)?;
     off_main(move || inner_git_identity(&target)).await
 }
@@ -297,6 +291,40 @@ pub async fn git_branch_pull_request(
     off_main(move || inner_git_branch_pull_request(&target)).await
 }
 
+/// One GitHub pull request: description, conversation, commits, checks, and the diff.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn git_pull_request_page(
+    owner: String,
+    repo: String,
+    number: u32,
+) -> Result<GitPullRequestPage> {
+    off_main(move || inner_git_pull_request_page(&owner, &repo, number)).await
+}
+
+/// Title, body, and commit text for the checked-out branch. Does not create anything.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn git_pull_request_draft(
+    state: State<'_, AppState>,
+    workspace: String,
+    message: Option<String>,
+) -> Result<GitPullRequestDraft> {
+    let target = git_target(&state, &workspace)?;
+    let message = message.unwrap_or_default();
+    off_main(move || inner_git_pull_request_draft(&target, &message)).await
+}
+
+/// Create a GitHub pull request with `gh`. An open request on this branch is returned instead.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn git_create_pull_request(
+    state: State<'_, AppState>,
+    workspace: String,
+    title: String,
+    body: String,
+) -> Result<GitCreatedPullRequest> {
+    let target = git_target(&state, &workspace)?;
+    off_main(move || inner_git_create_pull_request(&target, &title, &body)).await
+}
+
 /// The Actions list saved after the last refresh. None until one has landed, or when this is not GitHub.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn git_actions_cached(
@@ -417,7 +445,11 @@ pub async fn git_worktree_rename(
     let from = path.clone();
     let renamed = off_main(move || {
         let added = inner_git_worktree_rename(&target, &from, &branch)?;
-        crate::workspace::project_location::relocate_project_records(&data_dir, &from, &added.opened)?;
+        crate::workspace::project_location::relocate_project_records(
+            &data_dir,
+            &from,
+            &added.opened,
+        )?;
         Ok(added)
     })
     .await?;
@@ -457,9 +489,10 @@ pub async fn git_worktree_remove(
     // shows the conversations from the last time.
     let data_dir = state.data_dir.clone();
     let forgotten = path.clone();
-    let _ =
-        off_main(move || crate::workspace::project_location::drop_project_chats(&data_dir, &forgotten))
-            .await;
+    let _ = off_main(move || {
+        crate::workspace::project_location::drop_project_chats(&data_dir, &forgotten)
+    })
+    .await;
     Ok(rows)
 }
 
@@ -472,7 +505,8 @@ pub async fn git_file_at(
 ) -> Result<String> {
     if let Some(layout) = group_layout(&state, &workspace)? {
         let revision = revision.unwrap_or_else(|| "HEAD".into());
-        return off_main(move || crate::workspace::group_git::file_at(&layout, &path, &revision)).await;
+        return off_main(move || crate::workspace::group_git::file_at(&layout, &path, &revision))
+            .await;
     }
     let target = git_target(&state, &workspace)?;
     let revision = revision.unwrap_or_else(|| "HEAD".into());

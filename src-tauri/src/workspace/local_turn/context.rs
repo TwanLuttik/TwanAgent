@@ -20,7 +20,10 @@ pub(super) fn agent_instructions(
     plan: bool,
     conversation_id: &str,
 ) -> String {
-    let base = if system.trim().is_empty() {
+    let given = system.trim();
+    // A spawned worktree chat sends only this sentence. It still needs the coding prompt.
+    let worktree_note = given.starts_with("This checkout is worktree ");
+    let base = if given.is_empty() || worktree_note {
         let perm = match permission {
             "approve-all" => "File edits and shell commands run without asking.",
             "read-only" => "Read-only: do not edit files or run shell commands.",
@@ -31,12 +34,17 @@ pub(super) fn agent_instructions(
         } else {
             ""
         };
-        format!(
+        let prompt = format!(
             "You are a coding agent in TwanAgent ({model}).\nWorkspace: {}\n{perm}{plan_line}\nEdit files only with edit_file or write_file. Never change file contents from the shell. Don't commit unless asked. Be concise.",
             workspace.display()
-        )
+        );
+        if worktree_note {
+            format!("{prompt}\n{given}")
+        } else {
+            prompt
+        }
     } else {
-        system.trim().to_string()
+        given.to_string()
     };
     let base = format!("{base}{}", group_prompt(workspace));
     let base = strip_capability_lines(&base);
@@ -48,7 +56,22 @@ pub(super) fn agent_instructions(
     } else {
         format!("{base}\n{block}")
     };
-    base
+    append_app_tools_line(&base)
+}
+
+/// Told to every conversation, on every turn. This is not a skill, and it is
+/// not written into the transcript when the chat is created.
+pub(super) const APP_TOOLS_LINE: &str = "This conversation is running in TwanAgent. Features of the app are function tools on this turn, not a skill and not files to search for. Call the tool when it is in the tool list. Do not look for the feature as a file, a GitHub issue, or an external MCP server.";
+
+pub(super) fn append_app_tools_line(base: &str) -> String {
+    if base.contains(APP_TOOLS_LINE) {
+        return base.to_string();
+    }
+    if base.trim().is_empty() {
+        APP_TOOLS_LINE.to_string()
+    } else {
+        format!("{base}\n{APP_TOOLS_LINE}")
+    }
 }
 
 pub(super) use twanagent_service::{Fit, FoldStep};
@@ -345,5 +368,49 @@ mod tests {
             text.contains("Never change file contents from the shell"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn every_turn_is_told_that_twanagent_features_are_tools() {
+        let text = agent_instructions(Path::new("workspace"), "", "ask", "grok-4.6", false, "chat");
+        assert_eq!(text.matches(APP_TOOLS_LINE).count(), 1, "{text}");
+        assert!(text.contains("not a skill"), "{text}");
+        assert!(!text.contains("mcp__twanagent__"), "{text}");
+
+        let client = format!(
+            "You are a coding agent in TwanAgent.\nCall load_skill before you start.\n{APP_TOOLS_LINE}"
+        );
+        let again = agent_instructions(
+            Path::new("workspace"),
+            &client,
+            "ask",
+            "grok-4.6",
+            false,
+            "chat",
+        );
+        assert_eq!(again.matches(APP_TOOLS_LINE).count(), 1, "{again}");
+        assert!(
+            !again.contains("Call load_skill before you start"),
+            "{again}"
+        );
+    }
+
+    #[test]
+    fn a_worktree_note_keeps_the_coding_prompt() {
+        let note = "This checkout is worktree feat-login on branch feat/login. The main checkout is billing. Edits here do not change the other checkout.";
+        let text = agent_instructions(
+            Path::new("workspace"),
+            note,
+            "ask",
+            "grok-4.6",
+            false,
+            "chat",
+        );
+        assert!(text.contains("You are a coding agent"), "{text}");
+        assert!(
+            text.contains("Never change file contents from the shell"),
+            "{text}"
+        );
+        assert!(text.contains(note), "{text}");
     }
 }

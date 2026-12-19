@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ApiChatUsage, ApiThinkingBlock, Conversation, ConversationSummary, ToolCall } from "./conversations.ts";
+import type { GitWorktree } from "./git.ts";
 
 export type ApiUsageEvent = {
   id: number;
@@ -163,6 +164,8 @@ export type ConversationCreated = {
   workspace: string;
   conversation: ConversationSummary;
   hosted?: boolean;
+  /** Set when this chat was started on a new worktree. The sidebar publishes the list before showing the chat. */
+  worktrees?: GitWorktree[];
 };
 
 /** A group chat created a conversation in one of its projects. */

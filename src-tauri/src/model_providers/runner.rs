@@ -7,11 +7,11 @@ use tauri::{AppHandle, Emitter};
 use tokio::time::timeout;
 
 use super::event::{
-    apply_thinking, apply_tool, finished_thinking, finished_tools, StreamPiece, ThinkingAccum,
-    ToolAccum,
+    apply_thinking, apply_tool, claim_late_tool_delta, finished_thinking, finished_tools,
+    StreamPiece, ThinkingAccum, ToolAccum,
 };
-use crate::workspace::types::{DevChatEvent, DevChatUsage};
 use crate::error::{Error, Result};
+use crate::workspace::types::{DevChatEvent, DevChatUsage};
 
 /// Hold text and reasoning this long before emitting, unless the buffer is large.
 pub const COALESCE_INTERVAL: Duration = Duration::from_millis(50);
@@ -134,7 +134,15 @@ impl<'a> StreamSession<'a> {
     }
 
     pub fn push(&mut self, piece: StreamPiece) {
-        apply_tool(&mut self.tools, &piece);
+        let claimed = match &piece {
+            StreamPiece::ToolDelta { index, partial } => {
+                claim_late_tool_delta(&mut self.tools, &self.thinking, *index, partial)
+            }
+            _ => false,
+        };
+        if !claimed {
+            apply_tool(&mut self.tools, &piece);
+        }
         apply_thinking(&mut self.thinking, &piece);
         match piece {
             StreamPiece::Delta(text) => {

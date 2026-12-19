@@ -20,6 +20,8 @@ import {
   loadActiveTab,
   loadCollapsedProjects,
   loadComposerDrafts,
+  chatHomeFromTabs,
+  clearFolderChatPointer,
   loadConversation,
   loadOpenTabs,
   loadRecentWorkspaces,
@@ -319,6 +321,9 @@ describe("project path migration", () => {
     ]);
     assert.equal(loadConversation("/Users/me/twanagent/projects/Demo"), "chat-1");
     assert.equal(loadConversation("/app/projects/demo"), "");
+    assert.equal(chatHomeFromTabs("chat-2", loadOpenTabs()), "/Users/me/twanagent/projects/Demo");
+    clearFolderChatPointer("/Users/me/twanagent/projects/Demo", "chat-1");
+    assert.equal(loadConversation("/Users/me/twanagent/projects/Demo"), "");
     assert.deepEqual(loadOpenTabs(), [
       { kind: "chat", id: "chat-1", workspace: "/Users/me/twanagent/projects/Demo" },
       {

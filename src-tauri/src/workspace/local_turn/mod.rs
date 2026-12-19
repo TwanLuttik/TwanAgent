@@ -798,10 +798,10 @@ mod tests {
         let id = "plan-answer-once".to_string();
         let _remove = RemoveTurn(id.clone());
         let (tx, rx) = std::sync::mpsc::channel();
-        turns().lock().unwrap().insert(
-            id.clone(),
-            parked_turn(Vec::new(), vec![PlanWait { tx }]),
-        );
+        turns()
+            .lock()
+            .unwrap()
+            .insert(id.clone(), parked_turn(Vec::new(), vec![PlanWait { tx }]));
         local_turn_plan(id.clone(), "approve".into(), None).unwrap();
         assert_eq!(rx.try_recv().unwrap().decision, "approve");
         let err = local_turn_plan(id, "approve".into(), None).unwrap_err();

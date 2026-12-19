@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
+import { BrowserPane } from "./BrowserPane";
 import { afterInput } from "../../lib/after-input";
 import { isSameProject } from "../../lib/all-projects";
 import { overlayCoversChat } from "../../lib/overlay";
@@ -23,6 +24,7 @@ import { ServersDialog } from "../../components/ServersDialog";
 import { ProjectSettingsView } from "../ProjectSettingsView";
 import { SETTINGS_TABS } from "../SettingsView";
 import { SettingsDialog } from "../settings/SettingsDialog";
+import { PullRequestView } from "../PullRequestView";
 import { UsageView } from "../UsageView";
 import { Symbol } from "../../components/Symbol";
 import { isMacOS, isWindows, WindowButtons } from "../../components/WindowButtons";
@@ -44,6 +46,7 @@ export function ChatStage() {
     closeServers,
     closeSettings,
     closeUsage,
+    closePullRequest,
     dirtyFiles,
     editor,
     folderOpen,
@@ -73,6 +76,10 @@ export function ChatStage() {
     sidebarCollapsed,
     setSidebarCollapsed,
     workspace,
+    browser,
+    blurBrowser,
+    selectBrowserTab,
+    closeBrowserTab,
   } = useMain();
   const { openProjectFromSidebar, rememberOpenedProject } = useSidebar();
   const fullPage = overlayCoversChat(overlay);
@@ -142,6 +149,9 @@ export function ChatStage() {
     return () => markPaneSliding(false);
   }, [paneSliding]);
   useEffect(() => () => markPaneResizing(false), []);
+  const browserTab = browser.focused
+    ? (browser.tabs.find((tab) => tab.id === browser.activeId) ?? null)
+    : null;
 
   return (
     <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
@@ -173,8 +183,15 @@ export function ChatStage() {
                 : null
             }
             onCloseSettings={closeSettings}
+            browser={browser}
+            onBrowser={(id) => {
+              if (settingsOpen) closeSettings();
+              selectBrowserTab(id);
+            }}
+            onCloseBrowser={closeBrowserTab}
             onChat={(id) => {
               if (settingsOpen) closeSettings();
+              blurBrowser();
               setEditor((prev: typeof editor) => selectChatTab(prev));
               const group = splitGroupForChat(tabItems, id);
               if (group) {
@@ -187,6 +204,7 @@ export function ChatStage() {
             onCloseChat={closeChatTab}
             onFile={(path) => {
               if (settingsOpen) closeSettings();
+              blurBrowser();
               setEditor((prev: typeof editor) => selectEditorTab(prev, path));
             }}
             onCloseFile={closeFileTab}
@@ -216,6 +234,14 @@ export function ChatStage() {
           {overlay.kind === "usage" ? (
             <UsageView onClose={folderOpen ? undefined : closeUsage} />
           ) : null}
+          {overlay.kind === "pull" ? (
+            <PullRequestView
+              owner={overlay.owner}
+              repo={overlay.repo}
+              number={overlay.number}
+              onClose={folderOpen ? undefined : closePullRequest}
+            />
+          ) : null}
           {overlay.kind === "servers" ? (
             <ServersDialog
               onClose={folderOpen ? () => undefined : closeServers}
@@ -231,7 +257,9 @@ export function ChatStage() {
             className="flex min-h-0 min-w-0 flex-1 flex-col"
             style={chatHidden ? { display: "none" } : undefined}
           >
-          {editor.focus === "file" && editor.activePath && opened ? (
+          {browserTab ? (
+            <BrowserPane tab={browserTab} covered={chatHidden} />
+          ) : editor.focus === "file" && editor.activePath && opened ? (
             <Editor
               workspace={workspace}
               path={editor.activePath}

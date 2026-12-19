@@ -25,12 +25,15 @@ mod worktree;
 
 pub use actions::{fetch_action_runs, GitActionRun, GitActionsSnapshot};
 pub use pull_request::{
-    git_branch_pull_request, git_pull_request_checkout, git_pull_requests, git_remote_url,
-    github_repo_slug, GitBranchPullRequest,
+    git_branch_pull_request, git_create_pull_request, git_pull_request_checkout,
+    git_pull_request_draft, git_pull_request_page, git_pull_requests, git_remote_url,
+    github_repo_slug, GitBranchPullRequest, GitCreatedPullRequest, GitPullRequestDraft,
+    GitPullRequestPage,
 };
 #[cfg(test)]
 pub use pull_request::{
-    parse_branch_pull_request, parse_pull_request_heads, parse_pull_request_states,
+    parse_branch_pull_request, parse_pull_request_heads, parse_pull_request_page,
+    parse_pull_request_states,
 };
 pub use worktree::{
     external_worktree_root, git_worktree_add, git_worktree_remove, git_worktree_rename,
@@ -1964,6 +1967,52 @@ abc1234\trefs/pull/4/merge
         );
         assert!(parse_branch_pull_request("").is_none());
         assert!(parse_branch_pull_request(r#"{"title":"no number"}"#).is_none());
+    }
+
+    #[test]
+    fn parse_pull_request_page_keeps_the_conversation_checks_and_diff() {
+        let text = r#"{
+      "number": 12,
+      "title": "Show the pull request",
+      "state": "OPEN",
+      "isDraft": false,
+      "body": "The description.",
+      "author": {"login": "twan"},
+      "baseRefName": "main",
+      "headRefName": "git-pane",
+      "url": "https://github.com/TwanLuttik/TwanAgent/pull/12",
+      "statusCheckRollup": [
+        {"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"__typename": "StatusContext", "context": "review", "state": "FAILURE"}
+      ],
+      "comments": [
+        {"author": {"login": "ada"}, "body": "Looks good", "createdAt": "2026-11-05T09:00:00Z"}
+      ],
+      "reviews": [
+        {"author": {"login": "bea"}, "body": "", "state": "APPROVED", "submittedAt": "2026-11-05T08:00:00Z"},
+        {"author": {"login": "cy"}, "body": "", "state": "COMMENTED", "submittedAt": "2026-11-05T10:00:00Z"}
+      ],
+      "commits": [],
+      "files": []
+    }"#;
+        let page = parse_pull_request_page(text, "diff --git a/a b/a\n+hi\n").unwrap();
+        assert_eq!(page.body, "The description.");
+        assert_eq!(page.checks[0].name, "build");
+        assert_eq!(page.checks[0].state, "pass");
+        assert_eq!(page.checks[1].state, "fail");
+        assert_eq!(page.conversation.len(), 2);
+        assert_eq!(page.conversation[0].body, "Approved");
+        assert_eq!(page.conversation[0].kind, "review");
+        assert_eq!(page.conversation[1].author, "ada");
+        assert_eq!(page.diff, "diff --git a/a b/a\n+hi");
+        assert!(!page.diff_clipped);
+        let long = "x".repeat(180_001);
+        let clipped = parse_pull_request_page(text, &long).unwrap();
+        assert!(clipped.diff_clipped);
+        assert!(clipped.diff.ends_with('…'));
+        assert!(git_pull_request_page("../nope", "repo", 1).is_err());
+        assert!(git_pull_request_page("ok", "repo", 0).is_err());
+        assert!(parse_pull_request_page("{}", "").is_none());
     }
 
     #[test]

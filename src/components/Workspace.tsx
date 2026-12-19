@@ -55,6 +55,7 @@ type PaneAct = {
   commit: (message: string) => void;
   setIdentity: (name: string, email: string) => void;
   sync: (action: "fetch" | "pull" | "push" | "publish") => void;
+  refreshGit: () => void;
   stash: (action: "push" | "pop" | "list") => void;
   show: (hash: string) => Promise<string>;
   createWorktree: (branch: string) => void;
@@ -682,6 +683,7 @@ export const Workspace = memo(function Workspace({
       }),
     setIdentity: (name, email) => void runGit(() => api.gitSetIdentity(workspace, name, email)),
     sync: (action) => void runGit(() => api.gitSync(workspace, action)),
+    refreshGit: () => void runGit(async () => undefined),
     stash: (action) => void runGit(() => api.gitStash(workspace, action)),
     show: (hash) => api.gitShow(workspace, hash),
     createWorktree: (branch) =>
@@ -820,6 +822,7 @@ const StableGit = memo(function StableGit({ model, act }: { model: GitModel; act
       onCommit={(message) => act.current.commit(message)}
       onIdentity={(name, email) => act.current.setIdentity(name, email)}
       onSync={(action) => act.current.sync(action)}
+      onRefresh={() => act.current.refreshGit()}
       onStash={(action) => act.current.stash(action)}
       onShow={(hash) => act.current.show(hash)}
       workspacePath={model.workspace}

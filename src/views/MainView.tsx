@@ -31,7 +31,7 @@ import {
   type TabMenu,
 } from "../lib/split-pane";
 import { projectKey, type ChatImage, type ChatMessage, type ConversationActivity, type LiveToolRow } from "../lib/core";
-import { keptTabChatIds, projectTabChats, rememberTabTitle, subscribeWorktreeLists, tabTitleFor, worktreeNameRevision } from "../lib/worktree";
+import { keptTabChatIds, projectTabChats, rememberTabTitle, subscribeWorktreeLists, tabTitleFor, worktreeListsFor, worktreeNameRevision, worktreeRepoKey } from "../lib/worktree";
 import {
   clearLiveStream,
   clearSecondaryLiveStream,
@@ -42,8 +42,20 @@ import {
 import { bumpFileRefresh, fileStructureFiles, fileStructureSignature, publishFileStructure, subscribeFileStructure } from "../lib/file-structure";
 import { attachmentPathsFromDrop, imagesForChat } from "../lib/image";
 import { isSameProject } from "../lib/all-projects";
+import { githubPull } from "../lib/github-link";
+import { overlayCoversChat } from "../lib/overlay";
 
-import { codeTabEditor, emptyEditor, pinEditorTab, previewEditorTab, setEditorFileView, skillEditorPath, type EditorState } from "../lib/editor";
+import {
+  blurBrowser,
+  closeBrowserTab as closeBrowserTabState,
+  emptyBrowser,
+  openBrowserUrl,
+  pageUrl,
+  selectBrowserTab as selectBrowserTabState,
+  setBrowserPage,
+  type BrowserState,
+} from "../lib/browser";
+import { codeTabEditor, emptyEditor, pinEditorTab, previewEditorTab, selectChatTab, setEditorFileView, skillEditorPath, type EditorState } from "../lib/editor";
 import {
   SIDEBAR_MAX,
   SIDEBAR_MIN,
@@ -81,6 +93,7 @@ import type { ConversationSummary } from "../lib/tauri";
 import { useApp } from "../state/app-state";
 import { emptyGrokPlan, planModeEngaged, type GrokPlan, type PlanDecision, type PlanPrompt } from "../lib/plan";
 import type { SubagentDockState, SubagentRecord } from "../lib/subagent";
+import { useCloseActiveTab } from "../hooks/useCloseActiveTab";
 import { useLibrary, type RunTurn } from "../hooks/useLibrary";
 import { useCapabilities } from "../hooks/useCapabilities";
 import { markLiveLocalTurns, useChatSession, useLiveRef } from "../hooks/useChatSession";
@@ -246,6 +259,8 @@ export function MainView() {
     openServers,
     openUsage,
     openDocs,
+    openPullRequest,
+    closePullRequest,
     openProjectSettings,
     dismissProjectSettings,
   } = useOverlays();
@@ -254,6 +269,7 @@ export function MainView() {
   const [editor, setEditor] = useState<EditorState>(() =>
     loadActiveTab() === "code" ? codeTabEditor() : emptyEditor(),
   );
+  const [browser, setBrowser] = useState<BrowserState>(emptyBrowser);
   const editorRef = useLiveRef(editor);
   const [dirtyFiles, setDirtyFiles] = useState<Record<string, boolean>>({});
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
@@ -469,6 +485,7 @@ export function MainView() {
     pickPlanMode,
     addPromptImages,
     addPromptImagePaths,
+    pickPromptImages,
     beginPendingEdit,
     savePendingEdit,
     closePendingEdit,
@@ -1076,7 +1093,12 @@ export function MainView() {
       if (current === path) return;
       // A chat already filed under another project stays there. A different
       // spelling of the same folder is replaced, so the lowercase path does not stick.
-      if (current && projectKey(current) !== projectKey(path)) return;
+      // A linked checkout of the same repo is still that chat's folder.
+      if (current && projectKey(current) !== projectKey(path)) {
+        const listed = worktreeListsFor(path);
+        const sameRepo = listed.length > 0 && worktreeRepoKey(current, listed) === worktreeRepoKey(path, listed);
+        if (!sameRepo) return;
+      }
       tabHomesRef.current = { ...tabHomesRef.current, [id]: path };
       setOpenStrip((prev) =>
         prev.homes[id] === path ? prev : { ...prev, homes: { ...prev.homes, [id]: path } },
@@ -1338,6 +1360,7 @@ export function MainView() {
         return next === prev.items ? prev : { ...prev, items: next };
       });
       setTabMenu(null);
+      setBrowser((prev) => blurBrowser(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     },
     [],
@@ -1366,6 +1389,7 @@ export function MainView() {
         return next === prev.items ? prev : { ...prev, items: next };
       });
       setTabMenu(null);
+      setBrowser((prev) => blurBrowser(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     },
     [],
@@ -1382,9 +1406,13 @@ export function MainView() {
   }, []);
 
   const revealSplitRef = useRef<(id: string) => boolean>(() => false);
+  library.blurBrowserRef.current = () => {
+    setBrowser((prev) => blurBrowser(prev));
+  };
   revealSplitRef.current = (id: string) => {
     if (!id) return false;
     if (!splitGroupForChat(openStrip.items, id)) return false;
+    setBrowser((prev) => blurBrowser(prev));
     setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     const next = focusSplitChat(openStrip.items, id);
     if (next !== openStrip.items) setOpenStrip((prev) => ({ ...prev, items: next }));
@@ -1419,6 +1447,7 @@ export function MainView() {
   const openWorkspaceFile = useCallback(
     (path: string, mode: "preview" | "pin" = "pin", view: "edit" | "diff" = "edit") => {
       closeOverlays();
+      setBrowser((prev) => blurBrowser(prev));
       setEditor((prev) => {
         const next = mode === "preview" ? previewEditorTab(prev, path) : pinEditorTab(prev, path);
         return setEditorFileView(next, path, view);
@@ -1426,6 +1455,63 @@ export function MainView() {
     },
     [closeOverlays],
   );
+
+  const showChatSurface = useCallback(() => {
+    setBrowser((prev) => blurBrowser(prev));
+    setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+  }, []);
+
+  const openBrowserLink = useCallback(
+    (raw: string) => {
+      const pull = githubPull(raw);
+      if (pull) {
+        setBrowser((prev) => blurBrowser(prev));
+        setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+        openPullRequest(pull.owner, pull.repo, pull.number);
+        return;
+      }
+      if (!pageUrl(raw)) return;
+      closeOverlays();
+      setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+      setBrowser((prev) => openBrowserUrl(prev, raw));
+    },
+    [closeOverlays, openPullRequest],
+  );
+
+  const selectBrowserTab = useCallback(
+    (id: string) => {
+      closeOverlays();
+      setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+      setBrowser((prev) => selectBrowserTabState(prev, id));
+    },
+    [closeOverlays],
+  );
+
+  const closeBrowserTab = useCallback((id: string) => {
+    setBrowser((prev) => closeBrowserTabState(prev, id));
+  }, []);
+
+  useCloseActiveTab(
+    {
+      tabBarHidden: overlayCoversChat(overlay),
+      settingsOpen: showSettings,
+      browserFocused: browser.focused,
+      browserActiveId: browser.activeId,
+      editorFocus: editor.focus,
+      editorActivePath: editor.activePath,
+      activeChatId: activeId,
+    },
+    (target) => {
+      if (target.kind === "settings") closeSettings();
+      else if (target.kind === "browser") closeBrowserTab(target.id);
+      else if (target.kind === "file") closeFileTab(target.path);
+      else closeChatTab(target.id);
+    },
+  );
+
+  const noteBrowserPage = useCallback((id: string, patch: { url?: string; title?: string }) => {
+    setBrowser((prev) => setBrowserPage(prev, id, patch));
+  }, []);
 
   const toggleMcpServer = useCallback(
     async (server: DetectedMcpServer, enabled: boolean) => {
@@ -1525,6 +1611,7 @@ export function MainView() {
   const editSkill = useCallback(
     (skill: DetectedSkill) => {
       closeOverlays();
+      setBrowser((prev) => blurBrowser(prev));
       const path = skill.source.startsWith("~/") ? skillEditorPath(skill.source) : skill.source;
       setEditor((prev) => pinEditorTab(prev, path));
     },
@@ -1533,7 +1620,12 @@ export function MainView() {
 
   const showLanding = false;
   const chatAcceptsDrop =
-    !showSettings && !showUsage && !showDocs && !showServers && (showLanding || editor.focus !== "file");
+    !showSettings &&
+    !showUsage &&
+    !showDocs &&
+    !showServers &&
+    !browser.focused &&
+    (showLanding || editor.focus !== "file");
   const addImagePathsRef = useRef(addPromptImagePaths);
   addImagePathsRef.current = addPromptImagePaths;
   const fileDragRef = useRef(fileDrag);
@@ -1783,6 +1875,7 @@ export function MainView() {
   const main: MainModel = {
     activeId,
     addPromptImages,
+    pickPromptImages,
     allProjectGroups,
     answerPlan,
     answerShell,
@@ -1814,6 +1907,7 @@ export function MainView() {
     closeSettings,
     closeUsage,
     closeDocs,
+    closePullRequest,
     collapsedProjects,
     composerDockRef,
     composerPad,
@@ -1830,6 +1924,12 @@ export function MainView() {
     editingPending,
     editMcpServer,
     editor,
+    browser,
+    openBrowserLink,
+    selectBrowserTab,
+    closeBrowserTab,
+    blurBrowser: showChatSurface,
+    noteBrowserPage,
     editSkill,
     effort,
     expandedAgents,

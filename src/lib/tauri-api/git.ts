@@ -184,6 +184,73 @@ export function gitBranchPullRequest(workspace: string): Promise<GitBranchPullRe
   return invoke("git_branch_pull_request", { workspace });
 }
 
+export type GitPullRequestCheck = { name: string; state: string };
+
+export type GitPullRequestNote = {
+  author: string;
+  body: string;
+  at: string;
+  /** comment or review. */
+  kind: string;
+};
+
+/** One pull request, loaded from `gh` for the in-app screen. */
+export type GitPullRequestPage = {
+  number: number;
+  title: string;
+  state: string;
+  body: string;
+  author: string;
+  base: string;
+  head: string;
+  url: string;
+  additions: number;
+  deletions: number;
+  changed: number;
+  review: string;
+  checks: GitPullRequestCheck[];
+  conversation: GitPullRequestNote[];
+  commits: GitPullRequestCommit[];
+  files: GitPullRequestFile[];
+  diff: string;
+  diff_clipped: boolean;
+};
+
+/** Header, description, conversation, commits, checks, and the diff. */
+export function gitPullRequestPage(owner: string, repo: string, number: number): Promise<GitPullRequestPage> {
+  return invoke("git_pull_request_page", { owner, repo, number });
+}
+
+/** A pull request `gh` created, or the open one this branch already had. */
+export type GitCreatedPullRequest = {
+  number: number;
+  title: string;
+  url: string;
+  owner: string;
+  repo: string;
+  /** False when GitHub already had an open request for this branch. */
+  created: boolean;
+};
+
+/** Editable title, body, and commit message. `existing` is set when this branch is already open. */
+export type GitPullRequestDraft = {
+  title: string;
+  body: string;
+  commit: string;
+  dirty: boolean;
+  existing: GitCreatedPullRequest | null;
+};
+
+/** Suggested text from the branch and diff. Fails when this folder is not a GitHub remote. */
+export function gitPullRequestDraft(workspace: string, message = ""): Promise<GitPullRequestDraft> {
+  return invoke("git_pull_request_draft", { workspace, message });
+}
+
+/** `gh pr create` for the checked-out branch. An open request is returned instead of a second one. */
+export function gitCreatePullRequest(workspace: string, title: string, body: string): Promise<GitCreatedPullRequest> {
+  return invoke("git_create_pull_request", { workspace, title, body });
+}
+
 /** Recent Actions runs for this repo, and when they were fetched. Null when it is not GitHub. */
 export type GitActionsSnapshot = {
   runs: ActionRun[];

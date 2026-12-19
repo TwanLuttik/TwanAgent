@@ -10,7 +10,10 @@ use objc2::{
   runtime::{Bool, ProtocolObject},
   ClassType, DeclaredClass, MainThreadOnly,
 };
-use objc2_app_kit::{NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSFilenamesPboardType, NSView};
+use objc2_app_kit::{
+  NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventType, NSFilenamesPboardType,
+  NSPasteboard, NSPasteboardNameDrag, NSPasteboardTypeFileURL, NSView,
+};
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSString, NSURL};
 
 use crate::DragDropEvent;
@@ -42,7 +45,7 @@ define_class!(
         && point.y >= bounds.origin.y
         && point.x < bounds.origin.x + bounds.size.width
         && point.y < bounds.origin.y + bounds.size.height;
-      if !dragging_now() || !inside {
+      if !inside || !drag_hit() {
         return std::ptr::null_mut();
       }
       let this: *const FileDropView = self;
@@ -116,21 +119,62 @@ fn listener(view: &FileDropView) -> &dyn Fn(DragDropEvent) -> bool {
   view.ivars().handler.as_ref()
 }
 
-fn dragging_now() -> bool {
+fn drag_hit() -> bool {
   let Some(mtm) = objc2::MainThreadMarker::new() else {
     return false;
   };
-  let Some(event) = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent() else {
-    return false;
-  };
-  // AppKitDefined covers the events sent while a drag is over the window.
-  matches!(
-    event.r#type(),
-    objc2_app_kit::NSEventType::LeftMouseDragged
-      | objc2_app_kit::NSEventType::RightMouseDragged
-      | objc2_app_kit::NSEventType::OtherMouseDragged
-      | objc2_app_kit::NSEventType::AppKitDefined
-  )
+  let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+  if let Some(event) = app.currentEvent() {
+    match event.r#type() {
+      // A drag that started in this window.
+      NSEventType::LeftMouseDragged
+      | NSEventType::RightMouseDragged
+      | NSEventType::OtherMouseDragged
+      | NSEventType::AppKitDefined => return true,
+      // Ordinary clicks and typing stay with the page.
+      NSEventType::LeftMouseDown
+      | NSEventType::LeftMouseUp
+      | NSEventType::RightMouseDown
+      | NSEventType::RightMouseUp
+      | NSEventType::OtherMouseDown
+      | NSEventType::OtherMouseUp
+      | NSEventType::MouseMoved
+      | NSEventType::MouseEntered
+      | NSEventType::MouseExited
+      | NSEventType::ScrollWheel
+      | NSEventType::KeyDown
+      | NSEventType::KeyUp
+      | NSEventType::FlagsChanged
+      | NSEventType::CursorUpdate => return false,
+      _ => {}
+    }
+  }
+  // A file dragged in from Finder never delivers a mouse-drag event here.
+  // The button is usually down. When it is not, the drag pasteboard still lists the files.
+  if NSEvent::pressedMouseButtons() != 0 {
+    return true;
+  }
+  let pasteboard = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag });
+  let types = NSArray::from_slice(&[
+    unsafe { NSPasteboardTypeFileURL },
+    #[allow(deprecated)]
+    unsafe { NSFilenamesPboardType },
+  ]);
+  pasteboard.availableTypeFromArray(&types).is_some()
+}
+
+/// Drop point in physical pixels, origin at the top left of this view.
+fn drop_position(view: &FileDropView, drag_info: &ProtocolObject<dyn NSDraggingInfo>) -> (i32, i32) {
+  let local = view.convertPoint_fromView(drag_info.draggingLocation(), None);
+  let height = view.bounds().size.height;
+  let scale = view
+    .window()
+    .map(|window| window.backingScaleFactor())
+    .filter(|scale| *scale > 0.0)
+    .unwrap_or(1.0);
+  let x = (local.x * scale).round() as i32;
+  let y = ((height - local.y) * scale).round() as i32;
+  (x.max(0), y.max(0))
 }
 
 pub(crate) unsafe fn collect_paths(drag_info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<PathBuf> {
@@ -180,9 +224,7 @@ fn dragging_entered(
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> NSDragOperation {
   let paths = unsafe { collect_paths(drag_info) };
-  let dl: NSPoint = drag_info.draggingLocation();
-  let frame: NSRect = this.frame();
-  let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+  let position = drop_position(this, drag_info);
 
   // Declining sends the drag on to WKWebView. Accepting it here keeps WebKit from
   // navigating to the file, which is what freezes the page after the first image.
@@ -197,9 +239,7 @@ fn dragging_updated(
   this: &FileDropView,
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> NSDragOperation {
-  let dl: NSPoint = drag_info.draggingLocation();
-  let frame: NSRect = this.frame();
-  let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+  let position = drop_position(this, drag_info);
 
   if listener(this)(DragDropEvent::Over { position }) {
     NSDragOperation::Copy
@@ -213,9 +253,7 @@ fn perform_drag_operation(
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> Bool {
   let paths = unsafe { collect_paths(drag_info) };
-  let dl: NSPoint = drag_info.draggingLocation();
-  let frame: NSRect = this.frame();
-  let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+  let position = drop_position(this, drag_info);
 
   if listener(this)(DragDropEvent::Drop { paths, position }) {
     Bool::YES

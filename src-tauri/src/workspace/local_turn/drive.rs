@@ -15,7 +15,10 @@ use super::{emit, parse_args, str_arg, LiveTurn};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
-pub(super) fn turn_catalog(data_dir: &Path, project: &str) -> twanagent_service::capabilities::TurnCatalog {
+pub(super) fn turn_catalog(
+    data_dir: &Path,
+    project: &str,
+) -> twanagent_service::capabilities::TurnCatalog {
     let Ok(conn) = crate::appdb::open(data_dir) else {
         eprintln!("mcp catalog was not opened");
         return twanagent_service::capabilities::TurnCatalog::default();
@@ -53,7 +56,6 @@ pub(super) fn turn_catalog(data_dir: &Path, project: &str) -> twanagent_service:
             .collect(),
     }
 }
-
 
 pub(super) struct Round {
     pub(super) text: String,

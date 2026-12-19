@@ -24,3 +24,7 @@ export function isSettingsHotkey(ev: HotkeyEvent, mac: boolean): boolean {
 export function isCommandPaletteHotkey(ev: HotkeyEvent, mac: boolean): boolean {
   return isModHotkey(ev, mac, "k");
 }
+
+export function isCloseTabHotkey(ev: HotkeyEvent, mac: boolean): boolean {
+  return isModHotkey(ev, mac, "w");
+}

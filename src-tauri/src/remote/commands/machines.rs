@@ -158,10 +158,7 @@ pub fn list_remote_projects(state: State<'_, AppState>) -> Result<Vec<RemoteProj
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn test_machine(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<super::TestMachineResult> {
+pub fn test_machine(state: State<'_, AppState>, id: String) -> Result<super::TestMachineResult> {
     let conn = super::open_db(&state)?;
     let machine = config::machine_by_id(&conn, &id)?
         .ok_or_else(|| Error::NotFound("machine not found".into()))?;
@@ -445,10 +442,7 @@ pub async fn workspace_remote(
 /// Open the SSH session before the file tree asks for it.
 /// File tools share one channel, so the first login would otherwise stall the window.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn warm_workspace_link(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> Result<bool> {
+pub async fn warm_workspace_link(state: State<'_, AppState>, workspace: String) -> Result<bool> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
         let root = crate::workspace::paths::expand_folder_path(&workspace)?;

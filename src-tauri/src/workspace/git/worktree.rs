@@ -135,8 +135,9 @@ pub fn external_worktree_root(data_dir: &Path, main_path: &Path) -> PathBuf {
         .filter(|name| !name.is_empty() && name != "." && name != "..")
         .unwrap_or_else(|| "project".into());
     let folder = projects::sanitize_project_name(&name).unwrap_or_else(|_| "project".into());
-    let id =
-        crate::workspace::paths::workspace_id(&crate::paths::native_source(&main_path.to_string_lossy()));
+    let id = crate::workspace::paths::workspace_id(&crate::paths::native_source(
+        &main_path.to_string_lossy(),
+    ));
     data_dir.join(WORKTREE_DIR).join(format!("{folder}-{id}"))
 }
 
@@ -669,8 +670,9 @@ fn file_identity(meta: &fs::Metadata) -> Option<u64> {
 }
 
 fn app_data_size(data_dir: &Path, workspace: &Path) -> u64 {
-    let id =
-        crate::workspace::paths::workspace_id(&crate::paths::native_source(&workspace.to_string_lossy()));
+    let id = crate::workspace::paths::workspace_id(&crate::paths::native_source(
+        &workspace.to_string_lossy(),
+    ));
     dir_size(&data_dir.join("dev").join(id))
 }
 

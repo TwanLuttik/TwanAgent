@@ -1,4 +1,5 @@
-import { WorkspaceFileLinks } from "../../components/ChatMarkdown";
+import { OpenLinks, WorkspaceFileLinks } from "../../components/ChatMarkdown";
+import { BrowserHost } from "./BrowserPane";
 import { CommandPalette } from "../../components/CommandPalette";
 import { DeleteProjectDialog, ProjectContextMenu } from "../../components/AllProjectsList";
 import { Flash } from "../../components/Flash";
@@ -44,10 +45,12 @@ function WorkspaceShell() {
     sidebarCollapsed,
     startNewChat,
     openWorkspaceFile,
+    openBrowserLink,
     workspace,
   } = useMain();
 
   return (
+    <OpenLinks open={openBrowserLink}>
     <WorkspaceFileLinks workspace={workspace || null} onOpenFile={openWorkspaceFile}>
       <div className="relative isolate flex h-full min-w-0 overflow-hidden bg-sidebar">
         <SpaceCorner />
@@ -70,6 +73,7 @@ function WorkspaceShell() {
             recents={recents}
           />
         ) : null}
+        <BrowserHost />
         <AppSidebar />
         {projectMenu ? (
           <ProjectContextMenu
@@ -110,5 +114,6 @@ function WorkspaceShell() {
         <ChatStage />
       </div>
     </WorkspaceFileLinks>
+    </OpenLinks>
   );
 }

@@ -44,6 +44,7 @@ import {
   withRemoteServers,
   nextTopSort,
   finishedSidebarTime,
+  sidebarUpdatedAt,
   orderSidebarChats,
   archiveTargets,
   chatSelectionKey,
@@ -76,6 +77,14 @@ function journey(id: string, title = id): JourneySummary {
     collapsed: false,
   };
 }
+
+describe("sidebarUpdatedAt", () => {
+  it("keeps the listed clock when a save is only opening the chat", () => {
+    assert.equal(sidebarUpdatedAt(false, "2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z"), "2026-04-01T00:00:00Z");
+    assert.equal(sidebarUpdatedAt(false, "  ", "2026-04-02T00:00:00Z"), "");
+    assert.equal(sidebarUpdatedAt(undefined, "2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z"), "2026-04-02T00:00:00Z");
+  });
+});
 
 describe("finishedSidebarTime", () => {
   it("moves the sidebar clock to the finish and leaves an older stamp alone", () => {
@@ -947,11 +956,13 @@ describe("archived conversations", () => {
       { ...chat("bot"), kind: "bot" },
       { ...chat("task"), parent_id: "bot" },
       { ...chat("child"), kind: "subagent" },
+      { ...chat("issue-chat"), kind: "issue" },
     ];
     assert.deepEqual(
       visibleConversations(rows, false).map((row) => row.id),
       ["live"],
     );
+    assert.equal(isProjectChat({ ...chat("issue-chat"), kind: "issue" }), false);
     assert.equal(isProjectChat(chat("live")), true);
     assert.equal(isProjectChat({ ...chat("bot"), kind: "bot" }), false);
     assert.equal(isProjectChat({ ...chat("task"), parent_id: "bot" }), false);

@@ -123,9 +123,9 @@ pub(crate) fn open_cached(data_dir: &Path) -> Result<Conn> {
     if let Some(conn) = checkout(&key) {
         return Ok(Conn::pooled(conn, key));
     }
-    let _guard = create_lock().lock().map_err(|_| {
-        Error::Other("app database create lock poisoned".into())
-    })?;
+    let _guard = create_lock()
+        .lock()
+        .map_err(|_| Error::Other("app database create lock poisoned".into()))?;
     if let Some(conn) = checkout(&key) {
         return Ok(Conn::pooled(conn, key));
     }

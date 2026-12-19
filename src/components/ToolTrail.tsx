@@ -513,7 +513,7 @@ function ToolTrailRows({
         : preview;
   const latest = rows[rows.length - 1];
   return (
-    <div className="mb-3" aria-label="Tool activity">
+    <div className="mb-3 min-w-0 max-w-full" aria-label="Tool activity">
       <div>
         {doneSummary ? (
           <FinishedToolLine
@@ -563,6 +563,7 @@ function ToolTrailRows({
           return (
             <motion.div
               key={lineOnly ? `tool-${rows.indexOf(row)}` : `${row.label}-${i}`}
+              className="min-w-0 max-w-full"
               initial={!lineOnly && i >= animateFrom ? { opacity: 0, y: 6 } : false}
               animate={{ opacity: 1, y: 0 }}
               transition={REVEAL}
@@ -586,11 +587,17 @@ function ToolTrailRows({
   );
 }
 
+function wrapsToolLabel(label: string): boolean {
+  return toolTrailKind(label) === "Search";
+}
+
 function ToolMark({ label }: { label: string }) {
   return (
     <Symbol
       name={toolTrailTypeIcon(toolTrailKind(label))}
-      className="size-3 shrink-0 text-muted/80 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none group-hover:text-ink"
+      className={`size-3 shrink-0 text-muted/80 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none group-hover:text-ink ${
+        wrapsToolLabel(label) ? "mt-1" : ""
+      }`}
     />
   );
 }
@@ -601,13 +608,16 @@ const VERB =
 /** The action stays darker than the path, so a list of reads does not look like one sentence. */
 function ToolLabel({ label }: { label: string }) {
   const parts = toolTrailParts(label);
+  const wrap = wrapsToolLabel(label) && Boolean(parts.detail);
   if (!parts.detail) {
     return <span className={`tool-verb min-w-0 truncate text-ink/75 ${VERB}`}>{parts.verb}</span>;
   }
   return (
-    <span className="flex min-w-0 items-baseline gap-1.5">
+    <span className={`flex min-w-0 gap-1.5 ${wrap ? "flex-1 items-start" : "items-baseline"}`}>
       <span className={`tool-verb shrink-0 text-ink/75 ${VERB}`}>{parts.verb}</span>
-      <span className="min-w-0 truncate text-muted/80">{parts.detail}</span>
+      <span className={wrap ? "min-w-0 flex-1 break-words text-muted/80" : "min-w-0 truncate text-muted/80"}>
+        {parts.detail}
+      </span>
     </span>
   );
 }
@@ -618,7 +628,7 @@ function ToolLine({ label }: { label: string }) {
   return (
     <motion.span
       key={label}
-      className="flex min-w-0"
+      className={`flex min-w-0 ${wrapsToolLabel(label) ? "flex-1" : ""}`}
       initial={label === first.current ? false : { opacity: 0 }}
       animate={{ opacity: 1, y: 0 }}
       transition={REVEAL}
@@ -735,9 +745,9 @@ function ExpandableToolCall({
         onClick={() => {
           if (canOpen) setOpen((value) => !value);
         }}
-        className={`group flex min-w-0 items-center gap-2 text-left text-[13px] leading-5 hover:[&_.tool-verb]:text-ink ${
-          canOpen ? "w-full rounded-md" : "cursor-default"
-        }`}
+        className={`group flex w-full min-w-0 gap-2 text-left text-[13px] leading-5 hover:[&_.tool-verb]:text-ink ${
+          wrapsToolLabel(label) ? "items-start" : "items-center"
+        } ${canOpen ? "rounded-md" : "cursor-default"}`}
       >
         <ToolMark label={label} />
         {lineOnly ? (
@@ -748,8 +758,11 @@ function ExpandableToolCall({
         {counts && change && (change.additions > 0 || change.deletions > 0) ? (
           <LineChangeCounts additions={change.additions} deletions={change.deletions} />
         ) : null}
-        <span className="min-w-0 flex-1" />
-        {spinning ? <LiveSpinner /> : null}
+        {spinning ? (
+          <span className="ml-auto">
+            <LiveSpinner />
+          </span>
+        ) : null}
       </button>
       {canOpen ? (
         <ToolCallBody show={show}>

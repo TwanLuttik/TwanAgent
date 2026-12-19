@@ -54,7 +54,9 @@ pub(super) fn apply_line(data: &str, open: &mut OpenRound) {
             }
         }
         SseEvent::ToolDelta { index, partial } => {
-            open.tool_block(index as usize).arguments.push_str(&partial);
+            if !open.absorb_late_tool_delta(index, &partial) {
+                open.tool_block(index as usize).arguments.push_str(&partial);
+            }
         }
         SseEvent::Stop => open.stop = true,
         SseEvent::Failed(message) => open.note_failure(message),

@@ -94,6 +94,7 @@ export function Composer({
   images = [],
   onImages,
   onAddImages,
+  onPickImages,
   mentionFiles = [],
   pastes = [],
   onPastes,
@@ -161,6 +162,8 @@ export function Composer({
   images?: ChatImage[];
   onImages?: (images: ChatImage[]) => void;
   onAddImages?: (files: File[]) => void;
+  /** Opens the system image picker. The hidden file input is only a fallback. */
+  onPickImages?: () => void;
   mentionFiles?: MentionFile[];
   pastes?: PasteBlock[];
   onPastes?: (pastes: PasteBlock[]) => void;
@@ -438,6 +441,11 @@ export function Composer({
   function takeImageFiles(list: File[]) {
     if (!list.length) return;
     onAddImages?.(list);
+  }
+
+  function pickImages() {
+    if (onPickImages) onPickImages();
+    else files.current?.click();
   }
 
   function acceptsFileDrag(ev: DragEvent<HTMLDivElement>): boolean {
@@ -746,7 +754,7 @@ export function Composer({
                 type="button"
                 aria-label="Add photos"
                 title="Add photos"
-                onClick={() => files.current?.click()}
+                onClick={pickImages}
                 className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
               >
                 <Symbol name="plus" className="size-3.5" />
@@ -763,7 +771,17 @@ export function Composer({
               {onRunServer ? <ServerSelect value={runServer} onChange={onRunServer} /> : null}
               <div className="min-w-0 flex-1" />
             </>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              aria-label="Add photos"
+              title="Add photos"
+              onClick={pickImages}
+              className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
+            >
+              <Symbol name="plus" className="size-3.5" />
+            </button>
+          )}
           <ModelSelect models={ordered} value={model} onChange={onModel} lockedProviders={lockedProviders} />
           {!thread && isOpenAiModel(model) ? (
             <ChipSelect

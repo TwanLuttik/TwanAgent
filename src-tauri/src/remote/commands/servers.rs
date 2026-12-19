@@ -937,19 +937,17 @@ fn query_server_host(app: &AppHandle, work: &ServerWork, id: &str) -> Result<sup
     };
     drop(conn);
     let secret = super::machine_secret(&machine);
-    spawn_host_watch(
-        app.clone(),
-        machine.clone(),
-        secret.clone(),
-        token.clone(),
-    );
+    spawn_host_watch(app.clone(), machine.clone(), secret.clone(), token.clone());
     match read_host(work, &machine, secret.as_deref(), &token) {
         Ok(host) => Ok(host),
         Err(err) if process_lacks_host_stats(&err.to_string()) => {
             // The version on the card is the file. This reply is from the process that
             // was already running, which still has the previous binary in memory.
-            let _ =
-                crate::remote::hosted::restart_resident(&work.ssh_pool, &machine, secret.as_deref());
+            let _ = crate::remote::hosted::restart_resident(
+                &work.ssh_pool,
+                &machine,
+                secret.as_deref(),
+            );
             // That connection closes when the process exits. Wait until the link drops it,
             // or the retry is sent into the socket that just died.
             std::thread::sleep(std::time::Duration::from_millis(800));

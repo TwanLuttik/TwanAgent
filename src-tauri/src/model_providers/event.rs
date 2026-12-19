@@ -212,6 +212,28 @@ pub fn apply_thinking(blocks: &mut ThinkingAccum, piece: &StreamPiece) {
     }
 }
 
+/// MiniMax can finish a tool block, then send the rest of its JSON on the next
+/// thinking block. That fragment belongs to the tool that is still open.
+pub fn claim_late_tool_delta(
+    tools: &mut ToolAccum,
+    thinking: &ThinkingAccum,
+    index: u32,
+    partial: &str,
+) -> bool {
+    if !thinking.rows.iter().any(|row| row.index == index) {
+        return false;
+    }
+    let Some(row) = tools.rows.iter_mut().rev().find(|row| !row.name.is_empty()) else {
+        return false;
+    };
+    let trimmed = row.arguments.trim();
+    if trimmed.is_empty() || serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+        return false;
+    }
+    row.arguments.push_str(partial);
+    true
+}
+
 /// Blocks worth sending back. A thinking block without its signature is dropped.
 pub fn finished_thinking(blocks: &ThinkingAccum) -> Vec<ThinkingBlock> {
     let mut rows = blocks.rows.clone();
@@ -240,6 +262,87 @@ pub fn finished_thinking(blocks: &ThinkingAccum) -> Vec<ThinkingBlock> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_argument_tail_on_a_thinking_block_stays_with_the_tool() {
+        let mut tools = ToolAccum::default();
+        let mut thinking = ThinkingAccum::default();
+        apply_tool(
+            &mut tools,
+            &StreamPiece::ToolStart {
+                index: 1,
+                id: "toolu_1".into(),
+                name: "edit_file".into(),
+            },
+        );
+        apply_tool(
+            &mut tools,
+            &StreamPiece::ToolDelta {
+                index: 1,
+                partial: r#"{"path":"events.rs","old_string":""#.into(),
+            },
+        );
+        apply_thinking(&mut thinking, &StreamPiece::ThinkingStart { index: 2 });
+        assert!(claim_late_tool_delta(
+            &mut tools,
+            &thinking,
+            2,
+            r#"fn main() {","new_string":"fn main() {}"}"#
+        ));
+        let calls = finished_tools(&tools);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "edit_file");
+        assert_eq!(
+            calls[0].arguments,
+            r#"{"path":"events.rs","old_string":"fn main() {","new_string":"fn main() {}"}"#
+        );
+    }
+
+    #[test]
+    fn a_delta_on_a_new_tool_is_not_stolen_by_the_previous_one() {
+        let mut tools = ToolAccum::default();
+        let thinking = ThinkingAccum::default();
+        apply_tool(
+            &mut tools,
+            &StreamPiece::ToolStart {
+                index: 1,
+                id: "toolu_1".into(),
+                name: "read_file".into(),
+            },
+        );
+        apply_tool(
+            &mut tools,
+            &StreamPiece::ToolDelta {
+                index: 1,
+                partial: r#"{"path":"a.rs""#.into(),
+            },
+        );
+        assert!(!claim_late_tool_delta(&mut tools, &thinking, 2, r#"}"#));
+        apply_tool(
+            &mut tools,
+            &StreamPiece::ToolDelta {
+                index: 2,
+                partial: r#"{"path":"b.rs"}"#.into(),
+            },
+        );
+        apply_tool(
+            &mut tools,
+            &StreamPiece::ToolStart {
+                index: 2,
+                id: "toolu_2".into(),
+                name: "read_file".into(),
+            },
+        );
+        let calls = finished_tools(&tools);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].arguments, r#"{"path":"a.rs""#);
+        assert_eq!(calls[1].arguments, r#"{"path":"b.rs"}"#);
+    }
 }
 
 /// `prompt_tokens` is the whole prompt the next call has to fit, cache included.

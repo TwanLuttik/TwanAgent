@@ -21,6 +21,7 @@ import {
 } from "../lib/file-exists";
 import { fileRefreshRevision, subscribeFileRefresh } from "../lib/file-structure";
 import { bareUrlLabel, linkifyBareUrls } from "../lib/bare-link";
+import { githubLink } from "../lib/github-link";
 import * as api from "../lib/tauri";
 import {
   inlineCodeValues,
@@ -38,6 +39,14 @@ type FileLinkCtx = {
 
 const FileLinkContext = createContext<FileLinkCtx>({ workspace: null });
 const InPreContext = createContext(false);
+const OpenLinkContext = createContext<(href: string) => void>((href) => {
+  void api.openUrl(href);
+});
+
+/** Chat links open here. Without a provider they still go to the system browser. */
+export function OpenLinks({ open, children }: { open: (href: string) => void; children: ReactNode }) {
+  return <OpenLinkContext.Provider value={open}>{children}</OpenLinkContext.Provider>;
+}
 
 export function useWorkspaceFileLinks(): FileLinkCtx {
   return useContext(FileLinkContext);
@@ -92,12 +101,13 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
   className: string;
 }) {
   const { workspace, onOpenFile } = useContext(FileLinkContext);
+  const openLink = useContext(OpenLinkContext);
   const candidateKey = useMemo(() => fileCandidates(shown).join("\0"), [shown]);
   const paths = useMemo(() => (candidateKey ? candidateKey.split("\0") : EMPTY_PATHS), [candidateKey]);
   const existing = useExistingFiles(workspace, paths);
   const components = useMemo(
-    () => markdownComponents(existing, workspace, onOpenFile),
-    [existing, workspace, onOpenFile],
+    () => markdownComponents(existing, workspace, onOpenFile, openLink),
+    [existing, workspace, onOpenFile, openLink],
   );
   return (
     <div className={`text-[13px] leading-[1.65] text-ink/80 [overflow-wrap:break-word] ${className}`}>
@@ -190,7 +200,7 @@ function useExistingFiles(workspace: string | null, paths: string[]): Set<string
   return existing;
 }
 
-/** Webview navigation is blocked, so only http(s) links open in the system browser. */
+/** The main webview cannot navigate, so only http(s) links open in the in-app browser. */
 export function browserLink(href: string): boolean {
   const value = href.trim();
   return value.startsWith("https://") || value.startsWith("http://");
@@ -209,6 +219,21 @@ function nodeText(node: ReactNode): string {
 }
 
 /** Break a URL after punctuation so a long link wraps by segment, not mid-word. */
+function GithubMark() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      className="mr-1 inline-block size-3.5 translate-y-px"
+    >
+      <path
+        fill="currentColor"
+        d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"
+      />
+    </svg>
+  );
+}
+
 function UrlText({ value }: { value: string }) {
   const parts = value.split(/([/?&=#.-])/);
   return parts.map((part, index) =>
@@ -226,7 +251,8 @@ function UrlText({ value }: { value: string }) {
 function markdownComponents(
   existing: Set<string>,
   workspace: string | null,
-  onOpenFile?: (path: string) => void,
+  onOpenFile: ((path: string) => void) | undefined,
+  openLink: (href: string) => void,
 ): Components {
   return {
     p: ({ children }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
@@ -257,6 +283,7 @@ function markdownComponents(
     em: ({ children }) => <em>{children}</em>,
     a: ({ href, children }) => {
       const label = bareUrlLabel(href ?? "", nodeText(children));
+      const github = href ? githubLink(href) : null;
       return (
         <a
           href={href}
@@ -266,9 +293,10 @@ function markdownComponents(
           onClick={(event) => {
             if (!href || !browserLink(href)) return;
             event.preventDefault();
-            void api.openUrl(href);
+            openLink(href);
           }}
         >
+          {github ? <GithubMark /> : null}
           {label ? <UrlText value={label} /> : children}
         </a>
       );

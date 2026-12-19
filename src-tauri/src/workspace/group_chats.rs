@@ -19,7 +19,7 @@ const TRANSCRIPT_TAIL: usize = 2_000;
 
 pub const PROMPT_LINE: &str = "Member projects keep their own chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. message is that chat's first prompt.";
 
-pub const PROJECT_PROMPT_LINE: &str = "This project has other chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat.";
+pub const PROJECT_PROMPT_LINE: &str = "This project has other chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. Pass worktree to start that chat on a new branch in the current checkout's worktree folder. Omit worktree to stay in the current checkout. The current chat does not move.";
 
 const CREATE_WHEN: &str = "Only call this when the user asked for another chat, or when their request is a separate task that belongs in its own chat. Do not use it for the work already happening in this chat.";
 
@@ -102,7 +102,7 @@ pub fn project_tool_defs() -> Vec<Value> {
     let read_description =
         format!("Read one chat in this project. Read-only. id comes from list_chats. {READ_WHEN}");
     let create_description = format!(
-        "Create a new chat in this project and start it. {CREATE_WHEN} message is the first prompt."
+        "Create a new chat in this project and start it. {CREATE_WHEN} message is the first prompt. Pass worktree to start that chat on a new branch. That name is both the branch and the folder. Omit worktree to stay in the current checkout. The current chat does not move."
     );
     json!([
         {
@@ -141,7 +141,8 @@ pub fn project_tool_defs() -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "title": { "type": "string", "description": "Sidebar title. Omit to use the first line of message." },
-                        "message": { "type": "string", "description": "Opening note stored in the new chat." }
+                        "message": { "type": "string", "description": "Opening note stored in the new chat." },
+                        "worktree": { "type": "string", "description": "Optional branch. The folder uses the same name. Omit to stay in the current checkout." }
                     },
                     "required": ["message"]
                 }
@@ -949,5 +950,43 @@ mod tests {
         let required = required_names(create);
         assert!(required.contains(&"alias"), "{required:?}");
         assert!(required.contains(&"message"), "{required:?}");
+        assert!(
+            create
+                .pointer("/function/parameters/properties/worktree")
+                .is_none(),
+            "a group has no single checkout to branch"
+        );
+    }
+
+    #[test]
+    fn create_chat_can_name_a_worktree() {
+        let tools = project_tool_defs();
+        let create = tool_named(&tools, "create_chat");
+        let description = create
+            .pointer("/function/description")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            description.contains("branch and the folder"),
+            "{description}"
+        );
+        assert!(description.contains("current checkout"), "{description}");
+        assert!(description.contains("does not move"), "{description}");
+        assert!(
+            create
+                .pointer("/function/parameters/properties/worktree")
+                .is_some(),
+            "create_chat needs an optional worktree name"
+        );
+        let hint = create
+            .pointer("/function/parameters/properties/worktree/description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(hint.contains("branch"), "{hint}");
+        let required = required_names(create);
+        assert!(required.contains(&"message"), "{required:?}");
+        assert!(!required.contains(&"worktree"), "{required:?}");
+        assert!(PROJECT_PROMPT_LINE.contains("worktree"));
+        assert!(PROJECT_PROMPT_LINE.contains("current checkout"));
     }
 }

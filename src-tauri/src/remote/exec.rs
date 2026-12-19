@@ -2,8 +2,8 @@ use std::path::Path;
 
 use super::config::{Machine, RemoteProject};
 use super::ssh::{self, ExecRequest, ExecResult, Pool};
-use crate::workspace::cmd::{self, CMD_OUTPUT_LIMIT};
 use crate::error::Result;
+use crate::workspace::cmd::{self, CMD_OUTPUT_LIMIT};
 
 pub const REMOTE_TIMEOUT_SECS: u64 = 600;
 

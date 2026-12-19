@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isCommandPaletteHotkey, isNewChatHotkey, isSettingsHotkey } from "../hotkeys.ts";
+import { isCloseTabHotkey, isCommandPaletteHotkey, isNewChatHotkey, isSettingsHotkey } from "../hotkeys.ts";
 
 function key(
   partial: Partial<{
@@ -55,6 +55,24 @@ describe("isSettingsHotkey", () => {
     assert.equal(isSettingsHotkey(key({ key: ",", metaKey: true, repeat: true }), true), false);
     assert.equal(isSettingsHotkey(key({ key: "n", metaKey: true }), true), false);
     assert.equal(isSettingsHotkey(key({ key: "," }), true), false);
+  });
+});
+
+describe("isCloseTabHotkey", () => {
+  it("matches ⌘W on macOS and Ctrl+W elsewhere", () => {
+    assert.equal(isCloseTabHotkey(key({ key: "w", metaKey: true }), true), true);
+    assert.equal(isCloseTabHotkey(key({ key: "W", metaKey: true }), true), true);
+    assert.equal(isCloseTabHotkey(key({ key: "w", ctrlKey: true }), false), true);
+  });
+
+  it("ignores the other platform modifier, extras, and repeats", () => {
+    assert.equal(isCloseTabHotkey(key({ key: "w", ctrlKey: true }), true), false);
+    assert.equal(isCloseTabHotkey(key({ key: "w", metaKey: true }), false), false);
+    assert.equal(isCloseTabHotkey(key({ key: "w", metaKey: true, shiftKey: true }), true), false);
+    assert.equal(isCloseTabHotkey(key({ key: "w", metaKey: true, altKey: true }), true), false);
+    assert.equal(isCloseTabHotkey(key({ key: "w", metaKey: true, repeat: true }), true), false);
+    assert.equal(isCloseTabHotkey(key({ key: "n", metaKey: true }), true), false);
+    assert.equal(isCloseTabHotkey(key({ key: "w" }), true), false);
   });
 });
 

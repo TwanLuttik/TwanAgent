@@ -16,10 +16,10 @@ pub use auth::{
 };
 pub use usage::{
     __cmd__minimax_account_usage, __cmd__minimax_account_usage_cached,
-    __tauri_command_name_minimax_account_usage,
-    __tauri_command_name_minimax_account_usage_cached, account_usage, balance_url,
-    cached_account_usage, minimax_account_usage, minimax_account_usage_cached,
-    is_secret_api_key, parse_balance, parse_quota, quota_url, AccountUsage, AccountUsageWindow,
+    __tauri_command_name_minimax_account_usage, __tauri_command_name_minimax_account_usage_cached,
+    account_usage, balance_url, cached_account_usage, is_secret_api_key, minimax_account_usage,
+    minimax_account_usage_cached, parse_balance, parse_quota, quota_url, AccountUsage,
+    AccountUsageWindow,
 };
 
 pub const PROVIDER_MINIMAX: &str = "minimax";

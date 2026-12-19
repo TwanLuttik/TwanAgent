@@ -13,9 +13,9 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
-use crate::workspace::types::DevWebSearchEvent;
 use crate::error::{Error, Result};
 use crate::grok_cli::{self, GrokAuth};
+use crate::workspace::types::DevWebSearchEvent;
 
 pub const DEFAULT_MODEL: &str = "grok-4.6";
 /// The web-search API rejects more than five domains. The CLI keeps the first five.

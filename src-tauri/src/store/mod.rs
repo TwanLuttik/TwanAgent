@@ -102,7 +102,10 @@ pub fn delete_conversation(conn: &Connection, id: &str) -> Result<()> {
     }
 }
 
-pub fn reorder_conversations(conn: &Connection, ids: &[String]) -> Result<Vec<ConversationSummary>> {
+pub fn reorder_conversations(
+    conn: &Connection,
+    ids: &[String],
+) -> Result<Vec<ConversationSummary>> {
     map(service::reorder_conversations(conn, ids))
 }
 
@@ -146,7 +149,12 @@ pub fn get_knowledge(dir: &Path, conn: &Connection, journey_id: &str) -> Result<
     map(service::get_knowledge(dir, conn, journey_id))
 }
 
-pub fn save_knowledge(dir: &Path, conn: &Connection, journey_id: &str, contents: &str) -> Result<()> {
+pub fn save_knowledge(
+    dir: &Path,
+    conn: &Connection,
+    journey_id: &str,
+    contents: &str,
+) -> Result<()> {
     map(service::save_knowledge(dir, conn, journey_id, contents))
 }
 

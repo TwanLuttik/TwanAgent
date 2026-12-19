@@ -200,11 +200,21 @@ pub fn dispatch(
         "grep" => workspace.grep(&text("pattern"), &text("path"), &text("glob")),
         "glob" => workspace.glob(&text("pattern"), &text("path")),
         "write_file" => {
+            if args.get("omitted").and_then(Value::as_bool) == Some(true) {
+                return Err(Error::Other(
+                    "contents were omitted from history. Call write_file with the real file text. Do not replay an omitted history record.".into(),
+                ));
+            }
             let path = text("path");
             workspace.write(&path, &text("contents"))?;
             Ok(format!("Wrote {path}"))
         }
         "edit_file" => {
+            if args.get("omitted").and_then(Value::as_bool) == Some(true) {
+                return Err(Error::Other(
+                    "old_string was omitted from history. Read the file and call edit_file with the real text. Do not replay an omitted history record.".into(),
+                ));
+            }
             let path = text("path");
             workspace.edit(&path, &text("old_string"), &text("new_string"))?;
             Ok(format!("Edited {path}"))
@@ -394,6 +404,35 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("ticket.rs")).unwrap(),
             "fn checked_in() { true }\n"
+        );
+    }
+
+    #[test]
+    fn an_omitted_write_does_not_truncate_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("events.rs"), "fn main() {}\n").unwrap();
+        struct Allow;
+        impl ToolHost for Allow {
+            fn allow_shell(&self, _command: &str) -> bool {
+                true
+            }
+        }
+        let workspace = LocalWorkspace {
+            root: dir.path().to_path_buf(),
+        };
+        let error = dispatch(
+            &workspace,
+            &Allow,
+            "approve-all",
+            "write_file",
+            r#"{"path":"events.rs","omitted":true}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("omitted"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("events.rs")).unwrap(),
+            "fn main() {}\n"
         );
     }
 

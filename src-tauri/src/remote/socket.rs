@@ -154,7 +154,9 @@ pub fn listen(target: &Target, conversation_id: &str) -> Listen {
 pub fn listen_host(target: &Target) -> Listen {
     let (tx, rx) = mpsc::channel();
     let id = {
-        let mut map = host_listeners().lock().unwrap_or_else(|err| err.into_inner());
+        let mut map = host_listeners()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let id = map.0;
         map.0 += 1;
         map.1
@@ -221,7 +223,9 @@ impl Drop for Listen {
 }
 
 fn deliver_host(machine_id: &str, port: u16, text: &str) {
-    let map = host_listeners().lock().unwrap_or_else(|err| err.into_inner());
+    let map = host_listeners()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
     let Some(rows) = map.1.get(machine_id) else {
         return;
     };

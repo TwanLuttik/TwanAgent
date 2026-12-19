@@ -6,12 +6,11 @@ use super::{
     add_mcp, add_project, ensure_imported, get_setting, list_account_usage_samples, list_mcp,
     list_projects, open, remove_mcp, remove_project, reorder_projects, set_mcp_default,
     set_mcp_project, set_setting, set_skill_project, skill_states as catalog_skill_states,
-    AccountUsageSample, McpDraft,
-    McpListRow, SkillState,
+    AccountUsageSample, McpDraft, McpListRow, SkillState,
 };
-use crate::workspace::{expand_folder_path, FolderSuggestion};
 use crate::error::Result;
 use crate::state::AppState;
+use crate::workspace::{expand_folder_path, FolderSuggestion};
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn app_list_projects(state: State<'_, AppState>) -> Result<Vec<FolderSuggestion>> {
@@ -74,10 +73,7 @@ fn catalog_conn(state: &AppState) -> Result<super::Conn> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn mcp_catalog(
-    state: State<'_, AppState>,
-    project_path: String,
-) -> Result<Vec<McpListRow>> {
+pub fn mcp_catalog(state: State<'_, AppState>, project_path: String) -> Result<Vec<McpListRow>> {
     let conn = catalog_conn(&state)?;
     list_mcp(&conn, project_path.trim())
 }

@@ -93,6 +93,38 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_argument_tail_on_the_next_thinking_block_stays_with_the_tool() {
+        let mut open = OpenRound::default();
+        apply_line(
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"edit_file"}}"#,
+            &mut open,
+        );
+        apply_line(
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"events.rs\",\"old_string\":\""}}"#,
+            &mut open,
+        );
+        apply_line(
+            r#"{"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}"#,
+            &mut open,
+        );
+        apply_line(
+            r#"{"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"checking the seed"}}"#,
+            &mut open,
+        );
+        apply_line(
+            r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"fn main() {\",\"new_string\":\"fn main() {}\"}"}}"#,
+            &mut open,
+        );
+        let done = open.finish();
+        assert_eq!(done.tool_calls.len(), 1, "{:?}", done.tool_calls);
+        assert_eq!(done.tool_calls[0].name, "edit_file");
+        assert_eq!(
+            done.tool_calls[0].arguments,
+            r#"{"path":"events.rs","old_string":"fn main() {","new_string":"fn main() {}"}"#
+        );
+    }
+
+    #[test]
     fn an_overflow_error_fails_the_round() {
         let mut open = OpenRound::default();
         apply_line(

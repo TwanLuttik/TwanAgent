@@ -13,13 +13,15 @@ import { sidebarTodoBadge, todosInLatestTurn, type TodoBadge } from "../../lib/t
 import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { GitWorktree } from "../../lib/tauri.ts";
-import { linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, subscribeWorktreeLists, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
+import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, subscribeWorktreeLists, withLiveWorktreeChats, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeChatsForThreads, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
 import { NewChatMenu } from "./AppChrome";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
 import { SidebarProjects } from "./SidebarProjects";
 import { ThreadList } from "./ThreadList";
 import { SidebarSearch } from "./SidebarSearch";
+import { enableUiDebug } from "../../lib/ui-debug";
+import { UiDebugPanel } from "../UiDebugPanel";
 import { UiKitScreen } from "../UiKitScreen";
 import { useAppUpdate } from "../../lib/update-store";
 import { UpdateNotice, VersionChip } from "./UpdateRow";
@@ -99,6 +101,7 @@ export function ProjectsNav({
     openSidebarChat,
     projectSettings,
     showSettings,
+    conversations: liveConversations,
     runningTurns,
     unseenFinished,
     showUsage,
@@ -113,7 +116,11 @@ export function ProjectsNav({
   const [query, setQuery] = useState("");
   const [list, setList] = useState<SidebarList>(loadSidebarList);
   const [uiKit, setUiKit] = useState(false);
+  const [uiDebug, setUiDebug] = useState(false);
   const { dev } = useAppUpdate();
+  useEffect(() => {
+    if (dev) enableUiDebug();
+  }, [dev]);
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   void worktreeTick;
   const sidebarGroups = withoutLinkedWorktrees(allProjectGroups);
@@ -147,31 +154,33 @@ export function ProjectsNav({
   );
   const threads = useMemo(() => {
     void worktreeTick;
-    const extra = Object.entries(worktreeChats).map(([key, conversations]) => {
-      const linked = linkedWorktrees().find((item) => projectKey(item.path) === key);
-      const list = linked
-        ? Object.values(worktreesByRepo).find((rows) =>
-            rows.some((row) => projectKey(row.path) === projectKey(linked.path)),
-          )
-        : undefined;
-      const main = list?.find((row) => row.main);
+    const linked = linkedWorktrees();
+    const extra = worktreeChatsForThreads(worktreeChats, linked).flatMap(([key, fetched]) => {
+      const row = linked.find((item) => projectKey(item.path) === projectKey(key));
+      if (!row) return [];
+      const list = Object.values(worktreesByRepo).find((rows) =>
+        rows.some((item) => projectKey(item.path) === projectKey(row.path)),
+      );
+      const main = list?.find((item) => item.main);
       const owner = main
         ? allProjectGroups.find((group) => isSameProject(group.path, main.path))
         : undefined;
-      return {
-        name: owner?.name || folderName(main?.path || linked?.path || key),
-        path: linked?.path || key,
-        branch: linked?.branch ?? "",
-        remote: Boolean(owner?.remote || owner?.server),
-        server: owner?.server,
-        serverName: owner?.server?.machineName?.trim() || owner?.server?.host?.trim() || "",
-        conversations,
-      };
+      return [
+        {
+          name: owner?.name || folderName(main?.path || row.path),
+          path: row.path,
+          branch: row.branch ?? "",
+          remote: Boolean(owner?.remote || owner?.server),
+          server: owner?.server,
+          serverName: owner?.server?.machineName?.trim() || owner?.server?.host?.trim() || "",
+          conversations: isSameProject(row.path, workspace) ? withLiveWorktreeChats(fetched, liveConversations) : fetched,
+        },
+      ];
     });
     return sidebarThreads(allProjectGroups, extra).filter((row) =>
       matchesSidebarQuery(query, row.title, row.project, row.branch, row.preview),
     );
-  }, [allProjectGroups, worktreeChats, worktreeTick, worktreesByRepo, query]);
+  }, [allProjectGroups, liveConversations, query, worktreeChats, worktreeTick, worktreesByRepo, workspace]);
   const gitRows = allProjectGroups
     .map((group: { path: string; remote?: boolean }) => `${group.remote ? "1" : "0"}\t${group.path}`)
     .join("\n");
@@ -461,6 +470,7 @@ export function ProjectsNav({
   return (
     <>
       {dev && uiKit ? <UiKitScreen onClose={() => setUiKit(false)} /> : null}
+      {dev && uiDebug ? <UiDebugPanel onClose={() => setUiDebug(false)} /> : null}
       <SidebarSearch query={query} onQuery={setQuery} />
       <div className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-1 pb-1">
         <ListSwitch
@@ -510,7 +520,21 @@ export function ProjectsNav({
               void archiveChats([{ path, id }], true);
               setWorktreeChats((prev) => settleWorktreeChat(prev, id));
             }}
-            onDelete={(path, id) => void removeChat(id, path)}
+            onDelete={(path, id) => {
+              // The checkout list is a second copy. Leaving the id there paints the thread again.
+              forgetWorktreeChat(id);
+              setWorktreeChats((prev) => {
+                let changed = false;
+                const next: Record<string, ConversationSummary[]> = {};
+                for (const [key, rows] of Object.entries(prev)) {
+                  const kept = rows.filter((row) => row.id !== id);
+                  if (kept.length !== rows.length) changed = true;
+                  next[key] = kept;
+                }
+                return changed ? next : prev;
+              });
+              void removeChat(id, path);
+            }}
           />
         ) : null}
       </div>
@@ -550,6 +574,14 @@ export function ProjectsNav({
               symbol="square.grid.2x2"
               active={uiKit}
               onClick={() => setUiKit(true)}
+            />
+          ) : null}
+          {dev ? (
+            <DockIcon
+              label="UI debug"
+              symbol="slider.horizontal.3"
+              active={uiDebug}
+              onClick={() => setUiDebug((open) => !open)}
             />
           ) : null}
           <DockIcon

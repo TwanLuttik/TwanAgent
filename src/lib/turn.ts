@@ -569,6 +569,30 @@ export function setDraftForChat(
   return { ...drafts, [chatId]: text };
 }
 
+/** The new-thread dialog keeps its draft and images here, not on the chat behind it. */
+export const NEW_THREAD_DRAFT = "new-thread";
+
+/**
+ * Which draft holds the images for this send.
+ * The dialog passes an empty chat id and its own text, including an image with no text.
+ * A choice button passes a letter for a real chat, so that chat keeps its images.
+ */
+export function promptImageKey(targetId: string, textOverride: string | undefined, activeId: string): string {
+  if (!targetId && typeof textOverride === "string") return NEW_THREAD_DRAFT;
+  if (targetId && targetId !== activeId) return targetId;
+  return activeId;
+}
+
+/**
+ * Text that replaces the open draft. `null` means send whatever that chat already has.
+ * An image-only dialog send is an empty string, not the chat sitting behind the dialog.
+ */
+export function sentPromptText(targetId: string, textOverride: string | undefined): string | null {
+  if (!targetId && typeof textOverride === "string") return textOverride.trim();
+  const forced = typeof textOverride === "string" ? textOverride.trim() : "";
+  return forced ? forced : null;
+}
+
 /**
  * A new chat has no id yet, so its composer lives under `""`.
  * Sending creates a real id. The empty key has to move with it, or the next
@@ -959,6 +983,32 @@ export function messagesForSend<T>(memory: readonly T[], fetched: readonly T[] |
   if (memory.length > 0) return memory;
   if (fetched && fetched.length > 0) return fetched;
   return memory;
+}
+
+/**
+ * The record that moves with a chat. A short on-screen tail must not replace
+ * the stored prefix. Rows the screen has past that tail are kept.
+ */
+export function movedConversation<T extends { messages?: unknown[] | null }>(
+  stored: T,
+  onScreen: readonly ChatMessage[],
+): T {
+  const disk = Array.isArray(stored.messages) ? (stored.messages as ChatMessage[]) : [];
+  return { ...stored, messages: messagesForCheckoutMove(disk, onScreen) };
+}
+
+function messagesForCheckoutMove(stored: readonly ChatMessage[], onScreen: readonly ChatMessage[]): ChatMessage[] {
+  const disk = stored.filter((row): row is ChatMessage => Boolean(row));
+  const screen = onScreen.filter((row): row is ChatMessage => Boolean(row));
+  if (!screen.length) return disk;
+  if (!disk.length) return [...screen];
+  if (screen.length >= disk.length) return mergeHostedTranscript(disk, [...screen]);
+  const overlap = suffixPrefixOverlap(disk, [...screen]);
+  if (overlap > 0) {
+    const extra = screen.slice(overlap);
+    return extra.length ? disk.concat(extra) : disk;
+  }
+  return disk;
 }
 
 export function takeNextPending(

@@ -1,6 +1,7 @@
 //! GitHub pull requests. `ls-remote` lists heads. `gh` says which are still open.
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -580,6 +581,230 @@ pub(super) fn local_tool(root: &Path, program: &str, args: &[&str]) -> Result<St
 
 const BRANCH_PULL_REQUEST_FIELDS: &str = "number,title,state,isDraft,body,author,baseRefName,headRefName,url,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,commits,files";
 
+const PAGE_FIELDS: &str = "number,title,state,isDraft,body,author,baseRefName,headRefName,url,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,commits,files,comments,reviews";
+const PAGE_DIFF_LIMIT: usize = 180_000;
+
+/// One pull request, ready to show. `gh pr view` and `gh pr diff` are the source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPullRequestPage {
+    pub number: u32,
+    pub title: String,
+    pub state: String,
+    pub body: String,
+    pub author: String,
+    pub base: String,
+    pub head: String,
+    pub url: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub review: String,
+    pub checks: Vec<GitPullRequestCheck>,
+    pub conversation: Vec<GitPullRequestNote>,
+    pub commits: Vec<GitPullRequestCommit>,
+    pub files: Vec<GitPullRequestFile>,
+    pub diff: String,
+    pub diff_clipped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPullRequestCheck {
+    pub name: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPullRequestNote {
+    pub author: String,
+    pub body: String,
+    pub at: String,
+    /// `comment` for a conversation reply. `review` for a review.
+    pub kind: String,
+}
+
+/// `owner/repo` when both parts and the number could be a GitHub pull request.
+pub fn github_pull_slug(owner: &str, repo: &str, number: u32) -> Option<String> {
+    if number == 0 || !github_slug_part(owner) || !github_slug_part(repo) {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// Load one pull request by owner, repo, and number. The checkout does not matter.
+pub fn git_pull_request_page(owner: &str, repo: &str, number: u32) -> Result<GitPullRequestPage> {
+    let Some(slug) = github_pull_slug(owner, repo, number) else {
+        return Err(Error::Other("that is not a GitHub pull request".into()));
+    };
+    let number_arg = number.to_string();
+    let root = std::env::temp_dir();
+    let json = local_tool(
+        &root,
+        "gh",
+        &[
+            "pr",
+            "view",
+            &number_arg,
+            "--repo",
+            &slug,
+            "--json",
+            PAGE_FIELDS,
+        ],
+    )?;
+    let diff =
+        local_tool(&root, "gh", &["pr", "diff", &number_arg, "--repo", &slug]).unwrap_or_default();
+    parse_pull_request_page(&json, &diff)
+        .ok_or_else(|| Error::Other("GitHub did not return that pull request".into()))
+}
+
+/// `gh pr view --json` plus the diff text. None when the payload is not a pull request.
+pub fn parse_pull_request_page(text: &str, diff: &str) -> Option<GitPullRequestPage> {
+    let head = parse_branch_pull_request(text)?;
+    let value: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
+    let mut notes = Vec::new();
+    if let Some(rows) = value.get("comments").and_then(|v| v.as_array()) {
+        for row in rows {
+            push_note(&mut notes, row, "comment", "createdAt");
+        }
+    }
+    if let Some(rows) = value.get("reviews").and_then(|v| v.as_array()) {
+        for row in rows {
+            push_note(&mut notes, row, "review", "submittedAt");
+        }
+    }
+    notes.sort_by(
+        |left, right| match (left.at.is_empty(), right.at.is_empty()) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => left.at.cmp(&right.at).then(left.kind.cmp(&right.kind)),
+        },
+    );
+    notes.truncate(60);
+    let mut checks = Vec::new();
+    if let Some(rows) = value.get("statusCheckRollup").and_then(|v| v.as_array()) {
+        for row in rows.iter().take(50) {
+            let name = row
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|name| !name.is_empty())
+                .or_else(|| row.get("context").and_then(|v| v.as_str()))
+                .unwrap_or("check")
+                .trim();
+            checks.push(GitPullRequestCheck {
+                name: clip_text(name, 120),
+                state: check_state(row).to_string(),
+            });
+        }
+    }
+    let (diff, diff_clipped) = clip_diff(diff);
+    Some(GitPullRequestPage {
+        number: head.number,
+        title: head.title,
+        state: head.state,
+        body: clip_text(
+            value
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim(),
+            12_000,
+        ),
+        author: head.author,
+        base: head.base,
+        head: head.head,
+        url: head.url,
+        additions: head.additions,
+        deletions: head.deletions,
+        review: head.review,
+        checks,
+        conversation: notes,
+        commits: head.commits,
+        files: head.files,
+        diff,
+        diff_clipped,
+    })
+}
+
+fn push_note(
+    notes: &mut Vec<GitPullRequestNote>,
+    row: &serde_json::Value,
+    kind: &str,
+    at_key: &str,
+) {
+    let author = row.get("author").map(person_name).unwrap_or_default();
+    let mut body = row
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if body.is_empty() && kind == "review" {
+        body = match row.get("state").and_then(|v| v.as_str()).unwrap_or("") {
+            "APPROVED" => "Approved".to_string(),
+            "CHANGES_REQUESTED" => "Requested changes".to_string(),
+            _ => String::new(),
+        };
+    }
+    if body.is_empty() {
+        return;
+    }
+    notes.push(GitPullRequestNote {
+        author,
+        body: clip_text(&body, 4_000),
+        at: row
+            .get(at_key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        kind: kind.to_string(),
+    });
+}
+
+fn person_name(value: &serde_json::Value) -> String {
+    value
+        .get("login")
+        .and_then(|v| v.as_str())
+        .filter(|login| !login.is_empty())
+        .or_else(|| value.get("name").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn check_state(row: &serde_json::Value) -> &'static str {
+    let kind = row.get("__typename").and_then(|v| v.as_str()).unwrap_or("");
+    if kind == "CheckRun" {
+        let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let conclusion = row.get("conclusion").and_then(|v| v.as_str()).unwrap_or("");
+        if !status.eq_ignore_ascii_case("completed") {
+            return "pending";
+        }
+        return match conclusion.to_ascii_uppercase().as_str() {
+            "SUCCESS" | "NEUTRAL" | "SKIPPED" => "pass",
+            "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => "fail",
+            _ => "pending",
+        };
+    }
+    match row
+        .get("state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "SUCCESS" => "pass",
+        "FAILURE" | "ERROR" => "fail",
+        _ => "pending",
+    }
+}
+
+fn clip_diff(diff: &str) -> (String, bool) {
+    let diff = diff.trim_end_matches('\n');
+    if diff.chars().count() <= PAGE_DIFF_LIMIT {
+        return (diff.to_string(), false);
+    }
+    let clipped: String = diff.chars().take(PAGE_DIFF_LIMIT).collect();
+    (format!("{clipped}\n…"), true)
+}
+
 /// The open request for the checked-out branch. Missing `gh`, or no request, is an empty result.
 pub fn git_branch_pull_request(target: &GitTarget) -> Result<Option<GitBranchPullRequest>> {
     if target.remote.is_some() {
@@ -592,5 +817,853 @@ pub fn git_branch_pull_request(target: &GitTarget) -> Result<Option<GitBranchPul
     ) {
         Ok(text) => Ok(parse_branch_pull_request(&text)),
         Err(_) => Ok(None),
+    }
+}
+
+const NOT_GITHUB: &str = "This folder is not a GitHub remote.";
+const NEED_BRANCH: &str = "Switch to a branch before opening a pull request.";
+const FILE_LIST_CAP: usize = 20;
+
+/// Text the user can edit before it is committed and sent to GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPullRequestDraft {
+    pub title: String,
+    pub body: String,
+    pub commit: String,
+    pub dirty: bool,
+    /// Set when this branch already has an open or draft pull request.
+    pub existing: Option<GitCreatedPullRequest>,
+}
+
+/// A pull request `gh` created, or the one this branch already had.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCreatedPullRequest {
+    pub number: u32,
+    pub title: String,
+    pub url: String,
+    pub owner: String,
+    pub repo: String,
+    /// False when GitHub already had an open request for this branch.
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PullRequestFileStat {
+    path: String,
+    additions: u32,
+    deletions: u32,
+}
+
+struct PullRequestDraftText {
+    title: String,
+    body: String,
+    commit: String,
+}
+
+/// Branch name, diff stat, and an optional pull request template. No network.
+fn compose_pull_request_draft(
+    branch: &str,
+    files: &[PullRequestFileStat],
+    template: &str,
+    preferred: &str,
+) -> PullRequestDraftText {
+    let title = pull_request_title(branch, preferred);
+    let mut body = format!("## Summary\n- {title}\n");
+    if !files.is_empty() {
+        body.push_str(&format!("- {}\n\n## Changes\n", stat_line(files)));
+        let mut shown: Vec<&PullRequestFileStat> = files.iter().collect();
+        shown.sort_by(|left, right| left.path.cmp(&right.path));
+        let extra = shown.len().saturating_sub(FILE_LIST_CAP);
+        for file in shown.iter().take(FILE_LIST_CAP) {
+            body.push_str(&format!(
+                "- `{}` (+{} -{})\n",
+                file.path, file.additions, file.deletions
+            ));
+        }
+        if extra > 0 {
+            let noun = if extra == 1 { "file" } else { "files" };
+            body.push_str(&format!("- {extra} more {noun}\n"));
+        }
+    }
+    let template = template.trim();
+    if !template.is_empty() {
+        if !body.ends_with("\n\n") {
+            body.push('\n');
+        }
+        body.push_str(template);
+        if !template.ends_with('\n') {
+            body.push('\n');
+        }
+    }
+    let commit = if preferred.trim().is_empty() {
+        if files.is_empty() {
+            title.clone()
+        } else {
+            format!("{title}\n\n{}", stat_line(files))
+        }
+    } else {
+        preferred.trim().to_string()
+    };
+    PullRequestDraftText {
+        title,
+        body,
+        commit,
+    }
+}
+
+fn stat_line(files: &[PullRequestFileStat]) -> String {
+    let count = files.len();
+    let additions = files
+        .iter()
+        .fold(0u32, |sum, file| sum.saturating_add(file.additions));
+    let deletions = files
+        .iter()
+        .fold(0u32, |sum, file| sum.saturating_add(file.deletions));
+    let noun = if count == 1 { "file" } else { "files" };
+    format!("{count} {noun} changed, +{additions} -{deletions}")
+}
+
+fn pull_request_title(branch: &str, preferred: &str) -> String {
+    let preferred_line = preferred.trim().lines().next().unwrap_or("").trim();
+    if !preferred_line.is_empty() {
+        let cleaned = one_line(&clean_text(preferred_line, 240));
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    human_branch(branch)
+}
+
+fn human_branch(branch: &str) -> String {
+    let mut name = branch.trim();
+    if let Some((head, rest)) = name.split_once('/') {
+        if branch_prefix(head) && !rest.trim().is_empty() {
+            name = rest;
+        }
+    }
+    let mut words = String::new();
+    for ch in name.chars() {
+        if matches!(ch, '/' | '-' | '_' | '.') {
+            if !words.ends_with(' ') && !words.is_empty() {
+                words.push(' ');
+            }
+            continue;
+        }
+        if !ch.is_control() {
+            words.push(ch);
+        }
+    }
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        return "Update".to_string();
+    }
+    let mut chars = words.chars();
+    let Some(first) = chars.next() else {
+        return "Update".to_string();
+    };
+    let mut title = String::new();
+    title.extend(first.to_uppercase());
+    title.push_str(chars.as_str());
+    let title = clean_text(&title, 240);
+    if title.is_empty() {
+        "Update".to_string()
+    } else {
+        title
+    }
+}
+
+fn branch_prefix(head: &str) -> bool {
+    matches!(
+        head.to_ascii_lowercase().as_str(),
+        "feature"
+            | "feat"
+            | "fix"
+            | "bug"
+            | "bugfix"
+            | "hotfix"
+            | "chore"
+            | "docs"
+            | "doc"
+            | "refactor"
+            | "test"
+            | "tests"
+    )
+}
+
+fn one_line(text: &str) -> String {
+    text.lines().next().unwrap_or("").trim().to_string()
+}
+
+fn clean_text(raw: &str, max: usize) -> String {
+    let mut kept = String::new();
+    for ch in raw.chars() {
+        if ch == '\0' || (ch.is_control() && ch != '\n' && ch != '\t') {
+            continue;
+        }
+        kept.push(ch);
+    }
+    clip_text(kept.trim(), max)
+}
+
+/// Suggested title, body, and commit message. Does not create a pull request.
+pub fn git_pull_request_draft(target: &GitTarget, preferred: &str) -> Result<GitPullRequestDraft> {
+    require_github(target)?;
+    let branch = current_branch(target)?;
+    let (files, dirty) = pull_request_file_stats(target)?;
+    let template = read_pull_request_template(&target.root);
+    let text = compose_pull_request_draft(&branch, &files, &template, preferred);
+    let existing = open_pull_request(target)?;
+    Ok(GitPullRequestDraft {
+        title: text.title,
+        body: text.body,
+        commit: text.commit,
+        dirty,
+        existing,
+    })
+}
+
+/// Open a pull request for the checked-out branch. An open one is returned as-is.
+pub fn git_create_pull_request(
+    target: &GitTarget,
+    title: &str,
+    body: &str,
+) -> Result<GitCreatedPullRequest> {
+    require_github(target)?;
+    current_branch(target)?;
+    if let Some(existing) = open_pull_request(target)? {
+        return Ok(existing);
+    }
+    let title = sanitize_pull_title(title)?;
+    let body = sanitize_pull_body(body)?;
+    let args = create_pull_request_args(&title, &body);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    match local_tool(target.root.as_path(), "gh", &refs) {
+        Ok(text) => created_from_url(&text, &title, true),
+        Err(err) => {
+            let message = err.to_string();
+            if let Some(existing) = pull_request_from_create_error(&message, &title) {
+                return Ok(existing);
+            }
+            if message.trim().is_empty() {
+                return Err(Error::Other("gh could not open the pull request.".into()));
+            }
+            Err(Error::Other(message))
+        }
+    }
+}
+
+fn require_github(target: &GitTarget) -> Result<String> {
+    if target.remote.is_some() {
+        return Err(Error::Other(NOT_GITHUB.into()));
+    }
+    let remote = git_remote_url(target).unwrap_or_default();
+    github_repo_slug(&remote).ok_or_else(|| Error::Other(NOT_GITHUB.into()))
+}
+
+fn current_branch(target: &GitTarget) -> Result<String> {
+    let text = git_output(target, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let name = text.trim();
+    if name.is_empty() || name == "HEAD" {
+        return Err(Error::Other(NEED_BRANCH.into()));
+    }
+    super::sanitize_git_branch(name)
+}
+
+fn pull_request_file_stats(target: &GitTarget) -> Result<(Vec<PullRequestFileStat>, bool)> {
+    let rows = super::git_status_with(target, true)?;
+    let dirty = !rows.is_empty();
+    let mut stats = match pull_request_base(target) {
+        Some(base) => match git_output(target, &["diff", "--numstat", &base]) {
+            Ok(text) => super::parse_git_numstat(&text),
+            Err(_) => HashMap::new(),
+        },
+        None => HashMap::new(),
+    };
+    if stats.is_empty() {
+        for row in &rows {
+            if let Some(path) = stat_path(&row.path) {
+                stats.insert(path, (row.additions, row.deletions));
+            }
+        }
+    } else {
+        for row in &rows {
+            if row.status == "untracked" {
+                if let Some(path) = stat_path(&row.path) {
+                    stats.insert(path, (row.additions, row.deletions));
+                }
+            }
+        }
+    }
+    Ok((stat_files(stats), dirty))
+}
+
+fn stat_path(path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.is_empty() || path.contains('`') || path.chars().any(|ch| ch.is_control()) {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+fn stat_files(stats: HashMap<String, (u32, u32)>) -> Vec<PullRequestFileStat> {
+    let mut files: Vec<PullRequestFileStat> = stats
+        .into_iter()
+        .map(|(path, (additions, deletions))| PullRequestFileStat {
+            path,
+            additions,
+            deletions,
+        })
+        .collect();
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files
+}
+
+fn pull_request_base(target: &GitTarget) -> Option<String> {
+    let remote = origin_default(target)?;
+    let text = git_output(target, &["merge-base", "HEAD", &remote]).ok()?;
+    let sha = text.trim();
+    if (7..65).contains(&sha.len()) && sha.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Some(sha.to_string())
+    } else {
+        None
+    }
+}
+
+fn origin_default(target: &GitTarget) -> Option<String> {
+    if let Ok(text) = git_output(
+        target,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) {
+        if let Some(name) = origin_ref_name(&text) {
+            return Some(name);
+        }
+    }
+    for candidate in ["main", "master"] {
+        let name = format!("origin/{candidate}");
+        if git_output(target, &["rev-parse", "--verify", "--quiet", &name]).is_ok() {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn origin_ref_name(raw: &str) -> Option<String> {
+    let name = raw.trim().trim_start_matches("refs/remotes/");
+    let rest = name.strip_prefix("origin/")?;
+    let branch = super::sanitize_git_branch(rest).ok()?;
+    Some(format!("origin/{branch}"))
+}
+
+fn read_pull_request_template(root: &Path) -> String {
+    const FILES: &[&str] = &[
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/pull_request_template.md",
+        "docs/PULL_REQUEST_TEMPLATE.md",
+        "PULL_REQUEST_TEMPLATE.md",
+    ];
+    for rel in FILES {
+        if let Some(text) = read_repo_text(root, &root.join(rel)) {
+            return text;
+        }
+    }
+    let dir = root.join(".github").join("PULL_REQUEST_TEMPLATE");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return String::new();
+    };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        })
+        .collect();
+    paths.sort();
+    for path in paths {
+        if let Some(text) = read_repo_text(root, &path) {
+            return text;
+        }
+    }
+    String::new()
+}
+
+fn read_repo_text(root: &Path, path: &Path) -> Option<String> {
+    let root = fs::canonicalize(root).ok()?;
+    let path = fs::canonicalize(path).ok()?;
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 16_000 {
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
+    let text = clean_text(&text, 4_000);
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn open_pull_request(target: &GitTarget) -> Result<Option<GitCreatedPullRequest>> {
+    match local_tool(
+        target.root.as_path(),
+        "gh",
+        &["pr", "view", "--json", "number,title,state,isDraft,url"],
+    ) {
+        Ok(text) => parse_open_pull_request(&text),
+        Err(err) => {
+            let message = err.to_string();
+            if gh_has_no_pull_request(&message) {
+                Ok(None)
+            } else if message.trim().is_empty() {
+                Err(Error::Other("gh could not read the pull request.".into()))
+            } else {
+                Err(Error::Other(message))
+            }
+        }
+    }
+}
+
+pub fn gh_has_no_pull_request(message: &str) -> bool {
+    message
+        .to_ascii_lowercase()
+        .contains("no pull requests found")
+}
+
+pub fn pull_request_still_open(state: &str, draft: bool) -> bool {
+    if state.eq_ignore_ascii_case("closed") || state.eq_ignore_ascii_case("merged") {
+        return false;
+    }
+    draft || state.eq_ignore_ascii_case("open") || state.eq_ignore_ascii_case("draft")
+}
+
+pub fn parse_open_pull_request(text: &str) -> Result<Option<GitCreatedPullRequest>> {
+    let value: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|_| Error::Other("GitHub did not return that pull request.".into()))?;
+    let number = json_u32(&value, "number");
+    if number == 0 {
+        return Err(Error::Other(
+            "GitHub did not return that pull request.".into(),
+        ));
+    }
+    let draft = value
+        .get("isDraft")
+        .and_then(|flag| flag.as_bool())
+        .unwrap_or(false);
+    let state = value
+        .get("state")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    if !pull_request_still_open(state, draft) {
+        return Ok(None);
+    }
+    let url = value
+        .get("url")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let Some((owner, repo, parsed, clean_url)) = parse_pull_request_url(url) else {
+        return Err(Error::Other(
+            "GitHub did not return that pull request.".into(),
+        ));
+    };
+    if parsed != number {
+        return Err(Error::Other(
+            "GitHub did not return that pull request.".into(),
+        ));
+    }
+    let title = clean_text(
+        value
+            .get("title")
+            .and_then(|item| item.as_str())
+            .unwrap_or("")
+            .trim(),
+        240,
+    );
+    let title = if title.is_empty() {
+        format!("Pull request #{number}")
+    } else {
+        one_line(&title)
+    };
+    Ok(Some(GitCreatedPullRequest {
+        number,
+        title,
+        url: clean_url,
+        owner,
+        repo,
+        created: false,
+    }))
+}
+
+pub fn parse_pull_request_url(text: &str) -> Option<(String, String, u32, String)> {
+    for raw in text.split_whitespace() {
+        let token = raw
+            .trim_matches(|ch: char| matches!(ch, '<' | '>' | '"' | '\'' | '(' | ')' | '[' | ']'));
+        let token = token.trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ';'));
+        let Some(rest) = token
+            .strip_prefix("https://github.com/")
+            .or_else(|| token.strip_prefix("http://github.com/"))
+            .or_else(|| token.strip_prefix("https://www.github.com/"))
+            .or_else(|| token.strip_prefix("http://www.github.com/"))
+        else {
+            continue;
+        };
+        let mut parts = rest.split('/');
+        let owner = parts.next().unwrap_or("");
+        let repo = parts.next().unwrap_or("").trim_end_matches(".git");
+        if parts.next() != Some("pull") {
+            continue;
+        }
+        let Some(number) = pull_number(parts.next().unwrap_or("")) else {
+            continue;
+        };
+        if !github_slug_part(owner) || !github_slug_part(repo) {
+            continue;
+        }
+        let url = format!("https://github.com/{owner}/{repo}/pull/{number}");
+        return Some((owner.to_string(), repo.to_string(), number, url));
+    }
+    None
+}
+
+fn pull_number(raw: &str) -> Option<u32> {
+    let digits: String = raw.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 10 {
+        return None;
+    }
+    let number: u32 = digits.parse().ok()?;
+    if number == 0 {
+        None
+    } else {
+        Some(number)
+    }
+}
+
+pub fn pull_request_from_create_error(message: &str, title: &str) -> Option<GitCreatedPullRequest> {
+    if !message.to_ascii_lowercase().contains("already exists") {
+        return None;
+    }
+    let (owner, repo, number, url) = parse_pull_request_url(message)?;
+    Some(created_pull_request(owner, repo, number, url, title, false))
+}
+
+fn created_from_url(text: &str, title: &str, created: bool) -> Result<GitCreatedPullRequest> {
+    let (owner, repo, number, url) = parse_pull_request_url(text)
+        .ok_or_else(|| Error::Other("GitHub did not return the pull request.".into()))?;
+    Ok(created_pull_request(
+        owner, repo, number, url, title, created,
+    ))
+}
+
+fn created_pull_request(
+    owner: String,
+    repo: String,
+    number: u32,
+    url: String,
+    title: &str,
+    created: bool,
+) -> GitCreatedPullRequest {
+    let title = one_line(&clean_text(title, 240));
+    let title = if title.is_empty() {
+        format!("Pull request #{number}")
+    } else {
+        title
+    };
+    GitCreatedPullRequest {
+        number,
+        title,
+        url,
+        owner,
+        repo,
+        created,
+    }
+}
+
+fn sanitize_pull_title(raw: &str) -> Result<String> {
+    let line = one_line(raw);
+    if line.is_empty() {
+        return Err(Error::Other("Pull request title is empty.".into()));
+    }
+    if line.chars().any(|ch| ch == '\0' || ch.is_control()) {
+        return Err(Error::Other(
+            "Pull request title has invalid characters.".into(),
+        ));
+    }
+    let title = clean_text(&line, 240);
+    if title.is_empty() {
+        return Err(Error::Other("Pull request title is empty.".into()));
+    }
+    Ok(title)
+}
+
+fn sanitize_pull_body(raw: &str) -> Result<String> {
+    if raw
+        .chars()
+        .any(|ch| ch == '\0' || (ch.is_control() && ch != '\n' && ch != '\t' && ch != '\r'))
+    {
+        return Err(Error::Other(
+            "Pull request body has invalid characters.".into(),
+        ));
+    }
+    Ok(clean_text(&raw.replace('\r', ""), 12_000))
+}
+
+fn create_pull_request_args(title: &str, body: &str) -> Vec<String> {
+    vec![
+        "pr".into(),
+        "create".into(),
+        "--title".into(),
+        title.into(),
+        "--body".into(),
+        body.into(),
+    ]
+}
+
+#[cfg(test)]
+mod create_tests {
+    use super::{
+        compose_pull_request_draft, create_pull_request_args, gh_has_no_pull_request,
+        git_create_pull_request, git_pull_request_draft, parse_open_pull_request,
+        parse_pull_request_url, pull_request_from_create_error, read_pull_request_template,
+        GitTarget, PullRequestFileStat, NEED_BRANCH, NOT_GITHUB,
+    };
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn temp_ws() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn local(dir: &Path) -> GitTarget {
+        GitTarget::local(dir).unwrap()
+    }
+
+    fn git(path: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init_repo(path: &Path) {
+        fs::write(path.join("README.md"), "hi\n").unwrap();
+        git(path, &["init", "-b", "main"]);
+        git(path, &["config", "--local", "commit.gpgsign", "false"]);
+        git(path, &["config", "user.email", "dev@example.com"]);
+        git(path, &["config", "user.name", "Dev"]);
+        git(path, &["add", "."]);
+        git(path, &["commit", "-m", "init"]);
+    }
+
+    fn sample_files() -> Vec<PullRequestFileStat> {
+        vec![
+            PullRequestFileStat {
+                path: "src/b.rs".into(),
+                additions: 1,
+                deletions: 0,
+            },
+            PullRequestFileStat {
+                path: "src/a.rs".into(),
+                additions: 12,
+                deletions: 3,
+            },
+        ]
+    }
+
+    #[test]
+    fn compose_pull_request_draft_uses_the_branch_and_the_diff() {
+        let draft = compose_pull_request_draft("feature/open-pr", &sample_files(), "", "");
+        assert_eq!(draft.title, "Open pr");
+        assert!(draft.body.contains("## Summary\n- Open pr\n"));
+        assert!(draft.body.contains("2 files changed, +13 -3"));
+        assert!(draft.body.contains("- `src/a.rs` (+12 -3)\n"));
+        assert!(draft.body.find("src/a.rs").unwrap() < draft.body.find("src/b.rs").unwrap());
+        assert_eq!(draft.commit, "Open pr\n\n2 files changed, +13 -3");
+    }
+
+    #[test]
+    fn compose_pull_request_draft_prefers_a_typed_message() {
+        let preferred = "Ship the pane\n\nMore detail";
+        let draft = compose_pull_request_draft("feature/open-pr", &sample_files(), "", preferred);
+        assert_eq!(draft.title, "Ship the pane");
+        assert_eq!(draft.commit, preferred);
+        assert!(draft.body.contains("- Ship the pane\n"));
+    }
+
+    #[test]
+    fn compose_pull_request_draft_keeps_the_template_and_caps_the_list() {
+        let draft = compose_pull_request_draft(
+            "feature/open-pr",
+            &sample_files(),
+            "## Checklist\n- [ ] tests\n",
+            "",
+        );
+        assert!(draft.body.contains("## Checklist\n- [ ] tests"));
+        let files: Vec<_> = (0..25)
+            .map(|index| PullRequestFileStat {
+                path: format!("f{index:02}.txt"),
+                additions: 1,
+                deletions: 0,
+            })
+            .collect();
+        let many = compose_pull_request_draft("feature/many", &files, "", "");
+        assert_eq!(many.title, "Many");
+        assert!(many.body.contains("- `f00.txt` (+1 -0)\n"));
+        assert!(many.body.contains("- `f19.txt` (+1 -0)\n"));
+        assert!(!many.body.contains("f20.txt"));
+        assert!(many.body.contains("- 5 more files\n"));
+    }
+
+    #[test]
+    fn parse_open_pull_request_keeps_open_and_draft_only() {
+        let open = r#"{"number":12,"title":"Show it","state":"OPEN","isDraft":false,"url":"https://github.com/octocat/example/pull/12"}"#;
+        let row = parse_open_pull_request(open).unwrap().unwrap();
+        assert_eq!(row.number, 12);
+        assert_eq!(row.owner, "octocat");
+        assert_eq!(row.repo, "example");
+        assert!(!row.created);
+        assert_eq!(row.url, "https://github.com/octocat/example/pull/12");
+        let draft = r#"{"number":4,"title":"Wip","state":"OPEN","isDraft":true,"url":"https://github.com/octocat/example/pull/4"}"#;
+        assert_eq!(parse_open_pull_request(draft).unwrap().unwrap().number, 4);
+        let closed = r#"{"number":4,"title":"Old","state":"CLOSED","isDraft":false,"url":"https://github.com/octocat/example/pull/4"}"#;
+        assert!(parse_open_pull_request(closed).unwrap().is_none());
+        let merged = r#"{"number":4,"title":"Old","state":"MERGED","isDraft":false,"url":"https://github.com/octocat/example/pull/4"}"#;
+        assert!(parse_open_pull_request(merged).unwrap().is_none());
+        assert!(parse_open_pull_request("not json").is_err());
+    }
+
+    #[test]
+    fn gh_errors_distinguish_a_missing_request_from_auth() {
+        assert!(gh_has_no_pull_request(
+            "no pull requests found for branch \"feature/open-pr\""
+        ));
+        assert!(!gh_has_no_pull_request(
+            "To get started with GitHub CLI, please run: gh auth login"
+        ));
+        assert!(!gh_has_no_pull_request("HTTP 401: Bad credentials"));
+        let created = pull_request_from_create_error(
+            "a pull request for branch \"feature/open-pr\" already exists:\nhttps://github.com/octocat/example/pull/12",
+            "Open pr",
+        )
+        .unwrap();
+        assert_eq!(created.number, 12);
+        assert!(!created.created);
+        assert_eq!(created.title, "Open pr");
+        assert!(pull_request_from_create_error(
+            "HTTP 401: Bad credentials https://github.com/octocat/example/pull/12",
+            "Open pr",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn parse_pull_request_url_reads_a_github_pull_link() {
+        let (owner, repo, number, url) =
+            parse_pull_request_url("opened https://github.com/octocat/example/pull/12/files.")
+                .unwrap();
+        assert_eq!(owner, "octocat");
+        assert_eq!(repo, "example");
+        assert_eq!(number, 12);
+        assert_eq!(url, "https://github.com/octocat/example/pull/12");
+        assert!(parse_pull_request_url("https://gitlab.com/octocat/example/pull/12").is_none());
+        assert!(parse_pull_request_url("https://github.com/octocat/example/issues/12").is_none());
+    }
+
+    #[test]
+    fn create_pull_request_args_pass_title_and_body_as_values() {
+        let args = create_pull_request_args("--help", "body line");
+        assert_eq!(
+            args.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["pr", "create", "--title", "--help", "--body", "body line"]
+        );
+    }
+
+    #[test]
+    fn read_pull_request_template_reads_the_github_file() {
+        let dir = temp_ws();
+        fs::create_dir_all(dir.path().join(".github")).unwrap();
+        fs::write(
+            dir.path().join(".github/PULL_REQUEST_TEMPLATE.md"),
+            "## Checklist\n- [ ] tests\n",
+        )
+        .unwrap();
+        assert!(read_pull_request_template(dir.path()).contains("Checklist"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_pull_request_template_ignores_a_link_outside_the_repo() {
+        let dir = temp_ws();
+        let outside = temp_ws();
+        fs::write(outside.path().join("note.md"), "outside the repo\n").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("note.md"),
+            dir.path().join("PULL_REQUEST_TEMPLATE.md"),
+        )
+        .unwrap();
+        assert!(read_pull_request_template(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn pull_request_commands_stop_without_a_github_branch() {
+        let dir = temp_ws();
+        init_repo(dir.path());
+        let target = local(dir.path());
+        assert_eq!(
+            git_pull_request_draft(&target, "").unwrap_err().to_string(),
+            NOT_GITHUB
+        );
+        assert_eq!(
+            git_create_pull_request(&target, "Title", "Body")
+                .unwrap_err()
+                .to_string(),
+            NOT_GITHUB
+        );
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://gitlab.com/octocat/example.git",
+            ],
+        );
+        assert_eq!(
+            git_pull_request_draft(&local(dir.path()), "")
+                .unwrap_err()
+                .to_string(),
+            NOT_GITHUB
+        );
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/octocat/example.git",
+            ],
+        );
+        git(dir.path(), &["checkout", "--detach"]);
+        assert_eq!(
+            git_pull_request_draft(&local(dir.path()), "")
+                .unwrap_err()
+                .to_string(),
+            NEED_BRANCH
+        );
+        assert_eq!(
+            git_create_pull_request(&local(dir.path()), "Title", "Body")
+                .unwrap_err()
+                .to_string(),
+            NEED_BRANCH
+        );
     }
 }

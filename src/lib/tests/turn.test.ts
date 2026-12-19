@@ -37,6 +37,7 @@ import {
   modelIdForPersist,
   turnModelForOpenedChat,
   messagesForSend,
+  movedConversation,
   modelForTurn,
   localTurnsToRejoin,
   foregroundRunningId,
@@ -50,7 +51,22 @@ import {
   updatePending,
   turnAppliesToChat,
   turnFailureMessage,
+  promptImageKey,
+  sentPromptText,
 } from "../turn.ts";
+
+describe("prompt images", () => {
+  it("keeps a new thread's images on that draft, including an image with no text", () => {
+    assert.equal(promptImageKey("", "look at this", "chat-1"), "new-thread");
+    assert.equal(promptImageKey("", "", "chat-1"), "new-thread");
+    assert.equal(promptImageKey("chat-1", undefined, "chat-1"), "chat-1");
+    assert.equal(promptImageKey("chat-2", "A", "chat-1"), "chat-2");
+    assert.equal(sentPromptText("", "", "leftover"), "");
+    assert.equal(sentPromptText("", "look at this", "leftover"), "look at this");
+    assert.equal(sentPromptText("chat-2", "A", "leftover"), "A");
+    assert.equal(sentPromptText("chat-1", undefined, "leftover"), null);
+  });
+});
 
 describe("messagesForSend", () => {
   it("keeps the database copy when the screen is the empty prompt", () => {
@@ -59,6 +75,36 @@ describe("messagesForSend", () => {
     assert.deepEqual(messagesForSend(["on screen"], disk), ["on screen"]);
     assert.deepEqual(messagesForSend([], []), []);
     assert.deepEqual(messagesForSend([], null), []);
+  });
+});
+
+describe("movedConversation", () => {
+  const stored = {
+    id: "chat-1",
+    messages: [
+      { role: "user", content: "one" },
+      { role: "assistant", content: "two" },
+      { role: "user", content: "three" },
+      { role: "assistant", content: "four" },
+    ],
+    compaction: { summary: "earlier", through: 2 },
+    context_usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+  };
+
+  it("keeps the stored prefix, compaction, and usage when the screen is only the tail", () => {
+    const moved = movedConversation(stored, stored.messages.slice(2));
+    assert.deepEqual(moved.messages.map((message) => message.content), ["one", "two", "three", "four"]);
+    assert.deepEqual(moved.compaction, stored.compaction);
+    assert.deepEqual(moved.context_usage, stored.context_usage);
+  });
+
+  it("appends a newer on-screen row after the stored transcript", () => {
+    const moved = movedConversation(stored, [
+      ...stored.messages.slice(2),
+      { role: "user", content: "five" },
+    ]);
+    assert.deepEqual(moved.messages.map((message) => message.content), ["one", "two", "three", "four", "five"]);
+    assert.equal(moved.compaction?.summary, "earlier");
   });
 });
 

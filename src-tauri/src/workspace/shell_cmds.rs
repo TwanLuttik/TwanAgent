@@ -3,9 +3,9 @@
 
 use tauri::{AppHandle, Emitter, State};
 
-use crate::workspace::off_main;
 use crate::error::{Error, Result};
 use crate::state::AppState;
+use crate::workspace::off_main;
 
 /// http(s) only. `open` would also launch local files and custom URL schemes.
 fn browser_url(raw: &str) -> Result<String> {
@@ -23,9 +23,9 @@ fn browser_url(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod url_tests {
     use super::browser_url;
+    use crate::remote::config::RemoteProject;
     use crate::workspace::commands::{named_project_rows, same_project_path};
     use crate::workspace::projects::FolderSuggestion;
-    use crate::remote::config::RemoteProject;
 
     #[test]
     fn a_server_project_keeps_the_typed_name_not_the_mount_id() {
@@ -117,9 +117,10 @@ pub async fn run_command(
         };
         emit("start", None, None);
         let Some(project) = remote else {
-            let text = crate::workspace::cmd::run_command_streaming(&root, &command, &stream, |chunk| {
-                emit("data", Some(chunk.to_string()), None);
-            })?;
+            let text =
+                crate::workspace::cmd::run_command_streaming(&root, &command, &stream, |chunk| {
+                    emit("data", Some(chunk.to_string()), None);
+                })?;
             emit("exit", None, None);
             return Ok(text);
         };

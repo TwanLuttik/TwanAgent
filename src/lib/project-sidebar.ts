@@ -16,7 +16,7 @@ function cloudChatsWithoutLocalDrafts(rows: ConversationSummary[]): Conversation
  * The open workspace still points at that folder, so a live chat update must not
  * add it to the top of the sidebar while its conversation opens.
  */
-export function isLinkedWorktreePath(path: string, worktrees: { path: string; main?: boolean; bare?: boolean }[]): boolean {
+export function isLinkedWorktreePath(path: string, worktrees: readonly { path: string; main?: boolean; bare?: boolean }[]): boolean {
   const key = projectKey(path);
   return worktrees.some((row) => !row.main && !row.bare && projectKey(row.path) === key);
 }

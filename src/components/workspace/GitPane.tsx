@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from "react";
+import { useOpenPullRequest } from "../../hooks/useOpenPullRequest";
 import { formatDiffCount, gitChangeTotals, gitChangesTree } from "../../lib/core";
 import { ALL_DIFF_PATH } from "../../lib/editor";
 import { gitSectionAfterLoad, type GitSection } from "../../lib/git-sections";
+import { pullRequestIsOpen } from "../../lib/pull-request-offer";
 import { loadGitChangesView, saveGitChangesView, type GitChangesView } from "../../lib/prefs";
 import * as api from "../../lib/tauri";
 import type { GitBranchPullRequest, GitBranches, GitChange, GitCommit, GitIdentity, GitRepoSummary, GitWorktree } from "../../lib/tauri";
+import { useMain } from "../../views/main/context";
 import { Symbol } from "../Symbol";
 import { menuSurfaceClass } from "../ui/styles";
 import { ActionsRow } from "./ActionsRow";
 import { BranchSwitch } from "./BranchSwitch";
 import { ChangeFileRow, ChangeTree, changeLabel } from "./GitChanges";
 import { CommitList, GitSectionTabs, PullRequestView } from "./GitSections";
+import { OpenPullRequest } from "./OpenPullRequest";
 
 export function GitPane({
   branches,
@@ -28,6 +32,7 @@ export function GitPane({
   onCommit,
   onIdentity,
   onSync,
+  onRefresh,
   onStash,
   onShow,
   workspacePath,
@@ -56,6 +61,7 @@ export function GitPane({
   onCommit: (message: string) => void;
   onIdentity: (name: string, email: string) => void;
   onSync: (action: "fetch" | "pull" | "push" | "publish") => void;
+  onRefresh: () => void;
   onStash: (action: "push" | "pop" | "list") => void;
   onShow: (hash: string) => Promise<string>;
   workspacePath: string;
@@ -153,6 +159,17 @@ export function GitPane({
     };
   }, [moreOpen]);
 
+  const { openBrowserLink } = useMain();
+  const pull = useOpenPullRequest({
+    workspace: workspacePath,
+    branch,
+    upstream: Boolean(summary?.upstream),
+    onRefresh,
+    onOpen: (url) => openBrowserLink(url),
+  });
+  const shipping = pull.offer.phase === "loading" || pull.offer.phase === "sending";
+  const openRequest = request && pullRequestIsOpen(request.state) ? request : null;
+
   function setChangesView(next: GitChangesView) {
     setView(next);
     saveGitChangesView(next);
@@ -183,15 +200,27 @@ export function GitPane({
           )}
           {repo && !grouped ? (
             <div className="flex shrink-0 items-center">
-              <GitIconButton label="Fetch" icon="arrow.2.circlepath" disabled={busy} onClick={() => onSync("fetch")} />
-              <GitIconButton label="Pull" icon="square.and.arrow.down" disabled={busy} onClick={() => onSync("pull")} />
+              <GitIconButton label="Fetch" icon="arrow.2.circlepath" disabled={busy || shipping} onClick={() => onSync("fetch")} />
+              <GitIconButton label="Pull" icon="square.and.arrow.down" disabled={busy || shipping} onClick={() => onSync("pull")} />
               <GitIconButton
                 label={summary?.upstream ? "Push" : "Publish branch"}
                 icon="square.and.arrow.up"
-                disabled={busy}
+                disabled={busy || shipping}
                 onClick={() => {
                   onSync(summary?.upstream ? "push" : "publish");
                   setActionsRefresh((n) => n + 1);
+                }}
+              />
+              <GitIconButton
+                label={openRequest ? "View pull request" : "Pull request"}
+                icon="arrow.triangle.pull"
+                disabled={busy || shipping}
+                onClick={() => {
+                  if (openRequest?.url) {
+                    openBrowserLink(openRequest.url);
+                    return;
+                  }
+                  void pull.open("");
                 }}
               />
               <div className="relative" ref={moreRef}>
@@ -199,7 +228,7 @@ export function GitPane({
                 label="More"
                 icon="ellipsis"
                 pressed={moreOpen}
-                disabled={busy}
+                disabled={busy || shipping}
                 onClick={() => setMoreOpen((open) => !open)}
               />
               {moreOpen ? (
@@ -240,6 +269,18 @@ export function GitPane({
           <ActionsRow workspace={workspacePath} branch={branch} refreshToken={actionsRefresh} />
         ) : null}
         {branchError ? <p className="px-2 pt-1 text-[12px] text-err">{branchError}</p> : null}
+        {repo && !grouped ? (
+          <OpenPullRequest
+            offer={pull.offer}
+            onDismiss={pull.dismiss}
+            onChange={pull.edit}
+            onSubmit={() => void pull.send()}
+            onOpen={(url) => {
+              openBrowserLink(url);
+              pull.dismiss();
+            }}
+          />
+        ) : null}
         {showNew ? (
           <form
             className="flex gap-1 px-0.5 pt-1"
@@ -395,18 +436,30 @@ export function GitPane({
                 <GitIconButton
                   label="Discard all changes"
                   icon="trash"
-                  disabled={busy || changes.length === 0}
+                  disabled={busy || shipping || changes.length === 0}
                   onClick={() => {
                     if (window.confirm("Discard all local changes? This cannot be undone.")) onDiscard(changes.map((row) => row.path));
                   }}
                 />
-                <button
-                  type="submit"
-                  disabled={busy || !message.trim() || staged.length === 0}
-                  className="ml-auto rounded-full bg-accent px-3 py-1 text-[12px] font-medium text-on-accent hover:bg-accent-hover disabled:bg-wash disabled:text-muted"
-                >
-                  {busy ? "Working…" : "Commit"}
-                </button>
+                <div className="ml-auto flex items-center gap-1">
+                  {openRequest ? null : (
+                    <button
+                      type="button"
+                      disabled={busy || shipping}
+                      onClick={() => void pull.open(message)}
+                      className="rounded-full px-3 py-1 text-[12px] font-medium text-ink hover:bg-wash disabled:text-muted"
+                    >
+                      Pull request
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy || shipping || !message.trim() || staged.length === 0}
+                    className="rounded-full bg-accent px-3 py-1 text-[12px] font-medium text-on-accent hover:bg-accent-hover disabled:bg-wash disabled:text-muted"
+                  >
+                    {busy || shipping ? "Working…" : "Commit"}
+                  </button>
+                </div>
               </div>
             </div>
           </form>
@@ -460,7 +513,7 @@ function GitIconButton({
   onClick,
 }: {
   label: string;
-  icon: "arrow.2.circlepath" | "square.and.arrow.down" | "square.and.arrow.up" | "ellipsis" | "trash";
+  icon: "arrow.2.circlepath" | "square.and.arrow.down" | "square.and.arrow.up" | "arrow.triangle.pull" | "ellipsis" | "trash";
   disabled?: boolean;
   pressed?: boolean;
   onClick: () => void;

@@ -5,6 +5,7 @@ import { TRANSCRIPT_PAGE_MESSAGES, cachedTranscript, cachedTranscriptIsLoaded, o
 import { afterInput } from "../lib/after-input";
 import { beginTranscriptLoad, cancelDeferredTranscript, clearTranscriptPreview, deferTranscriptCommit, hasDeferredTranscript, noteScreenTranscript, setTranscriptPreview } from "../lib/transcript-open";
 import {
+  activityFromToolCall,
   backfillFinishedAt,
   conversationTitleFrom,
   lastChatLine,
@@ -20,6 +21,7 @@ import {
   isSameProject,
   moveProjectGroup,
   patchSidebarConversations,
+  sidebarUpdatedAt,
   expectSidebarChat,
   forgetSidebarChat,
   prependChatInGroups,
@@ -32,7 +34,7 @@ import {
 } from "../lib/all-projects";
 import { parseChatUsage, putChatUsage, usageToPersist, type ChatUsage } from "../lib/context";
 import { displayProjectMentions, mentionProjectsNow } from "../lib/project-mention";
-import { noteWorktreeChat } from "../lib/worktree";
+import { acceptCreatedChat, forgetChatCheckout, rememberChatCheckout } from "../lib/worktree";
 import { closeEditorTab, emptyEditor, requestCloseEditorTab, selectChatTab, type EditorState } from "../lib/editor";
 import { insertCompactionEvent } from "../lib/compact";
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedFollowSignal, hostedRejoinView, hostedRunningStartedAt, hostedStatusIsTool, hostedTurnStopped, hostedTurnWasReplaced, registerHostedTailReset, type HostedTailFrame } from "../lib/hosted";
@@ -44,8 +46,10 @@ import { getLiveStream, setLiveStream, setSecondaryLiveStream } from "../lib/liv
 import { closeTabChat, focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache, type TabItem } from "../lib/split-pane";
 import { shellSessions } from "../lib/shell-terminal";
 
+import { rejoinLocalTurn } from "./useChatSession";
 import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, liveTurnMessages, mergeHostedTranscript, messagesShowStream, modelIdForPersist, patchRunningTurn, rememberComposerChipChat, transcriptKeepingLiveTurn, turnModelForOpenedChat, type PendingMessage, type RunningTurn } from "../lib/turn";
 import { publishWorktreeList, worktreeForPath, worktreeListsFor } from "../lib/worktree";
+import type { GitWorktree } from "../lib/tauri";
 import { parsePermissionMode, type PermissionMode } from "../lib/permission";
 import { emptyGrokPlan, grokPlanFromPayload, planModeEngaged, type GrokPlan } from "../lib/plan";
 import { providerProfile } from "../lib/provider";
@@ -53,6 +57,7 @@ import { rememberUsedModels, replyModelsUsed } from "../lib/provider-stack";
 import { isNewChatHotkey, isSettingsHotkey } from "../lib/hotkeys";
 import {
   loadContextWindow,
+  clearFolderChatPointer,
   loadConversation,
   loadEffort,
   loadModel,
@@ -317,13 +322,14 @@ useEffect(() => {
       const path = event.workspace;
       const chat = event.conversation;
       if (!path || !chat?.id) return;
+      const main = acceptCreatedChat(path, chat, event.worktrees);
+      if (main) expandProjectRef.current(main);
       expandProjectRef.current(path);
       expectSidebarChat(chat.id);
       if (event.hosted) void ensureHostedWatch(path, chat.id);
       // The project list and the thread list read this copy, not the open
       // conversation state. Updating only one of them is why a new chat is missing.
       setAllProjectGroups((prev) => prependChatInGroups(prev, path, chat));
-      noteWorktreeChat(path, chat);
       if (isSameProject(path, workspaceRef.current)) {
         setConversations((current) => {
           const next = prependProjectChat(current, chat);
@@ -476,6 +482,62 @@ function retargetOpenChat(from: string, to: string, chatId: string) {
   expandProject(to);
 }
 
+/**
+ * An editing send opened a linked checkout. The chat follows that folder.
+ * The main project stays where it is. A background chat does not steal the screen.
+ */
+function placeChatOnWorktree(from: string, to: string, worktrees: GitWorktree[], chatId: string) {
+  if (!chatId || !to || isSameProject(from, to)) return;
+  const row =
+    conversationsRef.current.find((item) => item.id === chatId) ??
+    allProjectGroups.flatMap((group) => group.conversations ?? []).find((item) => item.id === chatId);
+  if (row) acceptCreatedChat(to, row, worktrees);
+  else if (worktrees.length) publishWorktreeList(to, worktrees);
+  rememberChatCheckout(chatId, to);
+  rememberTabHome(chatId, to);
+  expectSidebarChat(chatId);
+  clearFolderChatPointer(from, chatId);
+  saveConversation(to, chatId);
+  bumpFiles();
+  setAllProjectGroups((prev) =>
+    prev.map((group) => {
+      if (isSameProject(group.path, to)) {
+        if (!row || group.conversations.some((item) => item.id === chatId)) return group;
+        return { ...group, conversations: [row, ...group.conversations] };
+      }
+      if (!isSameProject(group.path, from)) return group;
+      if (!group.conversations.some((item) => item.id === chatId)) return group;
+      return { ...group, conversations: group.conversations.filter((item) => item.id !== chatId) };
+    }),
+  );
+  const onScreen = !activeIdRef.current || activeIdRef.current === chatId;
+  if (!onScreen) {
+    if (isSameProject(from, workspaceRef.current)) {
+      conversationsRef.current = conversationsRef.current.filter((item) => item.id !== chatId);
+      setConversations(conversationsRef.current);
+    }
+    return;
+  }
+  const destination = allProjectGroups.find((group) => isSameProject(group.path, to));
+  const others = (destination?.conversations ?? []).filter((item) => item.id !== chatId);
+  const kept = row ? [row, ...others] : others;
+  conversationsRef.current = kept.length ? kept : conversationsRef.current.filter((item) => item.id === chatId);
+  setConversations(conversationsRef.current);
+  paintedChatsRef.current.add(chatId);
+  sidebarLoadedForRef.current = to;
+  saveWorkspace(to);
+  setRecents(pushRecentWorkspace(to));
+  if (!isSameProject(to, workspaceRef.current)) {
+    const fromKey = projectKey(workspaceRef.current);
+    if (fromKey) editorsByProjectRef.current[fromKey] = editorRef.current;
+    const restored = editorsByProjectRef.current[projectKey(to)];
+    setEditor(selectChatTab(restored ?? emptyEditor()));
+  }
+  setWorkspace(to);
+  const main = worktrees.find((item) => item.main)?.path || worktreeListsFor(to).find((item) => item.main)?.path || "";
+  if (main) expandProject(main);
+}
+
 /** A reply named this checkout after it was created. Move the branch and follow the folder. */
 async function adoptWorktreeName(ws: string, branch: string) {
   const name = branch.trim();
@@ -490,6 +552,10 @@ async function adoptWorktreeName(ws: string, branch: string) {
     bumpFiles();
     if (renamed.opened && !isSameProject(renamed.opened, ws)) {
       retargetOpenChat(ws, renamed.opened, chatId);
+      if (chatId) {
+        rememberChatCheckout(chatId, renamed.opened);
+        rememberTabHome(chatId, renamed.opened);
+      }
     }
   } catch (e) {
     setFlash({ kind: "err", text: String(e) });
@@ -605,6 +671,8 @@ function applyWorkspace(path: string, preferId = "", name = "", remote = false) 
 const startNewChatRef = useRef<() => void>(() => {});
 /** Set by the shell. True when the chat is already in a split and was only focused. */
 const revealListedChatRef = useRef<((id: string) => boolean) | null>(null);
+/** Set by the shell. Hides an in-app page so the chat can take the center. */
+const blurBrowserRef = useRef<(() => void) | null>(null);
 const openSettingsRef = useRef(openSettings);
 
 async function ensureChatPlan(path: string, id: string, modelId: string | null | undefined) {
@@ -621,6 +689,7 @@ async function ensureChatPlan(path: string, id: string, modelId: string | null |
 }
 
 async function startNewChat() {
+  blurBrowserRef.current?.();
   closeOverlays();
   setNewThreadOpen(true);
 }
@@ -913,7 +982,52 @@ async function repairCachedReply(path: string, id: string, painted: ChatMessage[
   }
 }
 
+/** A turn started outside this window keeps painting after it is opened. */
+function followLocalTurn(id: string, path: string) {
+  if (hostedChatsRef.current || !id || !path) return;
+  void rejoinLocalTurn({
+    workspace: path,
+    chatId: id,
+    turns: turnsRef.current,
+    liveTurns: turnsRef.current,
+    onRunning: (running, startedAt) => {
+      setRunningTurns((prev) =>
+        running
+          ? patchRunningTurn(prev, id, { startedAt: startedAt || prev[id]?.startedAt || Date.now() })
+          : id in prev
+            ? dropRunningTurn(prev, id)
+            : prev,
+      );
+    },
+    onMessages: (next) => {
+      if (activeIdRef.current !== id) return;
+      // A rejoin starts from an empty list, so a suffix save is shorter than the
+      // transcript just opened. Keep the longer copy instead of replacing it.
+      setMessages((prev) => (prev.length ? mergeHostedTranscript(prev, next) : next));
+    },
+    onStream: (text) => {
+      if (activeIdRef.current === id) setStreamText((prev) => `${prev}${text}`);
+    },
+    onReasoning: (text) => {
+      if (activeIdRef.current === id) setStreamReasoning((prev) => `${prev}${text}`);
+    },
+    onTool: (call) => {
+      if (call.name === "spawn_subagent") return;
+      const activity = activityFromToolCall(call);
+      setRunningTurns((prev) => patchRunningTurn(prev, id, { activity }));
+      if (activeIdRef.current === id) setRunningActivity(activity);
+    },
+  }).catch(() => undefined);
+}
+
+function dropRunningTurn(running: Record<string, RunningTurn>, id: string): Record<string, RunningTurn> {
+  const next = { ...running };
+  delete next[id];
+  return next;
+}
+
 async function openChat(id: string, tabs = openTabsRef.current, path = workspace) {
+  blurBrowserRef.current?.();
   setUnseenFinished((prev) => clearUnseenFinished(prev, id));
   closeOverlays();
   const home = tabHomesRef.current[id];
@@ -923,6 +1037,7 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   if (home && !(path && isSameProject(home, path))) path = home;
   else if (path && home !== path) rememberTabHome(id, path);
   if (!path) return;
+  followLocalTurn(id, path);
   if (!isSameProject(path, workspace)) applyWorkspace(path, id);
   stickToBottomRef.current = true;
   setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
@@ -1737,6 +1852,7 @@ async function removeChat(id: string, path = workspace) {
   if (!path) return;
   deletedIdsRef.current.add(id);
   forgetSidebarChat(id);
+  forgetChatCheckout(id);
   setUnseenFinished((prev) => clearUnseenFinished(prev, id));
   setPendingByChat((prev) => {
     const next = clearPendingForChat(prev, id);
@@ -1809,7 +1925,9 @@ async function writePersisted(id: string, payload: PersistPayload) {
   const title = conversationTitleFrom(titled);
   const existing =
     conversationsRef.current.find((c) => c.id === id) ?? conversations.find((c) => c.id === id);
-  const now = payload.touch === false ? (existing?.updated_at || nowIso()) : nowIso();
+  // Opening a chat backfills a reply clock or a compaction notice. That is not a new reply.
+  const now = sidebarUpdatedAt(payload.touch, existing?.updated_at, nowIso());
+  const createdAt = existing?.created_at || now || nowIso();
   // Old terminal chats are normal chats now. Saving one drops that kind.
   const kind = existing?.kind === "terminal" ? "chat" : existing?.kind || "chat";
   // Until an assistant reply exists, the chip is the model only while it is
@@ -1822,7 +1940,7 @@ async function writePersisted(id: string, payload: PersistPayload) {
   const saved = await api.saveConversation(ws, {
     id,
     title,
-    created_at: existing?.created_at ?? now,
+    created_at: createdAt,
     updated_at: now,
     kind,
     journey_id: existing?.journey_id ?? null,
@@ -1843,8 +1961,9 @@ async function writePersisted(id: string, payload: PersistPayload) {
   if (persistGen.current.get(id) !== payload.generation) return;
   const summary = {
     title,
-    created_at: existing?.created_at ?? now,
-    updated_at: now,
+    created_at: createdAt,
+    // No clock means the list already has one. An empty stamp would wipe it.
+    ...(now ? { updated_at: now } : {}),
     kind,
     effort: existing?.effort ?? null,
     model: modelId,
@@ -1860,6 +1979,7 @@ async function writePersisted(id: string, payload: PersistPayload) {
         id,
         ...summary,
         created_at: prev?.created_at ?? summary.created_at,
+        updated_at: now || prev?.updated_at || "",
         journey_id: prev?.journey_id ?? journeyId,
         sort_order: sortOrder,
         archived: prev?.archived ?? archivedFlag,
@@ -1952,6 +2072,7 @@ async function reorderChats(fromId: string, toId: string, path = workspace) {
     deleteProjectFromSidebar,
     forgetProjectRow,
     adoptWorktreeName,
+    placeChatOnWorktree,
     applyWorkspace,
     assignDraftProject,
     startNewChat,
@@ -1961,6 +2082,7 @@ async function reorderChats(fromId: string, toId: string, path = workspace) {
     rememberOpenedProject,
     openChat,
     revealListedChatRef,
+    blurBrowserRef,
     toggleSubagent,
     archiveChat,
     archiveChats,

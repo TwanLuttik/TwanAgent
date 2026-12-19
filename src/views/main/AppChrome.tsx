@@ -4,6 +4,7 @@ import { AnchoredMenu } from "../../components/ContextMenu";
 import { FileIcon } from "../../components/FileIcon";
 import { Symbol } from "../../components/Symbol";
 import { isMacOS } from "../../components/WindowButtons";
+import { browserTabLabel, type BrowserState } from "../../lib/browser";
 import { editorTabTitle, type EditorState } from "../../lib/editor";
 import { conversationTabLabel } from "../../lib/project-tabs";
 import { type TabItem, type TabMenu } from "../../lib/split-pane";
@@ -47,10 +48,16 @@ export function CenterTabs({
   onSplitSelected,
   onUnsplit,
   onCloseMenu,
+  browser,
+  onBrowser,
+  onCloseBrowser,
   settings = null,
   onCloseSettings,
 }: {
   editor: EditorState;
+  browser: BrowserState;
+  onBrowser: (id: string) => void;
+  onCloseBrowser: (id: string) => void;
   chats: CenterChat[];
   items: TabItem[];
   activeChatId: string;
@@ -72,7 +79,8 @@ export function CenterTabs({
   settings?: { label: string; icon: string } | null;
   onCloseSettings?: () => void;
 }) {
-  const chatOn = editor.focus !== "file";
+  const browserOn = browser.focused;
+  const chatOn = !browserOn && editor.focus !== "file";
   const byId = new Map(chats.map((chat) => [chat.id, chat]));
   const [picked, setPicked] = useState<string[]>([]);
 
@@ -120,7 +128,7 @@ export function CenterTabs({
                 <FileChromeTab
                   key={tab.path}
                   path={tab.path}
-                  selected={!settings && editor.focus === "file" && tab.path === editor.activePath}
+                  selected={!settings && !browserOn && editor.focus === "file" && tab.path === editor.activePath}
                   dirty={Boolean(dirtyFiles[tab.path])}
                   warnClose={Boolean(dirtyFiles[tab.path]) && pendingClosePath === tab.path}
                   onFile={onFile}
@@ -180,6 +188,17 @@ export function CenterTabs({
           />
         );
       })}
+      {browser.tabs.map((tab) => (
+        <ChromeTab
+          key={tab.id}
+          selected={!settings && browserOn && tab.id === browser.activeId}
+          label={browserTabLabel(tab)}
+          tip={tab.url}
+          icon={<Symbol name="globe" className="size-3.5 shrink-0" />}
+          onClick={() => onBrowser(tab.id)}
+          onClose={() => onCloseBrowser(tab.id)}
+        />
+      ))}
       {settings ? (
         <ChromeTab
           selected

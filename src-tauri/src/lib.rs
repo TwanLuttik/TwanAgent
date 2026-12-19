@@ -1,5 +1,6 @@
 mod access;
 mod appdb;
+mod browser;
 mod env_path;
 mod error;
 mod model_providers;
@@ -36,6 +37,8 @@ use window::isolate_data_dir;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .menu(|app| window::install_menu(app))
+        .on_menu_event(|app, event| window::on_menu_event(app, event))
         .setup(|app| {
             let data_dir = isolate_data_dir(app.path().app_data_dir()?);
             std::fs::create_dir_all(&data_dir)?;
@@ -164,6 +167,9 @@ pub fn run() {
             workspace::commands::git_cmds::git_pull_requests_cached,
             workspace::commands::git_cmds::git_pull_request_checkout,
             workspace::commands::git_cmds::git_branch_pull_request,
+            workspace::commands::git_cmds::git_pull_request_page,
+            workspace::commands::git_cmds::git_pull_request_draft,
+            workspace::commands::git_cmds::git_create_pull_request,
             workspace::commands::git_cmds::git_actions_cached,
             workspace::commands::git_cmds::git_actions,
             workspace::commands::git_cmds::git_worktree_add,
@@ -292,6 +298,13 @@ pub fn run() {
             speech::speech_models,
             speech::speech_download,
             speech::transcribe,
+            browser::browser_open,
+            browser::browser_close,
+            browser::browser_place,
+            browser::browser_back,
+            browser::browser_forward,
+            browser::browser_reload,
+            browser::browser_go,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TwanAgent");

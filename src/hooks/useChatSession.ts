@@ -4,7 +4,7 @@ import { resumeLocalTurn } from "../lib/agent";
 import { noteCommandStream } from "../lib/command-run";
 import { insertCompactionEvent } from "../lib/compact";
 import { parseChatUsage, putChatUsage, type ChatUsage } from "../lib/context";
-import type { ChatMessage, ConversationActivity, LiveToolRow } from "../lib/core";
+import type { ChatMessage, ChatToolCall, ConversationActivity, LiveToolRow } from "../lib/core";
 import { clearLiveStream, setLiveStream } from "../lib/live-stream";
 import { forgetSidebarChat, isArchivedConversation, isLocalCloudDraft, isSameProject, preferredOpenConversation, unlistedSidebarChats } from "../lib/all-projects";
 import { emptySubagentDock } from "../lib/subagent";
@@ -35,6 +35,7 @@ type TurnLibrary = {
   persist: TurnDeps["persist"];
   shownMessages: TurnDeps["shownMessagesRef"];
   adoptWorktreeName?: TurnDeps["adoptWorktreeName"];
+  placeChatOnWorktree?: TurnDeps["placeChatOnWorktree"];
   watchHosted?: (ws: string, id: string) => void;
   /** Join every cloud chat so a relaunch can see a turn the server is still running. */
   armHostedRuns?: (ws: string, ids: readonly string[]) => void;
@@ -121,6 +122,9 @@ export function useChatSession(input: SessionInput) {
     shownMessagesRef,
     adoptWorktreeName: (ws, branch) => {
       libraryRef.current?.adoptWorktreeName?.(ws, branch);
+    },
+    placeChatOnWorktree: (from, to, worktrees, chatId) => {
+      libraryRef.current?.placeChatOnWorktree?.(from, to, worktrees, chatId);
     },
   });
   const cachePaintedForRef = useRef("");
@@ -385,12 +389,14 @@ export function useChatSession(input: SessionInput) {
       setMessages(live ?? withNotice);
       setOpeningId?.("");
       if (!live && withNotice !== transcript) {
+        // The notice is not a reply. Touching the clock is what makes the thread say "now".
         void libraryRef.current?.persist(
           withNotice,
           found.id,
           ws,
           parseChatUsage(full.context_usage) ?? undefined,
           full.compaction,
+          { touch: false },
         );
       }
       const cachedLive = liveByChatRef.current.get(found.id);
@@ -593,6 +599,7 @@ export async function rejoinLocalTurn(input: {
   onReasoning: (text: string) => void;
   onCompaction?: (compaction: { summary: string; through: number }) => void;
   onUsage?: (usage: ChatUsage) => void;
+  onTool?: (call: ChatToolCall) => void;
 }): Promise<void> {
   if (!input.workspace || !input.chatId || input.turns.has(input.chatId)) return;
   const running = await api.localTurns();
@@ -615,6 +622,7 @@ export async function rejoinLocalTurn(input: {
         if (event.kind === "command-start" || event.kind === "command" || event.kind === "command-exit") {
           noteCommandStream(input.chatId, event);
         }
+        if (event.kind === "tool" && event.tool?.name) input.onTool?.(event.tool);
         if (event.kind === "saved" && event.messages?.length) input.onMessages(event.messages);
         else if (event.kind === "delta" && event.text) input.onStream(event.text);
         else if (event.kind === "reasoning" && event.text) input.onReasoning(event.text);

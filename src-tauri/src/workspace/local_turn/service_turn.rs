@@ -50,14 +50,7 @@ pub(super) fn run(
     );
     let prompt = user_prompt(&transcript);
     if prompt.is_empty() {
-        emit(
-            app,
-            id,
-            "error",
-            Some("prompt is empty".into()),
-            None,
-            None,
-        );
+        emit(app, id, "error", Some("prompt is empty".into()), None, None);
         return;
     }
     let from = live.saved_len.load(Ordering::Relaxed);
@@ -136,7 +129,10 @@ pub(super) fn run(
     let permission_model = permission.clone();
     let model_call = model.clone();
     let effort_model = request.effort.clone();
-    let window_model = request.context_window.filter(|value| *value > 0).unwrap_or(0);
+    let window_model = request
+        .context_window
+        .filter(|value| *value > 0)
+        .unwrap_or(0);
     let journey_model = request.journey_id.clone();
     let live_model = live.clone();
     let mut complete = move |messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
@@ -224,11 +220,27 @@ pub(super) fn run(
         Some(ask),
         Some(extra),
         Some(live.cancel.clone()),
-        |event| paint(&app_paint, &id_paint, &data_paint, &workspace_paint, &live_paint, event),
+        |event| {
+            paint(
+                &app_paint,
+                &id_paint,
+                &data_paint,
+                &workspace_paint,
+                &live_paint,
+                event,
+            )
+        },
         None,
     );
     if let Err(err) = outcome {
-        emit(&app_paint, &id_paint, "error", Some(err.to_string()), None, None);
+        emit(
+            &app_paint,
+            &id_paint,
+            "error",
+            Some(err.to_string()),
+            None,
+            None,
+        );
     }
 }
 
@@ -379,14 +391,8 @@ fn install_instructions(
     plan: bool,
     conversation_id: &str,
 ) {
-    let instructions = agent_instructions(
-        workspace,
-        system,
-        permission,
-        model,
-        plan,
-        conversation_id,
-    );
+    let instructions =
+        agent_instructions(workspace, system, permission, model, plan, conversation_id);
     let block = twanagent_service::capabilities::prompt_block(conversation_id);
     if let Some(first) = messages.first_mut() {
         let role = first.get("role").and_then(Value::as_str);
@@ -607,6 +613,8 @@ mod tests {
             json!({ "role": "user", "content": "Conversation:\nhello" }),
         ];
         assert!(summary_request(&messages));
-        assert!(!summary_request(&[json!({ "role": "user", "content": "hello" })]));
+        assert!(!summary_request(&[
+            json!({ "role": "user", "content": "hello" })
+        ]));
     }
 }

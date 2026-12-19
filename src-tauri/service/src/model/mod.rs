@@ -396,6 +396,27 @@ impl OpenRound {
         &mut self.calls[index]
     }
 
+    /// MiniMax can finish a tool block, then send the rest of its JSON on the next
+    /// thinking block. That fragment belongs to the tool that is still open.
+    pub(super) fn absorb_late_tool_delta(&mut self, index: u32, partial: &str) -> bool {
+        if !self.thinking.iter().any(|row| row.index == index) {
+            return false;
+        }
+        let Some(call) = self
+            .calls
+            .iter_mut()
+            .rev()
+            .find(|call| !call.name.is_empty())
+        else {
+            return false;
+        };
+        if !Self::tool_json_open(&call.arguments) {
+            return false;
+        }
+        call.arguments.push_str(partial);
+        true
+    }
+
     /// One tool for this content block. A later delta for the same block appends to it.
     pub(super) fn tool_block(&mut self, block: usize) -> &mut ToolCall {
         if let Some(Some(slot)) = self.block_slots.get(block).copied() {
@@ -421,6 +442,11 @@ impl OpenRound {
         } else {
             Some(std::mem::take(&mut self.pending))
         }
+    }
+
+    fn tool_json_open(arguments: &str) -> bool {
+        let trimmed = arguments.trim();
+        !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_err()
     }
 
     /// A later usage event fills in only the sides it actually reported.

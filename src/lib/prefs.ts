@@ -344,6 +344,20 @@ export function flushComposerDrafts(): void {
   }
 }
 
+/** The folder a saved tab already has for this chat. Empty when the tab has none. */
+export function chatHomeFromTabs(chatId: string, tabs: readonly StoredTabItem[]): string {
+  const id = chatId.trim();
+  if (!id) return "";
+  for (const tab of tabs) {
+    if (tab.kind === "chat" && tab.id === id) return tab.workspace.trim();
+    if (tab.kind === "split") {
+      const index = tab.chatIds.indexOf(id);
+      if (index === 0 || index === 1) return (tab.workspaces[index] ?? "").trim();
+    }
+  }
+  return "";
+}
+
 export function loadConversation(workspace: string): string {
   try {
     const raw = JSON.parse(localStorage.getItem(CONVERSATION_KEY) ?? "");
@@ -819,6 +833,12 @@ function storedTabItem(item: unknown, fallbackWorkspace: string): StoredTabItem 
     activePane: pane,
     leftShare: share,
   };
+}
+
+/** Drop this folder's last-chat pointer when that chat just left. */
+export function clearFolderChatPointer(workspace: string, id: string): void {
+  if (!workspace || !id) return;
+  if (loadConversation(workspace) === id) saveConversation(workspace, "");
 }
 
 export function saveConversation(workspace: string, id: string): void {

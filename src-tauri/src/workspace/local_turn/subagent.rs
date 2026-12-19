@@ -6,7 +6,9 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use super::super::types::DevToolCall;
-use super::context::{context_failure_text, fit_prompt, recover_overflow, Fit};
+use super::context::{
+    append_app_tools_line, context_failure_text, fit_prompt, recover_overflow, Fit,
+};
 use super::drive::{run_tool, stream_round};
 use super::tools::{cap_tool_text, tools_for_child};
 use super::{
@@ -642,10 +644,10 @@ fn subagent_system(
     } else {
         format!("\nJourney knowledge:\n{}", knowledge.trim())
     };
-    format!(
+    append_app_tools_line(&format!(
         "{who}\nWorkspace: {workspace}\nTask: {description}\n{limits}\n{}\nEdit files only with edit_file or write_file. Never change file contents from the shell. Be concise. End with a clear summary of findings or work done.{knowledge_block}",
         permission_system_line(permission)
-    )
+    ))
 }
 
 fn agent_identity(model: &str, child_type: &str) -> String {
@@ -971,6 +973,7 @@ mod tests {
         assert!(prompt.contains("You are Grok (grok-4.6), a explore subagent"));
         assert!(prompt.contains("do not edit files"));
         assert!(prompt.contains("Task: Find parser"));
+        assert!(prompt.contains("Features of the app are function tools"));
         assert!(!prompt.contains("Journey knowledge:"));
         let with_notes = subagent_system(
             "/tmp/app",
