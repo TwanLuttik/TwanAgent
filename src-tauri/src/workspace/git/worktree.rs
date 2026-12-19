@@ -82,9 +82,8 @@ pub fn git_worktrees(target: &GitTarget) -> Result<Vec<GitWorktree>> {
     }
 }
 
-/// Where a new worktree is checked out. `inside` is `<repo>/worktrees/<branch>` for a
-/// project the app owns. `None` is a folder the user opened from somewhere else, so the
-/// checkout goes under the app data directory and the project folder is left alone.
+/// Where a new worktree is checked out. `inside` is only the fallback when the app has
+/// no data directory. Otherwise the checkout lives under that directory, never in the project.
 pub struct WorktreeHome {
     pub inside: bool,
     pub root: PathBuf,
@@ -102,20 +101,12 @@ pub fn worktree_destination(home: &WorktreeHome, branch: &str) -> Result<PathBuf
     Ok(home.root.join(name))
 }
 
-/// A project under the app projects folder keeps worktrees inside itself.
-/// Anything else, including a folder opened from another location, uses app data.
-pub fn worktree_home(main_path: &Path, app_roots: &[&Path], data_dir: &Path) -> WorktreeHome {
-    // `git worktree list` returns the real path. On macOS that drops a `/var` -> `/private/var`
-    // symlink, so compare the resolved folders rather than the path the app stored.
-    let main_real = fs::canonicalize(main_path).unwrap_or_else(|_| main_path.to_path_buf());
-    let owned = app_roots.iter().any(|root| {
-        let root_real = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        crate::paths::is_under(&main_real, &root_real)
-            && main_real
-                .parent()
-                .is_some_and(|parent| crate::paths::same_dir(parent, &root_real))
-    });
-    if owned {
+/// Every project keeps new worktrees under the app data directory.
+/// The projects folder used to mean "put them inside the repo". That filled the
+/// project with a `worktrees/` directory. An empty data directory is a unit test
+/// that never named one, so those checkouts still stay inside the temporary repo.
+pub fn worktree_home(main_path: &Path, _app_roots: &[&Path], data_dir: &Path) -> WorktreeHome {
+    if data_dir.as_os_str().is_empty() {
         return WorktreeHome {
             inside: true,
             root: main_path.join(WORKTREE_DIR),
@@ -187,7 +178,7 @@ fn main_worktree_path(rows: &[GitWorktree]) -> Result<PathBuf> {
         .ok_or_else(|| Error::Other("not a git repository".into()))
 }
 
-/// Where this repository's new worktrees go. An existing checkout keeps its own folder.
+/// Where this repository's new worktrees go.
 fn home_for(target: &GitTarget, main: &Path) -> WorktreeHome {
     let (roots, data_dir) = target
         .worktree_place
@@ -195,6 +186,76 @@ fn home_for(target: &GitTarget, main: &Path) -> WorktreeHome {
         .unwrap_or_else(|| (Vec::new(), PathBuf::new()));
     let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
     worktree_home(main, &root_refs, &data_dir)
+}
+
+fn under_project_worktrees(path: &str, nested: &Path) -> bool {
+    let path = Path::new(path);
+    if crate::paths::is_under(path, nested) {
+        return true;
+    }
+    match (fs::canonicalize(path), fs::canonicalize(nested)) {
+        (Ok(path), Ok(nested)) => crate::paths::is_under(&path, &nested),
+        _ => false,
+    }
+}
+
+fn remove_empty_dir(path: &Path) {
+    let Ok(mut entries) = fs::read_dir(path) else {
+        return;
+    };
+    if entries.next().is_none() {
+        let _ = fs::remove_dir(path);
+    }
+}
+
+/// Move linked checkouts that still sit in `<repo>/worktrees` into the app data folder.
+/// Each pair is the old path and the new path, so chats can follow the folder.
+/// A checkout that will not move is left where it is.
+pub fn relocate_nested_worktrees(target: &GitTarget) -> Result<Vec<(String, String)>> {
+    if target.remote.is_some() {
+        return Ok(Vec::new());
+    }
+    let listed = git_worktrees(target)?;
+    if listed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let main = main_worktree_path(&listed)?;
+    let home = home_for(target, &main);
+    if home.inside {
+        return Ok(Vec::new());
+    }
+    let nested = main.join(WORKTREE_DIR);
+    let mut moved = Vec::new();
+    for row in listed.iter().filter(|row| !row.main && !row.bare) {
+        if !under_project_worktrees(&row.path, &nested) {
+            continue;
+        }
+        let Some(name) = Path::new(&row.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        if name.is_empty() || name == "." || name == ".." || name == WORKTREE_DIR {
+            continue;
+        }
+        let dest = home.root.join(&name);
+        if same_checkout(&row.path, &dest) || dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let Some(dest_str) = dest.to_str().map(str::to_string) else {
+            continue;
+        };
+        if git_run(target, &["worktree", "move", &row.path, &dest_str]).is_err() {
+            continue;
+        }
+        moved.push((row.path.clone(), dest_str));
+    }
+    remove_empty_dir(&nested);
+    Ok(moved)
 }
 
 /// Check `branch` out in this project's worktree folder. `create` makes the branch from HEAD when it is new.

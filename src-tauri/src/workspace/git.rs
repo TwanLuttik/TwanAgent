@@ -34,7 +34,8 @@ pub use pull_request::{
 };
 pub use worktree::{
     external_worktree_root, git_worktree_add, git_worktree_remove, git_worktree_rename,
-    git_worktrees, project_removal, remove_project_worktrees, GitWorktreeAdd, ProjectRemoval,
+    git_worktrees, project_removal, relocate_nested_worktrees, remove_project_worktrees,
+    GitWorktreeAdd, ProjectRemoval,
 };
 #[cfg(test)]
 pub use worktree::{parse_worktree_list, worktree_destination, worktree_home, WorktreeHome};
@@ -50,8 +51,8 @@ pub(super) const WORKTREE_EXCLUDE: &str = "/worktrees/";
 pub struct GitTarget {
     pub root: PathBuf,
     pub(super) remote: Option<RemoteGit>,
-    /// App projects roots and the app data directory. Empty in tests, which keeps
-    /// worktrees inside the temporary repository.
+    /// App projects roots and the app data directory. Empty in tests that never
+    /// name a data directory, which keeps worktrees inside the temporary repository.
     worktree_place: Option<(Vec<PathBuf>, PathBuf)>,
 }
 
@@ -72,7 +73,7 @@ impl GitTarget {
         })
     }
 
-    /// Same as `local`, but a project outside `app_roots` checks worktrees out under `data_dir`.
+    /// Same as `local`, but worktrees are checked out under `data_dir` instead of the project.
     pub fn local_in(workspace: &Path, app_roots: &[PathBuf], data_dir: &Path) -> Result<Self> {
         Ok(Self {
             root: resolve_in_workspace(workspace, "")?,
@@ -1644,24 +1645,25 @@ bare
     }
 
     #[test]
-    fn an_opened_folder_keeps_worktrees_in_app_data() {
+    fn every_project_keeps_worktrees_in_app_data() {
         let projects = Path::new("/Users/me/twanagent-dev/projects");
         let owned = Path::new("/Users/me/twanagent-dev/projects/billing");
         let opened = Path::new("/Users/me/code/billing");
         let data = Path::new("/Users/me/Library/Application Support/app.twanagent.desktop-dev");
-        let inside = worktree_home(owned, &[projects], data);
-        assert!(inside.inside);
-        assert_eq!(
-            inside.root,
-            PathBuf::from("/Users/me/twanagent-dev/projects/billing/worktrees")
-        );
+        let owned_home = worktree_home(owned, &[projects], data);
+        assert!(!owned_home.inside);
+        assert_eq!(owned_home.root, external_worktree_root(data, owned));
+        let owned_dest = worktree_destination(&owned_home, "feat/login").unwrap();
+        assert!(owned_dest.starts_with(data.join("worktrees")));
+        assert!(owned_dest.ends_with("feat-login"));
+        assert!(!owned_dest.starts_with(owned));
         let outside = worktree_home(opened, &[projects], data);
         assert!(!outside.inside);
         let dest = worktree_destination(&outside, "feat/login").unwrap();
         assert!(dest.starts_with(data.join("worktrees")));
         assert!(dest.ends_with("feat-login"));
         assert!(!dest.starts_with(opened));
-        assert_eq!(external_worktree_root(data, opened), outside.root,);
+        assert_eq!(external_worktree_root(data, opened), outside.root);
     }
 
     #[test]
@@ -1671,11 +1673,15 @@ bare
         let added = git_worktree_add(&target, "feat/login", true).unwrap();
         assert!(added.opened.contains("worktrees"));
         assert!(added.opened.contains("feat-login"));
-        assert!(fs::canonicalize(&added.opened)
-            .unwrap()
-            .starts_with(fs::canonicalize(&repo).unwrap()));
-        let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
-        assert!(exclude.lines().any(|line| line.trim() == "/worktrees/"));
+        let opened = fs::canonicalize(&added.opened).unwrap();
+        let repo_real = fs::canonicalize(&repo).unwrap();
+        assert!(
+            !opened.starts_with(&repo_real),
+            "worktree landed inside the project: {}",
+            opened.display()
+        );
+        assert!(opened.starts_with(fs::canonicalize(dir.path().join("app-data")).unwrap()));
+        assert!(!repo.join("worktrees").exists());
         let names: Vec<_> = added
             .worktrees
             .iter()
@@ -1698,6 +1704,35 @@ bare
         assert_eq!(String::from_utf8_lossy(&main_branch.stdout).trim(), "main");
         let again = git_worktree_add(&target, "feat/login", true).unwrap_err();
         assert!(again.to_string().contains("already checked out"));
+    }
+
+    #[test]
+    fn a_worktree_inside_the_project_moves_into_app_data() {
+        let dir = temp_ws();
+        let (repo, target) = owned_repo(&dir);
+        let nested = repo.join("worktrees").join("old");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(repo.join(".git/info/exclude"), "/worktrees/\n").unwrap();
+        let out = Command::new("git")
+            .args(["worktree", "add", "-b", "old", nested.to_str().unwrap()])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fs::write(nested.join("note.txt"), "kept\n").unwrap();
+        let moved = relocate_nested_worktrees(&target).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert!(!nested.exists());
+        let dest = PathBuf::from(&moved[0].1);
+        assert!(dest.starts_with(dir.path().join("app-data").join("worktrees")));
+        assert_eq!(fs::read_to_string(dest.join("note.txt")).unwrap(), "kept\n");
+        assert!(!repo.join("worktrees").exists());
+        let again = relocate_nested_worktrees(&target).unwrap();
+        assert!(again.is_empty());
     }
 
     #[test]
