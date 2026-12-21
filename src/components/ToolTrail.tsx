@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import {
   foldToolTrailRows,
   toolTrailKind,
@@ -499,9 +499,12 @@ function ToolTrailRows({
   trail: SubagentTrail;
 }) {
   const designV2 = useDesignV2();
+  const reduceMotion = useReducedMotion() ?? prefersReducedMotion();
   const [open, setOpen] = useState(false);
   const doneSummary = designV2 && !spinningLast ? summary : "";
   const running = designV2 && !doneSummary;
+  // Only the live window moves. Finished history already has its own open animation.
+  const smooth = running && !reduceMotion;
   const preview = collapsedToolRows(rows);
   const hiddenEarlier = running ? Math.max(0, plainToolCount(rows) - plainToolCount(preview)) : 0;
   const shown = !designV2
@@ -511,7 +514,42 @@ function ToolTrailRows({
       : open
         ? rows
         : preview;
-  const latest = rows[rows.length - 1];
+  const rowKey = (row: (typeof shown)[number], index: number, lineOnly: boolean) =>
+    lineOnly ? `tool-${rows.indexOf(row)}` : `${row.label}-${index}`;
+  // Keys already painted. The first paint stays still; a call that arrives after that grows in.
+  const mountedRows = useRef(false);
+  const shownKeys = useRef(new Set<string>());
+  const toolRows = shown.map((row, i) => {
+    const lineOnly = designV2 && !isSubagentLabel(row.label);
+    const key = rowKey(row, i, lineOnly);
+    return (
+      <ToolRowSlot
+        key={key}
+        collapse={smooth && lineOnly}
+        appear={mountedRows.current && !shownKeys.current.has(key)}
+        fade={!lineOnly && i >= animateFrom}
+      >
+        <ToolCallBlock
+          label={row.label}
+          change={row.change}
+          detail={row.detail}
+          openId={row.openId}
+          children={row.children}
+          lineOnly={lineOnly}
+          trail={trail}
+        />
+      </ToolRowSlot>
+    );
+  });
+  const earlierSeen = useRef(false);
+  const earlierAppear = mountedRows.current && hiddenEarlier > 0 && !earlierSeen.current;
+  useEffect(() => {
+    shownKeys.current = new Set(
+      shown.map((row, i) => rowKey(row, i, designV2 && !isSubagentLabel(row.label))),
+    );
+    earlierSeen.current = hiddenEarlier > 0;
+    mountedRows.current = true;
+  });
   return (
     <div className="mb-3 min-w-0 max-w-full" aria-label="Tool activity">
       <div>
@@ -546,44 +584,96 @@ function ToolTrailRows({
           </ToolCallBody>
         ) : null}
         <div className={doneSummary && shown.length ? "mt-1" : undefined}>
-          {hiddenEarlier > 0 ? (
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-label={open ? "Show the latest tool calls" : `Show ${hiddenEarlier} earlier tool calls`}
-              onClick={() => setOpen((value) => !value)}
-              className="flex items-center gap-2 py-0.5 text-left text-[13px] leading-5 text-muted/80 hover:text-ink"
-            >
-              <Symbol name={open ? "chevron.down" : "chevron.right"} className="size-3 shrink-0" />
-              <span>{open ? "Show latest" : `${hiddenEarlier} earlier`}</span>
-            </button>
-          ) : null}
-        {shown.map((row, i) => {
-          const lineOnly = designV2 && !isSubagentLabel(row.label);
-          return (
-            <motion.div
-              key={lineOnly ? `tool-${rows.indexOf(row)}` : `${row.label}-${i}`}
-              className="min-w-0 max-w-full"
-              initial={!lineOnly && i >= animateFrom ? { opacity: 0, y: 6 } : false}
-              animate={{ opacity: 1, y: 0 }}
-              transition={REVEAL}
-            >
-              <ToolCallBlock
-                label={row.label}
-                change={row.change}
-                detail={row.detail}
-                openId={row.openId}
-                children={row.children}
-                spinning={spinningLast && row === latest && !isSubagentLabel(row.label)}
-                lineOnly={lineOnly}
-                trail={trail}
-              />
-            </motion.div>
-          );
-        })}
+          <AnimatePresence initial={false}>
+            {hiddenEarlier > 0 ? (
+              <ToolRowSlot key="earlier" collapse={smooth} appear={earlierAppear} fade={false}>
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-label={open ? "Show the latest tool calls" : `Show ${hiddenEarlier} earlier tool calls`}
+                  onClick={() => setOpen((value) => !value)}
+                  className="flex items-center gap-2 py-0.5 text-left text-[13px] leading-5 text-muted/80 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:text-ink"
+                >
+                  <Symbol
+                    name="chevron.right"
+                    className={`size-3 shrink-0 transition-transform duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                      open ? "rotate-90" : ""
+                    }`}
+                  />
+                  <span className="tabular-nums">{open ? "Show latest" : `${hiddenEarlier} earlier`}</span>
+                </button>
+              </ToolRowSlot>
+            ) : null}
+          </AnimatePresence>
+          {smooth ? (
+            <AnimatePresence initial={false}>{toolRows}</AnimatePresence>
+          ) : (
+            toolRows
+          )}
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Live tool rows grow and collapse in flow, so the transcript under them eases
+ * instead of jumping. Height stays on the grid track: once open, a folded line
+ * can still get taller without a pixel height locking it shut.
+ */
+function ToolRowSlot({
+  collapse,
+  appear,
+  fade,
+  children,
+}: {
+  /** Design V2 line while the turn is running. Enter and exit change height. */
+  collapse: boolean;
+  /** False for rows already on screen, including the first paint of a chat. */
+  appear: boolean;
+  /** Subagent cards and the older trail fade instead of growing. */
+  fade: boolean;
+  children: ReactNode;
+}) {
+  const present = useIsPresent();
+  const [grown, setGrown] = useState(!appear);
+  useLayoutEffect(() => {
+    if (!collapse) return;
+    if (!present) {
+      setGrown(false);
+      return;
+    }
+    if (grown) return;
+    const frame = requestAnimationFrame(() => setGrown(true));
+    return () => cancelAnimationFrame(frame);
+  }, [collapse, present, grown]);
+
+  if (!collapse) {
+    return (
+      <motion.div
+        className="min-w-0 max-w-full"
+        initial={fade ? { opacity: 0, y: 6 } : false}
+        animate={{ opacity: 1, y: 0 }}
+        transition={REVEAL}
+      >
+        {children}
+      </motion.div>
+    );
+  }
+
+  const open = grown && present;
+  return (
+    <motion.div
+      className={`grid min-w-0 max-w-full transition-[grid-template-rows] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+      }`}
+      initial={appear ? { opacity: 0 } : false}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={REVEAL}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </motion.div>
   );
 }
 
@@ -622,28 +712,64 @@ function ToolLabel({ label }: { label: string }) {
   );
 }
 
-/** The line already on screen when this chat opens stays put. Later calls fade in. */
+/**
+ * The line already on screen when this chat opens stays put.
+ * A folded label that changes while the turn is running rises into place,
+ * and the row eases to the new height instead of blinking blank.
+ */
 function ToolLine({ label }: { label: string }) {
-  const first = useRef(label);
-  return (
-    <motion.span
-      key={label}
-      className={`flex min-w-0 ${wrapsToolLabel(label) ? "flex-1" : ""}`}
-      initial={label === first.current ? false : { opacity: 0 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={REVEAL}
-    >
-      <ToolLabel label={label} />
-    </motion.span>
-  );
-}
+  const reduce = useReducedMotion() ?? prefersReducedMotion();
+  const wrap = wrapsToolLabel(label);
+  const frame = useRef<HTMLSpanElement>(null);
+  const [height, setHeight] = useState<number | null>(null);
+  const [ease, setEase] = useState(false);
 
-function LiveSpinner() {
+  useLayoutEffect(() => {
+    if (reduce) return;
+    const node = frame.current;
+    if (!node) return;
+    const measure = () => {
+      const next = Math.ceil(node.getBoundingClientRect().height);
+      // A row can mount inside a closed slot. Don't lock the line to that empty box.
+      if (next <= 0) return;
+      setHeight((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    const id = requestAnimationFrame(() => setEase(true));
+    return () => {
+      cancelAnimationFrame(id);
+      observer.disconnect();
+    };
+  }, [reduce]);
+
   return (
     <span
-      className="size-2 shrink-0 animate-spin rounded-full border border-ink/35 border-t-transparent"
-      aria-hidden
-    />
+      className={`block min-w-0 max-w-full ${wrap ? "flex-1" : ""} ${
+        ease ? "overflow-hidden transition-[height] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]" : ""
+      }`}
+      style={ease && height != null ? { height } : undefined}
+    >
+      <span ref={frame} className="grid min-w-0">
+        {reduce ? (
+          <ToolLabel label={label} />
+        ) : (
+          <AnimatePresence initial={false}>
+            <motion.span
+              key={label}
+              className="col-start-1 row-start-1 min-w-0"
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={REVEAL}
+            >
+              <ToolLabel label={label} />
+            </motion.span>
+          </AnimatePresence>
+        )}
+      </span>
+    </span>
   );
 }
 
@@ -653,7 +779,6 @@ function ToolCallBlock({
   detail,
   openId = "",
   children = [],
-  spinning = false,
   counts = true,
   lineOnly = false,
   trail,
@@ -663,7 +788,6 @@ function ToolCallBlock({
   detail: string;
   openId?: string;
   children?: ToolTrailRow[];
-  spinning?: boolean;
   /** Child calls keep their own diff, but the parent already shows the total. */
   counts?: boolean;
   /** Design V2. One line, no diff or command body. */
@@ -690,7 +814,6 @@ function ToolCallBlock({
       change={change}
       detail={detail}
       children={children}
-      spinning={spinning}
       counts={counts}
       lineOnly={lineOnly}
       trail={trail}
@@ -703,7 +826,6 @@ function ExpandableToolCall({
   change,
   detail,
   children = [],
-  spinning = false,
   counts = true,
   lineOnly = false,
   trail,
@@ -712,7 +834,6 @@ function ExpandableToolCall({
   change: ToolFileChange | null;
   detail: string;
   children?: ToolTrailRow[];
-  spinning?: boolean;
   counts?: boolean;
   lineOnly?: boolean;
   trail?: SubagentTrail;
@@ -757,11 +878,6 @@ function ExpandableToolCall({
         )}
         {counts && change && (change.additions > 0 || change.deletions > 0) ? (
           <LineChangeCounts additions={change.additions} deletions={change.deletions} />
-        ) : null}
-        {spinning ? (
-          <span className="ml-auto">
-            <LiveSpinner />
-          </span>
         ) : null}
       </button>
       {canOpen ? (
