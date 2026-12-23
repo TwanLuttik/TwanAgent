@@ -236,8 +236,10 @@ fn resolve_claude_auth_with(
     )
 }
 
-/// Saved app key, then the `/login` managed API key, then the OAuth files.
+/// Saved app key, then the `/login` managed API key, then the `ant auth login` profile.
 /// The managed key is an `sk-ant-` API key, so it uses `x-api-key`, not a bearer token.
+/// Claude Code's subscription login (`~/.claude/.credentials.json`) is not used for
+/// model calls: that token is for Claude Code itself, not for other apps.
 fn resolve_claude_sources(
     data_dir: &std::path::Path,
     allow_expired_cli: bool,
@@ -257,7 +259,7 @@ fn resolve_claude_sources(
         });
     }
     let home = home?;
-    if let Some(token) = read_claude_access_token(home) {
+    if let Some(token) = read_cli_access_token(home) {
         return Some(ClaudeAuth {
             token,
             via_cli: true,
@@ -723,6 +725,29 @@ mod tests {
         .expect("saved key");
         assert_eq!(saved.token, "sk-ant-saved");
         assert!(!saved.via_cli);
+    }
+
+    #[test]
+    fn a_claude_code_subscription_login_is_not_used_for_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(
+            home.join(".claude").join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"subscription-token","expiresAt":4102444800000}}"#,
+        )
+        .unwrap();
+        assert!(resolve_claude_sources(dir.path(), false, Some(home), None).is_none());
+        let profiles = home.join(".config").join("anthropic").join("credentials");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::write(
+            profiles.join("default.json"),
+            r#"{"access_token":"profile-token","expires_at":4102444800}"#,
+        )
+        .unwrap();
+        let auth = resolve_claude_sources(dir.path(), false, Some(home), None).expect("profile");
+        assert_eq!(auth.token, "profile-token");
+        assert!(auth.via_cli);
     }
 
     #[test]

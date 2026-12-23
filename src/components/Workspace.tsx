@@ -33,6 +33,7 @@ import { fileNodeMap } from "./workspace/fileNodes";
 import { FilesPane, visibleRange } from "./workspace/FilesPane";
 import { GitPane } from "./workspace/GitPane";
 import { PaneTabs } from "./workspace/PaneTabs";
+import { ContextPane } from "./workspace/ContextPane";
 
 type PaneAct = {
   toggle: (path: string) => void;
@@ -730,6 +731,7 @@ export const Workspace = memo(function Workspace({
               ) : null}
               {tab.kind === "files" ? <StableFiles model={fileModel} act={act} /> : null}
               {tab.kind === "git" ? <StableGit model={gitModel} act={act} /> : null}
+              {tab.kind === "context" ? <ContextPane active={active} /> : null}
             </div>
           );
         })}

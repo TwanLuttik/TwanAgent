@@ -8,8 +8,9 @@ import { loadGitChangesView, saveGitChangesView, type GitChangesView } from "../
 import * as api from "../../lib/tauri";
 import type { GitBranchPullRequest, GitBranches, GitChange, GitCommit, GitIdentity, GitRepoSummary, GitWorktree } from "../../lib/tauri";
 import { useMain } from "../../views/main/context";
+import { MenuItem } from "../ContextMenu";
 import { Symbol } from "../Symbol";
-import { menuSurfaceClass } from "../ui/styles";
+import { PopMenu } from "../composer/PopMenu";
 import { ActionsRow } from "./ActionsRow";
 import { BranchSwitch } from "./BranchSwitch";
 import { ChangeFileRow, ChangeTree, changeLabel } from "./GitChanges";
@@ -143,22 +144,6 @@ export function GitPane({
     void onShow(hash).then(setCommitText).catch((e) => setCommitText(String(e)));
   }
 
-  useEffect(() => {
-    if (!moreOpen) return;
-    function onDoc(ev: MouseEvent) {
-      if (moreRef.current && !moreRef.current.contains(ev.target as Node)) setMoreOpen(false);
-    }
-    function onKey(ev: KeyboardEvent) {
-      if (ev.key === "Escape") setMoreOpen(false);
-    }
-    document.addEventListener("mousedown", onDoc);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [moreOpen]);
-
   const { openBrowserLink } = useMain();
   const pull = useOpenPullRequest({
     workspace: workspacePath,
@@ -223,44 +208,48 @@ export function GitPane({
                   void pull.open("");
                 }}
               />
-              <div className="relative" ref={moreRef}>
-              <GitIconButton
-                label="More"
-                icon="ellipsis"
-                pressed={moreOpen}
-                disabled={busy || shipping}
-                onClick={() => setMoreOpen((open) => !open)}
-              />
-              {moreOpen ? (
-                <div
-                  role="menu"
-                  aria-label="Git actions"
-                  className={`absolute top-full right-0 z-20 mt-1 min-w-[148px] py-1 ${menuSurfaceClass}`}
+              <div ref={moreRef}>
+                <GitIconButton
+                  label="More"
+                  icon="ellipsis"
+                  pressed={moreOpen}
+                  disabled={busy || shipping}
+                  onClick={() => setMoreOpen((open) => !open)}
+                />
+                <PopMenu
+                  open={moreOpen}
+                  anchor={moreRef}
+                  label="Git actions"
+                  align="end"
+                  width={168}
+                  onClose={() => setMoreOpen(false)}
                 >
-                  <GitMenuItem
-                    label="Stash changes"
+                  <MenuItem
                     disabled={changes.length === 0}
                     onClick={() => {
                       setMoreOpen(false);
                       onStash("push");
                     }}
-                  />
-                  <GitMenuItem
-                    label="Pop stash"
+                  >
+                    Stash changes
+                  </MenuItem>
+                  <MenuItem
                     onClick={() => {
                       setMoreOpen(false);
                       onStash("pop");
                     }}
-                  />
-                  <GitMenuItem
-                    label="New branch"
+                  >
+                    Pop stash
+                  </MenuItem>
+                  <MenuItem
                     onClick={() => {
                       setMoreOpen(false);
                       setShowNew(true);
                     }}
-                  />
-                </div>
-              ) : null}
+                  >
+                    New branch
+                  </MenuItem>
+                </PopMenu>
               </div>
             </div>
           ) : null}
@@ -539,28 +528,6 @@ function GitIconButton({
         {label}
       </span>
     </span>
-  );
-}
-
-function GitMenuItem({
-  label,
-  disabled,
-  onClick,
-}: {
-  label: string;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      disabled={disabled}
-      onClick={onClick}
-      className="flex w-full px-2.5 py-1.5 text-left text-[12px] text-ink hover:bg-inset disabled:cursor-default disabled:opacity-40"
-    >
-      {label}
-    </button>
   );
 }
 

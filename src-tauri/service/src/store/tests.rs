@@ -49,6 +49,11 @@ fn an_older_save_keeps_the_finish_time() {
         conversation_summary(&conn, "c1").unwrap().updated_at,
         "2026-04-02T12:00:00Z"
     );
+    save_conversation_suffix_with_usage(&conn, "c1", "", &[], 0, None).unwrap();
+    assert_eq!(
+        conversation_summary(&conn, "c1").unwrap().updated_at,
+        "2026-04-02T12:00:00Z"
+    );
     save_conversation_suffix_with_usage(&conn, "c1", "2026-04-02T12:05:00Z", &[], 0, None).unwrap();
     assert_eq!(
         conversation_summary(&conn, "c1").unwrap().updated_at,

@@ -5,6 +5,7 @@ import {
   canPersistTurn,
   closeDanglingToolCalls,
   hostedChatToOpen,
+  chatKeptAfterReload,
   liveTurnMessages,
   mergeFinishedTranscript,
   mergeHostedTranscript,
@@ -204,6 +205,54 @@ describe("liveTurnMessages", () => {
       "older-chat",
     );
     assert.equal(hostedChatToOpen({ currentId: "", currentInRows: false, preferredId: "older-chat" }), "older-chat");
+  });
+
+  it("does not keep a settled or deleted chat just because its transcript is painted", () => {
+    const rows = [
+      { id: "settled", archived: true },
+      { id: "older", archived: false },
+    ];
+    assert.deepEqual(
+      chatKeptAfterReload({
+        currentId: "settled",
+        rows,
+        preferredId: "older",
+        painted: true,
+        hosted: false,
+      }),
+      { want: "older", keep: false },
+    );
+    assert.deepEqual(
+      chatKeptAfterReload({
+        currentId: "settled",
+        rows,
+        preferredId: "older",
+        painted: true,
+        hosted: true,
+        deleted: true,
+      }),
+      { want: "older", keep: false },
+    );
+    assert.deepEqual(
+      chatKeptAfterReload({
+        currentId: "fresh",
+        rows,
+        preferredId: "older",
+        painted: true,
+        hosted: true,
+      }),
+      { want: "fresh", keep: true },
+    );
+    assert.deepEqual(
+      chatKeptAfterReload({
+        currentId: "older",
+        rows,
+        preferredId: "older",
+        painted: true,
+        hosted: false,
+      }),
+      { want: "older", keep: true },
+    );
   });
 
   it("does not let a disk read replace a live turn's prompt", () => {

@@ -13,7 +13,7 @@ import { sidebarTodoBadge, todosInLatestTurn, type TodoBadge } from "../../lib/t
 import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { GitWorktree } from "../../lib/tauri.ts";
-import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, subscribeWorktreeLists, withLiveWorktreeChats, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeChatsForThreads, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
+import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, recallWorktreeChat, subscribeWorktreeLists, withLiveWorktreeChats, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeChatsForThreads, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
 import { NewChatMenu } from "./AppChrome";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
@@ -177,7 +177,9 @@ export function ProjectsNav({
         },
       ];
     });
-    return sidebarThreads(allProjectGroups, extra).filter((row) =>
+    // A linked checkout is not its own project. Leaving it in the groups paints
+    // its chats again next to the copy under the branch.
+    return sidebarThreads(withoutLinkedWorktrees(allProjectGroups), extra).filter((row) =>
       matchesSidebarQuery(query, row.title, row.project, row.branch, row.preview),
     );
   }, [allProjectGroups, liveConversations, query, worktreeChats, worktreeTick, worktreesByRepo, workspace]);
@@ -354,7 +356,9 @@ export function ProjectsNav({
             row.id === right[index]?.id &&
             row.title === right[index]?.title &&
             row.updated_at === right[index]?.updated_at &&
-            row.archived === right[index]?.archived,
+            row.archived === right[index]?.archived &&
+            (row.preview ?? "") === (right[index]?.preview ?? "") &&
+            (row.model ?? "") === (right[index]?.model ?? ""),
         )
       );
     });
@@ -517,23 +521,60 @@ export function ProjectsNav({
             todoByChat={todoByChat}
             onOpen={(path, id) => void openSidebarChat(path, id)}
             onArchive={(path, id) => {
-              void archiveChats([{ path, id }], true);
-              setWorktreeChats((prev) => settleWorktreeChat(prev, id));
+              setWorktreeChats((prev) => {
+                const next = settleWorktreeChat(prev, id);
+                if (next !== prev) queueMicrotask(() => publishWorktreeChats(next));
+                return next;
+              });
+              void archiveChats([{ path, id }], true).then((failed: { path: string; id: string }[] | undefined) => {
+                if (!(failed ?? []).some((row) => row.id === id && isSameProject(row.path, path))) return;
+                setWorktreeChats((prev) => {
+                  let changed = false;
+                  const next: Record<string, ConversationSummary[]> = {};
+                  for (const [key, rows] of Object.entries(prev)) {
+                    next[key] = rows.map((row) => {
+                      if (row.id !== id || row.archived !== true) return row;
+                      changed = true;
+                      return { ...row, archived: false };
+                    });
+                  }
+                  if (!changed) return prev;
+                  queueMicrotask(() => publishWorktreeChats(next));
+                  return next;
+                });
+              });
             }}
             onDelete={(path, id) => {
               // The checkout list is a second copy. Leaving the id there paints the thread again.
+              const removed: Record<string, ConversationSummary[]> = {};
               forgetWorktreeChat(id);
               setWorktreeChats((prev) => {
                 let changed = false;
                 const next: Record<string, ConversationSummary[]> = {};
                 for (const [key, rows] of Object.entries(prev)) {
                   const kept = rows.filter((row) => row.id !== id);
-                  if (kept.length !== rows.length) changed = true;
+                  if (kept.length !== rows.length) {
+                    changed = true;
+                    removed[key] = rows.filter((row) => row.id === id);
+                  }
                   next[key] = kept;
                 }
+                if (changed) queueMicrotask(() => publishWorktreeChats(next));
                 return changed ? next : prev;
               });
-              void removeChat(id, path);
+              void removeChat(id, path).then((ok: boolean) => {
+                if (ok !== false) return;
+                recallWorktreeChat(id);
+                setWorktreeChats((prev) => {
+                  const next = { ...prev };
+                  for (const [key, rows] of Object.entries(removed)) {
+                    const have = new Set((next[key] ?? []).map((row) => row.id));
+                    next[key] = [...rows.filter((row) => !have.has(row.id)), ...(next[key] ?? [])];
+                  }
+                  queueMicrotask(() => publishWorktreeChats(next));
+                  return next;
+                });
+              });
             }}
           />
         ) : null}

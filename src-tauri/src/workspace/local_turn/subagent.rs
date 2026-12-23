@@ -56,7 +56,7 @@ pub(super) fn spawn_subagent(
     );
     let child_id = uuid::Uuid::new_v4().to_string();
     let model = if model.trim().is_empty() {
-        "grok-4.6".to_string()
+        twanagent_service::xai::DEFAULT_MODEL.to_string()
     } else {
         model.trim().to_string()
     };
@@ -174,7 +174,7 @@ fn drive_subagent(
         .filter(|line| !line.is_empty())
         .unwrap_or("Subagent");
     let model = if request.model.trim().is_empty() {
-        "grok-4.6".to_string()
+        twanagent_service::xai::DEFAULT_MODEL.to_string()
     } else {
         request.model.trim().to_string()
     };
@@ -247,7 +247,7 @@ fn drive_subagent(
                 );
             }
         }
-        let prompt = build_child_prompt(&transcript, compaction.as_ref(), &request.system);
+        let prompt = build_child_prompt(&transcript, compaction.as_ref(), &request.system, &model);
         let extra_tools = tools_for_child(workspace, parent_id, child_type);
         let stream_id = format!("subagent:{child_id}");
         if let Some(turn) = live(parent_id) {
@@ -429,13 +429,16 @@ fn drive_subagent(
             if round_is_empty(&round) {
                 return finish_failed(app, parent_id, child_id, &mut transcript, EMPTY_REPLY);
             }
-            transcript.push(assistant_value(
-                &round.text,
-                &round.reasoning,
-                &[],
-                &round.thinking,
-                &round.reasoning_items,
-                &model,
+            transcript.push(with_content_blocks(
+                assistant_value(
+                    &round.text,
+                    &round.reasoning,
+                    &[],
+                    &round.thinking,
+                    &round.reasoning_items,
+                    &model,
+                ),
+                &round.content_blocks,
             ));
             let summary = summarize_subagent(&transcript);
             emit_subagent(
@@ -447,13 +450,16 @@ fn drive_subagent(
             );
             return format!("Subagent {description} finished:\n{summary}");
         }
-        transcript.push(assistant_value(
-            &round.text,
-            &round.reasoning,
-            &round.tool_calls,
-            &round.thinking,
-            &round.reasoning_items,
-            &model,
+        transcript.push(with_content_blocks(
+            assistant_value(
+                &round.text,
+                &round.reasoning,
+                &round.tool_calls,
+                &round.thinking,
+                &round.reasoning_items,
+                &model,
+            ),
+            &round.content_blocks,
         ));
         emit_subagent(
             app,
@@ -598,7 +604,10 @@ fn child_tool_block(child_type: &str, name: &str) -> Option<String> {
             | "enter_plan_mode"
             | "exit_plan_mode"
     ) || ((child_type == "explore" || child_type == "plan")
-        && matches!(name, "write_file" | "edit_file" | "run_command"));
+        && matches!(
+            name,
+            "write_file" | "edit_file" | "run_command" | "create_chat" | "send_prompt"
+        ));
     if blocked {
         Some(format!(
             "Error: {name} is not available to this {child_type} subagent."
@@ -694,17 +703,29 @@ fn journey_knowledge(data_dir: &Path, workspace: &str, journey_id: Option<&str>)
     .unwrap_or_default()
 }
 
+/// Claude's reply in arrival order, so the child's next request replays it unchanged.
+fn with_content_blocks(mut message: Value, blocks: &[Value]) -> Value {
+    if !blocks.is_empty() {
+        message["content_blocks"] = Value::Array(blocks.to_vec());
+    }
+    message
+}
+
 /// The child prompt is its own system text plus its own transcript.
 /// Tools the child must not use are refused in `child_tool_block` before they run.
 fn build_child_prompt(
     transcript: &[Value],
     compaction: Option<&super::super::types::DevCompaction>,
     system: &str,
+    model: &str,
 ) -> Vec<Value> {
     let held = compaction.map(super::service_compaction);
     let context = twanagent_service::compact::messages_for_context(transcript, held.as_ref());
     let mut messages = vec![json!({ "role": "system", "content": system.trim() })];
-    messages.extend(twanagent_service::compact::api_messages(&context));
+    messages.extend(twanagent_service::compact::api_messages_with(
+        &context,
+        !twanagent_service::compact::history_is_append_only(model),
+    ));
     messages
 }
 
@@ -765,6 +786,17 @@ fn tool_activity_label(call: &DevToolCall) -> String {
                 "Create chat".into()
             } else {
                 format!("Create chat {alias}")
+            }
+        }
+        "send_prompt" => {
+            let alias = str_arg(&args, "alias").trim();
+            let id = str_arg(&args, "id").trim();
+            if !alias.is_empty() && !id.is_empty() {
+                format!("Prompt {alias} {id}")
+            } else if !id.is_empty() {
+                format!("Prompt {id}")
+            } else {
+                "Prompt".into()
             }
         }
         "git_status" => "Git status".into(),
@@ -940,6 +972,9 @@ mod tests {
         );
         assert!(child_tool_block("explore", "grep").is_none());
         assert!(child_tool_block("plan", "web_search").is_none());
+        assert!(child_tool_block("explore", "send_prompt").is_some());
+        assert!(child_tool_block("plan", "create_chat").is_some());
+        assert!(child_tool_block("general-purpose", "send_prompt").is_none());
         assert!(child_tool_block("explore", "update_journey_knowledge").is_some());
     }
 

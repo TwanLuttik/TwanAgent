@@ -173,6 +173,11 @@ export function onConversationCreated(fn: (ev: ConversationCreated) => void): Pr
   return listen<ConversationCreated>("dev-conversation-created", (ev) => fn(ev.payload));
 }
 
+/** Another chat was given a prompt and its turn has started. */
+export function onChatPrompted(fn: (ev: { id: string; workspace: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; workspace: string }>("dev-chat-prompted", (ev) => fn(ev.payload));
+}
+
 export function webSearch(streamId: string, argumentsJson: string): Promise<string> {
   return invoke("web_search", {
     streamId,
@@ -223,6 +228,44 @@ export type ApiCloudUsageProject = {
  */
 export function usageCloud(): Promise<ApiCloudUsageProject[]> {
   return invoke("usage_cloud");
+}
+
+export type ApiContextPart = {
+  id: string;
+  label: string;
+  tokens: number;
+  detail?: string;
+};
+
+/** Estimated prompt split for the context panel. Tokens are not scaled to the provider yet. */
+export type ApiContextInspect = {
+  parts: ApiContextPart[];
+  provider_prompt_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  context_window: number;
+};
+
+/** What the next turn would send, counted by piece. The panel scales this onto the provider total. */
+export function contextInspect(input: {
+  workspace: string;
+  conversationId: string;
+  model?: string;
+  permission?: string;
+  contextWindow?: number;
+  system?: string;
+}): Promise<ApiContextInspect> {
+  const tokens = input.contextWindow && input.contextWindow > 0 ? Math.floor(input.contextWindow) : 0;
+  return invoke("context_inspect", {
+    workspace: input.workspace,
+    conversationId: input.conversationId,
+    conversation_id: input.conversationId,
+    model: input.model ?? "",
+    permission: input.permission ?? "",
+    contextWindow: tokens,
+    context_window: tokens,
+    system: input.system ?? "",
+  });
 }
 
 /** Finish stamps for one chat. Opening a conversation does not read the whole usage history. */

@@ -1090,8 +1090,8 @@ mod journeys;
 pub use conversations::{
     conversation_summary, delete_conversation, get_conversation, get_conversation_head,
     get_conversation_tail, list_conversation_summaries, list_conversations, reorder_conversations,
-    save_conversation, save_conversation_suffix_with_usage, set_archived, set_conversation_archived,
-    set_conversation_compaction,
+    save_conversation, save_conversation_suffix_with_usage, set_archived,
+    set_conversation_archived, set_conversation_compaction,
 };
 pub use journeys::{
     create_journey, delete_journey, get_knowledge, list_journeys, move_conversation,

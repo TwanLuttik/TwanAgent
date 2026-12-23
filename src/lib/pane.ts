@@ -1,4 +1,4 @@
-export type PaneKind = "terminal" | "files" | "git";
+export type PaneKind = "terminal" | "files" | "git" | "context";
 
 export type PaneTab = {
   id: string;
@@ -12,9 +12,10 @@ export type PaneState = {
 };
 
 export const PANE_KINDS: { id: PaneKind; label: string; icon: string }[] = [
-  { id: "terminal", label: "Terminal", icon: "terminal.fill" },
-  { id: "files", label: "Files", icon: "folder.fill" },
-  { id: "git", label: "Git", icon: "arrow.triangle.branch.fill" },
+  { id: "terminal", label: "Terminal", icon: "pane.terminal" },
+  { id: "files", label: "Files", icon: "pane.files" },
+  { id: "git", label: "Git", icon: "pane.git" },
+  { id: "context", label: "Context", icon: "pane.context" },
 ];
 
 export function paneMeta(kind: PaneKind) {
@@ -28,13 +29,6 @@ export function defaultPaneState(): PaneState {
     { id: "git", kind: "git", title: "Git" },
   ];
   return { tabs, activeId: "files" };
-}
-
-export function addableKinds(tabs: PaneTab[]): PaneKind[] {
-  const kinds: PaneKind[] = ["terminal"];
-  if (!tabs.some((t) => t.kind === "files")) kinds.push("files");
-  if (!tabs.some((t) => t.kind === "git")) kinds.push("git");
-  return kinds;
 }
 
 export function nextTerminalTitle(tabs: PaneTab[]): string {

@@ -6,6 +6,8 @@ use serde_json::Value;
 pub const API_URL: &str = "https://api.x.ai/v1/chat/completions";
 pub const CLI_URL: &str = "https://cli-chat-proxy.grok.com/v1/chat/completions";
 pub const KEY_REJECTED: &str = "xAI rejected the API key.";
+/// Model used when a turn, search, or catalog has no id of its own.
+pub const DEFAULT_MODEL: &str = "grok-4.7";
 
 pub fn endpoint(via_cli: bool) -> &'static str {
     if via_cli {

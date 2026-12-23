@@ -24,7 +24,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS, type Transform } from "@dnd-kit/utilities";
 import { GridLoader } from "./GridLoader";
-import { AnchoredMenu } from "./ContextMenu";
+import { AnchoredMenu, MenuItem, MenuSeparator } from "./ContextMenu";
 import { Symbol } from "./Symbol";
 import type { ConversationSummary } from "../lib/tauri";
 import type { ChatPlace } from "../lib/chat-place";
@@ -744,27 +744,21 @@ function ChatContextMenu({
     : archiveCount > 1
       ? `Archive ${archiveCount}`
       : "Archive";
-  const itemClass =
-    "flex h-7 w-full cursor-pointer items-center px-2.5 text-left text-[12px] text-ink/80 transition-colors duration-150 hover:bg-wash";
   return (
     <AnchoredMenu x={x} y={y}>
-      <button
-        type="button"
-        role="menuitem"
+      <MenuItem
         onClick={() => {
           void navigator.clipboard.writeText(id).catch(() => undefined);
           onClose();
         }}
-        className={itemClass}
       >
         Copy ID
-      </button>
-      <button type="button" role="menuitem" onClick={onArchive} className={itemClass}>
-        {archiveLabel}
-      </button>
-      <button type="button" role="menuitem" onClick={onDelete} className={itemClass}>
+      </MenuItem>
+      <MenuItem onClick={onArchive}>{archiveLabel}</MenuItem>
+      <MenuSeparator />
+      <MenuItem danger onClick={onDelete}>
         Delete
-      </button>
+      </MenuItem>
     </AnchoredMenu>
   );
 }

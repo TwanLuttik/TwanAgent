@@ -117,6 +117,9 @@ pub struct DevChatEvent {
     /// OpenAI reasoning items with encrypted_content. Replay them unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_items: Option<Vec<serde_json::Value>>,
+    /// Claude's reply in the order it arrived. Saved on the message and replayed as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_blocks: Option<Vec<serde_json::Value>>,
     /// The conversation the paired server saved. Absent for a local model stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<serde_json::Value>,

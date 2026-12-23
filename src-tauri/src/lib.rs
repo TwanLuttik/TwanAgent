@@ -205,6 +205,7 @@ pub fn run() {
             workspace::local_turn::local_turns,
             workspace::local_turn::local_turn_shell,
             workspace::local_turn::local_turn_plan,
+            workspace::local_turn::inspect::context_inspect,
             grok_cli::grok_plan,
             grok_cli::grok_plan_edit,
             grok_cli::grok_plan_set,

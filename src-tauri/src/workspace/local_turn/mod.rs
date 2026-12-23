@@ -4,6 +4,7 @@
 
 mod context;
 mod drive;
+pub mod inspect;
 mod service_turn;
 mod subagent;
 mod tools;
@@ -124,6 +125,7 @@ fn emit(
             usage: None,
             thinking: None,
             reasoning_items: None,
+            content_blocks: None,
             conversation: saved,
             epoch: 0,
         },
@@ -231,6 +233,12 @@ pub fn local_turn_plan(
 
 fn live(id: &str) -> Option<Arc<LiveTurn>> {
     turns().lock().ok().and_then(|map| map.get(id).cloned())
+}
+
+/// True while that chat's turn is still in this process. A second start would cancel it.
+pub(crate) fn turn_is_running(id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && live(id).is_some()
 }
 
 /// Start the turn and return. Events arrive on `dev-local-turn` until `idle`.
@@ -572,19 +580,13 @@ fn save(
     usage: Option<&super::types::DevChatUsage>,
 ) {
     let dir = super::conv::conv_store_dir(data_dir, workspace);
-    let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    // A prompt or a tool snapshot is not a finished reply. An empty stamp keeps
+    // the clock already stored, so the sidebar does not jump until the turn ends.
     let saved = crate::store::with_conn(&dir, |conn| {
-        crate::store::save_conversation_suffix_with_usage(
-            conn,
-            id,
-            &updated_at,
-            messages,
-            from_index,
-            usage,
-        )
+        crate::store::save_conversation_suffix_with_usage(conn, id, "", messages, from_index, usage)
     });
-    // The sidebar index is not this table. Copy the finish time across, or the
-    // list keeps the stamp from the first prompt.
+    // The sidebar index is not this table. Copy the saved row, including the
+    // clock the store kept. The finish save is what moves that clock.
     if saved.is_ok() {
         let _ = super::conv::index_saved_conversation(data_dir, workspace, id);
     }
@@ -870,6 +872,7 @@ mod tests {
             tool_calls: Vec::new(),
             thinking: Vec::new(),
             reasoning_items: Vec::new(),
+            content_blocks: Vec::new(),
             usage: None,
             error: None,
             streamed_text: false,
@@ -996,6 +999,11 @@ mod tests {
         assert_eq!(prepared.last().unwrap()["content"], "five");
         save(dir.path(), ws, "tail", &prepared, from, None);
         let loaded = stored_messages(dir.path(), ws, "tail");
+        let clock =
+            crate::store::with_conn(&store, |conn| crate::store::get_conversation(conn, "tail"))
+                .unwrap()
+                .updated_at;
+        assert_eq!(clock, "2026-01-01T00:00:00Z");
         assert_eq!(loaded.len(), 5);
         assert_eq!(loaded[0]["content"], "one");
         assert_eq!(loaded[1]["content"], "two");

@@ -35,7 +35,7 @@ const CLAUDE_MODELS: &[(&str, &str, u64, u32, &[&str])] = &[
         "Claude Haiku 5.5",
         1_000_000,
         128_000,
-        &["low", "medium", "high"],
+        &["low", "medium", "high", "xhigh", "max"],
     ),
     (
         "claude-opus-4-8",
@@ -56,21 +56,21 @@ const CLAUDE_MODELS: &[(&str, &str, u64, u32, &[&str])] = &[
         "Claude Opus 4.6",
         1_000_000,
         128_000,
-        &["low", "medium", "high", "xhigh", "max"],
+        &["low", "medium", "high", "max"],
     ),
     (
         "claude-sonnet-4-6",
         "Claude Sonnet 4.6",
         1_000_000,
         64_000,
-        &["low", "medium", "high", "xhigh", "max"],
+        &["low", "medium", "high", "max"],
     ),
     (
         "claude-sonnet-4-5",
         "Claude Sonnet 4.5",
         200_000,
         64_000,
-        &["low", "medium", "high", "xhigh", "max"],
+        &["low", "medium", "high"],
     ),
     (
         "claude-haiku-4-5",
@@ -150,10 +150,29 @@ pub fn max_tokens_for(id: &str) -> u32 {
     }
 }
 
-/// Opus and Sonnet use adaptive thinking. Haiku keeps a fixed budget.
+/// Claude 4.6 and later use adaptive thinking and `output_config.effort`.
+/// Older lines (Haiku 4.5, Sonnet and Opus 4.5 and earlier, Claude 3) only take a
+/// fixed `budget_tokens`. Haiku 5.5 is adaptive: a budget there is a 400.
 pub fn supports_adaptive_thinking(id: &str) -> bool {
     let id = id.trim();
-    is_claude_model(id) && !id.contains("haiku")
+    is_claude_model(id) && !uses_thinking_budget(id)
+}
+
+fn uses_thinking_budget(id: &str) -> bool {
+    const LEGACY: &[&str] = &[
+        "claude-3",
+        "claude-haiku-4",
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-0",
+        "claude-sonnet-4-2",
+        "claude-opus-4-5",
+        "claude-opus-4-1",
+        "claude-opus-4-0",
+        "claude-opus-4-2",
+    ];
+    id == "claude-sonnet-4"
+        || id == "claude-opus-4"
+        || LEGACY.iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// Manual thinking budget for a model that cannot use adaptive thinking.
@@ -176,6 +195,43 @@ pub fn manual_thinking_budget(id: &str, effort: Option<&str>) -> Option<u32> {
             .max(1_024)
             .min(cap.saturating_sub(1)),
     )
+}
+
+/// Effort ids the catalog lists for this model. A dated snapshot uses its family row.
+fn catalog_efforts(id: &str) -> Option<&'static [&'static str]> {
+    let id = id.trim();
+    if let Some(row) = claude_model(id) {
+        return Some(row.4);
+    }
+    let family = id.strip_suffix("-latest").unwrap_or(id);
+    if let Some(row) = claude_model(family) {
+        return Some(row.4);
+    }
+    CLAUDE_MODELS
+        .iter()
+        .find(|(row_id, ..)| id.starts_with(row_id))
+        .map(|row| row.4)
+}
+
+/// Effort to send on an adaptive request. A saved `xhigh` on a model that no
+/// longer lists it becomes `max` or `high`, so the call does not 400.
+fn adaptive_effort<'a>(model: &str, effort: Option<&'a str>) -> Option<&'a str> {
+    let effort = effort.map(str::trim).filter(|value| !value.is_empty())?;
+    let Some(allowed) = catalog_efforts(model) else {
+        return Some(effort);
+    };
+    if allowed.iter().any(|item| *item == effort) {
+        return Some(effort);
+    }
+    if effort == "xhigh" {
+        if allowed.iter().any(|item| *item == "max") {
+            return Some("max");
+        }
+        if allowed.iter().any(|item| *item == "high") {
+            return Some("high");
+        }
+    }
+    None
 }
 
 pub fn http_error_message(status: u16, body: &str) -> String {
@@ -242,6 +298,10 @@ pub fn to_messages_body_with_images(
             continue;
         }
         if role == "assistant" {
+            if let Some(blocks) = replay_content_blocks(&msg) {
+                out.push(serde_json::json!({ "role": "assistant", "content": blocks }));
+                continue;
+            }
             let mut blocks = Vec::new();
             blocks.extend(replay_thinking(msg.get("thinking")));
             let text = content_string(msg.get("content"));
@@ -312,11 +372,178 @@ pub fn to_messages_body_with_images(
         body["system"] = Value::String(system);
     }
     if supports_adaptive_thinking(model) {
-        if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
+        if let Some(effort) = adaptive_effort(model, effort) {
             body["output_config"] = serde_json::json!({ "effort": effort });
         }
     }
+    // Without a breakpoint Claude caches nothing, and every round of a tool loop
+    // pays full price for the whole transcript again. The top-level marker caches
+    // up to the last block, so the next round reads tools, system, and history back.
+    // MiniMax shares this builder and is left as it was.
+    if is_claude_model(model) {
+        body["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+    }
     body
+}
+
+/// The reply as Claude sent it: thinking, text, and tool calls in their original order.
+/// Claude checks that earlier turns come back unchanged. Putting every thinking block
+/// first, or joining text blocks, is an edit, and the reasoning after it is lost.
+/// `None` for a message saved before the order was kept, or one with nothing to send.
+fn replay_content_blocks(msg: &Value) -> Option<Vec<Value>> {
+    let rows = msg.get("content_blocks")?.as_array()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let calls: Vec<&Value> = msg
+        .get("tool_calls")
+        .and_then(|item| item.as_array())
+        .map(|rows| rows.iter().collect())
+        .unwrap_or_default();
+    let mut used = vec![false; calls.len()];
+    let mut out = Vec::new();
+    for row in rows {
+        match row.get("type").and_then(|item| item.as_str()).unwrap_or("") {
+            "thinking" | "redacted_thinking" => {
+                out.extend(replay_thinking(Some(&Value::Array(vec![row.clone()]))));
+            }
+            "text" => {
+                let text = row.get("text").and_then(|item| item.as_str()).unwrap_or("");
+                // Keep the saved characters. Trimming would edit a signed prefix.
+                if !text.is_empty() {
+                    out.push(serde_json::json!({ "type": "text", "text": text }));
+                }
+            }
+            "tool_use" => {
+                let id = row.get("id").and_then(|item| item.as_str()).unwrap_or("");
+                let found = calls.iter().enumerate().find(|(at, call)| {
+                    !used[*at] && call.get("id").and_then(|item| item.as_str()) == Some(id)
+                });
+                if let Some((at, call)) = found {
+                    used[at] = true;
+                    if let Some(block) = tool_use_block(call) {
+                        out.push(block);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // A call the saved order does not name still has to answer its tool result.
+    for (at, call) in calls.iter().enumerate() {
+        if !used[at] {
+            if let Some(block) = tool_use_block(call) {
+                out.push(block);
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn tool_use_block(call: &Value) -> Option<Value> {
+    let (name, arguments) = tool_call_fields(call);
+    if name.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "type": "tool_use",
+        "id": call.get("id").and_then(|item| item.as_str()).unwrap_or(""),
+        "name": name,
+        "input": tool_input(&arguments),
+    }))
+}
+
+/// Where each content block sat in one Claude response.
+/// Thinking and tool blocks are filled in from their own collectors when the round ends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockOrder {
+    rows: Vec<OrderRow>,
+    /// Set by a text or thinking block. A stream with only tool calls has no order to keep.
+    shaped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OrderRow {
+    Text { text: String },
+    Thinking { index: u32 },
+    Tool { index: u32 },
+}
+
+impl BlockOrder {
+    pub fn text_start(&mut self) {
+        self.shaped = true;
+        self.rows.push(OrderRow::Text {
+            text: String::new(),
+        });
+    }
+
+    /// Text belongs to the text block that is open. A delta with no open block
+    /// opens one, so a stream that skips `text` start still keeps the reply.
+    pub fn text(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        if !matches!(self.rows.last(), Some(OrderRow::Text { .. })) {
+            self.text_start();
+        }
+        if let Some(OrderRow::Text { text }) = self.rows.last_mut() {
+            text.push_str(delta);
+        }
+    }
+
+    pub fn thinking_start(&mut self, index: u32) {
+        self.shaped = true;
+        if !self
+            .rows
+            .iter()
+            .any(|row| matches!(row, OrderRow::Thinking { index: seen } if *seen == index))
+        {
+            self.rows.push(OrderRow::Thinking { index });
+        }
+    }
+
+    pub fn tool_start(&mut self, index: u32) {
+        if !self
+            .rows
+            .iter()
+            .any(|row| matches!(row, OrderRow::Tool { index: seen } if *seen == index))
+        {
+            self.rows.push(OrderRow::Tool { index });
+        }
+    }
+
+    /// The saved order. `thinking` holds the blocks worth replaying, by content index.
+    /// `tools` holds the id each tool block was saved under. Empty when there is no order.
+    pub fn blocks(&self, thinking: &[(u32, Value)], tools: &[(u32, String)]) -> Vec<Value> {
+        if !self.shaped {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for row in &self.rows {
+            match row {
+                OrderRow::Text { text } => {
+                    if !text.is_empty() {
+                        out.push(serde_json::json!({ "type": "text", "text": text }));
+                    }
+                }
+                OrderRow::Thinking { index } => {
+                    if let Some((_, block)) = thinking.iter().find(|(at, _)| at == index) {
+                        out.push(block.clone());
+                    }
+                }
+                OrderRow::Tool { index } => {
+                    if let Some((_, id)) = tools.iter().find(|(at, _)| at == index) {
+                        out.push(serde_json::json!({ "type": "tool_use", "id": id }));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Desktop transcripts nest the call under `function`. The server stores `name` and `arguments` flat.
@@ -609,6 +836,10 @@ fn tool_input(arguments: &str) -> Value {
 /// One Anthropic SSE event, after the `data:` prefix. Event names are ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseEvent {
+    /// A text block opened. Its deltas follow as `Delta`.
+    TextStart {
+        index: u32,
+    },
     Delta(String),
     Reasoning(String),
     Usage {
@@ -726,6 +957,7 @@ pub fn parse_sse_data(data: &str) -> Option<SseEvent> {
                         .to_string(),
                 }),
                 "thinking" => Some(SseEvent::ThinkingStart { index }),
+                "text" => Some(SseEvent::TextStart { index }),
                 "redacted_thinking" => Some(SseEvent::RedactedThinking {
                     index,
                     data: block
@@ -871,8 +1103,42 @@ mod tests {
     }
 
     #[test]
-    fn haiku_uses_a_fixed_budget() {
+    fn only_older_lines_use_a_fixed_budget() {
         assert!(supports_adaptive_thinking("claude-opus-4-8"));
+        assert!(supports_adaptive_thinking("claude-haiku-5-5"));
+        assert!(supports_adaptive_thinking("claude-sonnet-4-6"));
+        assert!(supports_adaptive_thinking("claude-opus-5-5"));
+        assert!(!supports_adaptive_thinking("claude-sonnet-4-5-20250929"));
+        assert!(!supports_adaptive_thinking("claude-opus-4-5"));
+        assert!(!supports_adaptive_thinking("claude-3-haiku-20240307"));
+        assert_eq!(
+            manual_thinking_budget("claude-haiku-5-5", Some("high")),
+            None
+        );
+        let haiku = to_messages_body(
+            &serde_json::json!([{ "role": "user", "content": "hi" }]),
+            "claude-haiku-5-5",
+            Some("low"),
+            &serde_json::json!([]),
+        );
+        assert_eq!(haiku["thinking"]["type"], "adaptive");
+        assert_eq!(haiku["output_config"]["effort"], "low");
+        assert_eq!(haiku["cache_control"]["type"], "ephemeral");
+        let opus = to_messages_body(
+            &serde_json::json!([{ "role": "user", "content": "hi" }]),
+            "claude-opus-4-6",
+            Some("xhigh"),
+            &serde_json::json!([]),
+        );
+        assert_eq!(opus["output_config"]["effort"], "max");
+        let sonnet = to_messages_body(
+            &serde_json::json!([{ "role": "user", "content": "hi" }]),
+            "claude-sonnet-4-5",
+            Some("high"),
+            &serde_json::json!([]),
+        );
+        assert_eq!(sonnet["thinking"]["type"], "enabled");
+        assert!(sonnet.get("output_config").is_none());
         assert!(!supports_adaptive_thinking("claude-haiku-4-5"));
         assert_eq!(
             manual_thinking_budget("claude-haiku-4-5", Some("high")),

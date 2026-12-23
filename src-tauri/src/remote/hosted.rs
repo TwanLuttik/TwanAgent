@@ -107,6 +107,7 @@ fn emit_hosted_epoch(
             usage: None,
             thinking: None,
             reasoning_items: None,
+            content_blocks: None,
             conversation,
             epoch,
         },

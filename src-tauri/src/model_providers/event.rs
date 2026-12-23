@@ -18,6 +18,10 @@ pub struct ThinkingBlock {
 /// One piece of a provider stream, after that provider has parsed its own wire format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamPiece {
+    /// A Claude text block opened. Its text follows as `Delta`.
+    TextStart {
+        index: u32,
+    },
     Delta(String),
     Reasoning(String),
     /// `u64::MAX` means "keep the previous count" for that side.
@@ -137,19 +141,39 @@ pub fn apply_tool(tools: &mut ToolAccum, piece: &StreamPiece) {
     }
 }
 
+/// Each named tool block's content index and the id `finished_tools` gives it.
+pub fn tool_ids(tools: &ToolAccum) -> Vec<(u32, String)> {
+    finished_tool_rows_indexed(tools)
+        .into_iter()
+        .map(|(index, call)| (index, call.id))
+        .collect()
+}
+
 pub fn finished_tools(tools: &ToolAccum) -> Vec<DevToolCall> {
+    finished_tool_rows_indexed(tools)
+        .into_iter()
+        .map(|(_, call)| call)
+        .collect()
+}
+
+fn finished_tool_rows_indexed(tools: &ToolAccum) -> Vec<(u32, DevToolCall)> {
     let mut rows = tools.rows.clone();
     rows.sort_by_key(|row| row.index);
     rows.into_iter()
         .filter(|row| !row.name.is_empty())
-        .map(|row| DevToolCall {
-            id: if row.id.is_empty() {
-                format!("tool_{}", row.index)
-            } else {
-                row.id
-            },
-            name: row.name,
-            arguments: row.arguments,
+        .map(|row| {
+            (
+                row.index,
+                DevToolCall {
+                    id: if row.id.is_empty() {
+                        format!("tool_{}", row.index)
+                    } else {
+                        row.id
+                    },
+                    name: row.name,
+                    arguments: row.arguments,
+                },
+            )
         })
         .collect()
 }
@@ -236,6 +260,14 @@ pub fn claim_late_tool_delta(
 
 /// Blocks worth sending back. A thinking block without its signature is dropped.
 pub fn finished_thinking(blocks: &ThinkingAccum) -> Vec<ThinkingBlock> {
+    finished_thinking_indexed(blocks)
+        .into_iter()
+        .map(|(_, block)| block)
+        .collect()
+}
+
+/// `finished_thinking` with each block's content index.
+pub fn finished_thinking_indexed(blocks: &ThinkingAccum) -> Vec<(u32, ThinkingBlock)> {
     let mut rows = blocks.rows.clone();
     rows.sort_by_key(|row| row.index);
     rows.into_iter()
@@ -244,22 +276,28 @@ pub fn finished_thinking(blocks: &ThinkingAccum) -> Vec<ThinkingBlock> {
                 if row.data.is_empty() {
                     return None;
                 }
-                return Some(ThinkingBlock {
-                    kind: "redacted_thinking".into(),
-                    thinking: String::new(),
-                    signature: String::new(),
-                    data: row.data,
-                });
+                return Some((
+                    row.index,
+                    ThinkingBlock {
+                        kind: "redacted_thinking".into(),
+                        thinking: String::new(),
+                        signature: String::new(),
+                        data: row.data,
+                    },
+                ));
             }
             if row.signature.is_empty() {
                 return None;
             }
-            Some(ThinkingBlock {
-                kind: "thinking".into(),
-                thinking: row.thinking,
-                signature: row.signature,
-                data: String::new(),
-            })
+            Some((
+                row.index,
+                ThinkingBlock {
+                    kind: "thinking".into(),
+                    thinking: row.thinking,
+                    signature: row.signature,
+                    data: String::new(),
+                },
+            ))
         })
         .collect()
 }

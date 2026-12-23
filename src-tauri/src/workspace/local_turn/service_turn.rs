@@ -33,8 +33,10 @@ pub(super) fn run(
     let catalog = drive::turn_catalog(data_dir, &request.workspace);
     let _capabilities =
         twanagent_service::capabilities::install_catalog(id, &roots, &home, &catalog);
+    // The context panel reads this after the turn ends and the session guard drops.
+    twanagent_service::capabilities::remember(id);
     let model = if request.model.trim().is_empty() {
-        "grok-4.6".to_string()
+        twanagent_service::xai::DEFAULT_MODEL.to_string()
     } else {
         request.model.trim().to_string()
     };
@@ -329,6 +331,7 @@ fn desktop_tool(name: &str) -> bool {
             | "list_chats"
             | "read_chat"
             | "create_chat"
+            | "send_prompt"
             | "todo_write"
             | "update_journey_knowledge"
             | "enter_plan_mode"
@@ -430,6 +433,7 @@ fn service_round(round: drive::Round) -> twanagent_service::Round {
             .iter()
             .filter_map(|block| serde_json::to_value(block).ok())
             .collect(),
+        content_blocks: round.content_blocks,
     }
 }
 

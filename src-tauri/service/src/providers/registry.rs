@@ -9,7 +9,6 @@ pub enum ProviderId {
 }
 
 /// Window to compact against. A chosen size wins. Otherwise the catalog default.
-/// Grok 4 is 500k. A chat that never picked a window still compacts against that.
 pub fn budget_window(chosen: u64, model: &str) -> u64 {
     if chosen > 0 {
         chosen
@@ -37,18 +36,23 @@ fn catalog_window(model: &str) -> Option<u64> {
     }
 }
 
-/// Grok 4.x accepts 500k tokens. Older or unknown xAI ids have no catalog window.
+/// Catalog window when the chat never picked a size.
+/// Grok 4.5, 4.6, and 4.7 are 500k. Grok 4.3 and Grok 4.20 are 1M. Grok 3 is 131k.
 fn xai_context_window(model: &str) -> Option<u64> {
     let id = model.trim().to_ascii_lowercase();
-    if id.starts_with("grok-4") {
+    if id.starts_with("grok-4.20") || id.starts_with("grok-4.3") {
+        Some(1_000_000)
+    } else if id.starts_with("grok-4") {
         Some(500_000)
+    } else if id.starts_with("grok-3") {
+        Some(131_072)
     } else {
         None
     }
 }
 
 /// Prompt size where this model starts billing the long-context rate.
-/// Grok 4 doubles input, cache, and output at 200k, well below its 500k window.
+/// Grok 4 bills that rate from 200k.
 pub fn long_context_from(model: &str) -> Option<u64> {
     let id = model.trim().to_ascii_lowercase();
     if find(model) == ProviderId::Xai && id.starts_with("grok-4") {
@@ -166,8 +170,21 @@ mod tests {
         assert_eq!(budget_window(0, "claude-opus-4-8"), 1_000_000);
         assert_eq!(budget_window(0, "grok-4.6"), 500_000);
         assert_eq!(budget_window(0, "grok-4.7"), 500_000);
-        assert_eq!(budget_window(0, "grok-3"), 0);
+        assert_eq!(budget_window(0, "grok-4.3"), 1_000_000);
+        assert_eq!(budget_window(0, "grok-4.3-latest"), 1_000_000);
+        assert_eq!(budget_window(0, "grok-4.20-0309-reasoning"), 1_000_000);
+        assert_eq!(
+            budget_window(0, "grok-4.20-non-reasoning-latest"),
+            1_000_000
+        );
+        assert_eq!(budget_window(256_000, "grok-4.3"), 256_000);
+        assert_eq!(budget_window(0, "grok-3"), 131_072);
+        assert_eq!(budget_window(0, "grok-3-mini"), 131_072);
         assert_eq!(long_context_from("grok-4.7"), Some(200_000));
+        assert_eq!(long_context_from("grok-4.3"), Some(200_000));
+        assert_eq!(long_context_from("grok-4.20-0309-reasoning"), Some(200_000));
+        assert_eq!(long_context_from("grok-3"), None);
+        assert_eq!(compact_at("grok-4.3", 1_000_000), 200_000);
         assert_eq!(long_context_from("claude-haiku-4-5"), None);
         assert_eq!(compact_at("grok-4.7", 500_000), 200_000);
         assert_eq!(compact_at("grok-4.7", 32_000), 25_600);

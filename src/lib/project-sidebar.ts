@@ -274,6 +274,20 @@ export function prependChatInGroups(
   return next;
 }
 
+/** Replace one project's chats. A folder that is not a project, such as a linked checkout, is left alone. */
+export function patchProjectConversations(
+  groups: ProjectChatGroup[],
+  path: string,
+  conversations: ConversationSummary[],
+): ProjectChatGroup[] {
+  const idx = groups.findIndex((group) => isSameProject(group.path, path));
+  if (idx < 0) return groups;
+  if (groups[idx]?.conversations === conversations) return groups;
+  const next = groups.slice();
+  next[idx] = { ...next[idx], conversations };
+  return next;
+}
+
 export function upsertProjectGroup(
   groups: ProjectChatGroup[],
   path: string,

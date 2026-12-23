@@ -39,6 +39,9 @@ pub struct Round {
     pub reasoning_items: Vec<Value>,
     /// Signed Anthropic thinking blocks, in stream order. Replay them unchanged.
     pub thinking: Vec<Value>,
+    /// The Claude reply in the order it arrived: thinking, text, and `tool_use` ids.
+    /// Empty when the provider has no block order to keep.
+    pub content_blocks: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,6 +273,7 @@ pub(super) struct OpenRound {
     thinking_ping: bool,
     /// Anthropic thinking blocks, keyed by content-block index, in arrival order.
     thinking: Vec<OpenThinking>,
+    pub(super) order: crate::providers::anthropic::BlockOrder,
 }
 
 impl Default for OpenRound {
@@ -288,6 +292,7 @@ impl Default for OpenRound {
             sse: crate::providers::openai::SseState::default(),
             thinking_ping: false,
             thinking: Vec::new(),
+            order: Default::default(),
         }
     }
 }
@@ -469,7 +474,18 @@ impl OpenRound {
     }
 
     fn finish(self) -> Round {
-        let thinking = self.finished_thinking();
+        let indexed = self.finished_thinking_indexed();
+        let tools: Vec<(u32, String)> = self
+            .block_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                let call = &self.calls[(*slot)?];
+                (!call.name.is_empty()).then(|| (index as u32, call.id.clone()))
+            })
+            .collect();
+        let content_blocks = self.order.blocks(&indexed, &tools);
+        let thinking = indexed.into_iter().map(|(_, block)| block).collect();
         Round {
             text: self.text,
             tool_calls: self
@@ -482,11 +498,12 @@ impl OpenRound {
             reasoning: self.reasoning,
             reasoning_items: self.reasoning_items,
             thinking,
+            content_blocks,
         }
     }
 
-    /// Blocks worth replaying. A thinking block without its signature is dropped.
-    fn finished_thinking(&self) -> Vec<Value> {
+    /// Blocks worth replaying, with their content index. A thinking block without its signature is dropped.
+    fn finished_thinking_indexed(&self) -> Vec<(u32, Value)> {
         let mut rows = self.thinking.clone();
         rows.sort_by_key(|row| row.index);
         rows.into_iter()
@@ -495,19 +512,25 @@ impl OpenRound {
                     if row.data.is_empty() {
                         return None;
                     }
-                    return Some(serde_json::json!({
-                        "type": "redacted_thinking",
-                        "data": row.data,
-                    }));
+                    return Some((
+                        row.index,
+                        serde_json::json!({
+                            "type": "redacted_thinking",
+                            "data": row.data,
+                        }),
+                    ));
                 }
                 if row.signature.is_empty() {
                     return None;
                 }
-                Some(serde_json::json!({
-                    "type": "thinking",
-                    "thinking": row.thinking,
-                    "signature": row.signature,
-                }))
+                Some((
+                    row.index,
+                    serde_json::json!({
+                        "type": "thinking",
+                        "thinking": row.thinking,
+                        "signature": row.signature,
+                    }),
+                ))
             })
             .collect()
     }
@@ -724,6 +747,7 @@ pub(super) fn failed(name: &str, status: reqwest::StatusCode, body: &str) -> Rou
         reasoning: String::new(),
         reasoning_items: Vec::new(),
         thinking: Vec::new(),
+        content_blocks: Vec::new(),
     }
 }
 

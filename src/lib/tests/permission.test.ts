@@ -34,6 +34,7 @@ describe("permission policy", () => {
     assert.equal(toolDeniedByPermission("read-only", "write_file"), "Error: write_file is blocked in read-only mode.");
     assert.equal(toolDeniedByPermission("read-only", "edit_file"), "Error: edit_file is blocked in read-only mode.");
     assert.equal(toolDeniedByPermission("read-only", "run_command"), "Error: run_command is blocked in read-only mode.");
+    assert.equal(toolDeniedByPermission("read-only", "send_prompt"), "Error: send_prompt is blocked in read-only mode.");
     assert.equal(toolDeniedByPermission("read-only", "read_file"), null);
     assert.equal(toolDeniedByPermission("read-only", "web_search"), null);
     assert.equal(toolDeniedByPermission("read-only", "todo_write"), null);

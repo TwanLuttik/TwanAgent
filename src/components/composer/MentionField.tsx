@@ -15,7 +15,7 @@ import {
 import { attachmentFilesFromClipboard, imageSpans } from "../../lib/image";
 import { FileIcon } from "../FileIcon";
 import { Symbol } from "../Symbol";
-import { menuPanelClass, popoverClass } from "../ui/styles";
+import { menuItemClass, menuPanelClass, popoverClass } from "../ui/styles";
 import { MODEL_MENU_EASE } from "./menuEase";
 
 /** Caret box inside a textarea, so the mention menu can sit just above it. */
@@ -168,7 +168,7 @@ export function MentionMenu({
               event.preventDefault();
               onPick(item);
             }}
-            className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-[5px] px-2 text-left text-[13px] hover:bg-wash ${
+            className={`${menuItemClass} h-7 cursor-pointer ${
               current ? "bg-select font-medium text-ink" : "text-ink/80"
             }`}
           >

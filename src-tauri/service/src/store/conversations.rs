@@ -365,7 +365,8 @@ pub fn save_conversation_suffix_with_usage(
 }
 
 /// The sidebar clock is when the chat last finished. An older payload, such as the
-/// first prompt still held in memory, must not replace that.
+/// first prompt still held in memory, must not replace that. An empty stamp is a
+/// mid-turn save and leaves the stored clock alone.
 fn keep_later_timestamp(stored: Option<&str>, incoming: &str) -> String {
     let incoming = incoming.trim();
     let Some(stored) = stored.map(str::trim).filter(|value| !value.is_empty()) else {

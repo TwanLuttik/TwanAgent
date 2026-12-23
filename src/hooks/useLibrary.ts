@@ -28,13 +28,14 @@ import {
   prependProjectChat,
   removeProjectGroup,
   renameConversationInGroups,
+  patchProjectConversations,
   toggleCollapsedProject,
   upsertProjectGroup,
   type ProjectChatGroup,
 } from "../lib/all-projects";
 import { parseChatUsage, putChatUsage, usageToPersist, type ChatUsage } from "../lib/context";
 import { displayProjectMentions, mentionProjectsNow } from "../lib/project-mention";
-import { acceptCreatedChat, forgetChatCheckout, rememberChatCheckout } from "../lib/worktree";
+import { acceptCreatedChat, chatCheckout, forgetChatCheckout, markWorktreeChatSettled, rememberChatCheckout } from "../lib/worktree";
 import { closeEditorTab, emptyEditor, requestCloseEditorTab, selectChatTab, type EditorState } from "../lib/editor";
 import { insertCompactionEvent } from "../lib/compact";
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedFollowSignal, hostedRejoinView, hostedRunningStartedAt, hostedStatusIsTool, hostedTurnStopped, hostedTurnWasReplaced, registerHostedTailReset, type HostedTailFrame } from "../lib/hosted";
@@ -1797,14 +1798,15 @@ async function archiveChats(targets: { path: string; id: string }[], archived = 
     seen.add(key);
     return true;
   });
-  const failed: string[] = [];
+  const failed: { path: string; id: string }[] = [];
   for (const row of rows) {
     const ok = await archiveChat(row.id, archived, row.path);
-    if (!ok) failed.push(row.id);
+    if (!ok) failed.push(row);
   }
   if (failed.length && failed.length < rows.length) {
     setFlash({ kind: "err", text: `Archived ${rows.length - failed.length} of ${rows.length} chats.` });
   }
+  return failed;
 }
 
 async function archiveChat(id: string, archived = true, path = workspace): Promise<boolean> {
@@ -1819,22 +1821,34 @@ async function archiveChat(id: string, archived = true, path = workspace): Promi
     if (turn) turn.abort();
     else if (runningId === id) abortRef.current?.abort();
   }
+  // Paint the settle before the save. A fetch that started earlier must not put the row back.
+  markWorktreeChatSettled(id, archived);
+  let previous: boolean | undefined;
+  const paint = (flag: boolean) => {
+    const patch = (rows: ConversationSummary[]) =>
+      rows.map((row) => (row.id === id ? { ...row, archived: flag } : row));
+    if (isSameProject(path, workspaceRef.current)) {
+      setConversations((rows) => {
+        if (previous === undefined) previous = rows.find((row) => row.id === id)?.archived;
+        return patch(rows);
+      });
+      return;
+    }
+    setAllProjectGroups((prev) => {
+      const group = prev.find((row) => isSameProject(row.path, path));
+      if (previous === undefined) previous = group?.conversations.find((row) => row.id === id)?.archived;
+      if (!group) return prev;
+      return patchProjectConversations(prev, path, patch(group.conversations));
+    });
+  };
+  paint(archived);
   try {
     await api.archiveConversation(path, id, archived);
   } catch (e) {
+    paint(previous === true);
+    markWorktreeChatSettled(id, previous === true);
     setFlash({ kind: "err", text: String(e) });
     return false;
-  }
-  const patch = (rows: ConversationSummary[]) =>
-    rows.map((row) => (row.id === id ? { ...row, archived } : row));
-  if (isSameProject(path, workspace)) {
-    setConversations(patch);
-  } else {
-    setAllProjectGroups((prev) =>
-      upsertProjectGroup(prev, path, {
-        conversations: patch(prev.find((group) => isSameProject(group.path, path))?.conversations ?? []),
-      }),
-    );
   }
   if (!archived) return true;
   setOpenTabs((prev) => {
@@ -1848,10 +1862,11 @@ async function archiveChat(id: string, archived = true, path = workspace): Promi
   return true;
 }
 
-async function removeChat(id: string, path = workspace) {
-  if (!path) return;
+async function removeChat(id: string, path = workspace): Promise<boolean> {
+  if (!path) return false;
   deletedIdsRef.current.add(id);
   forgetSidebarChat(id);
+  const checkout = chatCheckout(id);
   forgetChatCheckout(id);
   setUnseenFinished((prev) => clearUnseenFinished(prev, id));
   setPendingByChat((prev) => {
@@ -1868,7 +1883,14 @@ async function removeChat(id: string, path = workspace) {
     delete next[id];
     return next;
   });
-  await api.deleteConversation(path, id);
+  try {
+    await api.deleteConversation(path, id);
+  } catch (e) {
+    deletedIdsRef.current.delete(id);
+    if (checkout) rememberChatCheckout(id, checkout);
+    setFlash({ kind: "err", text: String(e) });
+    return false;
+  }
   if (loadConversation(path) === id) saveConversation(path, "");
   if (isSameProject(path, workspace)) {
     if (activeId === id || activeIdRef.current === id) {
@@ -1881,14 +1903,17 @@ async function removeChat(id: string, path = workspace) {
       setConversations((rows) => rows.filter((r) => r.id !== id));
     }
   } else {
-    setAllProjectGroups((prev) =>
-      upsertProjectGroup(prev, path, {
-        conversations: (prev.find((group) => isSameProject(group.path, path))?.conversations ?? []).filter(
-          (row) => row.id !== id,
-        ),
-      }),
-    );
+    setAllProjectGroups((prev) => {
+      const group = prev.find((row) => isSameProject(row.path, path));
+      if (!group) return prev;
+      return patchProjectConversations(
+        prev,
+        path,
+        group.conversations.filter((row) => row.id !== id),
+      );
+    });
   }
+  return true;
 }
 
 type PersistPayload = {
@@ -1992,12 +2017,17 @@ async function writePersisted(id: string, payload: PersistPayload) {
     return;
   }
   setAllProjectGroups((groups) =>
-    renameConversationInGroups(groups, id, {
-      ...summary,
-      journey_id: journeyId,
-      sort_order: sortOrder,
-      archived: archivedFlag,
-    }).groups,
+    renameConversationInGroups(
+      groups,
+      id,
+      {
+        ...summary,
+        journey_id: journeyId,
+        sort_order: sortOrder,
+        archived: archivedFlag,
+      },
+      ws,
+    ).groups,
   );
 }
 

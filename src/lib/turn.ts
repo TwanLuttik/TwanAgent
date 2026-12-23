@@ -125,6 +125,41 @@ export function hostedChatToOpen(input: {
 }
 
 /**
+ * Which chat a list reload should leave on screen.
+ * An archived or deleted row is not it, even when that transcript is already painted.
+ * A chat the list has not caught up with stays, so a reload cannot open an older one over it.
+ */
+export function chatKeptAfterReload(input: {
+  currentId: string;
+  rows: readonly { id: string; archived?: boolean }[];
+  preferredId: string;
+  painted: boolean;
+  hosted: boolean;
+  deleted?: boolean;
+}): { want: string; keep: boolean } {
+  const preferredLive = input.rows.some((row) => row.id === input.preferredId && row.archived !== true)
+    ? input.preferredId
+    : "";
+  if (input.deleted || !input.currentId) return { want: preferredLive, keep: false };
+  const current = input.rows.find((row) => row.id === input.currentId);
+  if (current?.archived === true) {
+    return { want: preferredLive === input.currentId ? "" : preferredLive, keep: false };
+  }
+  const currentLive = Boolean(current);
+  if (input.hosted) {
+    const want = hostedChatToOpen({
+      currentId: input.currentId,
+      currentInRows: currentLive,
+      preferredId: preferredLive,
+    });
+    if (currentLive) return { want: input.currentId, keep: input.painted };
+    return { want, keep: true };
+  }
+  if (currentLive) return { want: input.currentId, keep: input.painted };
+  return { want: input.currentId, keep: true };
+}
+
+/**
  * The server copy of a hosted chat can be older than the prompt already on
  * screen. Status frames do not carry messages, and a stopped turn may save
  * only the first prompt. Keep the transcript that has the newer prompt.

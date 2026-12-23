@@ -142,6 +142,12 @@ export function MenuSeparator() {
   return <div role="separator" className="mx-1.5 my-1 h-px bg-line/50" />;
 }
 
+export function MenuLabel({ children }: { children: ReactNode }) {
+  return (
+    <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold tracking-[0.04em] text-muted uppercase">{children}</p>
+  );
+}
+
 export function MenuItem({
   danger,
   disabled,

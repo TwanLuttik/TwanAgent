@@ -1,10 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
 import type { GitWorktree } from "../../lib/tauri";
+import { MenuItem, MenuLabel, MenuSeparator } from "../ContextMenu";
 import { Symbol } from "../Symbol";
-import { menuSurfaceClass } from "../ui/styles";
-
-const GIT_MENU_EASE = [0.22, 1, 0.36, 1] as const;
+import { PopChoice, PopMenu } from "../composer/PopMenu";
 
 export function BranchSwitch({
   current,
@@ -38,7 +36,6 @@ export function BranchSwitch({
   const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState(false);
   const [draft, setDraft] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const here = worktrees.find((row) => sameGitPath(row.path, workspace)) ?? null;
@@ -52,22 +49,6 @@ export function BranchSwitch({
     worktrees.map((row) => (row.detached ? "" : row.branch || "")).filter(Boolean),
   );
   const otherBranches = names.filter((name) => name !== current && !checkedOut.has(name));
-
-  useEffect(() => {
-    if (!open) return;
-    function onDoc(ev: MouseEvent) {
-      if (ref.current && !ref.current.contains(ev.target as Node)) setOpen(false);
-    }
-    function onKey(ev: KeyboardEvent) {
-      if (ev.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDoc);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   useEffect(() => {
     if (naming) field.current?.focus();
@@ -87,7 +68,7 @@ export function BranchSwitch({
   }
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative">
       <button
         ref={button}
         type="button"
@@ -109,35 +90,28 @@ export function BranchSwitch({
         {behind > 0 ? <span className="shrink-0 text-[10px] font-medium text-warn">↓{behind}</span> : null}
         {canOpen ? <Symbol name="chevron.down" className={`size-2.5 shrink-0 text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`} /> : null}
       </button>
-      <GitPopMenu open={open} anchor={button} label="Branches and worktrees">
-        <div className="max-h-72 overflow-auto py-1">
+      <PopMenu open={open} anchor={button} label="Branches and worktrees" width="anchor" onClose={close}>
+        <div className="max-h-72 overflow-auto">
           {worktrees.length ? (
             <>
-              <p className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold tracking-[0.04em] text-muted uppercase">Worktrees</p>
+              <MenuLabel>Worktrees</MenuLabel>
               {worktrees.map((row) => {
                 const selected = sameGitPath(row.path, workspace);
                 const name = row.detached ? "detached" : row.branch || folderName(row.path);
                 return (
-                  <div key={row.path} className="group/wt flex items-center pr-1 hover:bg-wash">
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
+                  <div key={row.path} className="group/wt relative">
+                    <PopChoice
+                      label={name}
+                      meta={row.main ? "main" : folderName(row.path)}
+                      icon="arrow.triangle.branch"
                       title={row.path}
-                      disabled={selected}
-                      onClick={() => {
+                      selected={selected}
+                      onPick={() => {
+                        if (selected) return;
                         close();
                         onOpenWorktree(row.path);
                       }}
-                      className={`flex h-7 min-w-0 flex-1 items-center gap-2 px-2.5 text-left text-[12px] disabled:opacity-100 ${
-                        selected ? "font-medium text-ink" : "text-ink/80"
-                      }`}
-                    >
-                      <Symbol name="arrow.triangle.branch" className={`size-3.5 shrink-0 ${selected ? "text-accent" : "text-muted"}`} />
-                      <span className="min-w-0 flex-1 truncate">{name}</span>
-                      <span className="shrink-0 text-[10px] font-normal text-muted">{row.main ? "main" : folderName(row.path)}</span>
-                      <Symbol name="checkmark" className={`size-3 shrink-0 text-accent ${selected ? "opacity-100" : "opacity-0"}`} />
-                    </button>
+                    />
                     {!row.main && !selected ? (
                       <button
                         type="button"
@@ -145,7 +119,7 @@ export function BranchSwitch({
                         title="Remove worktree"
                         disabled={busy}
                         onClick={() => onRemoveWorktree(row.path)}
-                        className="flex size-5 shrink-0 items-center justify-center rounded text-muted opacity-0 hover:bg-wash-strong hover:text-err group-hover/wt:opacity-100 disabled:opacity-40"
+                        className="absolute top-1 right-1 z-10 flex size-5 items-center justify-center rounded text-muted opacity-0 hover:bg-wash-strong hover:text-err group-hover/wt:opacity-100 disabled:opacity-40"
                       >
                         <Symbol name="xmark" className="size-3" />
                       </button>
@@ -157,110 +131,58 @@ export function BranchSwitch({
           ) : null}
           {otherBranches.length ? (
             <>
-              <p className={`px-2.5 pb-0.5 text-[10px] font-semibold tracking-[0.04em] text-muted uppercase ${worktrees.length ? "pt-2" : "pt-1"}`}>
-                Branches
-              </p>
+              <MenuLabel>Branches</MenuLabel>
               {otherBranches.map((name) => (
-                <button
+                <MenuItem
                   key={name}
-                  type="button"
-                  role="menuitem"
-                  title={upstream && name === current ? upstream : undefined}
                   onClick={() => {
                     close();
                     onSwitch(name);
                   }}
-                  className="flex h-7 w-full items-center gap-2 px-2.5 text-left text-[12px] text-ink/80 transition-colors duration-150 hover:bg-wash"
                 >
                   <Symbol name="arrow.triangle.branch" className="size-3.5 shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate">{name}</span>
-                </button>
+                  <span className="min-w-0 flex-1 truncate" title={upstream && name === current ? upstream : undefined}>
+                    {name}
+                  </span>
+                </MenuItem>
               ))}
             </>
           ) : null}
           {!worktrees.length && !otherBranches.length ? (
-            <p className="px-2.5 py-2 text-[12px] text-muted">No other branches</p>
+            <p className="px-2 py-2 text-[12px] text-muted">No other branches</p>
           ) : null}
         </div>
-        <div className="border-t border-line/20 p-1">
-          {naming ? (
-            <div className="px-1 py-0.5">
-              <input
-                ref={field}
-                value={draft}
-                aria-label="New worktree name"
-                placeholder="feat/name"
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    createWorktree();
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setNaming(false);
-                    setDraft("");
-                  }
-                }}
-                className="h-7 w-full bg-transparent px-1.5 text-[12px] text-ink outline-none placeholder:text-muted"
-              />
-            </div>
-          ) : (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={busy}
-              onClick={() => setNaming(true)}
-              className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-ink/80 hover:bg-wash disabled:opacity-40"
-            >
-              <Symbol name="plus" className="size-3.5 shrink-0 text-accent" />
-              <span className="min-w-0 flex-1 truncate">New worktree</span>
-            </button>
-          )}
-        </div>
-      </GitPopMenu>
+        <MenuSeparator />
+        {naming ? (
+          <input
+            ref={field}
+            value={draft}
+            aria-label="New worktree name"
+            placeholder="feat/name"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.stopPropagation();
+                createWorktree();
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setNaming(false);
+                setDraft("");
+              }
+            }}
+            className="h-7 w-full rounded-[5px] bg-transparent px-2 text-[13px] text-ink outline-none placeholder:text-muted"
+          />
+        ) : (
+          <MenuItem disabled={busy} onClick={() => setNaming(true)}>
+            <Symbol name="plus" className="size-3.5 shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 truncate">New worktree</span>
+          </MenuItem>
+        )}
+      </PopMenu>
     </div>
-  );
-}
-
-function GitPopMenu({
-  open,
-  anchor,
-  label,
-  children,
-}: {
-  open: boolean;
-  anchor: RefObject<HTMLElement | null>;
-  label: string;
-  children: ReactNode;
-}) {
-  const [above, setAbove] = useState(false);
-  useLayoutEffect(() => {
-    if (!open) return;
-    const frame = anchor.current?.getBoundingClientRect();
-    if (!frame) return;
-    setAbove(frame.bottom + 280 > window.innerHeight && frame.top > 280);
-  }, [open, anchor]);
-  return (
-    <AnimatePresence>
-      {open ? (
-        <motion.div
-          role="menu"
-          aria-label={label}
-          initial={{ opacity: 0, y: above ? 6 : -6 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: above ? 6 : -6 }}
-          transition={{ duration: 0.16, ease: GIT_MENU_EASE }}
-          className={`absolute right-0 left-0 z-30 overflow-hidden ${menuSurfaceClass} ${
-            above ? "bottom-full mb-1 origin-bottom" : "top-full mt-1 origin-top"
-          }`}
-        >
-          {children}
-        </motion.div>
-      ) : null}
-    </AnimatePresence>
   );
 }
 

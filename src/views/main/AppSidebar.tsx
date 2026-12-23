@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { AnchoredMenu } from "../../components/ContextMenu";
 import { Symbol } from "../../components/Symbol";
+import { PopChoice, PopMenu } from "../../components/composer/PopMenu";
 import { headerBarClass, isWindows, WindowButtons } from "../../components/WindowButtons";
 import { isSameProject, nestGroupedProjects, toggleProjectFavorite, type SidebarChatOrder } from "../../lib/all-projects";
 import { projectKey } from "../../lib/core";
@@ -263,24 +263,7 @@ function SidebarOrderButton({
   onChange: (next: SidebarChatOrder) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    function onDoc(ev: MouseEvent) {
-      if (buttonRef.current?.contains(ev.target as Node)) return;
-      setOpen(false);
-    }
-    function onKey(ev: KeyboardEvent) {
-      if (ev.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDoc);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
   const finished = order === "finished";
   return (
     <>
@@ -291,42 +274,31 @@ function SidebarOrderButton({
         aria-haspopup="menu"
         aria-expanded={open}
         title="Chat order"
-        onClick={() => {
-          const box = buttonRef.current?.getBoundingClientRect();
-          if (box) setPos({ x: box.left, y: box.bottom + 4 });
-          setOpen((value) => !value);
-        }}
+        onClick={() => setOpen((value) => !value)}
         className={`flex size-7 items-center justify-center rounded-[6px] hover:bg-wash ${
           finished ? "text-accent" : "text-ink"
         }`}
       >
         <Symbol name="ellipsis" className="size-3.5" />
       </button>
-      {open && pos ? (
-        <AnchoredMenu x={pos.x} y={pos.y} label="Chat order">
-          {(
-            [
-              ["manual", "Manual order"],
-              ["finished", "Newest finished"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              role="menuitemradio"
-              aria-checked={order === value}
-              onClick={() => {
-                onChange(value);
-                setOpen(false);
-              }}
-              className="flex w-full items-center justify-between gap-4 px-2.5 py-1.5 text-left text-[13px] text-ink/80 hover:bg-inset"
-            >
-              <span>{label}</span>
-              {order === value ? <Symbol name="checkmark" className="size-3.5 text-accent" /> : null}
-            </button>
-          ))}
-        </AnchoredMenu>
-      ) : null}
+      <PopMenu open={open} anchor={buttonRef} label="Chat order" width={200} onClose={() => setOpen(false)}>
+        {(
+          [
+            ["manual", "Manual order"],
+            ["finished", "Newest finished"],
+          ] as const
+        ).map(([value, label]) => (
+          <PopChoice
+            key={value}
+            label={label}
+            selected={order === value}
+            onPick={() => {
+              onChange(value);
+              setOpen(false);
+            }}
+          />
+        ))}
+      </PopMenu>
     </>
   );
 }

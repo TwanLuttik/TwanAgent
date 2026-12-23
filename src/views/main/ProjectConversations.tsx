@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ConversationList } from "../../components/ConversationList";
-import { chatSelectionKey, sidebarTodoKey } from "../../lib/all-projects";
+import { chatSelectionKey, isSameProject, sidebarTodoKey } from "../../lib/all-projects";
 import { pullRequestForBranch, type ChatPlace, type ChatPullRequest } from "../../lib/chat-place";
 import { conversationActivityLabel } from "../../lib/core";
 import type { ConversationSummary } from "../../lib/tauri";
@@ -73,6 +73,7 @@ export function ProjectConversations({
     runningTurns,
     unseenFinished,
     openListedChat,
+    workspace,
   } = useSidebar();
   const actions = useRef({
     archiveChat,
@@ -122,7 +123,8 @@ export function ProjectConversations({
     },
     [runningTurns, todoByChat, path],
   );
-  const listActiveId = conversations.some((row) => row.id === activeId) ? activeId : "";
+  const listActiveId =
+    (!path || isSameProject(path, workspace)) && conversations.some((row) => row.id === activeId) ? activeId : "";
   const selectedIds = useMemo(() => {
     if (!path || !selectedKeys) return undefined;
     const ids = new Set<string>();

@@ -292,9 +292,9 @@ fn list_conversations_blocking(
             .filter(|row| !is_local_cloud_draft(row))
             .collect());
     }
-    // The index is written when the prompt is saved. The project database moves
+    // A prompt save leaves the clock alone. The project database moves
     // `updated_at` when the turn finishes. Read that clock, or the sidebar stays
-    // on the first prompt.
+    // on the previous finish.
     let fresh = load_summaries(data_dir, workspace)?;
     if crate::appdb::sidebar_cached(&conn, workspace)? {
         let cached = crate::appdb::sidebar_for(&conn, workspace)?.0;
@@ -842,6 +842,70 @@ mod tests {
         assert_eq!(
             rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
             ["other", "kept"]
+        );
+    }
+
+    #[test]
+    fn a_prompt_save_keeps_the_sidebar_clock_until_the_reply_finishes() {
+        let dir = temp_ws();
+        let data = dir.path();
+        let ws = data.join("proj").to_string_lossy().into_owned();
+        let store_dir = super::conv_store_dir(data, &ws);
+        let mut older = plain("older");
+        older.updated_at = "2026-04-02T09:00:00Z".into();
+        let mut live = plain("live");
+        live.updated_at = "2026-04-01T09:00:00Z".into();
+        store::with_conn(&store_dir, |conn| {
+            store::save_conversation(conn, &older)?;
+            store::save_conversation(conn, &live)?;
+            Ok(())
+        })
+        .unwrap();
+        super::refresh_sidebar(data, &ws);
+        let listed = super::list_conversations_blocking(data, &ws, false).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .find(|row| row.id == "live")
+                .unwrap()
+                .updated_at,
+            "2026-04-01T09:00:00Z"
+        );
+
+        store::with_conn(&store_dir, |conn| {
+            store::save_conversation_suffix_with_usage(conn, "live", "", &[], 0, None)
+        })
+        .unwrap();
+        super::index_saved_conversation(data, &ws, "live").unwrap();
+        let during = super::list_conversations_blocking(data, &ws, false).unwrap();
+        assert_eq!(
+            during
+                .iter()
+                .find(|row| row.id == "live")
+                .unwrap()
+                .updated_at,
+            "2026-04-01T09:00:00Z"
+        );
+
+        store::with_conn(&store_dir, |conn| {
+            store::save_conversation_suffix_with_usage(
+                conn,
+                "live",
+                "2026-04-02T10:12:00Z",
+                &[],
+                0,
+                None,
+            )
+        })
+        .unwrap();
+        let finished = super::list_conversations_blocking(data, &ws, false).unwrap();
+        assert_eq!(
+            finished
+                .iter()
+                .find(|row| row.id == "live")
+                .unwrap()
+                .updated_at,
+            "2026-04-02T10:12:00Z"
         );
     }
 }

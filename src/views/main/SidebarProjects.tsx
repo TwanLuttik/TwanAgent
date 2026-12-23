@@ -4,6 +4,7 @@ import {
   archiveTargets,
   chatSelectionKey,
   focusedProjectGroups,
+  sameChatSelection,
   groupOwningPath,
   isSameProject,
   matchesSidebarQuery,
@@ -26,10 +27,19 @@ import { publishProjectGroups, useProjectGroups } from "../../lib/project-groups
 import type { TodoBadge } from "../../lib/todo";
 import * as api from "../../lib/tauri";
 import type { ConversationSummary, GitWorktree } from "../../lib/tauri";
-import { groupProjectsByWorktree, publishWorktreeChats, type WorktreeChild } from "../../lib/worktree.ts";
+import { groupProjectsByWorktree, publishWorktreeChats, worktreeSidebarChats, type WorktreeChild } from "../../lib/worktree.ts";
 import { useApp } from "../../state/app-state";
 import { ProjectConversations } from "./ProjectConversations";
 import { useSidebar } from "./context";
+
+function chatIdsOnOtherProjects(groups: readonly { path: string; conversations: { id: string }[] }[], path: string) {
+  const ids = new Set<string>();
+  for (const group of groups) {
+    if (isSameProject(group.path, path)) continue;
+    for (const row of group.conversations) if (row.id) ids.add(row.id);
+  }
+  return ids;
+}
 
 /** Projects grouped the way the sidebar used to list them, with their chats underneath. */
 export function SidebarProjects({
@@ -108,6 +118,38 @@ export function SidebarProjects({
 
   const searching = query.trim().length > 0;
   const nested = useMemo(() => nestGroupedProjects(groups, projectGroups), [groups, projectGroups]);
+  const listedKey = useMemo(() => {
+    const keys: string[] = [];
+    const push = (path: string, rows: { id: string }[]) => {
+      for (const row of rows) keys.push(chatSelectionKey(path, row.id));
+    };
+    for (const group of groups) {
+      push(group.path, group.conversations);
+      for (const member of nested.byGroup.get(projectKey(group.path)) ?? []) push(member.path, member.conversations);
+    }
+    for (const [path, rows] of Object.entries(worktreeChats)) push(path, rows);
+    return keys.join("\n");
+  }, [groups, nested, worktreeChats]);
+  // A deleted chat must leave the selection. An empty list is a load gap, not proof it is gone.
+  useEffect(() => {
+    const live = new Set(listedKey.split("\n").filter(Boolean));
+    setPicked((prev) => {
+      if (!prev.length) return prev;
+      const next = prev.filter((row) => {
+        if (live.has(chatSelectionKey(row.path, row.id))) return true;
+        const known =
+          groups.some((group) => isSameProject(group.path, row.path)) ||
+          [...nested.byGroup.values()].some((members) => members.some((member) => isSameProject(member.path, row.path))) ||
+          Object.keys(worktreeChats).some((path) => isSameProject(path, row.path));
+        return !known;
+      });
+      if (next.length === prev.length) return prev;
+      if (pickAnchor.current && !next.some((row) => sameChatSelection(row, pickAnchor.current!))) {
+        pickAnchor.current = next[0] ?? null;
+      }
+      return next;
+    });
+  }, [listedKey, groups, nested, worktreeChats]);
   const activeFocus = sidebarFocusPath(focusPath, groups);
   const focusOwner = groupOwningPath(activeFocus, projectGroups);
   const listedGroups = focusedProjectGroups(nested.top, focusOwner || activeFocus);
@@ -192,8 +234,16 @@ export function SidebarProjects({
         const memberArchived = Boolean(archiveOpenRef.current[projectKey(member.path)]);
         push(member.path, visibleConversations(member.conversations, memberArchived));
       }
+      const listedOnProject = new Set(group.conversations.map((row) => row.id));
+      const listedElsewhere = chatIdsOnOtherProjects(groups, group.path);
       for (const child of worktreesFor(group.path) ?? []) {
-        push(child.path, visibleConversations(worktreeChatsRef.current[projectKey(child.path)] ?? [], false));
+        push(
+          child.path,
+          visibleConversations(
+            worktreeSidebarChats(child.path, worktreeChatsRef.current, listedOnProject, listedElsewhere),
+            false,
+          ),
+        );
       }
     }
     return out;
@@ -215,15 +265,18 @@ export function SidebarProjects({
     const targets = archiveTargets(selected, { path, id });
     setPicked([]);
     pickAnchor.current = null;
-    void archiveChats(targets, archived).then(() => {
-      const touched = new Set(targets.map((row) => projectKey(row.path)));
+    void archiveChats(targets, archived).then((failed: { path: string; id: string }[] | undefined) => {
+      const missed = new Set((failed ?? []).map((row) => chatSelectionKey(row.path, row.id)));
+      const applied = targets.filter((row) => !missed.has(chatSelectionKey(row.path, row.id)));
+      if (!applied.length) return;
+      const touched = new Set(applied.map((row) => projectKey(row.path)));
       setWorktreeChats((prev) => {
         if (!Object.keys(prev).some((key) => touched.has(key))) return prev;
         const next = { ...prev };
         for (const key of touched) {
           if (!next[key]) continue;
           next[key] = next[key].map((row) => {
-            const hit = targets.some((target) => target.id === row.id && projectKey(target.path) === key);
+            const hit = applied.some((target) => target.id === row.id && projectKey(target.path) === key);
             return hit ? { ...row, archived } : row;
           });
         }
@@ -324,14 +377,18 @@ export function SidebarProjects({
       onDeleteGroup={(path) => void deleteGroup(path)}
       worktreesFor={worktreesFor}
       onRemoveWorktree={removeWorktree}
-      renderWorktree={(child, owner) => (
+      renderWorktree={(child, owner) => {
+        const owned = worktreeSidebarChats(
+          child.path,
+          worktreeChats,
+          new Set(owner.conversations.map((row) => row.id)),
+          chatIdsOnOtherProjects(groups, owner.path),
+        );
+        return (
         <div>
           <ProjectConversations
-            conversations={orderSidebarChats(
-              visibleConversations(worktreeChats[projectKey(child.path)] ?? [], false),
-              chatOrder,
-            )}
-            subagentChats={(worktreeChats[projectKey(child.path)] ?? []).filter((row) => row.kind === "subagent")}
+            conversations={orderSidebarChats(visibleConversations(owned, false), chatOrder)}
+            subagentChats={owned.filter((row) => row.kind === "subagent")}
             path={child.path}
             place={{
               branch: child.branch,
@@ -351,7 +408,8 @@ export function SidebarProjects({
             onArchiveSelected={(id, archived) => archiveSelected(child.path, id, archived, pickedRef.current)}
           />
         </div>
-      )}
+        );
+      }}
       renderList={(group, { showArchived, place }) => (
         <ProjectConversations
           conversations={orderSidebarChats(visibleConversations(group.conversations, showArchived), chatOrder)}

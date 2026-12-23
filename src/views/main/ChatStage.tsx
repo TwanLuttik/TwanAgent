@@ -110,6 +110,7 @@ export function ChatStage() {
   const [paneResizing, setPaneResizing] = useState(false);
   // Off until the user opens or closes, so a pane that loads open does not slide in.
   const [paneMotion, setPaneMotion] = useState(false);
+  const paneAvailable = Boolean(paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden);
   function slidePane(collapsed: boolean) {
     const reduce =
       typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -301,7 +302,7 @@ export function ChatStage() {
           )}
           </div>
         </div>
-        {paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden && paneCollapsed ? (
+        {paneAvailable && paneCollapsed ? (
           <button
             type="button"
             aria-label="Show files"
@@ -312,7 +313,7 @@ export function ChatStage() {
             <Symbol name="sidebar.right" className="size-3.5" />
           </button>
         ) : null}
-        {paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden ? (
+        {paneAvailable ? (
           <div
             ref={paneSlotRef}
             data-pane-sliding={paneSliding ? "" : undefined}

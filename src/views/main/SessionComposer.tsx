@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Composer } from "../../components/Composer";
 import { bumpFileRefresh } from "../../lib/file-structure";
 import * as api from "../../lib/tauri";
@@ -74,8 +74,11 @@ export const SessionComposer = memo(function SessionComposer({
   const { setFlash } = useApp();
   const groupMembers = useGroupMembers(workspace);
   const projectGroups = useProjectGroups();
-  const [creatingWorktree, setCreatingWorktree] = useState(false);
   const [checkingOut, setCheckingOut] = useState(0);
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const checkoutLock = useRef(false);
+  const createLock = useRef(false);
   const [runServer, setRunServer] = useState("");
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   void worktreeTick;
@@ -87,36 +90,42 @@ export const SessionComposer = memo(function SessionComposer({
       String(messages.find((item: { role: string; content?: string | null }) => item.role === "user")?.content ?? ""),
     );
   async function openPullRequest(number: number) {
-    if (!workspace || creatingWorktree || checkingOut || !number) return;
+    const here = workspace;
+    if (!here || createLock.current || checkoutLock.current || !number) return;
     // A checkout that is already here just opens. The spinner is for the fetch.
     const branch = `pr/${number}`;
-    const already = worktreeListsFor(workspace).some((row) => row.branch === branch);
+    const already = worktreeListsFor(here).some((row) => row.branch === branch);
+    checkoutLock.current = true;
     if (!already) setCheckingOut(number);
     try {
-      const added = await api.gitPullRequestCheckout(workspace, number);
-      publishWorktreeList(workspace, added.worktrees);
+      const added = await api.gitPullRequestCheckout(here, number);
+      if (workspaceRef.current !== here) return;
+      publishWorktreeList(here, added.worktrees);
       bumpFileRefresh();
       if (added.opened) applyWorkspace(added.opened);
     } catch (err) {
-      setFlash({ kind: "err", text: String(err) });
+      if (workspaceRef.current === here) setFlash({ kind: "err", text: String(err) });
     } finally {
+      checkoutLock.current = false;
       setCheckingOut(0);
     }
   }
   async function createWorktree(branch: string) {
     // An empty name still checks out a folder. A later reply replaces that branch.
+    const here = workspace;
     const name = branch.trim() || suggestedWorktree || provisionalWorktreeName();
-    if (!workspace || creatingWorktree) return;
-    setCreatingWorktree(true);
+    if (!here || createLock.current || checkoutLock.current) return;
+    createLock.current = true;
     try {
-      const added = await api.gitWorktreeAdd(workspace, name, true);
-      publishWorktreeList(workspace, added.worktrees);
+      const added = await api.gitWorktreeAdd(here, name, true);
+      if (workspaceRef.current !== here) return;
+      publishWorktreeList(here, added.worktrees);
       bumpFileRefresh();
       if (added.opened) applyWorkspace(added.opened);
     } catch (err) {
-      setFlash({ kind: "err", text: String(err) });
+      if (workspaceRef.current === here) setFlash({ kind: "err", text: String(err) });
     } finally {
-      setCreatingWorktree(false);
+      createLock.current = false;
     }
   }
   const focused = placement !== "thread" && (!boundId || boundId === activeId);

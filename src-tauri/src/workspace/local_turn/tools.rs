@@ -278,6 +278,59 @@ pub(super) fn list_group_chats(
         archived,
         current_id,
     )
+    .map(|listed| {
+        append_linked_chats(
+            data_dir,
+            workspace,
+            store_key(workspace, workspace_key).as_str(),
+            archived,
+            current_id,
+            &listed,
+        )
+    })
+}
+
+fn append_linked_chats(
+    data_dir: &Path,
+    workspace: &Path,
+    here: &str,
+    archived: bool,
+    current_id: &str,
+    listed: &str,
+) -> String {
+    let mut lines = Vec::new();
+    for row in repo_checkouts(workspace, data_dir, &[]) {
+        if row.bare {
+            continue;
+        }
+        let key = super::super::paths::path_string(Path::new(&row.path));
+        if key == here {
+            continue;
+        }
+        let Ok(found) =
+            super::super::group_chats::list_project_chats(data_dir, &key, archived, current_id)
+        else {
+            continue;
+        };
+        if found.is_empty() || found == "No chats." {
+            continue;
+        }
+        let branch = row.branch.clone().unwrap_or_default();
+        for line in found.lines() {
+            let id = line.split('\t').next().unwrap_or("");
+            if id.is_empty() || listed.lines().any(|row| row.split('\t').next() == Some(id)) {
+                continue;
+            }
+            lines.push(format!("{line}\t{branch}"));
+        }
+    }
+    if lines.is_empty() {
+        return listed.to_string();
+    }
+    if listed.is_empty() || listed == "No chats." {
+        return lines.join("\n");
+    }
+    format!("{listed}\n{}", lines.join("\n"))
 }
 
 pub(super) fn read_group_chat(
@@ -294,11 +347,17 @@ pub(super) fn read_group_chat(
             str_arg(args, "id"),
         );
     }
-    super::super::group_chats::read_project_chat(
+    let id = str_arg(args, "id");
+    let here = store_key(workspace, workspace_key);
+    let store = checkout_store(
         data_dir,
-        store_key(workspace, workspace_key).as_str(),
-        str_arg(args, "id"),
-    )
+        workspace,
+        here.as_str(),
+        &[],
+        id,
+        str_arg(args, "worktree"),
+    )?;
+    super::super::group_chats::read_project_chat(data_dir, &store, id)
 }
 
 /// Where a new project chat runs. A blank name stays in `workspace`.
@@ -456,6 +515,209 @@ pub(super) fn create_group_chat(
     } else {
         Ok(line)
     }
+}
+
+pub(super) fn checkout_store(
+    data_dir: &Path,
+    workspace: &Path,
+    here: &str,
+    app_roots: &[PathBuf],
+    id: &str,
+    worktree: &str,
+) -> Result<String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(Error::Other("chat id is empty".into()));
+    }
+    let named = worktree.trim();
+    let checkouts = repo_checkouts(workspace, data_dir, app_roots);
+    if !named.is_empty() {
+        let Some(hit) = checkouts.iter().find(|row| checkout_named(row, named)) else {
+            return Err(Error::Other(format!("no checkout named {named}")));
+        };
+        return Ok(super::super::paths::path_string(Path::new(&hit.path)));
+    }
+    let here = if here.trim().is_empty() {
+        super::super::paths::path_string(workspace)
+    } else {
+        here.to_string()
+    };
+    if chat_stored(data_dir, &here, id) {
+        return Ok(here);
+    }
+    let mut found = Vec::new();
+    for row in &checkouts {
+        if row.bare {
+            continue;
+        }
+        let key = super::super::paths::path_string(Path::new(&row.path));
+        if key == here || found.contains(&key) {
+            continue;
+        }
+        if chat_stored(data_dir, &key, id) {
+            found.push(key);
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(Error::Other(format!("no chat {id} in this project"))),
+        _ => Err(Error::Other(
+            "that chat id is on more than one checkout. Pass worktree.".into(),
+        )),
+    }
+}
+
+fn chat_stored(data_dir: &Path, workspace: &str, id: &str) -> bool {
+    super::super::group_chats::read_project_chat(data_dir, workspace, id).is_ok()
+}
+
+fn repo_checkouts(
+    workspace: &Path,
+    data_dir: &Path,
+    app_roots: &[PathBuf],
+) -> Vec<super::super::git::GitWorktree> {
+    let target = if data_dir.as_os_str().is_empty() {
+        super::super::git::GitTarget::local(workspace)
+    } else {
+        super::super::git::GitTarget::local_in(workspace, app_roots, data_dir)
+    };
+    match target {
+        Ok(target) => super::super::git::git_worktrees(&target).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn checkout_named(row: &super::super::git::GitWorktree, name: &str) -> bool {
+    if row
+        .branch
+        .as_deref()
+        .is_some_and(|branch| branch.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    let folder = Path::new(&row.path)
+        .file_name()
+        .map(|item| item.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if folder.eq_ignore_ascii_case(name) {
+        return true;
+    }
+    folder.eq_ignore_ascii_case(&name.replace('/', "-"))
+}
+
+pub(super) fn send_group_prompt(
+    app: &AppHandle,
+    data_dir: &Path,
+    workspace: &Path,
+    workspace_key: &str,
+    args: &serde_json::Map<String, Value>,
+    conversation_id: &str,
+    model: &str,
+    effort: &str,
+    context_window: Option<u64>,
+    permission: &str,
+    service_tier: &str,
+) -> Result<String> {
+    let message = str_arg(args, "message");
+    let id = str_arg(args, "id").trim();
+    if !id.is_empty() && id == conversation_id.trim() {
+        return Err(Error::Other("that is this chat".into()));
+    }
+    if super::turn_is_running(id) {
+        return Err(Error::Other("that chat is already running".into()));
+    }
+    let prompted = if let Some(layout) = super::super::group::layout(workspace) {
+        super::super::group_chats::prompt_member_chat(
+            data_dir,
+            &layout,
+            str_arg(args, "alias"),
+            id,
+            message,
+            conversation_id,
+        )?
+    } else {
+        let roots = {
+            let state = app.state::<crate::state::AppState>();
+            vec![
+                state.projects_root.clone(),
+                state.legacy_projects_root.clone(),
+            ]
+        };
+        let here = store_key(workspace, workspace_key);
+        let store = checkout_store(
+            data_dir,
+            workspace,
+            here.as_str(),
+            &roots,
+            id,
+            str_arg(args, "worktree"),
+        )?;
+        super::super::group_chats::prompt_project_chat(
+            data_dir,
+            &store,
+            id,
+            message,
+            conversation_id,
+        )?
+    };
+    let member = PathBuf::from(&prompted.created.workspace);
+    let (
+        chosen_model,
+        chosen_effort,
+        chosen_permission,
+        chosen_window,
+        journey_id,
+        chat_id,
+        workspace_key,
+    ) = {
+        let summary = &prompted.created.summary;
+        (
+            stored_or(summary.model.as_deref(), model),
+            stored_or(summary.effort.as_deref(), effort),
+            stored_or(summary.permission.as_deref(), permission),
+            summary.context_window.or(context_window),
+            summary.journey_id.clone(),
+            summary.id.clone(),
+            prompted.created.workspace.clone(),
+        )
+    };
+    spawn_local_turn(
+        app,
+        data_dir,
+        &member,
+        LocalTurnStart {
+            workspace: workspace_key.clone(),
+            conversation_id: chat_id.clone(),
+            messages: prompted.messages,
+            model: chosen_model,
+            effort: chosen_effort,
+            context_window: chosen_window,
+            permission: chosen_permission,
+            system: String::new(),
+            journey_id,
+            allow_spawn: true,
+            service_tier: service_tier.to_string(),
+        },
+    );
+    let _ = app.emit(
+        "dev-chat-prompted",
+        json!({
+            "id": chat_id,
+            "workspace": workspace_key,
+        }),
+    );
+    Ok(format!(
+        "{}\nThe prompt was sent. This chat does not wait for the reply.",
+        created_chat_line(&prompted.created)
+    ))
+}
+
+fn stored_or(stored: Option<&str>, fallback: &str) -> String {
+    stored
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
 }
 
 fn folder_name(path: &str) -> String {
@@ -694,6 +956,99 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "main");
+    }
+
+    #[test]
+    fn a_prompt_reaches_a_chat_stored_on_a_linked_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        let repo = projects.join("billing");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("README.md"), "hi").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "--local", "commit.gpgsign", "false"]);
+        git(&["config", "user.email", "dev@example.com"]);
+        git(&["config", "user.name", "Dev"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+        let data = dir.path().join("app-data");
+        let branch = place_for_new_chat(&repo, &data, &[projects.clone()], "fix/issue-5").unwrap();
+        let store = crate::workspace::paths::path_string(&branch.workspace);
+        let created = crate::workspace::group_chats::create_project_chat(
+            &data,
+            &store,
+            "Issue 5",
+            "The hash router is wrong.",
+            "",
+            "",
+            None,
+            "",
+        )
+        .unwrap();
+        let here = crate::workspace::paths::path_string(&repo);
+        let store =
+            checkout_store(&data, &repo, &here, &[projects], &created.summary.id, "").unwrap();
+        let prompted = crate::workspace::group_chats::prompt_project_chat(
+            &data,
+            &store,
+            &created.summary.id,
+            "Fix the router.",
+            "current-chat",
+        )
+        .unwrap();
+        assert_eq!(prompted.created.workspace, store);
+        let text =
+            crate::workspace::group_chats::read_project_chat(&data, &store, &created.summary.id)
+                .unwrap();
+        assert!(text.contains("The hash router is wrong."), "{text}");
+        assert!(text.contains("Fix the router."), "{text}");
+        let on_main = crate::workspace::group_chats::list_project_chats(
+            &data,
+            &crate::workspace::paths::path_string(&repo),
+            false,
+            "",
+        )
+        .unwrap_or_default();
+        assert!(
+            !on_main.contains(&created.summary.id),
+            "the issue chat must stay on its worktree, not the main checkout: {on_main}"
+        );
+        let listed = list_group_chats(
+            &data,
+            &repo,
+            &crate::workspace::paths::path_string(&repo),
+            &serde_json::Map::new(),
+            "current-chat",
+        )
+        .unwrap();
+        assert!(listed.contains(&created.summary.id), "{listed}");
+        assert!(listed.contains("Issue 5"), "{listed}");
+        assert!(listed.contains("fix/issue-5"), "{listed}");
+        let mut read_args = serde_json::Map::new();
+        read_args.insert(
+            "id".into(),
+            serde_json::Value::String(created.summary.id.clone()),
+        );
+        let read = read_group_chat(
+            &data,
+            &repo,
+            &crate::workspace::paths::path_string(&repo),
+            &read_args,
+        )
+        .unwrap();
+        assert!(read.contains("Fix the router."), "{read}");
     }
 
     #[test]

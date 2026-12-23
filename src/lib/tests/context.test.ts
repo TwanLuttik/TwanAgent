@@ -97,8 +97,13 @@ describe("contextWindowForModel", () => {
   });
 
   it("falls back by model family when the catalog has no window", () => {
+    assert.equal(contextWindowForModel("grok-4.7"), 500000);
     assert.equal(contextWindowForModel("grok-4.6"), 500000);
     assert.equal(contextWindowForModel("grok-4.5"), 500000);
+    assert.equal(contextWindowForModel("grok-4.3"), 1_000_000);
+    assert.equal(contextWindowForModel("grok-4.3-latest"), 1_000_000);
+    assert.equal(contextWindowForModel("grok-4.20-0309-reasoning"), 1_000_000);
+    assert.equal(contextWindowForModel("grok-4.20-non-reasoning-latest"), 1_000_000);
     assert.equal(contextWindowForModel("grok-3-mini"), 131072);
     assert.equal(contextWindowForModel("unknown-model"), 500000);
     assert.equal(contextWindowForModel("claude-sonnet-4-6"), 200_000);

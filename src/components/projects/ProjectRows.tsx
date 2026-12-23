@@ -5,7 +5,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS, type Transform } from "@dnd-kit/utilities";
 import type { ProjectGit } from "../../lib/project-git";
 import type { WorktreeChild } from "../../lib/worktree.ts";
-import { AnchoredMenu } from "../ContextMenu";
+import { AnchoredMenu, MenuItem, MenuSeparator } from "../ContextMenu";
 import { Symbol } from "../Symbol";
 import { MachineHover } from "./MachineHover";
 
@@ -146,23 +146,14 @@ export function WorktreeContextMenu({
 }) {
   return (
     <AnchoredMenu x={x} y={y} label={name}>
-      <button
-        type="button"
-        role="menuitem"
-        onClick={onNewChat}
-        className="flex w-full px-2.5 py-1.5 text-left text-[13px] text-ink/80 hover:bg-inset"
-      >
-        New chat
-      </button>
+      <MenuItem onClick={onNewChat}>New chat</MenuItem>
       {onDelete ? (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onDelete}
-          className="flex w-full px-2.5 py-1.5 text-left text-[13px] text-err hover:bg-inset"
-        >
-          Delete
-        </button>
+        <>
+          <MenuSeparator />
+          <MenuItem danger onClick={onDelete}>
+            Delete
+          </MenuItem>
+        </>
       ) : null}
     </AnchoredMenu>
   );

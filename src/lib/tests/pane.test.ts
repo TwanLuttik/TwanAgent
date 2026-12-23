@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  addableKinds,
   closePane,
   defaultPaneState,
   nextTerminalTitle,
@@ -14,7 +13,7 @@ import {
 function tabsOf(kinds: Array<PaneTab["kind"] | [PaneTab["kind"], string]>): PaneTab[] {
   return kinds.map((entry, i) => {
     const kind = typeof entry === "string" ? entry : entry[0];
-    const title = typeof entry === "string" ? (kind === "terminal" ? "Terminal" : kind === "files" ? "Files" : "Git") : entry[1];
+    const title = typeof entry === "string" ? (kind === "terminal" ? "Terminal" : kind === "files" ? "Files" : kind === "git" ? "Git" : "Context") : entry[1];
     return { id: `${kind}-${i}`, kind, title };
   });
 }
@@ -30,16 +29,6 @@ describe("defaultPaneState", () => {
     assert.equal(state.tabs.find((t) => t.kind === "files")?.title, "Files");
     assert.equal(state.tabs.find((t) => t.kind === "git")?.title, "Git");
     assert.equal(state.tabs.find((t) => t.kind === "terminal")?.title, "Terminal");
-  });
-});
-
-describe("addableKinds", () => {
-  it("always offers Terminal, and Files/Git only when that kind is closed", () => {
-    const all = defaultPaneState().tabs;
-    assert.deepEqual(addableKinds(all), ["terminal"]);
-    assert.deepEqual(addableKinds(all.filter((t) => t.kind !== "files")), ["terminal", "files"]);
-    assert.deepEqual(addableKinds(all.filter((t) => t.kind !== "git")), ["terminal", "git"]);
-    assert.deepEqual(addableKinds([]), ["terminal", "files", "git"]);
   });
 });
 
@@ -74,12 +63,17 @@ describe("openPane", () => {
     assert.notEqual(added.id, start.tabs[0].id);
   });
 
-  it("selects the existing Files or Git tab instead of duplicating it", () => {
+  it("selects the existing Files, Git, or Context tab instead of duplicating it", () => {
     const start = defaultPaneState();
     const files = start.tabs.find((t) => t.kind === "files")!;
     const again = openPane(start, "files");
     assert.equal(again.tabs.length, 3);
     assert.equal(again.activeId, files.id);
+
+    const context = openPane(start, "context");
+    assert.equal(context.tabs.length, 4);
+    assert.equal(context.activeId, "context");
+    assert.equal(openPane(context, "context").tabs.length, 4);
 
     const withoutGit = { ...start, tabs: start.tabs.filter((t) => t.kind !== "git"), activeId: files.id };
     const reopened = openPane(withoutGit, "git");

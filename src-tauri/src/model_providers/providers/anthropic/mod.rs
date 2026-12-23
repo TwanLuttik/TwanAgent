@@ -166,7 +166,7 @@ pub fn max_tokens_for(id: &str) -> u32 {
     twanagent_service::anthropic::max_tokens_for(id)
 }
 
-/// Opus and Sonnet use adaptive thinking. Haiku keeps a fixed budget.
+/// Claude 4.6 and later use adaptive thinking. Older lines keep a fixed budget.
 pub fn supports_adaptive_thinking(id: &str) -> bool {
     twanagent_service::anthropic::supports_adaptive_thinking(id)
 }
@@ -316,7 +316,7 @@ fn effort_levels(effort: Option<&serde_json::Value>) -> Option<Vec<&str>> {
 }
 
 fn efforts_for_line(id: &str) -> &'static [&'static str] {
-    if id.contains("haiku") {
+    if !supports_adaptive_thinking(id) {
         &["low", "medium", "high"]
     } else {
         &["low", "medium", "high", "xhigh", "max"]
@@ -343,7 +343,7 @@ pub async fn live_models(auth: &ClaudeAuth) -> Vec<DevModel> {
             req = req.query(&[("after_id", cursor)]);
         }
         req = if auth.via_cli {
-            req.bearer_auth(&auth.token)
+            req.bearer_auth(&auth.token).header("anthropic-beta", OAUTH_BETA)
         } else {
             req.header("x-api-key", &auth.token)
         };
@@ -413,7 +413,9 @@ pub const MESSAGES_URL: &str = twanagent_service::anthropic::MESSAGES_URL;
 pub const MODELS_URL: &str = "https://api.anthropic.com/v1/models";
 pub const ANTHROPIC_VERSION: &str = twanagent_service::anthropic::ANTHROPIC_VERSION;
 pub const SIGN_IN_ERROR: &str =
-    "Claude isn’t signed in. Run claude login, or add an Anthropic API key in Settings.";
+    "Claude isn’t set up. Add an Anthropic API key in Settings, or run ant auth login.";
+/// Required next to an OAuth bearer token on the Messages and Models APIs.
+pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 pub const KEY_REJECTED: &str = twanagent_service::anthropic::KEY_REJECTED;
 
 /// OpenAI-shaped chat messages become a Messages API body. No I/O.
@@ -446,6 +448,7 @@ pub struct ToolAccum {
 pub fn parse_sse_data(data: &str) -> Option<StreamPiece> {
     use twanagent_service::anthropic::SseEvent;
     Some(match twanagent_service::anthropic::parse_sse_data(data)? {
+        SseEvent::TextStart { index } => StreamPiece::TextStart { index },
         SseEvent::Delta(text) => StreamPiece::Delta(text),
         SseEvent::Reasoning(text) => StreamPiece::Reasoning(text),
         SseEvent::Usage {

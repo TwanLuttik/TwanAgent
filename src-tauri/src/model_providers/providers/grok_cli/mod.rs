@@ -29,6 +29,7 @@ pub use plan::{
 };
 
 const FALLBACK_MODELS: &[(&str, &str, &[&str])] = &[
+    ("grok-4.7", "Grok 4.7", &["xhigh", "high", "medium", "low"]),
     ("grok-4.6", "Grok 4.6", &["xhigh", "high", "medium", "low"]),
     ("grok-4.5", "Grok 4.5", &["high", "medium", "low"]),
 ];
@@ -450,7 +451,7 @@ fn load_defaults(home: &Path, models: &[DevModel]) -> (String, String) {
     let model = parse_toml_quoted(&src, "models", "default")
         .filter(|id| models.iter().any(|m| m.id == *id))
         .or_else(|| models.first().map(|m| m.id.clone()))
-        .unwrap_or_else(|| "grok-4.6".into());
+        .unwrap_or_else(|| twanagent_service::xai::DEFAULT_MODEL.into());
     let effort = parse_toml_quoted(&src, "models", "default_reasoning_effort")
         .or_else(|| {
             models
@@ -570,7 +571,7 @@ pub fn runtime(data_dir: &Path) -> DevRuntime {
                 models
                     .first()
                     .map(|m| m.id.clone())
-                    .unwrap_or_else(|| "grok-4.6".into()),
+                    .unwrap_or_else(|| twanagent_service::xai::DEFAULT_MODEL.into()),
                 models
                     .first()
                     .and_then(|m| m.efforts.first().map(|e| e.id.clone()))

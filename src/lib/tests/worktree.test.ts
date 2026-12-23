@@ -11,7 +11,9 @@ import {
   publishWorktreeChats,
   publishedWorktreeChats,
   withUnlistedWorktreeChats,
+  worktreeSidebarChats,
   forgetWorktreeChat,
+  markWorktreeChatSettled,
   noteOpenWorktreeChats,
   noteWorktreeChat,
   acceptCreatedChat,
@@ -339,6 +341,80 @@ describe("thread list worktree chats", () => {
     assert.equal(merged[key]?.[0]?.title, "New title");
     publishWorktreeLists({});
     publishWorktreeChats({});
+  });
+
+  it("keeps a settled chat archived when an older fetch still lists it open", () => {
+    const key = projectKey(login.path);
+    publishWorktreeLists({ [main.path]: [main, login] });
+    publishWorktreeChats({ [key]: [chat("tree", "Open", "2026-04-02T00:00:00Z")] });
+    markWorktreeChatSettled("tree", true);
+    const merged = withUnlistedWorktreeChats(
+      { [key]: [chat("tree", "Open", "2026-04-01T00:00:00Z")] },
+      publishedWorktreeChats(),
+    );
+    assert.equal(merged[key]?.[0]?.archived, true);
+    markWorktreeChatSettled("tree", false);
+    assert.equal(publishedWorktreeChats()[key]?.[0]?.archived, false);
+    publishWorktreeLists({});
+    publishWorktreeChats({});
+  });
+
+  it("does not keep one chat on every checkout after the fetch", () => {
+    const mainKey = projectKey(main.path);
+    const branchKey = projectKey(login.path);
+    const otherKey = projectKey("/work/orca-pages");
+    const fetched = {
+      [mainKey]: [chat("ping", "ping", "2026-04-02T00:00:00Z")],
+      [branchKey]: [chat("issue-5", "Issue 5", "2026-04-02T00:00:00Z")],
+      [otherKey]: [chat("issue-6", "Issue 6", "2026-04-02T00:00:00Z")],
+    };
+    const remembered = {
+      ...fetched,
+      [branchKey]: [...fetched[branchKey], chat("ping", "ping", "2026-04-02T00:00:00Z")],
+      [otherKey]: [...fetched[otherKey], chat("ping", "ping", "2026-04-02T00:00:00Z")],
+    };
+    const next = withUnlistedWorktreeChats(fetched, remembered);
+    assert.deepEqual(next[branchKey]?.map((row) => row.id), ["issue-5"]);
+    assert.deepEqual(next[otherKey]?.map((row) => row.id), ["issue-6"]);
+    assert.deepEqual(next[mainKey]?.map((row) => row.id), ["ping"]);
+  });
+
+  it("paints a copied chat once, on the project that already lists it", () => {
+    const branch = projectKey(login.path);
+    const other = projectKey("/work/orca-pages");
+    const ping = chat("ping", "ping", "2026-04-02T00:00:00Z");
+    const byPath = {
+      [branch]: [ping, chat("issue-5", "Issue 5", "2026-04-02T00:00:00Z")],
+      [other]: [ping, chat("issue-6", "Issue 6", "2026-04-02T00:00:00Z")],
+    };
+    const onProject = new Set(["ping"]);
+    assert.deepEqual(
+      worktreeSidebarChats(login.path, byPath, onProject).map((row) => row.id),
+      ["issue-5"],
+    );
+    assert.deepEqual(
+      worktreeSidebarChats("/work/orca-pages", byPath, onProject).map((row) => row.id),
+      ["issue-6"],
+    );
+    const copies = {
+      [branch]: [chat("running", "Click", "2026-04-03T00:00:00Z"), chat("issue-5", "Issue 5", "2026-04-02T00:00:00Z")],
+      [other]: [chat("running", "Click", "2026-04-03T00:00:00Z")],
+    };
+    const first = [branch, other].sort()[0];
+    assert.equal(
+      worktreeSidebarChats(login.path, copies, new Set()).some((row) => row.id === "running"),
+      first === branch,
+    );
+    assert.notEqual(
+      worktreeSidebarChats(login.path, copies, new Set()).some((row) => row.id === "running"),
+      worktreeSidebarChats("/work/orca-pages", copies, new Set()).some((row) => row.id === "running"),
+    );
+    const elsewhere = new Set(["running"]);
+    assert.deepEqual(
+      worktreeSidebarChats(login.path, copies, new Set(), elsewhere).map((row) => row.id),
+      ["issue-5"],
+    );
+    assert.deepEqual(worktreeSidebarChats("/work/orca-pages", copies, new Set(), elsewhere).map((row) => row.id), []);
   });
 
   it("leaves the main checkout out of the flat thread list", () => {

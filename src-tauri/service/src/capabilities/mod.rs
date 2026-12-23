@@ -157,6 +157,69 @@ pub fn tool_defs(conversation_id: &str) -> Vec<Value> {
     with_caps(conversation_id, |caps| caps.mcp_tool_defs())
 }
 
+struct CapabilitySnapshot {
+    block: String,
+    tools: Vec<Value>,
+}
+
+fn snapshots() -> &'static Mutex<HashMap<String, CapabilitySnapshot>> {
+    static SNAPSHOTS: OnceLock<Mutex<HashMap<String, CapabilitySnapshot>>> = OnceLock::new();
+    SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Keep the prompt block and MCP tool schemas after the turn's session drops.
+/// The context panel reads this instead of connecting the servers again.
+pub fn remember(conversation_id: &str) {
+    let id = conversation_id.trim();
+    if id.is_empty() {
+        return;
+    }
+    let Some(snapshot) = live_snapshot(id) else {
+        return;
+    };
+    if let Ok(mut map) = snapshots().lock() {
+        map.insert(id.to_string(), snapshot);
+    }
+}
+
+pub fn remembered(conversation_id: &str) -> Option<(String, Vec<Value>)> {
+    let id = conversation_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let map = snapshots().lock().ok()?;
+    map.get(id)
+        .map(|row| (row.block.clone(), row.tools.clone()))
+}
+
+pub fn has_session(conversation_id: &str) -> bool {
+    let id = conversation_id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    slots()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(id).cloned())
+        .is_some()
+}
+
+fn live_snapshot(id: &str) -> Option<CapabilitySnapshot> {
+    let slot = slots().lock().ok()?.get(id)?.clone();
+    let caps = slot.lock().unwrap_or_else(|err| err.into_inner());
+    Some(CapabilitySnapshot {
+        block: caps.prompt_block(),
+        tools: caps.mcp_tool_defs(),
+    })
+}
+
+/// Skills and disabled-server text, without connecting MCP.
+pub fn preview_block(workspaces: &[PathBuf], home: &Path, catalog: &TurnCatalog) -> String {
+    configured(workspaces, home, Some(catalog))
+        .caps
+        .prompt_block()
+}
+
 /// Tools for the model call on this thread. Empty during compaction.
 pub fn current_extra_tools() -> Vec<Value> {
     if HIDE_TOOLS.with(|flag| flag.get()) {
@@ -285,11 +348,19 @@ fn discover_roots_with(
     }
 }
 
-fn prepare_with(
+struct Prepared {
+    caps: Capabilities,
+    servers: Vec<ServerSpec>,
+    workspace: PathBuf,
+    grok: PathBuf,
+}
+
+/// Skills and server list before any MCP process is started.
+fn configured(
     workspaces: &[PathBuf],
     home: &Path,
     catalog: Option<&TurnCatalog>,
-) -> Capabilities {
+) -> Prepared {
     let workspace = workspaces.first().cloned().unwrap_or_default();
     let grok = home.join(".grok");
     let (mut disabled_skill_names, mut listed) = match catalog {
@@ -333,16 +404,34 @@ fn prepare_with(
         }
         servers.push(server);
     }
-    let mut caps = Capabilities {
-        skills,
-        tools: Vec::new(),
-        sessions: Vec::new(),
-        connected: Vec::new(),
-        failed: Vec::new(),
-        disabled_mcp: disabled_mcp_names,
-        disabled_skills,
-        omitted_tools: 0,
-    };
+    Prepared {
+        caps: Capabilities {
+            skills,
+            tools: Vec::new(),
+            sessions: Vec::new(),
+            connected: Vec::new(),
+            failed: Vec::new(),
+            disabled_mcp: disabled_mcp_names,
+            disabled_skills,
+            omitted_tools: 0,
+        },
+        servers,
+        workspace,
+        grok,
+    }
+}
+
+fn prepare_with(
+    workspaces: &[PathBuf],
+    home: &Path,
+    catalog: Option<&TurnCatalog>,
+) -> Capabilities {
+    let Prepared {
+        mut caps,
+        servers,
+        workspace,
+        grok,
+    } = configured(workspaces, home, catalog);
     let credentials = read_credentials(&grok.join("mcp_credentials.json"));
     let waiting = servers.len().saturating_sub(MAX_SERVERS);
     let workspace = workspace.to_path_buf();
@@ -1121,5 +1210,38 @@ for line in sys.stdin:
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn preview_counts_skills_without_connecting() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".grok/skills/commit")).unwrap();
+        fs::write(
+            root.path().join(".grok/skills/commit/SKILL.md"),
+            "---\nname: commit\ndescription: Write a careful commit.\n---\n",
+        )
+        .unwrap();
+        let catalog = TurnCatalog {
+            disabled_skills: Vec::new(),
+            kept_skills: Vec::new(),
+            servers: vec![CatalogServer {
+                name: "hang".into(),
+                command: "sleep".into(),
+                args: vec!["30".into()],
+                env: Vec::new(),
+                url: String::new(),
+                headers: Vec::new(),
+                enabled: true,
+            }],
+        };
+        let block = preview_block(
+            &[root.path().to_path_buf()],
+            home.path(),
+            &catalog,
+        );
+        assert!(block.contains("commit"), "{block}");
+        assert!(!block.contains("connected"), "{block}");
+        assert!(!block.contains("failed"), "{block}");
     }
 }

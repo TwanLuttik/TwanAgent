@@ -6,7 +6,7 @@ import { useProjectLogo } from "../../components/ProjectMark";
 import { RunningElapsed } from "../../components/RunningElapsed";
 import { MachineHover } from "../../components/projects/MachineHover";
 import { Symbol } from "../../components/Symbol";
-import { isSameProject, sidebarTodoKey, type SidebarThread } from "../../lib/all-projects";
+import { isSameProject, sidebarTodoKey, threadOpenPath, type SidebarThread } from "../../lib/all-projects";
 import { conversationActivityLabel } from "../../lib/core";
 import { formatRelativeAge, relativeAgeTickMs } from "../../lib/relative-time";
 import type { TodoBadge } from "../../lib/todo";
@@ -85,7 +85,8 @@ export function ThreadList({
   return (
     <div className="flex flex-col gap-0.5" role="list">
       {threads.map((thread) => {
-        const here = isSameProject(thread.path, workspace);
+        const openPath = threadOpenPath(thread, workspace);
+        const here = isSameProject(openPath, workspace);
         const running = thread.id in runningTurns || (openingId === thread.id && here);
         const unseen = !running && unseenIds.has(thread.id);
         const current = !dimmed && thread.id === activeId && here;
@@ -101,7 +102,7 @@ export function ThreadList({
             type="button"
             role="listitem"
             aria-current={current ? "true" : undefined}
-            onClick={() => onOpen(thread.path, thread.id)}
+            onClick={() => onOpen(openPath, thread.id)}
             onContextMenu={(event) => {
               event.preventDefault();
               setMenu({ x: event.clientX, y: event.clientY, thread });

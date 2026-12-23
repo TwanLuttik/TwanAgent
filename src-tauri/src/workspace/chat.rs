@@ -116,6 +116,8 @@ pub struct CollectedRound {
     pub tool_calls: Vec<super::types::DevToolCall>,
     pub thinking: Vec<crate::model_providers::ThinkingBlock>,
     pub reasoning_items: Vec<serde_json::Value>,
+    /// Claude's reply in arrival order. Empty for other providers.
+    pub content_blocks: Vec<serde_json::Value>,
     pub usage: Option<DevChatUsage>,
     pub error: Option<String>,
 }
@@ -151,6 +153,7 @@ pub(crate) fn note_round_piece(stream_id: &str, kind: &str, text: &str) {
         usage: None,
         thinking: None,
         reasoning_items: None,
+        content_blocks: None,
         conversation: None,
         epoch: 0,
     });
@@ -244,6 +247,7 @@ fn wait_round(
     let mut tool_calls = Vec::new();
     let mut thinking = Vec::new();
     let mut reasoning_items = Vec::new();
+    let mut content_blocks = Vec::new();
     let mut usage = None;
     let started = std::time::Instant::now();
     loop {
@@ -255,6 +259,7 @@ fn wait_round(
                 tool_calls,
                 thinking,
                 reasoning_items,
+                content_blocks,
                 usage,
                 error: Some("the model stream timed out".into()),
             };
@@ -274,6 +279,7 @@ fn wait_round(
                         tool_calls,
                         thinking,
                         reasoning_items,
+                        content_blocks,
                         usage,
                         error: Some("Stopped.".into()),
                     };
@@ -289,6 +295,7 @@ fn wait_round(
                         tool_calls,
                         thinking,
                         reasoning_items,
+                        content_blocks,
                         usage,
                         error: Some("the model stream closed".into()),
                     };
@@ -302,6 +309,7 @@ fn wait_round(
                     tool_calls,
                     thinking,
                     reasoning_items,
+                    content_blocks,
                     usage,
                     error: Some("the model stream closed".into()),
                 };
@@ -337,6 +345,9 @@ fn wait_round(
                 if let Some(items) = event.reasoning_items {
                     reasoning_items = items;
                 }
+                if let Some(blocks) = event.content_blocks {
+                    content_blocks = blocks;
+                }
                 if let Some(next) = event.usage {
                     usage = Some(next);
                 }
@@ -355,6 +366,7 @@ fn wait_round(
                     tool_calls,
                     thinking,
                     reasoning_items,
+                    content_blocks,
                     usage,
                     error: None,
                 };
@@ -366,6 +378,7 @@ fn wait_round(
                     tool_calls,
                     thinking,
                     reasoning_items,
+                    content_blocks,
                     usage,
                     error: Some(event.text.unwrap_or_else(|| "xAI request failed.".into())),
                 };
@@ -411,7 +424,7 @@ pub async fn chat_start(
     let extra_tools = take_extra_tools(&stream_id);
     let model = model
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "grok-4.6".into());
+        .unwrap_or_else(|| twanagent_service::xai::DEFAULT_MODEL.into());
     let provider = crate::model_providers::registry::find(&model);
     let auth = if provider == crate::model_providers::registry::ProviderId::Xai {
         let Some(auth) = grok_cli::resolve_auth(&state.data_dir) else {
@@ -557,6 +570,7 @@ pub async fn chat_start(
                 usage: None,
                 thinking: None,
                 reasoning_items: None,
+                content_blocks: None,
                 conversation: None,
                 epoch: 0,
             };
@@ -600,6 +614,7 @@ async fn stream_anthropic(
         .header("anthropic-version", crate::anthropic::ANTHROPIC_VERSION);
     req = if auth.via_cli {
         req.bearer_auth(&auth.token)
+            .header("anthropic-beta", crate::anthropic::OAUTH_BETA)
     } else {
         req.header("x-api-key", &auth.token)
     };
@@ -783,6 +798,7 @@ async fn stream_chat(
                         usage: None,
                         thinking: None,
                         reasoning_items: None,
+                        content_blocks: None,
                         conversation: None,
                         epoch: 0,
                     },

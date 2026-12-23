@@ -41,6 +41,7 @@ import {
   visibleConversations,
   isProjectChat,
   sidebarThreads,
+  threadOpenPath,
   withRemoteServers,
   nextTopSort,
   finishedSidebarTime,
@@ -87,6 +88,25 @@ describe("sidebarUpdatedAt", () => {
 });
 
 describe("finishedSidebarTime", () => {
+  it("moves a thread when the reply finishes, not when the prompt is saved", () => {
+    const rows = [
+      { ...chat("older", "Older"), updated_at: "2026-04-02T09:00:00Z" },
+      { ...chat("live", "Live"), updated_at: "2026-04-01T09:00:00Z" },
+    ];
+    const promptSave = sidebarUpdatedAt(false, rows[1]?.updated_at, "2026-04-02T10:00:00Z");
+    assert.equal(promptSave, "2026-04-01T09:00:00Z");
+    const during = rows.map((row) => (row.id === "live" ? { ...row, updated_at: promptSave } : row));
+    assert.deepEqual(
+      orderSidebarChats(during, "finished").map((row) => row.id),
+      ["older", "live"],
+    );
+    const finished = finishedSidebarTime(during, "live", "2026-04-02T10:12:00Z");
+    assert.deepEqual(
+      orderSidebarChats(finished, "finished").map((row) => row.id),
+      ["live", "older"],
+    );
+  });
+
   it("moves the sidebar clock to the finish and leaves an older stamp alone", () => {
     const rows = [
       { ...chat("live", "Now"), updated_at: "2026-04-02T10:00:00Z" },
@@ -744,6 +764,8 @@ describe("patchSidebarConversations", () => {
     assert.equal(aged[0]?.updated_at, "2026-09-16T12:00:20.000Z");
     const titled = patchSidebarConversations(rows, [{ ...rows[0], title: "Ship it" }], now);
     assert.equal(titled[0]?.title, "Ship it");
+    const preview = patchSidebarConversations(rows, [{ ...rows[0], preview: "the login form" }], now);
+    assert.equal(preview[0]?.preview, "the login form");
   });
 
   it("replaces the row when the composer model, effort, context, or permission changes", () => {
@@ -765,6 +787,12 @@ describe("patchSidebarConversations", () => {
     const patched = patchSidebarConversations(rows, [{ ...rows[0], title: "Fix the login", updated_at: "t1" }]);
     assert.equal(patched[0]?.title, "Fix the login");
     assert.notEqual(patched, rows);
+  });
+
+  it("replaces the row when the snippet changes inside the same age label", () => {
+    const rows = [{ ...chat("a1", "Fix the login"), preview: "old line", updated_at: "2026-09-16T12:00:10.000Z" }];
+    const patched = patchSidebarConversations(rows, [{ ...rows[0], preview: "new line", updated_at: "2026-09-16T12:00:20.000Z" }], now);
+    assert.equal(patched[0]?.preview, "new line");
   });
 });
 
@@ -791,6 +819,20 @@ describe("renameConversationInGroups", () => {
     const missing = renameConversationInGroups(groups, "nope", { title: "x" });
     assert.equal(missing.found, false);
     assert.equal(missing.groups, groups);
+    const shared = buildProjectGroups(
+      [
+        { name: "alpha", path: "/app/alpha" },
+        { name: "beta", path: "/app/beta" },
+      ],
+      [],
+      {
+        "/app/alpha": { conversations: [chat("a1", "Alpha")], journeys: [] },
+        "/app/beta": { conversations: [chat("a1", "Beta")], journeys: [] },
+      },
+    );
+    const one = renameConversationInGroups(shared, "a1", { title: "Only alpha" }, "/app/alpha");
+    assert.equal(one.groups[0].conversations[0]?.title, "Only alpha");
+    assert.equal(one.groups[1].conversations[0]?.title, "Beta");
   });
 });
 
@@ -1055,7 +1097,27 @@ describe("sidebar threads", () => {
       model: "",
       modelsUsed: [],
       server: "",
+      homes: ["/work/notes"],
     });
+  });
+
+  it("lists the same id under each project, and does not let one archive hide the other", () => {
+    const rows = sidebarThreads([
+      {
+        name: "Orca",
+        path: "/work/orca",
+        conversations: [{ ...chat("shared"), title: "On Orca", archived: true }],
+      },
+      {
+        name: "Notes",
+        path: "/work/notes",
+        conversations: [{ ...chat("shared"), title: "On Notes", updated_at: "2026-02-01T00:00:00Z" }],
+      },
+    ]);
+    assert.deepEqual(
+      rows.map((row) => [row.path, row.title]),
+      [["/work/notes", "On Notes"]],
+    );
   });
 
   it("keeps the model and whether the project is on a server", () => {
@@ -1098,6 +1160,11 @@ describe("sidebar threads", () => {
     ];
     const rows = sidebarThreads(groups, extra);
     assert.equal(rows.find((row) => row.id === "shared")?.path, "/work/orca");
+    assert.equal(rows.find((row) => row.id === "shared")?.updatedAt, "2026-03-01T00:00:00Z");
+    assert.equal(rows.find((row) => row.id === "shared")?.title, "Shared");
+    assert.deepEqual(rows.find((row) => row.id === "shared")?.homes, ["/work/orca", "/work/orca-login"]);
+    assert.equal(threadOpenPath(rows.find((row) => row.id === "shared")!, "/work/orca-login"), "/work/orca-login");
+    assert.equal(threadOpenPath(rows.find((row) => row.id === "shared")!, "/work/other"), "/work/orca");
     assert.equal(rows.find((row) => row.id === "only")?.branch, "login");
   });
 
@@ -1118,6 +1185,28 @@ describe("sidebar threads", () => {
       },
     ];
     assert.deepEqual(sidebarThreads(groups, extra), []);
+    const both = sidebarThreads(
+      [
+        {
+          name: "Orca",
+          path: "/work/orca",
+          conversations: [{ ...chat("shared"), title: "Orca" }],
+        },
+        {
+          name: "Notes",
+          path: "/work/notes",
+          conversations: [{ ...chat("shared"), title: "Notes" }],
+        },
+      ],
+      extra,
+    );
+    assert.deepEqual(
+      both.map((row) => [row.path, row.title]),
+      [
+        ["/work/orca", "Orca"],
+        ["/work/notes", "Notes"],
+      ],
+    );
   });
 });
 

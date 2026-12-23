@@ -34,8 +34,9 @@ pub use files::{
     resolve as resolve_path, write_file,
 };
 pub use keys::{provider_keys_from_env, KeyFile, ProviderKeys};
-pub use paths::{is_under, native_source, relative_to, same_dir, slash_path};
 pub use live::LiveFrame;
+pub use model::{Round, RoundUsage, ToolCall};
+pub use paths::{is_under, native_source, relative_to, same_dir, slash_path};
 pub use realtime::{
     ensure_started, subscribe_text, subscribe_text_with, LIVE_PORT, SOCKET_VERSION,
 };
@@ -43,14 +44,11 @@ pub use search::{
     glob as search_glob, glob_match, grep as search_grep, matches_glob, GlobQuery, GrepQuery,
 };
 pub use session::serve;
-pub use store::{
-    ChatUsage, Compaction, Conversation, ConversationSummary, Journey, SidebarItem,
-};
-pub use model::{Round, RoundUsage, ToolCall};
+pub use store::{ChatUsage, Compaction, Conversation, ConversationSummary, Journey, SidebarItem};
 pub use turn::{
     bare_status_error, budget_fit, budget_recover, fold_steps, provider_retry_pause,
-    provider_retry_status, run_live_turn_with, transient_provider_error, Fit, FoldStep,
-    ModelStep, ScriptedModel, TurnGate, TurnRequest,
+    provider_retry_status, run_live_turn_with, transient_provider_error, Fit, FoldStep, ModelStep,
+    ScriptedModel, TurnGate, TurnRequest,
 };
 
 /// `twanagent-server --version` prints this. It is the service crate version, not the app version.

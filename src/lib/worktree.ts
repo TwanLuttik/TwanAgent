@@ -9,6 +9,8 @@ const lists = new Map<string, GitWorktree[]>();
 const chats = new Map<string, ConversationSummary[]>();
 /** Deleted this session. A fetch that started earlier must not put the row back. */
 const forgottenChatIds = new Set<string>();
+/** Settled this session. A fetch that started earlier must not clear the archive flag. */
+const settledChatIds = new Set<string>();
 /** Last title painted for a chat. Switching checkouts must not replace it with "Chat". */
 const tabTitles = new Map<string, string>();
 const listeners = new Set<() => void>();
@@ -66,10 +68,45 @@ function withoutForgotten<T extends { id: string }>(rows: readonly T[]): T[] {
   return next.length === rows.length ? (rows as T[]) : next;
 }
 
+function withSettled<T extends { id: string; archived?: boolean }>(rows: readonly T[]): T[] {
+  if (!settledChatIds.size) return rows as T[];
+  let changed = false;
+  const next = rows.map((row) => {
+    if (!row.id || !settledChatIds.has(row.id) || row.archived === true) return row;
+    changed = true;
+    return { ...row, archived: true };
+  });
+  return changed ? next : (rows as T[]);
+}
+
+/** Remember a settle, and mark every published copy. A later fetch keeps the flag. */
+export function markWorktreeChatSettled(id: string, settled: boolean): void {
+  const clean = id.trim();
+  if (!clean) return;
+  if (settled) settledChatIds.add(clean);
+  else settledChatIds.delete(clean);
+  let changed = false;
+  for (const [key, rows] of chats) {
+    if (!rows.some((row) => row.id === clean && row.archived !== settled)) continue;
+    chats.set(
+      key,
+      rows.map((row) => (row.id === clean ? { ...row, archived: settled } : row)),
+    );
+    changed = true;
+  }
+  if (changed) notifyWorktrees();
+}
+
+/** A delete that did not stick. The next fetch may list the chat again. */
+export function recallWorktreeChat(id: string): void {
+  const clean = id.trim();
+  if (clean) forgottenChatIds.delete(clean);
+}
+
 export function publishWorktreeChats(next: Record<string, ConversationSummary[]>): void {
   chats.clear();
   for (const [key, rows] of Object.entries(next)) {
-    chats.set(projectKey(key), withoutForgotten(rows));
+    chats.set(projectKey(key), withSettled(withoutForgotten(rows)));
   }
   revision += 1;
   for (const listener of listeners) listener();
@@ -106,6 +143,42 @@ export function worktreeChatsForThreads(
 }
 
 /**
+ * Chats to paint under one linked checkout.
+ * The main project already lists its own chats, so a copy here is a second row.
+ * The same id on several checkouts is one chat. It stays on the first checkout
+ * and the others do not repeat it.
+ */
+export function worktreeSidebarChats<T extends { id: string }>(
+  path: string,
+  byPath: Record<string, readonly T[]>,
+  listedOnProject: ReadonlySet<string>,
+  listedOnOtherProjects: ReadonlySet<string> = new Set(),
+): T[] {
+  const here = projectKey(path);
+  const counts = new Map<string, number>();
+  const first = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const key of Object.keys(byPath).sort()) {
+    const folder = projectKey(key);
+    if (seen.has(folder)) continue;
+    seen.add(folder);
+    for (const row of byPath[key] ?? []) {
+      if (!row.id) continue;
+      counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
+      if (!first.has(row.id)) first.set(row.id, folder);
+    }
+  }
+  const mine = byPath[here] ?? byPath[path] ?? [];
+  return mine.filter((row) => {
+    if (!row.id || listedOnProject.has(row.id)) return false;
+    if ((counts.get(row.id) ?? 0) <= 1) return true;
+    // Repeated on every branch, and another project already has this id.
+    if (listedOnOtherProjects.has(row.id)) return false;
+    return first.get(row.id) === here;
+  });
+}
+
+/**
  * The open checkout's live rows replace the fetched copy of the same id.
  * Ids that exist only in the live list stay out. That list can still be the project being left.
  */
@@ -119,7 +192,9 @@ export function withLiveWorktreeChats<T extends { id: string }>(listed: readonly
     changed = true;
     return fresh;
   });
-  return changed ? next : (listed as T[]);
+  const base = changed ? next : (listed as T[]);
+  const settled = withSettled(base);
+  return settled === listed ? (listed as T[]) : settled;
 }
 
 function notifyWorktrees() {
@@ -183,9 +258,13 @@ export function noteWorktreeChat(path: string, chat: ConversationSummary): boole
 }
 
 /** A later stamp wins. The same moment keeps the row already stored. */
-function newerWorktreeChat<T extends { updated_at?: string }>(current: T, incoming: T): T {
+function newerWorktreeChat<T extends { updated_at?: string; archived?: boolean }>(current: T, incoming: T): T {
   const left = Date.parse(current.updated_at ?? "");
   const right = Date.parse(incoming.updated_at ?? "");
+  // A settle is a user action. An older or equal fetch must not clear it.
+  if (current.archived === true && incoming.archived !== true) {
+    if (!Number.isFinite(right) || !Number.isFinite(left) || right <= left) return current;
+  }
   if (!Number.isFinite(right)) return current;
   if (!Number.isFinite(left) || right > left) return incoming;
   return current;
@@ -199,13 +278,20 @@ export function withUnlistedWorktreeChats(
   const next: Record<string, ConversationSummary[]> = {};
   let changed = false;
   for (const [key, rows] of Object.entries(listed)) {
-    const kept = withoutForgotten(rows);
+    const kept = withSettled(withoutForgotten(rows));
     next[key] = kept;
     if (kept !== rows) changed = true;
   }
+  const fetchedAt = new Map<string, string>();
+  for (const [key, rows] of Object.entries(next)) {
+    const folder = projectKey(key);
+    for (const row of rows) {
+      if (row.id && !fetchedAt.has(row.id)) fetchedAt.set(row.id, folder);
+    }
+  }
   for (const [key, rows] of Object.entries(live)) {
     const have = next[key] ?? [];
-    const incoming = withoutForgotten(rows);
+    const incoming = withSettled(withoutForgotten(rows));
     let refreshed = have;
     let listChanged = false;
     if (incoming.length && have.length) {
@@ -220,7 +306,13 @@ export function withUnlistedWorktreeChats(
       if (listChanged) refreshed = mapped;
     }
     const known = new Set(refreshed.map((row) => row.id));
-    const fresh = incoming.filter((row) => row.id && !known.has(row.id));
+    const fresh = incoming.filter((row) => {
+      if (!row.id || known.has(row.id)) return false;
+      // This fetch already returned the chat on another checkout. The copy
+      // here was only remembered, and painting it again is a second row.
+      const home = fetchedAt.get(row.id);
+      return !home || home === projectKey(key);
+    });
     if (!listChanged && !fresh.length) continue;
     changed = true;
     next[key] = fresh.length ? [...fresh, ...refreshed] : refreshed;

@@ -20,10 +20,10 @@ use crate::workspace::git::{
     git_switch as inner_git_switch, git_sync as inner_git_sync, git_unstage as inner_git_unstage,
     git_worktree_add as inner_git_worktree_add, git_worktree_remove as inner_git_worktree_remove,
     git_worktree_rename as inner_git_worktree_rename, git_worktrees as inner_git_worktrees,
-    relocate_nested_worktrees,
-    github_repo_slug, GitActionRun, GitActionsSnapshot, GitBranchPullRequest, GitCommit,
-    GitCreatedPullRequest, GitIdentity, GitIgnored, GitPullRequest, GitPullRequestDraft,
-    GitPullRequestPage, GitRepoSummary, GitTarget, GitWorktree, GitWorktreeAdd,
+    github_repo_slug, relocate_nested_worktrees, GitActionRun, GitActionsSnapshot,
+    GitBranchPullRequest, GitCommit, GitCreatedPullRequest, GitIdentity, GitIgnored,
+    GitPullRequest, GitPullRequestDraft, GitPullRequestPage, GitRepoSummary, GitTarget,
+    GitWorktree, GitWorktreeAdd,
 };
 use crate::workspace::paths::{expand_folder_path, path_string};
 use crate::workspace::types::{GitBranches, GitChange};

@@ -15,7 +15,7 @@ import * as api from "../../lib/tauri";
 import type { AgentServer } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
 import { Button } from "../ui/button";
-import { menuSurfaceClass } from "../ui/styles";
+import { fieldClass, menuItemClass, menuSurfaceClass } from "../ui/styles";
 import { menuFixedStyle, MODEL_MENU_EASE, readMenuAnchor, sameMenuAnchor, scrollMenuRow, type MenuAnchor } from "./menuEase";
 
 const LOCAL = "local";
@@ -163,7 +163,7 @@ export function ProjectSelect({
             {creating ? <NewProjectCard projects={projects} onCreated={created} /> : null}
             <div className={`flex h-72 w-[280px] flex-col overflow-hidden ${menuSurfaceClass}`}>
               <div className="flex shrink-0 items-center gap-2 border-b border-line/70 px-2.5">
-                <Symbol name="magnifyingglass" className="size-3.5 shrink-0 text-white/45" />
+                <Symbol name="magnifyingglass" className="size-3.5 shrink-0 text-muted" />
                 <input
                   ref={search}
                   value={query}
@@ -190,7 +190,7 @@ export function ProjectSelect({
                   }}
                   placeholder="Search projects"
                   aria-label="Search projects"
-                  className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[12px] text-white shadow-none outline-none placeholder:text-white/40"
+                  className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[12px] text-ink shadow-none outline-none placeholder:text-muted"
                 />
               </div>
               <div ref={list} className="min-h-0 flex-1 overflow-auto px-1 py-1">
@@ -210,15 +210,15 @@ export function ProjectSelect({
                         title={where ? `${where} · ${row.path}` : row.path}
                         onMouseEnter={() => setCursor(index)}
                         onClick={() => pick(index)}
-                        className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-[6px] text-left text-[12px] text-white transition-colors duration-150 ${
+                        className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-[6px] text-left text-[12px] text-ink transition-colors duration-150 ${
                           child ? "pr-2 pl-6" : "px-2"
                         } ${selected ? "bg-select font-medium" : pointed ? "bg-wash" : "hover:bg-wash"}`}
                       >
                         <span className="min-w-0 flex-1 truncate">{row.name}</span>
-                        {row.remote ? <Symbol name="server.rack" className="size-3.5 shrink-0 text-white/55" /> : null}
+                        {row.remote ? <Symbol name="server.rack" className="size-3.5 shrink-0 text-muted" /> : null}
                         <Symbol
                           name="checkmark"
-                          className={`size-3.5 shrink-0 text-white transition-opacity duration-150 ${selected ? "opacity-100" : "opacity-0"}`}
+                          className={`size-3.5 shrink-0 text-accent transition-opacity duration-150 ${selected ? "opacity-100" : "opacity-0"}`}
                         />
                       </button>
                     );
@@ -234,11 +234,11 @@ export function ProjectSelect({
                   data-cursor={cursorIndex === shown.length ? "true" : undefined}
                   onMouseEnter={() => setCursor(shown.length)}
                   onClick={() => pick(shown.length)}
-                  className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-[6px] px-2 text-left text-[12px] text-white transition-colors duration-150 ${
-                    creating || cursorIndex === shown.length ? "bg-select" : "hover:bg-wash"
+                  className={`${menuItemClass} h-7 cursor-pointer ${
+                    creating || cursorIndex === shown.length ? "bg-select font-medium text-ink" : "text-ink/80"
                   }`}
                 >
-                  <Symbol name="plus" className="size-3.5 shrink-0 text-white" />
+                  <Symbol name="plus" className="size-3.5 shrink-0 text-accent" />
                   <span className="min-w-0 flex-1 truncate">New project</span>
                 </button>
               </div>
@@ -369,18 +369,18 @@ function NewProjectCard({ projects, onCreated }: { projects: ProjectRow[]; onCre
 
   return (
     <div className={`flex w-[248px] flex-col overflow-hidden ${menuSurfaceClass}`}>
-      <div className="px-3 pt-2.5 pb-0.5 text-[13px] font-medium text-white">New project</div>
+      <div className="px-3 pt-2.5 pb-0.5 text-[13px] font-medium text-ink">New project</div>
       <div className="px-1.5 pt-1">
-        <p className="px-1.5 pb-0.5 text-[11px] text-white/45">Location</p>
+        <p className="px-1.5 pb-0.5 text-[11px] text-muted">Location</p>
         <button
           type="button"
           aria-expanded={placesOpen}
           onClick={() => setPlacesOpen((current) => !current)}
-          className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[6px] px-1.5 text-left text-[12px] text-white hover:bg-wash"
+          className={`${menuItemClass} h-7 cursor-pointer`}
         >
-          <Symbol name={server ? "server.rack" : "desktopcomputer"} className="size-3.5 shrink-0 text-white/70" />
-          <span className="min-w-0 flex-1 truncate">{placeName}</span>
-          <Symbol name="chevron.down" className="size-3 shrink-0 text-white/45" />
+          <Symbol name={server ? "server.rack" : "desktopcomputer"} className="size-3.5 shrink-0 text-muted" />
+          <span className="min-w-0 flex-1 truncate text-[12px]">{placeName}</span>
+          <Symbol name="chevron.down" className="size-3 shrink-0 text-muted" />
         </button>
         {placesOpen ? (
           <div className="mt-0.5 rounded-[6px] border border-line/70 p-0.5">
@@ -409,11 +409,9 @@ function NewProjectCard({ projects, onCreated }: { projects: ProjectRow[]; onCre
               type="button"
               aria-pressed={on}
               onClick={() => chooseKind(row.id)}
-              className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-[6px] px-1.5 text-left text-[12px] text-white ${
-                on ? "bg-select" : "hover:bg-wash"
-              }`}
+              className={`${menuItemClass} h-7 cursor-pointer ${on ? "bg-select font-medium" : ""}`}
             >
-              <Symbol name={row.icon} className="size-3.5 shrink-0 text-white/70" />
+              <Symbol name={row.icon} className="size-3.5 shrink-0 text-muted" />
               <span className="min-w-0 flex-1 truncate">{row.label}</span>
             </button>
           );
@@ -440,7 +438,7 @@ function NewProjectCard({ projects, onCreated }: { projects: ProjectRow[]; onCre
           autoCapitalize="none"
           autoComplete="off"
           spellCheck={false}
-          className="h-8 w-full rounded-[7px] border border-line/80 bg-inset px-2 text-[12px] text-white outline-none placeholder:text-white/40 disabled:opacity-60"
+          className={fieldClass}
         />
         {error ? <p className="m-0 text-[11px] text-err">{error}</p> : null}
         <Button
@@ -482,9 +480,7 @@ function PlaceRow({
       type="button"
       disabled={disabled}
       onClick={onPick}
-      className={`flex h-7 w-full items-center gap-2 rounded-[6px] px-1.5 text-left text-[12px] ${
-        disabled ? "cursor-not-allowed text-white/35" : on ? "cursor-pointer bg-select text-white" : "cursor-pointer text-white hover:bg-wash"
-      }`}
+      className={`${menuItemClass} h-7 ${on ? "bg-select font-medium" : ""}`}
     >
       <Symbol name={icon} className="size-3 shrink-0" />
       <span className="min-w-0 flex-1 truncate">{name}</span>

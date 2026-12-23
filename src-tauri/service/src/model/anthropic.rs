@@ -43,8 +43,13 @@ pub(super) fn apply_line(data: &str, open: &mut OpenRound) {
         return;
     };
     match event {
-        SseEvent::Delta(text) => open.push_text(&text),
+        SseEvent::TextStart { .. } => open.order.text_start(),
+        SseEvent::Delta(text) => {
+            open.order.text(&text);
+            open.push_text(&text);
+        }
         SseEvent::ToolStart { index, id, name } => {
+            open.order.tool_start(index);
             let row = open.tool_block(index as usize);
             if !id.is_empty() {
                 row.id = id;
@@ -86,8 +91,14 @@ pub(super) fn apply_line(data: &str, open: &mut OpenRound) {
             );
         }
         SseEvent::Reasoning(text) => open.push_reasoning(&text),
-        SseEvent::ThinkingStart { index } => open.begin_thinking(index),
-        SseEvent::RedactedThinking { index, data } => open.note_redacted_thinking(index, &data),
+        SseEvent::ThinkingStart { index } => {
+            open.order.thinking_start(index);
+            open.begin_thinking(index);
+        }
+        SseEvent::RedactedThinking { index, data } => {
+            open.order.thinking_start(index);
+            open.note_redacted_thinking(index, &data);
+        }
         SseEvent::ThinkingSignature { index, signature } => {
             open.note_thinking_signature(index, &signature);
         }
@@ -174,5 +185,64 @@ mod tests {
             &serde_json::json!([]),
         );
         assert!(!dropped.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn a_reply_goes_back_in_the_order_claude_sent_it() {
+        let mut open = OpenRound::default();
+        for line in [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Reading it."}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"sig-a"}}"#,
+            r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file"}}"#,
+            r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.rs\"}"}}"#,
+            r#"{"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"Then the test."}}"#,
+            r#"{"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"toolu_2","name":"read_file"}}"#,
+            r#"{"type":"content_block_delta","index":4,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"b.rs\"}"}}"#,
+        ] {
+            apply_line(line, &mut open);
+        }
+        let round = open.finish();
+        let kinds: Vec<&str> = round
+            .content_blocks
+            .iter()
+            .map(|block| block["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["text", "thinking", "tool_use", "text", "tool_use"]);
+        assert_eq!(round.content_blocks[1]["signature"], "sig-a");
+        assert_eq!(round.content_blocks[4]["id"], "toolu_2");
+
+        let saved = serde_json::json!([{
+            "role": "assistant",
+            "content": round.text,
+            "thinking": round.thinking,
+            "content_blocks": round.content_blocks,
+            "tool_calls": round.tool_calls.iter().map(|call| serde_json::json!({
+                "id": call.id, "name": call.name, "arguments": call.arguments,
+            })).collect::<Vec<_>>(),
+        }]);
+        let body = to_messages_body(&saved, "claude-opus-5-5", None, &serde_json::json!([]));
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        let sent: Vec<&str> = blocks
+            .iter()
+            .map(|block| block["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(sent, ["text", "thinking", "tool_use", "text", "tool_use"]);
+        assert_eq!(blocks[0]["text"], "Reading it.");
+        assert_eq!(blocks[3]["text"], "Then the test.");
+        assert_eq!(blocks[2]["input"]["path"], "a.rs");
+        assert_eq!(blocks[4]["input"]["path"], "b.rs");
+    }
+
+    #[test]
+    fn a_tool_only_stream_keeps_no_order() {
+        let mut open = OpenRound::default();
+        apply_line(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file"}}"#,
+            &mut open,
+        );
+        assert!(open.finish().content_blocks.is_empty());
     }
 }

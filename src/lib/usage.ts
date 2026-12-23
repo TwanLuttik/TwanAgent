@@ -213,6 +213,7 @@ export const MODEL_RATES: Record<string, ModelRate> = {
   "grok-4.20-0309-reasoning": { input: 1.25, cachedInput: 0.2, output: 2.5, longContextFrom: 200_000, longInput: 2.5, longCachedInput: 0.4, longOutput: 5 },
   "grok-4.20-0309-non-reasoning": { input: 1.25, cachedInput: 0.2, output: 2.5, longContextFrom: 200_000, longInput: 2.5, longCachedInput: 0.4, longOutput: 5 },
   "grok-4.20-multi-agent-0309": { input: 1.25, cachedInput: 0.2, output: 2.5, longContextFrom: 200_000, longInput: 2.5, longCachedInput: 0.4, longOutput: 5 },
+  // Retired 2026-11-19. Kept so older usage rows still price.
   "grok-build-0.1": { input: 1, cachedInput: 0.2, output: 2, longContextFrom: 200_000, longInput: 2, longCachedInput: 0.4, longOutput: 4 },
   // Anthropic standard context, per million tokens. No cached or long-context tier in this slice.
   "claude-fable-5-1": { input: 10, output: 50 },

@@ -98,7 +98,9 @@ fn models_page_keeps_live_claude_ids_and_drops_the_rest() {
     );
     assert_eq!(rows[1].name, "Claude Sonnet 4.5");
     assert_eq!(rows[1].context_window, Some(200_000));
-    assert!(rows[1].efforts.iter().any(|row| row.id == "max"));
+    // Sonnet 4.5 has no effort. Its levels pick a thinking budget, so there is no max.
+    assert!(!rows[1].efforts.iter().any(|row| row.id == "max"));
+    assert_eq!(rows[1].efforts.len(), 3);
     assert_eq!(rows[2].efforts.len(), 3);
     assert!(rows.iter().all(|row| row.provider == PROVIDER_ANTHROPIC));
     assert_eq!(last_id.as_deref(), Some("claude-3-haiku-20240307"));
@@ -120,7 +122,7 @@ fn max_tokens_follow_the_catalog() {
 fn haiku_uses_a_fixed_thinking_budget_and_newer_models_stay_adaptive() {
     assert!(supports_adaptive_thinking("claude-opus-4-8"));
     assert!(supports_adaptive_thinking("claude-sonnet-4-6"));
-    assert!(supports_adaptive_thinking("claude-sonnet-4-5-20250929"));
+    assert!(!supports_adaptive_thinking("claude-sonnet-4-5-20250929"));
     assert!(!supports_adaptive_thinking("claude-haiku-4-5"));
     assert!(!supports_adaptive_thinking("claude-3-haiku-20240307"));
     assert_eq!(manual_thinking_budget("claude-haiku-4-5", None), None);

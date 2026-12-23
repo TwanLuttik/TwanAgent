@@ -9,7 +9,7 @@ use super::super::types::DevToolCall;
 use super::subagent::{emit_subagent, spawn_subagent};
 use super::tools::{
     ask_plan, commit_files, create_group_chat, git_target, group_or_repo, list_group_chats,
-    read_group_chat, run_shell, search, todo_text, update_journey,
+    read_group_chat, run_shell, search, send_group_prompt, todo_text, update_journey,
 };
 use super::{emit, parse_args, str_arg, LiveTurn};
 use crate::error::{Error, Result};
@@ -63,6 +63,8 @@ pub(super) struct Round {
     pub(super) tool_calls: Vec<DevToolCall>,
     pub(super) thinking: Vec<crate::model_providers::ThinkingBlock>,
     pub(super) reasoning_items: Vec<serde_json::Value>,
+    /// Claude's reply in arrival order. Empty for other providers.
+    pub(super) content_blocks: Vec<serde_json::Value>,
     pub(super) usage: Option<super::super::types::DevChatUsage>,
     pub(super) error: Option<String>,
     /// True when the live stream already painted this text, so the dock must not append it again.
@@ -198,6 +200,7 @@ impl RoundWait {
             tool_calls: collected.tool_calls,
             thinking: collected.thinking,
             reasoning_items: collected.reasoning_items,
+            content_blocks: collected.content_blocks,
             usage: collected.usage,
             error,
             streamed_text: streamed_text_flag.load(Ordering::Relaxed),
@@ -457,7 +460,12 @@ pub(super) fn run_tool(
     if permission == "read-only"
         && matches!(
             call.name.as_str(),
-            "write_file" | "edit_file" | "run_command" | "git_commit" | "create_chat"
+            "write_file"
+                | "edit_file"
+                | "run_command"
+                | "git_commit"
+                | "create_chat"
+                | "send_prompt"
         )
     {
         return format!("Error: {} is blocked in read-only mode.", call.name);
@@ -538,6 +546,19 @@ pub(super) fn run_tool(
             workspace,
             workspace_key,
             &args,
+            model,
+            effort,
+            context_window,
+            permission,
+            &live.service_tier,
+        ),
+        "send_prompt" => send_group_prompt(
+            app,
+            data_dir,
+            workspace,
+            workspace_key,
+            &args,
+            conversation_id,
             model,
             effort,
             context_window,

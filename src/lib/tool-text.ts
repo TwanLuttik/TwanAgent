@@ -144,6 +144,12 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
     const alias = String(args.alias ?? "").trim();
     return alias ? `Create chat ${alias}` : "Create chat";
   }
+  if (name === "send_prompt") {
+    const alias = String(args.alias ?? "").trim();
+    const id = String(args.id ?? "").trim();
+    if (alias && id) return `Prompt ${alias} ${id}`;
+    return id ? `Prompt ${id}` : "Prompt";
+  }
   if (name === "git_status") return "Git status";
   if (name === "git_diff") {
     const commit = String(args.commit ?? args.hash ?? "").trim();
@@ -315,7 +321,7 @@ export function toolDetail(call: ChatToolCall): string {
   if (call.name === "load_skill") return String(args.name ?? "").trim();
   if (call.name === "list_chats") return String(args.alias ?? "").trim();
   if (call.name === "read_chat") return String(args.id ?? "").trim();
-  if (call.name === "create_chat") {
+  if (call.name === "create_chat" || call.name === "send_prompt") {
     const message = String(args.message ?? "").trim();
     return message.length > 2_000 ? `${message.slice(0, 2_000)}…` : message;
   }

@@ -105,6 +105,11 @@ export type SidebarThread = {
   server: string;
   /** Set when the chat is on a cloud machine. The sidebar icon opens its card. */
   machine?: { host: string; port: number; online: boolean };
+  /**
+   * Every folder that lists this chat. The open checkout is one of them, so the
+   * row stays selected without sending the user back to the main project.
+   */
+  homes?: string[];
 };
 
 type ThreadSource = {
@@ -146,46 +151,115 @@ function threadServer(source: ThreadSource): string {
   return named || "Server";
 }
 
+type ListedSidebarChat = SidebarThread;
+
+function sidebarChatStamp(value: string | undefined): number {
+  const parsed = Date.parse(value ?? "");
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function addThreadHome(homes: string[] | undefined, path: string): string[] {
+  const next = homes?.length ? [...homes] : [];
+  if (!path || next.some((item) => isSameProject(item, path))) return next;
+  next.push(path);
+  return next;
+}
+
+function listedSidebarChat(source: ThreadSource, row: ThreadSource["conversations"][number]): ListedSidebarChat {
+  return {
+    id: row.id,
+    title: (row.title || "New chat").trim() || "New chat",
+    path: source.path,
+    project: source.name || folderName(source.path),
+    branch: source.branch?.trim() ?? "",
+    updatedAt: row.updated_at ?? "",
+    preview: row.preview?.trim() ?? "",
+    model: row.model?.trim() ?? "",
+    modelsUsed: (row.models_used ?? []).map((id) => id.trim()).filter(Boolean),
+    server: threadServer(source),
+    homes: [source.path],
+    ...threadMachine(source),
+  };
+}
+
 /**
- * Every project chat, newest first. Bots, background tasks, and archived chats stay out.
- * The same id is listed once. A later source does not cover the project that owns it.
+ * A newer copy may refresh the title and the clock. It must not move the row
+ * onto a linked checkout, or opening it leaves the project that owns the chat.
  */
-export function sidebarThreads(groups: readonly ThreadSource[], extra: readonly ThreadSource[] = []): SidebarThread[] {
-  const seen = new Set<string>();
-  const items: SidebarThread[] = [];
-  for (const source of [...groups, ...extra]) {
+function refreshListedChat(item: ListedSidebarChat, row: ThreadSource["conversations"][number], path: string) {
+  item.homes = addThreadHome(item.homes, path);
+  if (sidebarChatStamp(row.updated_at) <= sidebarChatStamp(item.updatedAt)) return;
+  item.updatedAt = row.updated_at ?? "";
+  const title = (row.title || "").trim();
+  if (title && title !== "New chat") item.title = title;
+  const preview = row.preview?.trim() ?? "";
+  if (preview) item.preview = preview;
+  const model = row.model?.trim() ?? "";
+  if (model) item.model = model;
+  const used = (row.models_used ?? []).map((id) => id.trim()).filter(Boolean);
+  if (used.length) item.modelsUsed = used;
+}
+
+/**
+ * Project chats stay per folder, because two projects can reuse an id.
+ * A linked checkout is not a second chat. Its copy refreshes the project row,
+ * and a settled copy removes that row. An archived project does not hide a
+ * different project's chat that happens to use the same id.
+ */
+function collectSidebarChats(groups: readonly ThreadSource[], extra: readonly ThreadSource[]): ListedSidebarChat[] {
+  const claims = new Map<string, number>();
+  const items: ListedSidebarChat[] = [];
+  for (const source of groups) {
     for (const row of source.conversations) {
-      if (!isProjectChat(row)) continue;
-      if (isArchivedConversation(row)) {
-        seen.add(row.id);
-        continue;
-      }
-      if (seen.has(row.id)) continue;
-      seen.add(row.id);
-      items.push({
-        id: row.id,
-        title: (row.title || "New chat").trim() || "New chat",
-        path: source.path,
-        project: source.name || folderName(source.path),
-        branch: source.branch?.trim() ?? "",
-        updatedAt: row.updated_at ?? "",
-        preview: row.preview?.trim() ?? "",
-        model: row.model?.trim() ?? "",
-        modelsUsed: (row.models_used ?? []).map((id) => id.trim()).filter(Boolean),
-        server: threadServer(source),
-        ...threadMachine(source),
-      });
+      if (!row.id || !isProjectChat(row)) continue;
+      claims.set(row.id, (claims.get(row.id) ?? 0) + 1);
+      if (isArchivedConversation(row)) continue;
+      items.push(listedSidebarChat(source, row));
     }
   }
+  for (const source of extra) {
+    for (const row of source.conversations) {
+      if (!row.id || !isProjectChat(row)) continue;
+      const owners = claims.get(row.id) ?? 0;
+      // Two projects already use this id. A checkout copy cannot tell which one it is.
+      if (owners > 1) continue;
+      const matches = items.filter((item) => item.id === row.id);
+      if (owners === 1 || matches.length > 0) {
+        if (matches.length !== 1) continue;
+        const item = matches[0];
+        if (!item) continue;
+        if (isArchivedConversation(row)) {
+          items.splice(items.indexOf(item), 1);
+          continue;
+        }
+        refreshListedChat(item, row, source.path);
+        continue;
+      }
+      if (isArchivedConversation(row)) continue;
+      items.push(listedSidebarChat(source, row));
+    }
+  }
+  return items;
+}
+
+/**
+ * Every project chat, newest first. Bots, background tasks, and archived chats stay out.
+ */
+export function sidebarThreads(groups: readonly ThreadSource[], extra: readonly ThreadSource[] = []): SidebarThread[] {
+  const items = collectSidebarChats(groups, extra).map((thread) => ({ ...thread }));
   items.sort((a, b) => {
-    const left = Date.parse(a.updatedAt);
-    const right = Date.parse(b.updatedAt);
-    const byTime = (Number.isFinite(right) ? right : 0) - (Number.isFinite(left) ? left : 0);
+    const byTime = sidebarChatStamp(b.updatedAt) - sidebarChatStamp(a.updatedAt);
     if (byTime !== 0) return byTime;
     // Same moment must not follow whichever project was copied last.
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return items;
+}
+
+/** Open the chat where the user already is when that folder lists it. Otherwise open the project that owns it. */
+export function threadOpenPath(thread: { path: string; homes?: readonly string[] }, workspace: string): string {
+  const homes = thread.homes?.length ? thread.homes : [thread.path];
+  return homes.find((path) => isSameProject(path, workspace)) || thread.path;
 }
 
 /** Chats shown in the normal sidebar, or only the archived ones when the archive is open. */
@@ -453,6 +527,7 @@ export function sameSidebarConversation(a: ConversationSummary, b: ConversationS
     (a.context_window ?? null) === (b.context_window ?? null) &&
     (a.permission ?? null) === (b.permission ?? null) &&
     (a.archived ?? false) === (b.archived ?? false) &&
+    (a.preview ?? "") === (b.preview ?? "") &&
     sameModelList(a.models_used, b.models_used)
   );
 }
@@ -506,9 +581,11 @@ export function renameConversationInGroups(
   groups: ProjectChatGroup[],
   id: string,
   patch: Partial<ConversationSummary>,
+  path = "",
 ): { groups: ProjectChatGroup[]; found: boolean } {
   let found = false;
   const next = groups.map((group) => {
+    if (path && !isSameProject(group.path, path)) return group;
     if (!group.conversations.some((row) => row.id === id)) return group;
     found = true;
     return {
@@ -614,38 +691,28 @@ export function sidebarActivity(
   unseenIds: ReadonlySet<string>,
   extra: { path: string; conversations: ConversationSummary[] }[] = [],
 ): SidebarActivityItem[] {
-  const seen = new Set<string>();
+  const listed = collectSidebarChats(
+    groups,
+    extra.map((row) => ({ name: folderName(row.path), path: row.path, conversations: row.conversations })),
+  );
   const items: SidebarActivityItem[] = [];
-  const sources = [
-    ...groups.map((group) => ({ name: group.name, path: group.path, conversations: group.conversations })),
-    ...extra.map((row) => ({ name: folderName(row.path), path: row.path, conversations: row.conversations })),
-  ];
-  for (const source of sources) {
-    for (const row of source.conversations) {
-      if (!isProjectChat(row)) continue;
-      if (isArchivedConversation(row)) {
-        seen.add(row.id);
-        continue;
-      }
-      if (seen.has(row.id)) continue;
-      const status: SidebarActivityStatus | null =
-        row.id in runningIds ? "running" : unseenIds.has(row.id) ? "finished" : null;
-      if (!status) continue;
-      seen.add(row.id);
-      items.push({
-        id: row.id,
-        title: (row.title || "New chat").trim() || "New chat",
-        path: source.path,
-        project: source.name || folderName(source.path),
-        status,
-        updatedAt: row.updated_at,
-        model: row.model?.trim() ?? "",
-      });
-    }
+  for (const row of listed) {
+    const status: SidebarActivityStatus | null =
+      row.id in runningIds ? "running" : unseenIds.has(row.id) ? "finished" : null;
+    if (!status) continue;
+    items.push({
+      id: row.id,
+      title: row.title,
+      path: row.path,
+      project: row.project,
+      status,
+      updatedAt: row.updatedAt,
+      model: row.model,
+    });
   }
   items.sort((a, b) => {
     if (a.status !== b.status) return a.status === "running" ? -1 : 1;
-    return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+    return sidebarChatStamp(b.updatedAt) - sidebarChatStamp(a.updatedAt);
   });
   return items.slice(0, ACTIVITY_LIMIT);
 }
@@ -707,6 +774,7 @@ export {
   stampProjectServer,
   syncOpenProjectSidebar,
   toggleCollapsedProject,
+  patchProjectConversations,
   upsertProjectGroup,
   withRemoteServers,
 } from "./project-sidebar.ts";

@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn fallback_catalog_starts_with_grok_4_7() {
+    let rows = load_models_public(None);
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec!["grok-4.7", "grok-4.6", "grok-4.5"]
+    );
+    assert_eq!(rows[0].name, "Grok 4.7");
+    assert_eq!(rows[0].context_window, Some(256_000));
+    assert_eq!(rows[0].context_windows, vec![256_000, 500_000]);
+    assert_eq!(
+        rows[0]
+            .efforts
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["xhigh", "high", "medium", "low"]
+    );
+    assert_eq!(
+        rows[2]
+            .efforts
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["high", "medium", "low"]
+    );
+}
+
+#[test]
 fn parses_cli_model_cache_and_drops_non_grok() {
     let src = r#"{
       "models": {

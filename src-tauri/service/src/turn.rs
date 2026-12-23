@@ -34,11 +34,7 @@ impl TurnGate {
     /// `false` when this command is not the one waiting. A stale click must not
     /// approve the next command, so the name is checked before the wait is woken.
     pub fn answer_shell(&self, command: &str, allow: bool) -> bool {
-        let waiting = self
-            .pending
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone());
+        let waiting = self.pending.lock().ok().and_then(|slot| slot.clone());
         let Some((waiting, _)) = waiting else {
             return false;
         };
@@ -244,7 +240,6 @@ pub fn run_scripted_turn(
     if conversation.title.is_empty() || conversation.title == "New chat" {
         conversation.title = title_from(prompt);
     }
-    conversation.updated_at = now();
     let host = PermissionHost {
         permission: request.permission.clone(),
         ask: None,
@@ -285,6 +280,8 @@ pub fn run_scripted_turn(
             }
         }
     }
+    // One save, when the scripted turn is done. The clock is that finish, not the prompt.
+    conversation.updated_at = now();
     service.save_conversation(&conversation)?;
     Ok(conversation)
 }
@@ -403,7 +400,7 @@ pub fn run_live_turn_with(
     if conversation.title.is_empty() || conversation.title == "New chat" {
         conversation.title = title_from(prompt);
     }
-    conversation.updated_at = now();
+    // The sidebar clock stays on the previous finish until this turn ends.
     if let Some(window) = request.context_window.filter(|value| *value > 0) {
         conversation.context_window = Some(window);
     }
@@ -427,12 +424,7 @@ pub fn run_live_turn_with(
     // No tool-round cap. Compaction bounds context, and the user stops a runaway turn.
     loop {
         if cancelled(&cancel) {
-            return finish_cancelled(
-                service,
-                &mut conversation,
-                &mut saved_len,
-                &mut on_event,
-            );
+            return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
         }
         let folded = compaction.clone();
         match fit_prompt(
@@ -452,20 +444,10 @@ pub fn run_live_turn_with(
                 }
             }
             Fit::Stopped => {
-                return finish_cancelled(
-                    service,
-                    &mut conversation,
-                    &mut saved_len,
-                    &mut on_event,
-                )
+                return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event)
             }
             Fit::TooBig => {
-                return stop_for_context(
-                    service,
-                    &mut conversation,
-                    &mut saved_len,
-                    &mut on_event,
-                )
+                return stop_for_context(service, &mut conversation, &mut saved_len, &mut on_event)
             }
         }
         if let Some(prepare) = prepare.as_mut() {
@@ -477,7 +459,10 @@ pub fn run_live_turn_with(
         // A model call that has not sent a token yet would otherwise keep saying
         // "Running …" after that command already finished.
         on_event(TurnEvent::Status("Waiting for the model".into()));
-        let mut prompt = crate::compact::api_messages(&context);
+        let mut prompt = crate::compact::api_messages_with(
+            &context,
+            !crate::compact::history_is_append_only(&model_name),
+        );
         let block = crate::capabilities::prompt_block(request.conversation_id.trim());
         if !block.is_empty() {
             prompt.insert(0, json!({ "role": "system", "content": block }));
@@ -555,12 +540,7 @@ pub fn run_live_turn_with(
             remember_compaction(&mut conversation, &compaction);
             conversation.updated_at = now();
             let _ = service.save_conversation(&conversation);
-            return finish_cancelled(
-                service,
-                &mut conversation,
-                &mut saved_len,
-                &mut on_event,
-            );
+            return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
         }
         if let Some(message) = round.error.clone() {
             if recover_overflow(
@@ -577,12 +557,7 @@ pub fn run_live_turn_with(
                 continue;
             }
             if cancelled(&cancel) {
-                return finish_cancelled(
-                    service,
-                    &mut conversation,
-                    &mut saved_len,
-                    &mut on_event,
-                );
+                return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
             }
             match hold_transient_provider(&cancel, &mut on_event, &mut outage_tries, &message) {
                 ProviderHold::Retry => continue,
@@ -625,13 +600,16 @@ pub fn run_live_turn_with(
             if !reply.trim().is_empty() {
                 on_event(TurnEvent::Reply(reply));
             }
-            conversation.messages.push(assistant_message(
-                &text,
-                &round.reasoning,
-                &round.reasoning_items,
-                &round.thinking,
-                &model_name,
-                None,
+            conversation.messages.push(with_content_blocks(
+                assistant_message(
+                    &text,
+                    &round.reasoning,
+                    &round.reasoning_items,
+                    &round.thinking,
+                    &model_name,
+                    None,
+                ),
+                &round.content_blocks,
             ));
             remember_compaction(&mut conversation, &compaction);
             conversation.updated_at = now();
@@ -656,7 +634,9 @@ pub fn run_live_turn_with(
             None,
         );
         message["tool_calls"] = serde_json::Value::Array(calls);
-        conversation.messages.push(message);
+        conversation
+            .messages
+            .push(with_content_blocks(message, &round.content_blocks));
         let extra_hook = extra.clone();
         let mut pending_spawns: Vec<(usize, std::thread::JoinHandle<String>)> = Vec::new();
         let mut outputs: Vec<Option<String>> = Vec::new();
@@ -748,16 +728,10 @@ pub fn run_live_turn_with(
             }));
         }
         remember_compaction(&mut conversation, &compaction);
-        conversation.updated_at = now();
         service.save_conversation(&conversation)?;
         emit_saved(&conversation, &mut saved_len, &mut on_event);
         if cancelled(&cancel) {
-            return finish_cancelled(
-                service,
-                &mut conversation,
-                &mut saved_len,
-                &mut on_event,
-            );
+            return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
         }
     }
 }
@@ -856,7 +830,7 @@ pub fn fold_steps(
 fn model_id(request: &TurnRequest) -> &str {
     let name = request.model.trim();
     if name.is_empty() {
-        "grok-4.6"
+        crate::providers::xai::DEFAULT_MODEL
     } else {
         name
     }
@@ -866,7 +840,9 @@ fn stored_prompt_tokens(usage: &Option<crate::store::ChatUsage>) -> u64 {
     usage.as_ref().map(|value| value.prompt_tokens).unwrap_or(0)
 }
 
-fn stored_compaction(value: &Option<crate::store::Compaction>) -> Option<crate::compact::Compaction> {
+fn stored_compaction(
+    value: &Option<crate::store::Compaction>,
+) -> Option<crate::compact::Compaction> {
     let value = value.as_ref()?;
     let summary = value.summary.trim().to_string();
     if summary.is_empty() || value.through == 0 {
@@ -1069,14 +1045,28 @@ fn push_partial(conversation: &mut Conversation, round: &crate::model::Round, mo
     if round.text.trim().is_empty() && round.reasoning.trim().is_empty() {
         return;
     }
-    conversation.messages.push(assistant_message(
-        &round.text,
-        &round.reasoning,
-        &round.reasoning_items,
-        &round.thinking,
-        model,
-        None,
+    conversation.messages.push(with_content_blocks(
+        assistant_message(
+            &round.text,
+            &round.reasoning,
+            &round.reasoning_items,
+            &round.thinking,
+            model,
+            None,
+        ),
+        &round.content_blocks,
     ));
+}
+
+/// Claude's reply in its original block order. The next request replays it from here.
+fn with_content_blocks(
+    mut message: serde_json::Value,
+    blocks: &[serde_json::Value],
+) -> serde_json::Value {
+    if !blocks.is_empty() {
+        message["content_blocks"] = serde_json::Value::Array(blocks.to_vec());
+    }
+    message
 }
 
 fn refreshes(name: &str, result: &str) -> bool {
@@ -1252,7 +1242,6 @@ fn fold_once(
     *compaction = Some(next);
     clear_prompt_measure(conversation, prompt_tokens);
     remember_compaction(conversation, compaction);
-    conversation.updated_at = now();
     let _ = service.save_conversation(conversation);
     FoldStep::Folded
 }
@@ -1526,6 +1515,82 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_save_keeps_the_sidebar_clock_until_the_reply_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let store = root.path().join("store");
+        let service = ProjectService::open(&project, &store).unwrap();
+        let reader = ProjectService::open(&project, store).unwrap();
+        stored_chat(
+            &service,
+            vec![
+                json!({"role":"user","content":"earlier"}),
+                json!({"role":"assistant","content":"done"}),
+            ],
+            10,
+            500_000,
+        );
+        let mut calls = 0;
+        let mut clocks = Vec::new();
+        let saved = run_live_turn_with(
+            &service,
+            &TurnRequest {
+                conversation_id: "c1".into(),
+                prompt: "again".into(),
+                model: "grok-4".into(),
+                effort: String::new(),
+                permission: "approve-all".into(),
+                project: String::new(),
+                context_window: Some(500_000),
+                service_tier: String::new(),
+                models_used: Vec::new(),
+                already_prompted: false,
+            },
+            &LocalWorkspace { root: project },
+            &mut |_messages: &[Value], _on_delta: &mut dyn FnMut(&str)| {
+                calls += 1;
+                if calls == 1 {
+                    return Ok(crate::model::Round {
+                        text: String::new(),
+                        tool_calls: vec![crate::model::ToolCall {
+                            id: "t1".into(),
+                            name: "read_file".into(),
+                            arguments: r#"{"path":"missing.txt"}"#.into(),
+                        }],
+                        error: None,
+                        usage: None,
+                        reasoning: String::new(),
+                        reasoning_items: Vec::new(),
+                        thinking: Vec::new(),
+                        content_blocks: Vec::new(),
+                    });
+                }
+                Ok(text_round("Finished."))
+            },
+            None,
+            None,
+            None,
+            |event| {
+                if matches!(event, TurnEvent::Saved { .. }) {
+                    clocks.push(reader.get_conversation("c1").unwrap().updated_at);
+                }
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            clocks.first().map(String::as_str),
+            Some("2026-01-01T00:00:00Z")
+        );
+        assert_ne!(saved.updated_at, "2026-01-01T00:00:00Z");
+        assert_eq!(
+            clocks.last().map(String::as_str),
+            Some(saved.updated_at.as_str())
+        );
+    }
+
+    #[test]
     fn a_tool_error_is_saved_and_the_turn_continues() {
         let root = tempfile::tempdir().unwrap();
         let service =
@@ -1681,6 +1746,7 @@ mod tests {
                         reasoning: String::new(),
                         reasoning_items: Vec::new(),
                         thinking: Vec::new(),
+                        content_blocks: Vec::new(),
                     });
                 }
                 Ok(text_round("Still working."))
@@ -1766,6 +1832,7 @@ mod tests {
             reasoning: String::new(),
             reasoning_items: Vec::new(),
             thinking: Vec::new(),
+            content_blocks: Vec::new(),
         }
     }
 
@@ -1867,6 +1934,7 @@ mod tests {
                         reasoning: String::new(),
                         reasoning_items: Vec::new(),
                         thinking: Vec::new(),
+                        content_blocks: Vec::new(),
                     });
                 }
                 assert!(!rendered.contains("first-file"), "{rendered}");
@@ -2091,6 +2159,7 @@ mod tests {
                         reasoning: "plan the edit".into(),
                         reasoning_items: Vec::new(),
                         thinking: Vec::new(),
+                        content_blocks: Vec::new(),
                     });
                 }
                 Ok(text_round("All set."))
@@ -2110,7 +2179,9 @@ mod tests {
             event,
             TurnEvent::Tool { name, .. } if name == "write_file"
         )));
-        assert!(events.iter().any(|event| matches!(event, TurnEvent::Refresh)));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Refresh)));
         assert!(events.iter().any(|event| matches!(
             event,
             TurnEvent::Reply(text) if text == "All set."
@@ -2128,6 +2199,9 @@ mod tests {
             TurnEvent::Delta(text) if text.contains(crate::REASONING_MARK)
         )));
         let stored = service.get_conversation("c1").unwrap();
-        assert!(stored.messages.iter().any(|message| message["reasoning"] == "plan the edit"));
+        assert!(stored
+            .messages
+            .iter()
+            .any(|message| message["reasoning"] == "plan the edit"));
     }
 }

@@ -464,6 +464,32 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M5.4 16.2V6.8A1.8 1.8 0 0 1 7.2 5h7.2" {...stroke} />
     </>
   ),
+  "pane.terminal": (
+    <>
+      <rect x="3.5" y="4.75" width="17" height="14.5" rx="2.6" {...stroke} />
+      <path d="m7.4 9.6 2.6 2.4-2.6 2.4M12.4 14.6h4" {...stroke} />
+    </>
+  ),
+  "pane.files": (
+    <path
+      d="M3.6 7.4a1.9 1.9 0 0 1 1.9-1.9h3.3c.5 0 1 .2 1.3.6l1.1 1.3h7.3a1.9 1.9 0 0 1 1.9 1.9v7.9a1.9 1.9 0 0 1-1.9 1.9H5.5a1.9 1.9 0 0 1-1.9-1.9Z"
+      {...stroke}
+    />
+  ),
+  "pane.git": (
+    <>
+      <circle cx="7" cy="5.8" r="1.9" {...stroke} />
+      <circle cx="7" cy="18.2" r="1.9" {...stroke} />
+      <circle cx="17" cy="7.8" r="1.9" {...stroke} />
+      <path d="M7 7.7v8.6M17 9.7c0 3.6-2.2 4.9-5.4 5.3-2 .3-3.6.8-4.6 1.4" {...stroke} />
+    </>
+  ),
+  "pane.context": (
+    <>
+      <path d="M12 3.9a8.1 8.1 0 1 0 8.1 8.1" {...stroke} />
+      <path d="M14.6 3.9a6.6 6.6 0 0 1 5.5 5.5h-5.5Z" {...stroke} />
+    </>
+  ),
   "chart.xyaxis.line": (
     <>
       <path d="M4.4 4.4v15.2H19.6" {...stroke} />
@@ -475,6 +501,11 @@ const ICONS: Record<string, ReactNode> = {
       <rect x="3.4" y="5.4" width="17.2" height="13.2" rx="2" {...stroke} />
       <circle cx="8.4" cy="10" r="1.5" {...stroke} />
       <path d="m3.8 16.4 4.6-4.2 3.2 2.8 3.6-4.1 5.2 5.5" {...stroke} />
+    </>
+  ),
+  "chevron.left.forwardslash.chevron.right": (
+    <>
+      <path d="M9.2 7.4 5.2 12l4 4.6M14.8 7.4 18.8 12l-4 4.6M13.4 5.4l-2.8 13.2" {...stroke} />
     </>
   ),
   "eye.fill": (

@@ -17,11 +17,13 @@ const TRANSCRIPT_CAP: usize = 24_000;
 const TRANSCRIPT_HEAD: usize = 20_000;
 const TRANSCRIPT_TAIL: usize = 2_000;
 
-pub const PROMPT_LINE: &str = "Member projects keep their own chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. message is that chat's first prompt.";
+pub const PROMPT_LINE: &str = "Member projects keep their own chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. message is that chat's first prompt. Use send_prompt to send a prompt into a chat that already exists. Pass the alias and the id from list_chats. The current chat does not move and does not wait for the reply.";
 
-pub const PROJECT_PROMPT_LINE: &str = "This project has other chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. Pass worktree to start that chat on a new branch in the current checkout's worktree folder. Omit worktree to stay in the current checkout. The current chat does not move.";
+pub const PROJECT_PROMPT_LINE: &str = "This project has other chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. Pass worktree to start that chat on a new branch in the current checkout's worktree folder. Omit worktree to stay in the current checkout. The current chat does not move. Use send_prompt to send a prompt into a chat that already exists, including a chat stored on a linked worktree. Pass the id from list_chats. Pass worktree only when that id is on more than one checkout. The current chat does not move and does not wait for the reply.";
 
 const CREATE_WHEN: &str = "Only call this when the user asked for another chat, or when their request is a separate task that belongs in its own chat. Do not use it for the work already happening in this chat.";
+
+const SEND_WHEN: &str = "Sends a prompt to a chat that already exists and starts that chat. The chat may be on this checkout or on a linked worktree. Pass worktree, the branch name, when that id is on more than one checkout. Do not use this for the current chat, and do not use create_chat when the chat already exists. The current chat does not move and does not wait for the reply. The reply stays in the other chat.";
 
 const READ_WHEN: &str = "Only call this when another chat is relevant to the request. Do not call it at the start of a conversation.";
 
@@ -43,6 +45,7 @@ pub fn tool_defs() -> Vec<Value> {
     let create_description = format!(
         "Create a new chat in one project in this group and start it. {CREATE_WHEN} It appears in that project's chat list while it runs. message is the first prompt."
     );
+    let send_description = "Send a prompt to an existing chat in one project in this group. Starts that chat. Do not use this for the current chat, and do not use create_chat when the chat already exists. The current chat does not move and does not wait for the reply. The reply stays in the other chat.".to_string();
     json!([
         {
             "type": "function",
@@ -88,6 +91,22 @@ pub fn tool_defs() -> Vec<Value> {
                     "required": ["alias", "message"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "send_prompt",
+                "description": send_description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "alias": { "type": "string", "description": "Project alias from list_chats." },
+                        "id": { "type": "string", "description": "Chat id from list_chats." },
+                        "message": { "type": "string", "description": "Prompt to send into that chat." }
+                    },
+                    "required": ["alias", "id", "message"]
+                }
+            }
         }
     ])
     .as_array()
@@ -97,13 +116,15 @@ pub fn tool_defs() -> Vec<Value> {
 
 pub fn project_tool_defs() -> Vec<Value> {
     let list_description = format!(
-        "List other chats in this project. Returns id, title, and updated time. Does not return messages. The current chat is omitted. Pass archived to include archived chats. {READ_WHEN}"
+        "List other chats in this project, including chats stored on a linked worktree. Returns id, title, and updated time. A worktree chat also ends with its branch. Does not return messages. The current chat is omitted. Pass archived to include archived chats. {READ_WHEN}"
     );
     let read_description =
-        format!("Read one chat in this project. Read-only. id comes from list_chats. {READ_WHEN}");
+        format!("Read one chat in this project, including a chat stored on a linked worktree. Read-only. id comes from list_chats. Pass worktree, the branch name, when that id is on more than one checkout. {READ_WHEN}");
     let create_description = format!(
         "Create a new chat in this project and start it. {CREATE_WHEN} message is the first prompt. Pass worktree to start that chat on a new branch. That name is both the branch and the folder. Omit worktree to stay in the current checkout. The current chat does not move."
     );
+    let send_description =
+        format!("Send a prompt to an existing chat in this project. {SEND_WHEN}");
     json!([
         {
             "type": "function",
@@ -145,6 +166,22 @@ pub fn project_tool_defs() -> Vec<Value> {
                         "worktree": { "type": "string", "description": "Optional branch. The folder uses the same name. Omit to stay in the current checkout." }
                     },
                     "required": ["message"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "send_prompt",
+                "description": send_description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Chat id from list_chats." },
+                        "message": { "type": "string", "description": "Prompt to send into that chat." },
+                        "worktree": { "type": "string", "description": "Branch of the checkout that stores the chat. Omit when the id is on only one checkout." }
+                    },
+                    "required": ["id", "message"]
                 }
             }
         }
@@ -235,6 +272,83 @@ pub fn list_project_chats(
 pub fn read_project_chat(data_dir: &Path, workspace: &str, id: &str) -> Result<String> {
     let conversation = load_project_chat(data_dir, workspace, id)?;
     Ok(cap_transcript(&render_chat("", &conversation)))
+}
+
+pub struct PromptedChat {
+    pub created: CreatedChat,
+    pub messages: Vec<Value>,
+}
+
+/// Add a user prompt to a chat that already exists. The sidebar clock stays put
+/// until that chat's reply finishes.
+pub fn prompt_project_chat(
+    data_dir: &Path,
+    workspace: &str,
+    id: &str,
+    message: &str,
+    current_id: &str,
+) -> Result<PromptedChat> {
+    let workspace = workspace.trim();
+    if workspace.is_empty() {
+        return Err(Error::Other("project path is empty".into()));
+    }
+    prompt_saved_chat(data_dir, workspace, "", id, message, current_id)
+}
+
+pub fn prompt_member_chat(
+    data_dir: &Path,
+    layout: &GroupLayout,
+    alias: &str,
+    id: &str,
+    message: &str,
+    current_id: &str,
+) -> Result<PromptedChat> {
+    let member = require_member(layout, alias)?;
+    let key = path_string(&member.path);
+    prompt_saved_chat(data_dir, &key, &member.alias, id, message, current_id)
+}
+
+fn prompt_saved_chat(
+    data_dir: &Path,
+    workspace: &str,
+    alias: &str,
+    id: &str,
+    message: &str,
+    current_id: &str,
+) -> Result<PromptedChat> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(Error::Other("message is empty".into()));
+    }
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(Error::Other("chat id is empty".into()));
+    }
+    if !current_id.trim().is_empty() && current_id.trim() == id {
+        return Err(Error::Other("that is this chat".into()));
+    }
+    let mut conversation = load_project_chat(data_dir, workspace, id)?;
+    if conversation.archived {
+        return Err(Error::Other("that chat is archived".into()));
+    }
+    conversation
+        .messages
+        .push(json!({ "role": "user", "content": message }));
+    super::conv::with_store(data_dir, workspace, |conn| {
+        crate::store::save_conversation(conn, &conversation)
+    })?;
+    let _ = super::conv::index_saved_conversation(data_dir, workspace, &conversation.id);
+    let summary = super::conv::with_store(data_dir, workspace, |conn| {
+        crate::store::conversation_summary(conn, &conversation.id)
+    })?;
+    Ok(PromptedChat {
+        created: CreatedChat {
+            alias: alias.to_string(),
+            workspace: workspace.to_string(),
+            summary,
+        },
+        messages: conversation.messages,
+    })
 }
 
 pub fn create_project_chat(
@@ -893,13 +1007,111 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_is_added_to_an_existing_chat() {
+        let data = temp_dir();
+        let project = temp_dir();
+        let key = path_string(project.path());
+        save(
+            data.path(),
+            project.path(),
+            &chat(
+                "other",
+                "Login bug",
+                "2026-03-03T00:00:00Z",
+                "token check",
+                false,
+            ),
+        );
+        let prompted = prompt_project_chat(
+            data.path(),
+            &key,
+            "other",
+            "Check the token again.",
+            "current",
+        )
+        .unwrap();
+        assert_eq!(prompted.created.summary.id, "other");
+        assert_eq!(prompted.created.summary.title, "Login bug");
+        assert_eq!(prompted.created.summary.updated_at, "2026-03-03T00:00:00Z");
+        assert_eq!(prompted.messages.len(), 2);
+        let text = read_project_chat(data.path(), &key, "other").unwrap();
+        assert!(text.contains("token check"), "{text}");
+        assert!(text.contains("Check the token again."), "{text}");
+        let listed = list_project_chats(data.path(), &key, false, "current").unwrap();
+        assert!(
+            listed.contains("other\tLogin bug\t2026-03-03T00:00:00Z"),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_does_not_land_in_the_wrong_chat() {
+        let data = temp_dir();
+        let project = temp_dir();
+        let key = path_string(project.path());
+        save(
+            data.path(),
+            project.path(),
+            &chat(
+                "other",
+                "Login bug",
+                "2026-03-03T00:00:00Z",
+                "token check",
+                false,
+            ),
+        );
+        save(
+            data.path(),
+            project.path(),
+            &chat(
+                "old",
+                "Old note",
+                "2026-01-01T00:00:00Z",
+                "archived body",
+                true,
+            ),
+        );
+        let empty = prompt_project_chat(data.path(), &key, "other", "  ", "current");
+        assert!(empty.is_err(), "a blank prompt is not a message");
+        let missing = prompt_project_chat(data.path(), &key, "missing", "hello", "current");
+        assert!(missing.is_err());
+        let itself = prompt_project_chat(data.path(), &key, "other", "hello", "other");
+        assert!(itself.is_err(), "a chat cannot prompt itself");
+        let archived = prompt_project_chat(data.path(), &key, "old", "hello", "current");
+        assert!(archived.is_err(), "an archived chat stays archived");
+        let text = read_project_chat(data.path(), &key, "other").unwrap();
+        assert!(!text.contains("hello"), "{text}");
+    }
+
+    #[test]
     fn project_chat_tools_do_not_ask_for_an_alias() {
         let tools = project_tool_defs();
         let names: Vec<_> = tools
             .iter()
             .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
             .collect();
-        assert_eq!(names, vec!["list_chats", "read_chat", "create_chat"]);
+        assert_eq!(
+            names,
+            vec!["list_chats", "read_chat", "create_chat", "send_prompt"]
+        );
+        let send = tool_named(&tools, "send_prompt");
+        let send_description = send
+            .pointer("/function/description")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            send_description.contains("existing chat"),
+            "{send_description}"
+        );
+        assert!(
+            send_description.contains("does not wait"),
+            "{send_description}"
+        );
+        let send_required = required_names(send);
+        assert!(send_required.contains(&"id"), "{send_required:?}");
+        assert!(send_required.contains(&"message"), "{send_required:?}");
+        assert!(!send_required.contains(&"alias"), "{send_required:?}");
+        assert!(PROJECT_PROMPT_LINE.contains("send_prompt"));
         let create = tool_named(&tools, "create_chat");
         let description = create
             .pointer("/function/description")
@@ -950,6 +1162,12 @@ mod tests {
         let required = required_names(create);
         assert!(required.contains(&"alias"), "{required:?}");
         assert!(required.contains(&"message"), "{required:?}");
+        let send = tool_named(&group_tools, "send_prompt");
+        let send_required = required_names(send);
+        assert!(send_required.contains(&"alias"), "{send_required:?}");
+        assert!(send_required.contains(&"id"), "{send_required:?}");
+        assert!(send_required.contains(&"message"), "{send_required:?}");
+        assert!(PROMPT_LINE.contains("send_prompt"));
         assert!(
             create
                 .pointer("/function/parameters/properties/worktree")

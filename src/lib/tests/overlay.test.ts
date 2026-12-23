@@ -51,13 +51,13 @@ describe("app overlay", () => {
     assert.equal(closeEveryOverlay(none), none);
   });
 
-  it("opens project settings as the only screen", () => {
+  it("opens project settings as a dialog and leaves the chat up", () => {
     const usage = showOverlay(overlayNone(), "usage");
     const project = openProjectOverlay(usage, "/repo", "Repo");
     const flags = overlayFlags(project);
     assert.deepEqual(flags.projectSettings, { path: "/repo", name: "Repo" });
     assert.equal(flags.showUsage, false);
-    assert.equal(overlayCoversChat(project), true);
+    assert.equal(overlayCoversChat(project), false);
     assert.equal(openProjectOverlay(project, "/repo", "Repo"), project);
   });
 

@@ -70,6 +70,7 @@ export function contextWindowForModel(modelId: string, windowFromCatalog?: numbe
   const claude = contextWindowForProvider(modelId, null);
   if (claude) return claude;
   const id = modelId.trim().toLowerCase();
+  if (id.startsWith("grok-4.20") || id.startsWith("grok-4.3")) return 1_000_000;
   if (id.startsWith("grok-3")) return 131_072;
   return 500_000;
 }

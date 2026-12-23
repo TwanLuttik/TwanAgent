@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::grok_cli::{self, GrokAuth};
 use crate::workspace::types::DevWebSearchEvent;
 
-pub const DEFAULT_MODEL: &str = "grok-4.6";
+pub const DEFAULT_MODEL: &str = twanagent_service::xai::DEFAULT_MODEL;
 /// The web-search API rejects more than five domains. The CLI keeps the first five.
 pub const MAX_DOMAINS: usize = 5;
 const QUERY_CAP: usize = 2_000;

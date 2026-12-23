@@ -8,6 +8,7 @@ const widths = {
   sm: "w-[min(320px,calc(100%-2rem))]",
   md: "w-[min(440px,calc(100%-2rem))]",
   lg: "w-[min(640px,calc(100%-2rem))]",
+  xl: "w-[min(720px,calc(100%-2rem))]",
 } as const;
 
 /**

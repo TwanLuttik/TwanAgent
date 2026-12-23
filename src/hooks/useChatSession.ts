@@ -18,7 +18,7 @@ import {
   saveConversation,
 } from "../lib/prefs";
 import { rememberTurnClock } from "../lib/turn-clock";
-import { clearUnseenFinished, composerSettingsForChat, hostedChatToOpen, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, rememberComposerChipChat, type RunningTurn } from "../lib/turn";
+import { chatKeptAfterReload, clearUnseenFinished, composerSettingsForChat, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, rememberComposerChipChat, type RunningTurn } from "../lib/turn";
 import * as api from "../lib/tauri";
 
 type Update<T> = Dispatch<SetStateAction<T>>;
@@ -173,6 +173,21 @@ export function useChatSession(input: SessionInput) {
       if (gone) stop();
       else stops.push(stop);
     });
+    void api.onChatPrompted((event) => {
+      if (gone || !event.id) return;
+      // The other chat is already running in this process. Join it so the sidebar
+      // shows that, and Stop reaches the same turn.
+      void markLiveLocalTurns([event.id], {
+        known: markedRef.current,
+        turns: rejoinedRef.current,
+        liveTurns: turnsRef.current,
+        setRunningTurns,
+        setBusy,
+      });
+    }).then((stop) => {
+      if (gone) stop();
+      else stops.push(stop);
+    });
     return () => {
       gone = true;
       for (const stop of stops) stop();
@@ -230,7 +245,9 @@ export function useChatSession(input: SessionInput) {
         : await api.listConversations(ws);
       // The hosted list is the cloud project. An empty "New chat" only exists in the
       // local mount, saved before the server created the real conversation.
-      const rows = hostedChats ? loaded.filter((row) => !isLocalCloudDraft(row)) : loaded;
+      const rows = (hostedChats ? loaded.filter((row) => !isLocalCloudDraft(row)) : loaded).filter(
+        (row) => !deletedIdsRef.current.has(row.id),
+      );
       if (!isSameProject(ws, workspaceRef.current)) return;
       // A new chat has not joined a project yet. Its sidebar stays on the project
       // it was opened from, even when the selector points the first prompt elsewhere.
@@ -285,17 +302,17 @@ export function useChatSession(input: SessionInput) {
       const savedRow = rows.find((row) => row.id === saved);
       const preferred = preferredOpenConversation(visible, savedRow && !isArchivedConversation(savedRow) ? saved : "");
       const currentId = activeIdRef.current;
-      // The first prompt of a cloud chat is on screen before the server list
-      // includes it. Preferring the last saved chat would paint that older
-      // conversation while this one is still waiting on SSH.
-      let want = hostedChats
-        ? hostedChatToOpen({
-            currentId,
-            currentInRows: Boolean(currentId) && rows.some((row) => row.id === currentId),
-            preferredId: preferId || preferred?.id || "",
-          })
-        : preferId || preferred?.id || "";
-      if (currentId && rows.some((row) => row.id === currentId)) want = currentId;
+      // A settled chat is still in the list. Keeping it because it was painted
+      // leaves the transcript up with no row under it.
+      const kept = chatKeptAfterReload({
+        currentId,
+        rows,
+        preferredId: preferId || preferred?.id || "",
+        painted: Boolean(currentId) && Boolean(paintedChatsRef?.current.has(currentId)),
+        hosted: Boolean(hostedChats),
+        deleted: Boolean(currentId) && deletedIdsRef.current.has(currentId),
+      });
+      const want = kept.want;
       if (!hostedChats) {
         void markLiveLocalTurns(
           rows.map((row) => row.id).filter((id) => id !== want),
@@ -316,7 +333,7 @@ export function useChatSession(input: SessionInput) {
       // A chat already on screen stays there. Reloading its transcript on every
       // project switch is the hitch that blocks the window. A chat from another
       // open tab is not in this list, and must not be replaced either.
-      const keepCurrent = Boolean(currentId) && (paintedChatsRef?.current.has(currentId) || !rows.some((row) => row.id === currentId));
+      const keepCurrent = kept.keep;
       const openingHere = !keepCurrent && Boolean(want) && rows.some((row) => row.id === want);
       // Start this chat before the background downloads. The list call used to
       // queue every transcript first, so the window waited behind chats nobody opened.

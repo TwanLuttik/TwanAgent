@@ -7,8 +7,8 @@ use tauri::{AppHandle, Emitter};
 use tokio::time::timeout;
 
 use super::event::{
-    apply_thinking, apply_tool, claim_late_tool_delta, finished_thinking, finished_tools,
-    StreamPiece, ThinkingAccum, ToolAccum,
+    apply_thinking, apply_tool, claim_late_tool_delta, finished_thinking_indexed, finished_tools,
+    tool_ids, StreamPiece, ThinkingAccum, ToolAccum,
 };
 use crate::error::{Error, Result};
 use crate::workspace::types::{DevChatEvent, DevChatUsage};
@@ -79,6 +79,8 @@ pub struct StreamSession<'a> {
     stream_id: &'a str,
     tools: ToolAccum,
     thinking: ThinkingAccum,
+    /// Where Claude's blocks sat, so the next request sends them back in that order.
+    order: twanagent_service::anthropic::BlockOrder,
     reasoning_items: Vec<serde_json::Value>,
     last_usage: Option<DevChatUsage>,
     emitted_text: bool,
@@ -98,6 +100,7 @@ impl<'a> StreamSession<'a> {
             stream_id,
             tools: ToolAccum::default(),
             thinking: ThinkingAccum::default(),
+            order: Default::default(),
             reasoning_items: Vec::new(),
             last_usage: None,
             emitted_text: false,
@@ -144,6 +147,15 @@ impl<'a> StreamSession<'a> {
             apply_tool(&mut self.tools, &piece);
         }
         apply_thinking(&mut self.thinking, &piece);
+        match &piece {
+            StreamPiece::TextStart { .. } => self.order.text_start(),
+            StreamPiece::Delta(text) => self.order.text(text),
+            StreamPiece::ThinkingStart { index } | StreamPiece::RedactedThinking { index, .. } => {
+                self.order.thinking_start(*index)
+            }
+            StreamPiece::ToolStart { index, .. } => self.order.tool_start(*index),
+            _ => {}
+        }
         match piece {
             StreamPiece::Delta(text) => {
                 if note_coalesced(&mut self.pending_delta, &text, &mut self.last_delta_emit) {
@@ -199,6 +211,7 @@ impl<'a> StreamSession<'a> {
                         usage: Some(usage),
                         thinking: None,
                         reasoning_items: None,
+                        content_blocks: None,
                         conversation: None,
                         epoch: 0,
                     });
@@ -216,7 +229,15 @@ impl<'a> StreamSession<'a> {
     pub fn finish(&mut self, text: Option<String>) {
         self.flush();
         let tool_calls = finished_tools(&self.tools);
-        let thinking = finished_thinking(&self.thinking);
+        let indexed = finished_thinking_indexed(&self.thinking);
+        let content_blocks = self.order.blocks(
+            &indexed
+                .iter()
+                .filter_map(|(index, block)| Some((*index, serde_json::to_value(block).ok()?)))
+                .collect::<Vec<_>>(),
+            &tool_ids(&self.tools),
+        );
+        let thinking: Vec<_> = indexed.into_iter().map(|(_, block)| block).collect();
         let reasoning_items = std::mem::take(&mut self.reasoning_items);
         self.emit(DevChatEvent {
             stream_id: self.stream_id.into(),
@@ -237,6 +258,11 @@ impl<'a> StreamSession<'a> {
                 None
             } else {
                 Some(reasoning_items)
+            },
+            content_blocks: if content_blocks.is_empty() {
+                None
+            } else {
+                Some(content_blocks)
             },
             conversation: None,
             epoch: 0,
@@ -262,6 +288,7 @@ impl<'a> StreamSession<'a> {
             usage: None,
             thinking: None,
             reasoning_items: None,
+            content_blocks: None,
             conversation: None,
             epoch: 0,
         });
@@ -283,6 +310,7 @@ impl<'a> StreamSession<'a> {
             usage: None,
             thinking: None,
             reasoning_items: None,
+            content_blocks: None,
             conversation: None,
             epoch: 0,
         });
@@ -305,6 +333,7 @@ impl<'a> StreamSession<'a> {
             usage: None,
             thinking: None,
             reasoning_items: None,
+            content_blocks: None,
             conversation: None,
             epoch: 0,
         });

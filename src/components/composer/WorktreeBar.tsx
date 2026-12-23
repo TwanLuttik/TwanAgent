@@ -6,12 +6,12 @@ import {
   worktreeChoices,
   worktreeListsFor,
   type PullRequestChoice,
-  type WorktreeChoice,
 } from "../../lib/worktree";
 import type { GitPullRequest } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
+import { MenuItem, MenuLabel, MenuSeparator } from "../ContextMenu";
 import { Symbol } from "../Symbol";
-import { PopMenu } from "./PopMenu";
+import { PopChoice, PopMenu } from "./PopMenu";
 
 export function WorktreeBar({
   workspace,
@@ -37,37 +37,52 @@ export function WorktreeBar({
   const [draft, setDraft] = useState("");
   const [requests, setRequests] = useState<GitPullRequest[]>([]);
   const [showClosed, setShowClosed] = useState(false);
+  const [seenWorkspace, setSeenWorkspace] = useState(workspace);
   const button = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const pullsEnabled = onOpenPullRequest != null;
   useEffect(() => subscribeWorktreeLists(() => setTick((n) => n + 1)), []);
+  if (seenWorkspace !== workspace) {
+    setSeenWorkspace(workspace);
+    setRequests([]);
+    setShowClosed(false);
+    setOpen(false);
+    setNaming(false);
+    setDraft("");
+  }
   const trees = worktreeListsFor(workspace);
   const { current, rows } = worktreeChoices(workspace, trees);
   const pulls = pullRequestChoices(requests, trees, workspace);
   // A checked-out pull request is one row. The `pr/5` branch would say the same thing again.
   const pullPaths = new Set(pulls.filter((row) => row.path).map((row) => projectKey(row.path)));
   const branchRows = rows.filter((row) => row.main || row.current || !pullPaths.has(projectKey(row.path)));
-  const currentPull = pulls.find((row) => row.current) ?? null;
-  const openPulls = pulls.filter((row) => row.open);
+  const currentPull = pullsEnabled ? (pulls.find((row) => row.current) ?? null) : null;
   const closedPulls = pulls.filter((row) => !row.open);
-  const shownPulls = showClosed ? pulls : openPulls;
+  // The checkout you are on stays visible even after GitHub closes the request.
+  const shownPulls = showClosed ? pulls : pulls.filter((row) => row.open || row.current);
   void tick;
   useEffect(() => {
-    if (!workspace || !onOpenPullRequest) return;
+    if (!workspace || !pullsEnabled) return;
     let cancelled = false;
-    // Paint the list saved last time, then refresh. A restart should not wait on GitHub.
-    void api.gitPullRequestsCached(workspace).then((cached) => {
-      if (!cancelled && cached.length) setRequests(cached);
-    }, () => undefined);
+    let fresh = false;
+    void api.gitPullRequestsCached(workspace).then(
+      (cached) => {
+        if (!cancelled && !fresh && cached.length) setRequests(cached);
+      },
+      () => undefined,
+    );
     void api.gitPullRequests(workspace).then(
       (next) => {
-        if (!cancelled) setRequests(next);
+        if (cancelled) return;
+        fresh = true;
+        setRequests(next);
       },
       () => undefined,
     );
     return () => {
       cancelled = true;
     };
-  }, [workspace, onOpenPullRequest]);
+  }, [workspace, pullsEnabled]);
   useEffect(() => {
     if (!naming) return;
     field.current?.focus();
@@ -81,13 +96,16 @@ export function WorktreeBar({
       ? `${current.branch} · main`
       : current.branch;
   const generated = suggested.trim();
+  function close() {
+    setOpen(false);
+    setNaming(false);
+    setDraft("");
+  }
   function create() {
     if (!onCreate) return;
     // A blank field uses the name already generated for this chat.
     const name = draft.trim() || generated;
-    setOpen(false);
-    setNaming(false);
-    setDraft("");
+    close();
     onCreate(name);
   }
   const mark = (
@@ -115,9 +133,8 @@ export function WorktreeBar({
         aria-expanded={open}
         title={current.path}
         onClick={() => {
-          setOpen((value) => !value);
-          setNaming(false);
-          setDraft("");
+          if (open) close();
+          else setOpen(true);
         }}
         className={`flex h-6 max-w-full items-center gap-1.5 rounded-md px-1.5 text-[11px] hover:bg-wash ${
           open ? "bg-wash text-ink" : "text-muted hover:text-ink"
@@ -138,36 +155,36 @@ export function WorktreeBar({
         align="start"
         width={280}
         placement="below"
-        onClose={() => {
-          setOpen(false);
-          setNaming(false);
-        }}
+        onClose={close}
       >
-        <div className="max-h-72 overflow-auto py-1">
+        <div className="max-h-72 overflow-auto">
           {branchRows.map((row) => (
-            <WorktreeChoiceRow
+            <PopChoice
               key={row.path}
-              row={row}
+              label={row.branch}
+              meta={row.main ? "main" : row.name}
+              icon="arrow.triangle.branch"
+              title={row.path}
+              selected={row.current}
               onPick={() => {
-                setOpen(false);
+                close();
                 if (!row.current) onOpen(row.path);
               }}
             />
           ))}
-          {shownPulls.length || closedPulls.length ? (
+          {pullsEnabled && (shownPulls.length || closedPulls.length) ? (
             <>
-              <p className="px-2.5 pt-2 pb-0.5 text-[10px] font-semibold tracking-[0.04em] text-muted uppercase">
-                Pull requests
-              </p>
+              <MenuLabel>Pull requests</MenuLabel>
               {shownPulls.map((row) => (
-                <PullRequestChoiceRow
+                <PullRequestChoice
                   key={row.number}
                   row={row}
                   loading={checkingOut === row.number}
+                  blocked={checkingOut > 0 && checkingOut !== row.number}
                   onPick={() => {
                     if (checkingOut) return;
                     if (row.path) {
-                      setOpen(false);
+                      close();
                       const currentPath = current?.path ?? "";
                       if (currentPath && projectKey(row.path) !== projectKey(currentPath)) onOpen(row.path);
                       return;
@@ -178,122 +195,79 @@ export function WorktreeBar({
                 />
               ))}
               {closedPulls.length ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-expanded={showClosed}
-                  onClick={() => setShowClosed((value) => !value)}
-                  className="flex h-7 w-full items-center gap-2 px-2.5 text-left text-[12px] text-muted hover:bg-wash hover:text-ink"
-                >
-                  <Symbol name={showClosed ? "chevron.up" : "chevron.right"} className="size-3 shrink-0" />
+                <MenuItem onClick={() => setShowClosed((value) => !value)}>
+                  <Symbol name={showClosed ? "chevron.up" : "chevron.right"} className="size-3 shrink-0 text-muted" />
                   <span className="min-w-0 flex-1 truncate">
                     {showClosed ? "Hide closed" : `Closed · ${closedPulls.length}`}
                   </span>
-                </button>
+                </MenuItem>
               ) : null}
             </>
           ) : null}
         </div>
         {onCreate ? (
-          <div className="border-t border-line/20 p-1">
+          <>
+            <MenuSeparator />
             {naming ? (
-              <div className="px-1 py-0.5">
-                <input
-                  ref={field}
-                  value={draft}
-                  aria-label="New worktree name"
-                  placeholder={generated || "Press enter to create"}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      create();
-                    }
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setNaming(false);
-                      setDraft("");
-                    }
-                  }}
-                  className="h-7 w-full bg-transparent px-1.5 text-[12px] text-ink outline-none placeholder:text-muted"
-                />
-              </div>
+              <input
+                ref={field}
+                value={draft}
+                aria-label="New worktree name"
+                placeholder={generated || "Press enter to create"}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    create();
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setNaming(false);
+                    setDraft("");
+                  }
+                }}
+                className="h-7 w-full rounded-[5px] bg-transparent px-2 text-[13px] text-ink outline-none placeholder:text-muted"
+              />
             ) : (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => setNaming(true)}
-                className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-ink/80 hover:bg-wash"
-              >
+              <MenuItem onClick={() => setNaming(true)}>
                 <Symbol name="plus" className="size-3.5 shrink-0 text-accent" />
                 <span className="min-w-0 flex-1 truncate">
                   {generated ? `New worktree · ${generated}` : "New worktree"}
                 </span>
-              </button>
+              </MenuItem>
             )}
-          </div>
+          </>
         ) : null}
       </PopMenu>
     </div>
   );
 }
 
-function PullRequestChoiceRow({
+function PullRequestChoice({
   row,
   loading = false,
+  blocked = false,
   onPick,
 }: {
   row: PullRequestChoice;
   loading?: boolean;
+  blocked?: boolean;
   onPick: () => void;
 }) {
   const title = row.title || row.branch;
   return (
-    <button
-      type="button"
-      role="menuitemradio"
-      aria-checked={row.current}
-      aria-busy={loading}
+    <PopChoice
+      label={loading ? "Checking out…" : title}
+      meta={loading ? undefined : `#${row.number}`}
+      icon="arrow.triangle.pull"
       title={loading ? "Fetching this pull request" : row.url || title}
-      disabled={loading}
-      onClick={onPick}
-      className={`flex h-7 w-full items-center gap-2 px-2.5 text-left text-[12px] hover:bg-wash disabled:opacity-100 ${
-        row.current ? "font-medium text-ink" : row.open ? "text-ink/80" : "text-muted"
-      }`}
-    >
-      {loading ? (
-        <span className="size-3.5 shrink-0 animate-spin rounded-full border border-current/40 border-t-transparent" aria-hidden />
-      ) : (
-        <Symbol
-          name="arrow.triangle.pull"
-          className={`size-3.5 shrink-0 ${row.current ? "text-accent" : row.open ? "text-muted" : "text-muted/50"}`}
-        />
-      )}
-      <span className="min-w-0 flex-1 truncate">{loading ? "Checking out…" : title}</span>
-      <span className="shrink-0 text-[10px] text-muted">#{row.number}</span>
-      <Symbol name="checkmark" className={`size-3 shrink-0 text-accent ${row.current && !loading ? "opacity-100" : "opacity-0"}`} />
-    </button>
-  );
-}
-
-function WorktreeChoiceRow({ row, onPick }: { row: WorktreeChoice; onPick: () => void }) {
-  return (
-    <button
-      type="button"
-      role="menuitemradio"
-      aria-checked={row.current}
-      title={row.path}
-      onClick={onPick}
-      className={`flex h-7 w-full items-center gap-2 px-2.5 text-left text-[12px] hover:bg-wash ${
-        row.current ? "font-medium text-ink" : "text-ink/80"
-      }`}
-    >
-      <Symbol name="arrow.triangle.branch" className={`size-3.5 shrink-0 ${row.current ? "text-accent" : "text-muted"}`} />
-      <span className="min-w-0 flex-1 truncate">{row.branch}</span>
-      <span className="shrink-0 text-[10px] text-muted">{row.main ? "main" : row.name}</span>
-      <Symbol name="checkmark" className={`size-3 shrink-0 text-accent ${row.current ? "opacity-100" : "opacity-0"}`} />
-    </button>
+      selected={row.current}
+      quiet={!row.open}
+      busy={loading}
+      disabled={blocked}
+      onPick={onPick}
+    />
   );
 }

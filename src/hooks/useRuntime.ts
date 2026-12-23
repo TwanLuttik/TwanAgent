@@ -11,14 +11,39 @@ function grokFallbackRuntime(): Runtime {
     logged_in: false,
     version: null,
     email: null,
-    default_model: "grok-4.6",
+    default_model: "grok-4.7",
     default_effort: "high",
     models: [
+      {
+        id: "grok-4.7",
+        name: "Grok 4.7",
+        efforts: [
+          { id: "xhigh", label: "Extra high" },
+          { id: "high", label: "High" },
+          { id: "medium", label: "Medium" },
+          { id: "low", label: "Low" },
+        ],
+        context_window: 256000,
+        context_windows: [256000, 500000],
+        provider: "xai",
+      },
       {
         id: "grok-4.6",
         name: "Grok 4.6",
         efforts: [
           { id: "xhigh", label: "Extra high" },
+          { id: "high", label: "High" },
+          { id: "medium", label: "Medium" },
+          { id: "low", label: "Low" },
+        ],
+        context_window: 256000,
+        context_windows: [256000, 500000],
+        provider: "xai",
+      },
+      {
+        id: "grok-4.5",
+        name: "Grok 4.5",
+        efforts: [
           { id: "high", label: "High" },
           { id: "medium", label: "Medium" },
           { id: "low", label: "Low" },

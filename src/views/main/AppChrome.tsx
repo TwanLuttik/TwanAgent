@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ChromeTab, ChromeTabGroup, ChromeTabStrip } from "../../components/ChromeTabs";
-import { AnchoredMenu } from "../../components/ContextMenu";
+import { AnchoredMenu, MenuItem } from "../../components/ContextMenu";
 import { FileIcon } from "../../components/FileIcon";
 import { Symbol } from "../../components/Symbol";
 import { isMacOS } from "../../components/WindowButtons";
@@ -335,48 +335,27 @@ function ChatTabMenu({
   return (
     <AnchoredMenu x={menu.x} y={menu.y} label="Conversation tab">
       {menu.kind === "chat" ? (
-        <button
-          type="button"
-          role="menuitem"
-          disabled={!canSplit}
-          onClick={onSplit}
-          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] text-ink/80 hover:bg-inset disabled:cursor-default disabled:opacity-40"
-        >
+        <MenuItem disabled={!canSplit} onClick={onSplit}>
           <Symbol name="rectangle.split.2x1" className="size-3.5 text-muted" />
           Split pane
-        </button>
+        </MenuItem>
       ) : (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onUnsplit}
-          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] text-ink/80 hover:bg-inset"
-        >
+        <MenuItem onClick={onUnsplit}>
           <Symbol name="rectangle.split.2x1" className="size-3.5 text-muted" />
           Unsplit
-        </button>
+        </MenuItem>
       )}
       {copyId ? (
-        <button
-          type="button"
-          role="menuitem"
+        <MenuItem
           onClick={() => {
             void navigator.clipboard.writeText(copyId).catch(() => undefined);
             onCloseMenu();
           }}
-          className="flex w-full px-2.5 py-1.5 text-left text-[13px] text-ink/80 hover:bg-inset"
         >
           Copy ID
-        </button>
+        </MenuItem>
       ) : null}
-      <button
-        type="button"
-        role="menuitem"
-        onClick={onCloseTab}
-        className="flex w-full px-2.5 py-1.5 text-left text-[13px] text-ink/80 hover:bg-inset"
-      >
-        Close
-      </button>
+      <MenuItem onClick={onCloseTab}>Close</MenuItem>
     </AnchoredMenu>
   );
 }

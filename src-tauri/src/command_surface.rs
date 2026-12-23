@@ -142,6 +142,7 @@ const REGISTERED: &[&str] = &[
     "local_turns",
     "local_turn_shell",
     "local_turn_plan",
+    "context_inspect",
     "grok_plan",
     "grok_plan_edit",
     "grok_plan_set",

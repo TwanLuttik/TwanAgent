@@ -192,28 +192,42 @@ pub fn messages_for_context(stored: &[Value], current: Option<&Compaction>) -> V
 /// back to the system prompt. Old `write_file` / `edit_file` arguments are still
 /// dropped so a "[N characters]" note is not copied into the next edit.
 pub fn api_messages(context: &[Value]) -> Vec<Value> {
+    api_messages_with(context, true)
+}
+
+/// The provider copy of the transcript.
+///
+/// `elide` drops the bodies of earlier `write_file` and `edit_file` calls. Claude must
+/// not get that: a call is shortened once a newer reply exists, so an earlier turn
+/// changes between requests. That restarts the prompt cache, and Claude rejects or
+/// drops every thinking block after the edit. Use `history_is_append_only` to choose.
+pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
     let latest_assistant = context.iter().rposition(|msg| role(msg) == "assistant");
-    let mut out: Vec<Value> = context
+    context
         .iter()
         .enumerate()
-        .filter_map(|(index, msg)| api_message(msg, latest_assistant == Some(index)))
-        .collect();
-    remind_latest_request(&mut out);
-    out
+        .filter_map(|(index, msg)| {
+            let mut out = api_message(msg, !elide || latest_assistant == Some(index))?;
+            if role(msg) == "user" && !is_summary_message(msg) {
+                remind_request(&mut out);
+            }
+            Some(out)
+        })
+        .collect()
+}
+
+/// Claude checks that earlier turns come back byte for byte, so its history is never shortened.
+pub fn history_is_append_only(model: &str) -> bool {
+    crate::providers::anthropic::is_claude_model(model)
 }
 
 const LATEST_REQUEST: &str = "This is a new request. Answer it. Do not continue an earlier task, and do not call tools for an earlier task, unless this message asks you to.";
 
-/// A user message ends the previous task. The reminder is only on the provider
-/// copy, and only while that message is still the last one. A later tool round
-/// is part of answering it, so the reminder is not repeated there.
-fn remind_latest_request(messages: &mut [Value]) {
-    let Some(last) = messages.last_mut() else {
-        return;
-    };
-    if role(last) != "user" {
-        return;
-    }
+/// A user message ends the previous task. The reminder is only on the provider copy.
+/// It stays on every request, not only the latest: adding it and then taking it away
+/// on the next round would change an earlier turn, which restarts the prompt cache
+/// and makes Claude drop the thinking that came after it.
+fn remind_request(last: &mut Value) {
     let Some(text) = last.get("content").and_then(Value::as_str) else {
         return;
     };
@@ -456,6 +470,12 @@ fn api_message(msg: &Value, latest_assistant: bool) -> Option<Value> {
             }
             if let Some(reasoning_items) = reasoning_items {
                 out.insert("reasoning_items".into(), reasoning_items);
+            }
+            if let Some(blocks) = msg
+                .get("content_blocks")
+                .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
+            {
+                out.insert("content_blocks".into(), blocks.clone());
             }
             Some(Value::Object(out))
         }
@@ -938,12 +958,58 @@ mod tests {
             }),
             json!({ "role": "tool", "tool_call_id": "c", "content": "ok" }),
         ];
+        // The reminder stays on that message for the rest of the turn. Taking it off
+        // would change an earlier turn, and Claude would drop the thinking after it.
         let api = api_messages(&follow_up);
-        assert_eq!(api[0]["content"], "ping");
+        assert!(api[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Do not continue an earlier task"));
         assert!(!api
             .last()
             .unwrap()
             .to_string()
             .contains("Do not continue an earlier task"));
+    }
+
+    #[test]
+    fn claude_history_is_sent_the_same_way_on_the_next_round() {
+        let first = vec![
+            json!({ "role": "user", "content": "fix it" }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "id": "t1", "name": "write_file", "arguments": "{\"path\":\"a.rs\",\"contents\":\"fn a() {}\"}" }],
+                "content_blocks": [{ "type": "tool_use", "id": "t1" }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "t1", "content": "Wrote a.rs" }),
+        ];
+        let mut second = first.clone();
+        second.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{ "id": "t2", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}" }]
+        }));
+        second.push(json!({ "role": "tool", "tool_call_id": "t2", "content": "fn a() {}" }));
+        let before = api_messages_with(&first, false);
+        let after = api_messages_with(&second, false);
+        assert_eq!(after[..before.len()], before[..]);
+        assert!(before[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("This is a new request."));
+        assert_eq!(before[1]["content_blocks"][0]["id"], "t1");
+        assert!(after[1]["tool_calls"][0]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("contents"));
+        // Other providers still shorten earlier writes.
+        let elided = api_messages_with(&second, true);
+        assert!(elided[1]["tool_calls"][0]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("omitted"));
+        assert!(history_is_append_only("claude-opus-5-5"));
+        assert!(!history_is_append_only("grok-4.6"));
     }
 }
