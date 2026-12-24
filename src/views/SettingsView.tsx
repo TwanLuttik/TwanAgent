@@ -22,13 +22,15 @@ import { StorageInventory } from "./settings/StorageInventory";
 import { PermissionsPane } from "./settings/PermissionsPane";
 import { McpPane } from "./settings/McpPane";
 import { ProjectsPane } from "./settings/ProjectsPane";
+import { AssistantPane } from "./settings/AssistantPane";
 
-export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp" | "projects";
+export type SettingsTab = "appearance" | "providers" | "voice" | "assistant" | "storage" | "permissions" | "mcp" | "projects";
 
 export const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string; icon: string; group: string }[] = [
   { id: "appearance", label: "Appearance", hint: "Theme and display", icon: "paintbrush", group: "General" },
   { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, and OpenAI", icon: "sparkles", group: "Models" },
   { id: "voice", label: "Voice", hint: "Dictation", icon: "mic", group: "Models" },
+  { id: "assistant", label: "Assistant", hint: "Pill, local model, and computer use", icon: "desktop", group: "Models" },
   { id: "projects", label: "Projects", hint: "On this Mac and in the cloud", icon: "folder", group: "System" },
   { id: "permissions", label: "Permissions", hint: "Folders and chats", icon: "lock", group: "System" },
   { id: "mcp", label: "MCP", hint: "Servers for every model", icon: "cable.connector", group: "System" },
@@ -293,6 +295,8 @@ export function SettingsView({
               <StorageInventory />
             </Page>
           )}
+
+          {tab === "assistant" && <AssistantPane />}
 
           {tab === "mcp" && <McpPane />}
 

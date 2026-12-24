@@ -83,6 +83,14 @@ body {
   background: var(--color-sidebar);
 }
 
+/* The assistant is only the pill. The shared app surface would draw a second card behind it. */
+html[data-assistant-window],
+html[data-assistant-window] body,
+html[data-assistant-window] #app {
+  background: transparent;
+  border-radius: 0;
+}
+
 /* Usage, accounts, docs, and settings. Same surface as the composer, just set off the sidebar. */
 .sidebar-dock {
   border-radius: calc(10px * var(--ui-radius));

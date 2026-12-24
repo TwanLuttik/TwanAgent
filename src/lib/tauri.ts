@@ -8,6 +8,7 @@ export * from "./tauri-api/machines.ts";
 export * from "./tauri-api/conversations.ts";
 export * from "./tauri-api/images.ts";
 export * from "./tauri-api/speech.ts";
+export * from "./tauri-api/assistant.ts";
 export * from "./tauri-api/chat.ts";
 export * from "./tauri-api/pty.ts";
 export * from "./tauri-api/browser.ts";

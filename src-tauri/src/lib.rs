@@ -1,5 +1,6 @@
 mod access;
 mod appdb;
+mod assistant;
 mod browser;
 mod env_path;
 mod error;
@@ -57,6 +58,7 @@ pub fn run() {
                 .asset_protocol_scope()
                 .allow_directory(&space_corner, true);
             window::restore_window_size(app, &state.data_dir);
+            assistant::install_shortcut(app.handle().clone());
             let data_dir = state.data_dir.clone();
             app.manage(state);
             if let Some(window) = app.get_webview_window("main") {
@@ -306,6 +308,18 @@ pub fn run() {
             browser::browser_forward,
             browser::browser_reload,
             browser::browser_go,
+            assistant::assistant_status,
+            assistant::assistant_set_opt_in,
+            assistant::assistant_set_coding_model,
+            assistant::assistant_set_grant,
+            assistant::assistant_messages,
+            assistant::assistant_append,
+            assistant::assistant_workspace,
+            assistant::assistant_download,
+            assistant::assistant_show,
+            assistant::assistant_hide,
+            assistant::assistant_control,
+            assistant::assistant_open_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TwanAgent");

@@ -69,6 +69,13 @@ impl AppState {
         }
     }
 
+    /// Allow a folder for this process without adding it to the project list.
+    pub fn allow_workspace_memory(&self, root: &std::path::Path) -> Result<PathBuf> {
+        std::fs::create_dir_all(root)?;
+        let mut opened = self.opened.lock().unwrap_or_else(|err| err.into_inner());
+        opened.register(root)
+    }
+
     pub fn require_workspace(&self, workspace: &str) -> Result<PathBuf> {
         let root = self
             .opened
