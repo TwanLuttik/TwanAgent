@@ -65,12 +65,17 @@ pub(crate) struct BrowserShot {
 }
 
 /// Width and height in points. Missing or wild numbers fall back to 1280×800.
+///
+/// The Windows library build does not take a screenshot, so this stays out of
+/// that binary. Tests still compile it.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn viewport(width: Option<f64>, height: Option<f64>) -> (f64, f64) {
     let width = width.filter(|value| value.is_finite()).unwrap_or(1280.0);
     let height = height.filter(|value| value.is_finite()).unwrap_or(800.0);
     (width.clamp(320.0, 1600.0), height.clamp(240.0, 1200.0))
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn settle_ms(value: Option<u64>) -> u64 {
     value.unwrap_or(800).clamp(0, 5_000)
 }
