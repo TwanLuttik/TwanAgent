@@ -34,8 +34,13 @@ pub(super) fn agent_instructions(
         } else {
             ""
         };
+        let browser = if cfg!(target_os = "macos") {
+            " Use browser_screenshot to open an http page and look at it. The picture is shown in the chat."
+        } else {
+            ""
+        };
         let prompt = format!(
-            "You are a coding agent in TwanAgent ({model}).\nWorkspace: {}\n{perm}{plan_line}\nEdit files only with edit_file or write_file. Never change file contents from the shell. Don't commit unless asked. Be concise.",
+            "You are a coding agent in TwanAgent ({model}).\nWorkspace: {}\n{perm}{plan_line}\nEdit files only with edit_file or write_file. Never change file contents from the shell. Don't commit unless asked.{browser} Be concise.",
             workspace.display()
         );
         if worktree_note {

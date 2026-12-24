@@ -26,7 +26,7 @@ import { ProjectsPane } from "./settings/ProjectsPane";
 export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp" | "projects";
 
 export const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string; icon: string; group: string }[] = [
-  { id: "appearance", label: "Appearance", hint: "Theme and display", icon: "paintbrush", group: "General" },
+  { id: "appearance", label: "Appearance", hint: "Theme, display, and screenshots", icon: "paintbrush", group: "General" },
   { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, and OpenAI", icon: "sparkles", group: "Models" },
   { id: "voice", label: "Voice", hint: "Dictation", icon: "mic", group: "Models" },
   { id: "projects", label: "Projects", hint: "On this Mac and in the cloud", icon: "folder", group: "System" },

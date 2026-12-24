@@ -412,11 +412,18 @@ fn api_message(msg: &Value, latest_assistant: bool) -> Option<Value> {
                 .get("tool_call_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            Some(json!({
+            let mut out = json!({
                 "role": "tool",
                 "tool_call_id": id,
                 "content": content_str(msg),
-            }))
+            });
+            if let Some(images) = msg
+                .get("images")
+                .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
+            {
+                out["images"] = images.clone();
+            }
+            Some(out)
         }
         "user" => {
             let mut out = json!({

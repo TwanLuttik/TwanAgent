@@ -15,7 +15,6 @@ import {
   mediaKindForPath,
   skillSourceFromPath,
   type EditorFileView,
-  type EditorState,
   type MarkdownOpenMode,
 } from "../lib/editor";
 
@@ -32,7 +31,6 @@ import * as api from "../lib/tauri";
 import { isMacOS } from "./WindowButtons";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { Media, type MediaMeta } from "./Media";
-import { EditorFileTabs } from "./EditorFileTabs";
 import { GitDiffView } from "./GitDiffView";
 import { Symbol } from "./Symbol";
 
@@ -48,28 +46,16 @@ export function Editor({
   path,
   markdownView = null,
   fileView = "edit",
-  editor,
-  dirtyFiles,
-  pendingClosePath,
   onMarkdownView,
   onDirty,
-  onSelectTab,
-  onPinTab,
-  onCloseTab,
   onSendToChat,
 }: {
   workspace: string;
   path: string;
   markdownView?: MarkdownOpenMode | null;
   fileView?: EditorFileView;
-  editor: EditorState;
-  dirtyFiles: Record<string, boolean>;
-  pendingClosePath: string | null;
   onMarkdownView?: (mode: MarkdownOpenMode) => void;
   onDirty?: (path: string, dirty: boolean) => void;
-  onSelectTab: (path: string) => void;
-  onPinTab: (path: string) => void;
-  onCloseTab: (path: string) => void;
   onSendToChat?: (snippet: string) => void;
 }) {
   const [buffers, setBuffers] = useState<Record<string, Buffer>>({});
@@ -281,27 +267,23 @@ export function Editor({
     setBuffers((prev) => ({ ...prev, [path]: { ...current, draft } }));
   }
 
+  const showChrome = editorChromeVisible(fileView, markdownView, Boolean(media), dirty, saving);
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line/70 bg-sidebar/45 px-2">
-        <EditorFileTabs
-          editor={editor}
-          dirtyFiles={dirtyFiles}
-          pendingClosePath={pendingClosePath}
-          onFile={onSelectTab}
-          onPinFile={onPinTab}
-          onCloseFile={onCloseTab}
-        />
-        <EditorChromeActions
-          fileView={fileView}
-          markdownView={markdownView}
-          media={Boolean(media)}
-          dirty={dirty}
-          saving={saving}
-          onMarkdownView={onMarkdownView}
-          onSave={() => void save()}
-        />
-      </div>
+      {showChrome ? (
+        <div className="flex h-10 shrink-0 items-center justify-end gap-1 border-b border-line/70 bg-sidebar/45 px-2">
+          <EditorChromeActions
+            fileView={fileView}
+            markdownView={markdownView}
+            media={Boolean(media)}
+            dirty={dirty}
+            saving={saving}
+            onMarkdownView={onMarkdownView}
+            onSave={() => void save()}
+          />
+        </div>
+      ) : null}
       {fileView === "diff" ? (
         <GitDiffView workspace={workspace} path={path} />
       ) : media ? (
@@ -370,6 +352,19 @@ export function Editor({
       </div>
     </div>
   );
+}
+
+/** Save, preview, and the diff note. File names already sit in the top tabs. */
+function editorChromeVisible(
+  fileView: EditorFileView,
+  markdownView: MarkdownOpenMode | null | undefined,
+  media: boolean,
+  dirty: boolean,
+  saving: boolean,
+): boolean {
+  if (media) return false;
+  if (fileView === "diff") return true;
+  return Boolean(markdownView) || dirty || saving;
 }
 
 function EditorChromeActions({

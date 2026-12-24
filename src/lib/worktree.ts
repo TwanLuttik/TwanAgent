@@ -325,6 +325,13 @@ export function worktreeChatsKnown(path: string): boolean {
   return chats.has(projectKey(path));
 }
 
+/** True when this folder's published list already contains the chat. */
+export function worktreeChatListed(path: string, id: string): boolean {
+  const clean = id.trim();
+  if (!clean) return false;
+  return (chats.get(projectKey(path)) ?? []).some((row) => row.id === clean);
+}
+
 /**
  * Chats the open strip may drop. A checkout whose list has not arrived keeps every
  * tab already on the strip. Once it arrives, only the chats it still lists stay.
@@ -737,6 +744,55 @@ export function chatLookupOrder(input: {
   for (const row of trees) add(row.path);
   add(input.open);
   return out;
+}
+
+export type StoredChatLink = {
+  path: string;
+  /** This checkout's chat list has been published, even if it is empty. */
+  known: boolean;
+  hasChat: boolean;
+};
+
+/**
+ * Folder a send can use without listing git worktrees or probing the database.
+ * Empty when the lists are missing or more than one checkout could own the row.
+ * A remembered checkout is used only when a published list still has the chat.
+ * One published linked copy wins over the open folder. The open folder wins
+ * only when it lists the chat and every linked list is in and does not.
+ */
+export function storedChatFolder(input: {
+  id: string;
+  open: string;
+  remembered?: string;
+  openHasChat: boolean;
+  listsLoaded: boolean;
+  linked: readonly StoredChatLink[];
+}): string {
+  const id = input.id.trim();
+  const open = input.open.trim();
+  if (!id || !open) return "";
+  const remembered = input.remembered?.trim() ?? "";
+  const owners = input.linked.filter((row) => row.path.trim() && row.hasChat);
+  if (remembered) {
+    const same = (path: string) => projectKey(path) === projectKey(remembered);
+    const hit = owners.find((row) => same(row.path));
+    if (hit) return hit.path;
+    if (
+      input.openHasChat &&
+      same(open) &&
+      owners.length === 0 &&
+      input.listsLoaded &&
+      input.linked.every((row) => row.known)
+    ) {
+      return open;
+    }
+    return "";
+  }
+  if (owners.length === 1) return owners[0].path;
+  if (owners.length > 1) return "";
+  if (!input.openHasChat || !input.listsLoaded) return "";
+  if (input.linked.some((row) => !row.known)) return "";
+  return open;
 }
 
 /**

@@ -62,7 +62,7 @@ fn page_label(id: &str) -> Result<String> {
 
 /// The app is served from `http://localhost:1430` in dev and from `*.localhost`
 /// protocols otherwise. A child webview that reached either could call commands.
-fn allowed_page(url: &Url) -> bool {
+pub(crate) fn allowed_page(url: &Url) -> bool {
     if url.scheme() != "http" && url.scheme() != "https" {
         return false;
     }

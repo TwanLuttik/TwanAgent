@@ -1,6 +1,7 @@
 mod access;
 mod appdb;
 mod browser;
+mod browser_shot;
 mod env_path;
 mod error;
 mod model_providers;

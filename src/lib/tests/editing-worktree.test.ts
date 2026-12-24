@@ -5,6 +5,7 @@ import {
   chatCheckout,
   chatLookupOrder,
   findStoredChat,
+  storedChatFolder,
   forgetChatCheckout,
   groupProjectsByWorktree,
   moveChatRecord,
@@ -192,6 +193,101 @@ describe("placeEditingChat", () => {
       [main.path],
     );
     publishWorktreeLists({});
+  });
+});
+
+describe("storedChatFolder", () => {
+  const linkedRow = { path: linked.path, known: true, hasChat: true };
+  const otherRow = { path: "/work/billing/worktrees/wip-other", known: true, hasChat: false };
+
+  it("uses the open folder when the list is in and no linked checkout has the chat", () => {
+    assert.equal(
+      storedChatFolder({
+        id: "chat-1",
+        open: main.path,
+        openHasChat: true,
+        listsLoaded: true,
+        linked: [otherRow],
+      }),
+      main.path,
+    );
+  });
+
+  it("uses the one linked checkout that already lists the chat", () => {
+    assert.equal(
+      storedChatFolder({
+        id: "chat-1",
+        open: main.path,
+        openHasChat: true,
+        listsLoaded: true,
+        linked: [linkedRow, otherRow],
+      }),
+      linked.path,
+    );
+  });
+
+  it("does not guess while a linked list is still missing", () => {
+    assert.equal(
+      storedChatFolder({
+        id: "chat-1",
+        open: main.path,
+        openHasChat: true,
+        listsLoaded: true,
+        linked: [{ ...otherRow, known: false }],
+      }),
+      "",
+    );
+  });
+
+  it("does not guess before the worktree list has loaded", () => {
+    assert.equal(
+      storedChatFolder({
+        id: "chat-1",
+        open: main.path,
+        openHasChat: true,
+        listsLoaded: false,
+        linked: [],
+      }),
+      "",
+    );
+  });
+
+  it("keeps a remembered checkout only when that list still has the chat", () => {
+    assert.equal(
+      storedChatFolder({
+        id: "chat-1",
+        open: main.path,
+        remembered: linked.path,
+        openHasChat: true,
+        listsLoaded: true,
+        linked: [linkedRow],
+      }),
+      linked.path,
+    );
+    assert.equal(
+      storedChatFolder({
+        id: "chat-1",
+        open: main.path,
+        remembered: linked.path,
+        openHasChat: true,
+        listsLoaded: true,
+        linked: [otherRow],
+      }),
+      "",
+    );
+  });
+
+  it("does not pick one checkout when two linked lists have the chat", () => {
+    assert.equal(
+      storedChatFolder({
+        id: "chat-1",
+        open: main.path,
+        openHasChat: false,
+        listsLoaded: true,
+        linked: [linkedRow, { ...otherRow, hasChat: true }],
+      }),
+      "",
+    );
   });
 });
 

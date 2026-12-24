@@ -773,7 +773,7 @@ function TranscriptTurn({
         if (item.kind === "tools") {
           const live = liveIndex === index;
           return (
-            <div key={rowKey} className={live ? undefined : "[content-visibility:auto] [contain-intrinsic-size:auto_64px]"}>
+            <div key={rowKey} className={live ? undefined : `[content-visibility:auto] [contain-intrinsic-size:${item.shots?.length ? "auto_240px" : "auto_64px"}]`}>
               <ToolTrail
                 labels={item.labels}
                 files={item.files}
@@ -790,6 +790,11 @@ function TranscriptTurn({
                 runs={subagentRuns}
                 onOpen={onOpenConversation}
               />
+              {item.shots?.length ? (
+                <div className="mt-2 mb-1">
+                  <PromptImages images={item.shots} frame="page" />
+                </div>
+              ) : null}
               {!live && (typeof item.durationMs === "number" || item.finishedAt) ? (
                 <FinishedLine durationMs={item.durationMs} finishedAt={item.finishedAt} />
               ) : null}

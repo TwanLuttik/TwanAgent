@@ -9,7 +9,7 @@ use super::super::types::DevToolCall;
 use super::context::{
     append_app_tools_line, context_failure_text, fit_prompt, recover_overflow, Fit,
 };
-use super::drive::{run_tool, stream_round};
+use super::drive::{run_tool, stream_round, RanTool};
 use super::tools::{cap_tool_text, tools_for_child};
 use super::{
     assistant_value, close_dangling, emit, hold_provider_outage, int_arg, live,
@@ -469,11 +469,17 @@ fn drive_subagent(
             json!({ "messages": transcript }),
         );
         for call in &round.tool_calls {
-            let content = if stopped_flag(cancel) || stopped(parent) {
+            let ran = if stopped_flag(cancel) || stopped(parent) {
                 super::super::chat::chat_cancel(stream_id.clone());
-                "Skipped: stopped.".to_string()
+                RanTool {
+                    text: "Skipped: stopped.".into(),
+                    images: Vec::new(),
+                }
             } else if let Some(blocked) = child_tool_block(child_type, &call.name) {
-                blocked
+                RanTool {
+                    text: blocked,
+                    images: Vec::new(),
+                }
             } else {
                 let label = tool_activity_label(call);
                 if !label.is_empty() {
@@ -497,23 +503,27 @@ fn drive_subagent(
                     parent,
                 )
             };
-            if content.starts_with("Wrote ")
-                || content.starts_with("Edited ")
-                || content.starts_with("Committed ")
+            if ran.text.starts_with("Wrote ")
+                || ran.text.starts_with("Edited ")
+                || ran.text.starts_with("Committed ")
                 || call.name == "run_command"
             {
                 emit(app, parent_id, "refresh", None, None, None);
             }
-            let stored = if content.is_empty() {
+            let stored = if ran.text.is_empty() {
                 "Error: the command did not finish.".to_string()
             } else {
-                cap_tool_text(&content)
+                cap_tool_text(&ran.text)
             };
-            transcript.push(json!({
+            let mut tool_row = json!({
                 "role": "tool",
                 "tool_call_id": call.id,
                 "content": stored,
-            }));
+            });
+            if !ran.images.is_empty() {
+                tool_row["images"] = Value::Array(ran.images);
+            }
+            transcript.push(tool_row);
             emit_subagent(
                 app,
                 parent_id,
@@ -821,6 +831,14 @@ fn tool_activity_label(call: &DevToolCall) -> String {
                 format!("Web search: {query}")
             }
         }
+        "browser_screenshot" => {
+            let host = page_host(&str_arg(&args, "url"));
+            if host.is_empty() {
+                "Web page".into()
+            } else {
+                format!("Web {host}")
+            }
+        }
         "run_command" => {
             let description = strip_run_prefix(&collapse_ws(str_arg(&args, "description")));
             if !description.is_empty() {
@@ -928,6 +946,19 @@ fn file_base(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+fn page_host(raw: &str) -> String {
+    let rest = raw
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    rest.split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('.')
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,6 +983,12 @@ mod tests {
             arguments: r#"{"pattern":"const"}"#.into(),
         };
         assert_eq!(tool_activity_label(&search), "Search const");
+        let shot = DevToolCall {
+            id: "4".into(),
+            name: "browser_screenshot".into(),
+            arguments: r#"{"url":"https://example.com/docs"}"#.into(),
+        };
+        assert_eq!(tool_activity_label(&shot), "Web example.com");
     }
 
     #[test]

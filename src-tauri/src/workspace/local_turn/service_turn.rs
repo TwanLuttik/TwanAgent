@@ -13,8 +13,8 @@ use super::context::agent_instructions;
 use super::drive::{self, await_round_reporting, stream_round};
 use super::tools::{self, capability_roots, turn_tools};
 use super::{
-    emit, normalize_permission, prepare_transcript, record_round_usage, save, stored_messages,
-    LiveTurn, LocalTurnStart, ShellWait,
+    emit, normalize_permission, prepare_transcript, record_round_usage, save, LiveTurn,
+    LocalTurnStart, ShellWait,
 };
 
 pub(super) fn run(
@@ -31,10 +31,14 @@ pub(super) fn run(
     let home = crate::workspace::paths::home_dir().unwrap_or_default();
     let roots = capability_roots(workspace);
     let catalog = drive::turn_catalog(data_dir, &request.workspace);
-    let _capabilities =
-        twanagent_service::capabilities::install_catalog(id, &roots, &home, &catalog);
-    // The context panel reads this after the turn ends and the session guard drops.
-    twanagent_service::capabilities::remember(id);
+    // MCP connect is the slow part. Save the transcript while those servers answer.
+    let cap_id = id.to_string();
+    let (cap_tx, cap_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let guard =
+            twanagent_service::capabilities::install_catalog(&cap_id, &roots, &home, &catalog);
+        let _ = cap_tx.send(guard);
+    });
     let model = if request.model.trim().is_empty() {
         twanagent_service::xai::DEFAULT_MODEL.to_string()
     } else {
@@ -43,7 +47,7 @@ pub(super) fn run(
     let provider = crate::model_providers::registry::find(&model);
     let plan = crate::model_providers::registry::plan_mode(provider);
     let permission = normalize_permission(&request.permission);
-    let transcript = prepare_transcript(
+    let (transcript, already_prompted) = prepare_transcript(
         live,
         data_dir,
         &request.workspace,
@@ -59,7 +63,24 @@ pub(super) fn run(
     if from <= transcript.len() {
         save(data_dir, &request.workspace, id, &transcript, from, None);
     }
-    let already_prompted = stored_has_prompt(data_dir, &request.workspace, id, &prompt);
+    let _capabilities = match cap_rx.recv() {
+        Ok(guard) => guard,
+        Err(_) => {
+            emit(
+                app,
+                id,
+                "error",
+                Some("skills and MCP did not start".into()),
+                None,
+                None,
+            );
+            return;
+        }
+    };
+    // The side thread installed the session. This thread is the one that calls the model.
+    _capabilities.bind();
+    // The context panel reads this after the turn ends and the session guard drops.
+    twanagent_service::capabilities::remember(id);
     let store = super::super::conv::conv_store_dir(data_dir, &request.workspace);
     let service = match twanagent_service::ProjectService::open(workspace, &store) {
         Ok(service) => service,
@@ -94,7 +115,7 @@ pub(super) fn run(
     let live_extra = live.clone();
     let plan_extra = plan;
     let extra = Arc::new(
-        move |call_id: &str, name: &str, arguments: &str| -> Option<String> {
+        move |call_id: &str, name: &str, arguments: &str| -> Option<twanagent_service::ExtraOutput> {
             if !desktop_tool(name) {
                 return None;
             }
@@ -103,7 +124,7 @@ pub(super) fn run(
                 name: name.to_string(),
                 arguments: arguments.to_string(),
             };
-            Some(drive::run_tool(
+            let ran = drive::run_tool(
                 &app_extra,
                 &id_extra,
                 &id_extra,
@@ -119,7 +140,11 @@ pub(super) fn run(
                 &effort,
                 window,
                 &live_extra,
-            ))
+            );
+            Some(twanagent_service::ExtraOutput {
+                text: ran.text,
+                images: ran.images,
+            })
         },
     );
     let app_model = app.clone();
@@ -328,6 +353,7 @@ fn desktop_tool(name: &str) -> bool {
             | "git_log"
             | "git_commit"
             | "web_search"
+            | "browser_screenshot"
             | "list_chats"
             | "read_chat"
             | "create_chat"
@@ -341,35 +367,7 @@ fn desktop_tool(name: &str) -> bool {
 }
 
 fn user_prompt(messages: &[Value]) -> String {
-    messages
-        .iter()
-        .rev()
-        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .map(message_text)
-        .unwrap_or_default()
-        .trim()
-        .to_string()
-}
-
-fn message_text(message: &Value) -> String {
-    match message.get("content") {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|part| {
-                part.get("text")
-                    .and_then(Value::as_str)
-                    .or_else(|| part.as_str())
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
-fn stored_has_prompt(data_dir: &Path, workspace: &str, id: &str, prompt: &str) -> bool {
-    let stored = stored_messages(data_dir, workspace, id);
-    user_prompt(&stored) == prompt
+    super::last_user_text(messages)
 }
 
 fn summary_request(messages: &[Value]) -> bool {
@@ -554,7 +552,9 @@ fn paint(
     let kind = if stopped { "stopped" } else { painted.kind };
     emit(app, id, kind, painted.text, painted.tool, painted.saved);
     if saving {
-        let _ = super::super::conv::index_saved_conversation(data_dir, workspace, id);
+        // The sidebar can catch up after this frame. Indexing here used to sit
+        // on the turn thread between the model rounds.
+        super::index_saved_later(data_dir, workspace, id);
     }
 }
 
@@ -568,6 +568,7 @@ mod tests {
         assert!(desktop_tool("exit_plan_mode"));
         assert!(desktop_tool("git_commit"));
         assert!(desktop_tool("web_search"));
+        assert!(desktop_tool("browser_screenshot"));
         assert!(desktop_tool("spawn_subagent"));
         assert!(desktop_tool("update_journey_knowledge"));
         assert!(desktop_tool("list_dir"));

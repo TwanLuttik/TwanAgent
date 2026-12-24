@@ -4,6 +4,7 @@
 //! exist and which are on. OAuth tokens stay in `~/.grok/mcp_credentials.json`.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -15,6 +16,18 @@ use crate::error::{Error, Result};
 use crate::workspace::mcp::mcp_name_ok;
 
 const IMPORTED_KEY: &str = "mcp_catalog_imported";
+
+static CATALOG_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Bumps when a server or a skill switch is saved. A send can reuse the last
+/// catalog until this changes, instead of opening the database every time.
+pub fn catalog_generation() -> u64 {
+    CATALOG_GENERATION.load(Ordering::Acquire)
+}
+
+fn bump_catalog() {
+    CATALOG_GENERATION.fetch_add(1, Ordering::Release);
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct McpListRow {
@@ -83,6 +96,7 @@ pub fn import_once(conn: &Connection, files: &[(&str, &str)]) -> Result<bool> {
     apply_import(&tx, &plan)?;
     set_setting(&tx, IMPORTED_KEY, "1")?;
     tx.commit()?;
+    bump_catalog();
     Ok(true)
 }
 
@@ -165,6 +179,7 @@ pub fn add_mcp(conn: &Connection, draft: McpDraft) -> Result<McpListRow> {
             now_iso(),
         ],
     )?;
+    bump_catalog();
     Ok(McpListRow {
         name,
         transport,
@@ -184,6 +199,7 @@ pub fn set_mcp_default(conn: &Connection, name: &str, enabled: bool) -> Result<(
         "UPDATE mcp_servers SET default_enabled = ?2 WHERE name = ?1",
         params![name, enabled as i64],
     )?;
+    bump_catalog();
     Ok(())
 }
 
@@ -196,7 +212,9 @@ pub fn set_mcp_project(
 ) -> Result<()> {
     let name = require_known_name(conn, name)?;
     let path = require_project(project_path)?;
-    write_project_flag(conn, "mcp_project", &path, &name, mode)
+    write_project_flag(conn, "mcp_project", &path, &name, mode)?;
+    bump_catalog();
+    Ok(())
 }
 
 pub fn remove_mcp(conn: &Connection, name: &str) -> Result<()> {
@@ -213,6 +231,7 @@ pub fn remove_mcp(conn: &Connection, name: &str) -> Result<()> {
         return Err(Error::Other(format!("no MCP server named {name}")));
     }
     tx.commit()?;
+    bump_catalog();
     Ok(())
 }
 
@@ -306,6 +325,7 @@ pub fn set_skill_project(
     }
     write_project_flag(&tx, "skill_project", &path, &name, mode)?;
     tx.commit()?;
+    bump_catalog();
     Ok(())
 }
 

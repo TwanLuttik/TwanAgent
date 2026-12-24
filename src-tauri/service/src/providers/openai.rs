@@ -131,11 +131,7 @@ pub fn to_responses_body(
             continue;
         }
         if role == "tool" {
-            input.push(serde_json::json!({
-                "type": "function_call_output",
-                "call_id": msg.get("tool_call_id").and_then(|item| item.as_str()).unwrap_or(""),
-                "output": content_string(msg.get("content")),
-            }));
+            input.push(function_call_output(&msg));
             continue;
         }
         if role == "assistant" {
@@ -162,6 +158,42 @@ pub fn to_responses_body(
     }
     body["reasoning"] = reasoning;
     body
+}
+
+fn function_call_output(msg: &Value) -> Value {
+    let call_id = msg
+        .get("tool_call_id")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let text = content_string(msg.get("content"));
+    let mut parts = Vec::new();
+    if !text.is_empty() {
+        parts.push(serde_json::json!({ "type": "input_text", "text": text }));
+    }
+    if let Some(rows) = msg.get("images").and_then(|item| item.as_array()) {
+        for row in rows {
+            let url = row
+                .get("dataUrl")
+                .and_then(|item| item.as_str())
+                .unwrap_or("");
+            push_image(&mut parts, url);
+        }
+    }
+    let has_image = parts.iter().any(|part| {
+        part.get("type").and_then(|item| item.as_str()) == Some("input_image")
+    });
+    if !has_image {
+        return serde_json::json!({
+            "type": "function_call_output",
+            "call_id": call_id,
+            "output": text,
+        });
+    }
+    serde_json::json!({
+        "type": "function_call_output",
+        "call_id": call_id,
+        "output": parts,
+    })
 }
 
 fn push_assistant(input: &mut Vec<Value>, msg: &Value) {
@@ -874,6 +906,38 @@ mod tests {
         let dumped = body.to_string();
         assert!(!dumped.contains("secret"));
         assert!(!dumped.contains("notes.txt"));
+    }
+
+    #[test]
+    fn a_tool_screenshot_is_an_image_part_on_the_function_output() {
+        let url = "data:image/png;base64,iVBORw0KGgo";
+        let body = to_responses_body(
+            &serde_json::json!([
+                { "role": "user", "content": "look" },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{ "id": "call-1", "name": "browser_screenshot", "arguments": "{}" }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call-1",
+                    "content": "Captured https://example.com (1280×800).",
+                    "images": [{ "name": "example.com.png", "dataUrl": url }]
+                }
+            ]),
+            "gpt-6.1-sol",
+            None,
+            &serde_json::json!([]),
+        );
+        let input = body["input"].as_array().unwrap();
+        let output = input
+            .iter()
+            .find(|row| row["type"] == "function_call_output")
+            .unwrap();
+        assert_eq!(output["output"][0]["type"], "input_text");
+        assert_eq!(output["output"][1]["type"], "input_image");
+        assert_eq!(output["output"][1]["image_url"], url);
     }
 
     #[test]

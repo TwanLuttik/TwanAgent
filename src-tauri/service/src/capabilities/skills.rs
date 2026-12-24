@@ -1,20 +1,133 @@
 //! Skill files on disk. The turn loop asks the capabilities facade, not this module.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use super::{one_line, strip_quotes};
 
 const VENDOR_SKILLS: &[&str] = &["shell", "canvas", "statusline"];
 
+#[derive(Clone)]
 pub(super) struct Skill {
     pub(super) name: String,
+    /// Kept for `load_skill` callers and tests. The system prompt lists the name only.
+    #[allow(dead_code)]
     pub(super) description: String,
     pub(super) path: PathBuf,
 }
 
+#[cfg(test)]
+thread_local! {
+    static SKILL_DIR_READS: Cell<usize> = const { Cell::new(0) };
+    static SKILL_BODY_READS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn skill_dir_reads() -> usize {
+    SKILL_DIR_READS.with(Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn skill_body_reads() -> usize {
+    SKILL_BODY_READS.with(Cell::get)
+}
+
+struct ListedSkills {
+    stamp: u128,
+    files: Vec<(PathBuf, &'static str)>,
+}
+
+struct ParsedSkill {
+    modified: u128,
+    skill: Option<Skill>,
+}
+
+fn listed_skills() -> &'static Mutex<HashMap<String, ListedSkills>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, ListedSkills>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parsed_skills() -> &'static Mutex<HashMap<PathBuf, ParsedSkill>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ParsedSkill>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn nanos(path: &Path) -> u128 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(1)
+}
+
+fn mix(stamp: &mut u128, path: &Path) {
+    *stamp = stamp.wrapping_mul(16777619).wrapping_add(nanos(path));
+}
+
 pub(super) fn skill_files(
+    workspaces: &[PathBuf],
+    home: &Path,
+    grok: &Path,
+) -> Vec<(PathBuf, &'static str)> {
+    let key = skill_cache_key(workspaces, home, grok);
+    let stamp = skill_dir_stamp(workspaces, home, grok);
+    if let Some(hit) = listed_skills()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).filter(|hit| hit.stamp == stamp).map(|hit| hit.files.clone()))
+    {
+        return hit;
+    }
+    let files = skill_files_uncached(workspaces, home, grok);
+    if let Ok(mut cache) = listed_skills().lock() {
+        cache.insert(key, ListedSkills { stamp, files: files.clone() });
+    }
+    files
+}
+
+fn skill_cache_key(workspaces: &[PathBuf], home: &Path, grok: &Path) -> String {
+    let mut key = String::new();
+    for workspace in workspaces {
+        key.push_str(&workspace.to_string_lossy());
+        key.push('\n');
+    }
+    key.push_str(&home.to_string_lossy());
+    key.push('\n');
+    key.push_str(&grok.to_string_lossy());
+    key
+}
+
+fn skill_dir_stamp(workspaces: &[PathBuf], home: &Path, grok: &Path) -> u128 {
+    let mut stamp = 0u128;
+    for workspace in workspaces {
+        mix(&mut stamp, &workspace.join(".grok/skills"));
+        mix(&mut stamp, &workspace.join(".grok/commands"));
+        mix(&mut stamp, &workspace.join(".agents/skills"));
+        mix(&mut stamp, &workspace.join(".agents/commands"));
+        mix(&mut stamp, &workspace.join(".claude/skills"));
+        mix(&mut stamp, &workspace.join(".claude/commands"));
+        mix(&mut stamp, &workspace.join(".cursor/skills"));
+    }
+    mix(&mut stamp, &grok.join("skills"));
+    mix(&mut stamp, &grok.join("commands"));
+    mix(&mut stamp, &home.join(".agents/skills"));
+    mix(&mut stamp, &home.join(".claude/skills"));
+    mix(&mut stamp, &home.join(".claude/commands"));
+    mix(&mut stamp, &home.join(".cursor/skills"));
+    mix(&mut stamp, &grok.join("installed-plugins"));
+    mix(&mut stamp, &grok.join("bundled/skills"));
+    stamp
+}
+
+fn skill_files_uncached(
     workspaces: &[PathBuf],
     home: &Path,
     grok: &Path,
@@ -51,6 +164,8 @@ pub(super) fn push_skill_dir(
     dir: &Path,
     origin: &'static str,
 ) {
+    #[cfg(test)]
+    SKILL_DIR_READS.with(|reads| reads.set(reads.get() + 1));
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -69,6 +184,8 @@ pub(super) fn push_command_dir(
     dir: &Path,
     origin: &'static str,
 ) {
+    #[cfg(test)]
+    SKILL_DIR_READS.with(|reads| reads.set(reads.get() + 1));
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -106,6 +223,26 @@ pub(super) fn skill_file_inside(path: &Path) -> bool {
 }
 
 pub(super) fn read_skill(path: &Path) -> Option<Skill> {
+    let modified = nanos(path);
+    if modified != 0 {
+        if let Some(hit) = parsed_skills().lock().ok().and_then(|cache| {
+            cache.get(path).and_then(|hit| (hit.modified == modified).then(|| hit.skill.clone()))
+        }) {
+            return hit;
+        }
+    }
+    let skill = read_skill_uncached(path);
+    if modified != 0 {
+        if let Ok(mut cache) = parsed_skills().lock() {
+            cache.insert(path.to_path_buf(), ParsedSkill { modified, skill: skill.clone() });
+        }
+    }
+    skill
+}
+
+fn read_skill_uncached(path: &Path) -> Option<Skill> {
+    #[cfg(test)]
+    SKILL_BODY_READS.with(|reads| reads.set(reads.get() + 1));
     if !skill_file_inside(path) {
         return None;
     }

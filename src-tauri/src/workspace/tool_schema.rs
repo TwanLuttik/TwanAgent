@@ -23,7 +23,41 @@ pub(crate) fn tools_json_for(_include_journey: bool, include_plan: bool) -> serd
             });
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(list) = tools.as_array_mut() {
+        let at = list
+            .iter()
+            .position(|tool| {
+                tool.get("function")
+                    .and_then(|row| row.get("name"))
+                    .and_then(|name| name.as_str())
+                    == Some("web_search")
+            })
+            .map(|index| index + 1)
+            .unwrap_or(list.len());
+        list.insert(at, browser_tool());
+    }
     tools
+}
+
+#[cfg(target_os = "macos")]
+fn browser_tool() -> serde_json::Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "browser_screenshot",
+            "description": "Open an http or https page in a hidden browser and return a screenshot. The picture is shown in the chat. Use this to look at a page, not to read its source.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "http or https link. Omit to recapture the page already open." },
+                    "width": { "type": "number", "description": "Viewport width in points. Defaults to 1280. Clamped to 320–1600." },
+                    "height": { "type": "number", "description": "Viewport height in points. Defaults to 800. Clamped to 240–1200." },
+                    "settle_ms": { "type": "integer", "description": "Wait after load before the shot, in milliseconds. Defaults to 800. Capped at 5000." }
+                }
+            }
+        }
+    })
 }
 
 fn base_tools_json() -> serde_json::Value {

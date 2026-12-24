@@ -311,7 +311,40 @@ fn api_messages(messages: &Value) -> Value {
     let Some(rows) = messages.as_array() else {
         return messages.clone();
     };
-    Value::Array(rows.iter().map(api_message).collect())
+    let mut out = Vec::new();
+    let mut shots = Vec::new();
+    for row in rows {
+        let role = row.get("role").and_then(Value::as_str).unwrap_or("");
+        if role != "tool" {
+            flush_tool_images(&mut out, &mut shots);
+        }
+        if role == "tool" {
+            if let Some(images) = row.get("images").and_then(Value::as_array) {
+                shots.extend(images.iter().cloned());
+            }
+        }
+        out.push(api_message(row));
+    }
+    flush_tool_images(&mut out, &mut shots);
+    Value::Array(out)
+}
+
+/// xAI only shows `image_url` parts on a user message. A tool row stays text.
+/// The picture follows the tool results, after every call in that batch.
+fn flush_tool_images(out: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    let pending = std::mem::take(images);
+    let mut message = serde_json::json!({
+        "role": "user",
+        "content": "Screenshot from the browser tool.",
+        "images": pending,
+    });
+    attach_images(&mut message);
+    if message.get("content").and_then(Value::as_array).is_some() {
+        out.push(message);
+    }
 }
 
 fn api_message(message: &Value) -> Value {
@@ -594,6 +627,33 @@ mod tests {
             "data:image/png;base64,iVBORw0KGgo"
         );
         assert!(body["messages"][0].get("images").is_none());
+    }
+
+    #[test]
+    fn a_tool_screenshot_follows_the_tool_row_as_a_user_image() {
+        let url = "data:image/png;base64,iVBORw0KGgo";
+        let messages = serde_json::json!([
+            { "role": "user", "content": "look" },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "id": "call-1", "name": "browser_screenshot", "arguments": "{}" }]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "content": "Captured https://example.com (1280×800).",
+                "images": [{ "name": "example.com.png", "dataUrl": url }]
+            }
+        ]);
+        let body = chat_body("grok-4.6", None, &messages, &serde_json::json!([]));
+        let rows = body["messages"].as_array().unwrap();
+        assert_eq!(rows[2]["role"], "tool");
+        assert_eq!(rows[2]["content"], "Captured https://example.com (1280×800).");
+        assert!(rows[2].get("images").is_none());
+        assert_eq!(rows[3]["role"], "user");
+        assert_eq!(rows[3]["content"][1]["type"], "image_url");
+        assert_eq!(rows[3]["content"][1]["image_url"]["url"], url);
     }
 
     #[test]

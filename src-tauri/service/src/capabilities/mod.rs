@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{json, Value};
 
 mod mcp;
+mod resident;
 mod skills;
 
 pub use skills::normalize_skill_name;
@@ -105,6 +106,12 @@ impl Drop for Guard {
                 *current.borrow_mut() = None;
             }
         });
+        resident::release(&self.id, &self.slot);
+        // A resident keeps the process for the next prompt. Dropping the turn
+        // must not kill it, and must not remove a newer session that replaced it.
+        if resident::owns(&self.id, &self.slot) {
+            return;
+        }
         if let Ok(mut map) = slots().lock() {
             if map
                 .get(&self.id)
@@ -123,17 +130,35 @@ pub fn install(id: &str, workspace: &Path, home: &Path) -> Guard {
 
 /// `workspaces` is the group folder first, then each member. A normal project passes one path.
 pub fn install_roots(id: &str, workspaces: &[PathBuf], home: &Path) -> Guard {
-    install_prepared(id, prepare_with(workspaces, home, None))
+    resident::install(id, workspaces, home, None)
 }
 
 /// Same as `install_roots`, but home servers and skill on/off come from `catalog`.
+/// A second call with the same servers reuses the sessions from the first.
 pub fn install_catalog(
     id: &str,
     workspaces: &[PathBuf],
     home: &Path,
     catalog: &TurnCatalog,
 ) -> Guard {
-    install_prepared(id, prepare_with(workspaces, home, Some(catalog)))
+    resident::install(id, workspaces, home, Some(catalog))
+}
+
+/// Point this thread at a session that was installed elsewhere.
+/// MCP connect runs on a side thread so the transcript can be saved at the same time.
+/// The model call then runs here, and it has to see that session.
+pub fn bind_current(conversation_id: &str) {
+    let id = conversation_id.trim();
+    if id.is_empty() {
+        return;
+    }
+    CURRENT.with(|current| *current.borrow_mut() = Some(id.to_string()));
+}
+
+impl Guard {
+    pub fn bind(&self) {
+        bind_current(&self.id);
+    }
 }
 
 fn install_prepared(id: &str, caps: Capabilities) -> Guard {
@@ -421,6 +446,7 @@ fn configured(
     }
 }
 
+#[cfg(test)]
 fn prepare_with(
     workspaces: &[PathBuf],
     home: &Path,
@@ -432,6 +458,17 @@ fn prepare_with(
         workspace,
         grok,
     } = configured(workspaces, home, catalog);
+    attach_servers(&mut caps, &workspace, &grok, servers);
+    caps
+}
+
+/// Connect `servers` and append their tools. Servers already on `caps` stay.
+fn attach_servers(
+    caps: &mut Capabilities,
+    workspace: &Path,
+    grok: &Path,
+    servers: Vec<ServerSpec>,
+) {
     let credentials = read_credentials(&grok.join("mcp_credentials.json"));
     let waiting = servers.len().saturating_sub(MAX_SERVERS);
     let workspace = workspace.to_path_buf();
@@ -445,7 +482,7 @@ fn prepare_with(
             (name, result)
         }));
     }
-    let mut used_names = HashSet::new();
+    let mut used_names: HashSet<String> = caps.tools.iter().map(|tool| tool.exposed.clone()).collect();
     for join in joins {
         let Ok((name, result)) = join.join() else {
             caps.failed
@@ -503,7 +540,6 @@ fn prepare_with(
         caps.failed
             .push((format!("{waiting} more"), "not connected this turn".into()));
     }
-    caps
 }
 
 fn file_sources(
@@ -601,20 +637,11 @@ impl Capabilities {
     fn prompt_block(&self) -> String {
         let mut lines = Vec::new();
         if !self.skills.is_empty() || self.disabled_skills > 0 {
+            // Names only. The description is inside the skill, read by load_skill.
             let list = self
                 .skills
                 .iter()
-                .map(|skill| {
-                    if skill.description.is_empty() {
-                        skill.name.clone()
-                    } else {
-                        format!(
-                            "{} ({})",
-                            skill.name,
-                            clip(&one_line(&skill.description), 160)
-                        )
-                    }
-                })
+                .map(|skill| skill.name.clone())
                 .collect::<Vec<_>>()
                 .join(", ");
             let disabled = if self.disabled_skills > 0 {
@@ -649,17 +676,11 @@ impl Capabilities {
             parts.push(format!("connected {}", self.connected.join(", ")));
         }
         if !self.failed.is_empty() {
+            // The error text changes between attempts and is not useful to the model.
             let failed = self
                 .failed
                 .iter()
-                .map(|(name, err)| {
-                    let err = clip(&one_line(err), 80);
-                    if err.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{name} ({err})")
-                    }
-                })
+                .map(|(name, _)| name.clone())
                 .collect::<Vec<_>>()
                 .join(", ");
             parts.push(format!("failed {failed}"));
@@ -839,7 +860,8 @@ mod tests {
         assert!(caps.invoke_skill("missing").starts_with("Error:"));
         let block = caps.prompt_block();
         assert!(block.contains("load_skill"));
-        assert!(block.contains("commit (Create conventional commits.)"));
+        assert!(block.contains("commit"));
+        assert!(!block.contains("Create conventional commits."));
         assert!(block.contains("1 disabled"));
     }
 
@@ -856,9 +878,9 @@ mod tests {
         .unwrap();
         let caps = discover(root.path(), home.path());
         let block = caps.prompt_block();
-        assert!(block.contains("long ("));
-        assert!(block.len() < long.len() + 80, "{block}");
-        assert!(!block.contains(&long));
+        assert!(block.contains("long"));
+        assert!(!block.contains(&long), "{block}");
+        assert!(!block.contains("word word"), "{block}");
         let loaded = caps.invoke_skill("long");
         assert!(loaded.contains("FULL INSTRUCTIONS STAY"), "{loaded}");
     }
@@ -972,8 +994,9 @@ mod tests {
         };
         let block = caps.prompt_block();
         assert!(block.contains(
-            "MCP tools are named mcp__server__tool. This turn: connected temperci. failed linear (HTTP 401), railway (HTTP 401). disabled blender, notion. 2 tools left out."
+            "MCP tools are named mcp__server__tool. This turn: connected temperci. failed linear, railway. disabled blender, notion. 2 tools left out."
         ));
+        assert!(!block.contains("HTTP 401"), "{block}");
         assert!(!block.contains("not a new request"));
     }
 
@@ -1243,5 +1266,166 @@ for line in sys.stdin:
         assert!(block.contains("commit"), "{block}");
         assert!(!block.contains("connected"), "{block}");
         assert!(!block.contains("failed"), "{block}");
+        assert!(
+            !block.contains("Write a careful commit"),
+            "the prompt lists the name, not the description: {block}"
+        );
+    }
+
+    #[test]
+    fn skill_files_and_bodies_are_read_once_until_they_change() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let skill = root.path().join(".grok/skills/commit/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "---\nname: commit\ndescription: one\n---\n").unwrap();
+        let grok = home.path().join(".grok");
+        let dirs_before = skills::skill_dir_reads();
+        let bodies_before = skills::skill_body_reads();
+        let _ = skill_files(&[root.path().to_path_buf()], home.path(), &grok);
+        let _ = read_skill(&skill);
+        let dirs_once = skills::skill_dir_reads();
+        let bodies_once = skills::skill_body_reads();
+        assert!(dirs_once > dirs_before);
+        assert!(bodies_once > bodies_before);
+        let _ = skill_files(&[root.path().to_path_buf()], home.path(), &grok);
+        let again = read_skill(&skill).unwrap();
+        assert_eq!(again.description, "one");
+        assert_eq!(skills::skill_dir_reads(), dirs_once);
+        assert_eq!(skills::skill_body_reads(), bodies_once);
+        fs::write(&skill, "---\nname: commit\ndescription: two\n---\n").unwrap();
+        let file = fs::File::options().write(true).open(&skill).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        drop(file);
+        let updated = read_skill(&skill).unwrap();
+        assert_eq!(updated.description, "two");
+        assert!(skills::skill_body_reads() > bodies_once);
+    }
+
+    fn python_bin() -> Option<&'static str> {
+        ["python3", "python"]
+            .into_iter()
+            .find(|bin| Command::new(bin).arg("--version").output().is_ok())
+    }
+
+    fn catalog_server(name: &str, command: &str, args: Vec<String>) -> CatalogServer {
+        CatalogServer {
+            name: name.into(),
+            command: command.into(),
+            args,
+            env: Vec::new(),
+            url: String::new(),
+            headers: Vec::new(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn a_second_install_reuses_the_mcp_process() {
+        let Some(python) = python_bin() else {
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let log = root.path().join("starts.txt");
+        let script = root.path().join("fake_mcp.py");
+        fs::write(
+            &script,
+            r#"
+import json, sys
+open(sys.argv[1], "a").write("start\n")
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":"2024-11-05","capabilities":{}}})
+    elif method == "tools/list":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object","properties":{}}}]}})
+"#,
+        )
+        .unwrap();
+        let catalog = TurnCatalog {
+            servers: vec![catalog_server(
+                "fake",
+                python,
+                vec![
+                    script.to_string_lossy().into_owned(),
+                    log.to_string_lossy().into_owned(),
+                ],
+            )],
+            ..TurnCatalog::default()
+        };
+        let id = format!("reuse-{}", uuid_for_test());
+        let workspaces = [root.path().to_path_buf()];
+        let first = install_catalog(&id, &workspaces, home.path(), &catalog);
+        assert!(
+            prompt_block(&id).contains("connected fake"),
+            "{}",
+            prompt_block(&id)
+        );
+        drop(first);
+        assert_eq!(start_lines(&log), 1);
+        let second = install_catalog(&id, &workspaces, home.path(), &catalog);
+        second.bind();
+        assert!(prompt_block(&id).contains("connected fake"));
+        drop(second);
+        assert_eq!(start_lines(&log), 1, "the next prompt must not reconnect");
+        resident::drop_resident(&id);
+    }
+
+    #[test]
+    fn a_failed_mcp_server_is_not_retried_until_the_backoff() {
+        let Some(python) = python_bin() else {
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let log = root.path().join("starts.txt");
+        let script = root.path().join("fail_mcp.py");
+        fs::write(
+            &script,
+            "import sys\nopen(sys.argv[1], 'a').write('start\\n')\nraise SystemExit(1)\n",
+        )
+        .unwrap();
+        let catalog = TurnCatalog {
+            servers: vec![catalog_server(
+                "dead",
+                python,
+                vec![
+                    script.to_string_lossy().into_owned(),
+                    log.to_string_lossy().into_owned(),
+                ],
+            )],
+            ..TurnCatalog::default()
+        };
+        let id = format!("fail-{}", uuid_for_test());
+        let workspaces = [root.path().to_path_buf()];
+        drop(install_catalog(&id, &workspaces, home.path(), &catalog));
+        let block = prompt_block(&id);
+        assert!(block.contains("failed dead"), "{block}");
+        assert!(!block.contains("SystemExit") && !block.contains("closed"), "{block}");
+        assert_eq!(start_lines(&log), 1);
+        drop(install_catalog(&id, &workspaces, home.path(), &catalog));
+        assert_eq!(start_lines(&log), 1, "a recent failure must not block the next prompt");
+        resident::expire_failures(&id);
+        drop(install_catalog(&id, &workspaces, home.path(), &catalog));
+        assert_eq!(start_lines(&log), 2, "the backoff is the only thing that skips a retry");
+        resident::drop_resident(&id);
+    }
+
+    fn start_lines(path: &Path) -> usize {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .count()
+    }
+
+    fn uuid_for_test() -> String {
+        uuid::Uuid::new_v4().to_string()
     }
 }

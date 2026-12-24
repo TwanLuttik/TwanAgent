@@ -27,6 +27,7 @@ import {
   loadRecentWorkspaces,
   loadWorkspace,
   loadPerfOverlay,
+  loadScreenshotSize,
   loadSidebarAccountUsage,
   loadSpaceCorner,
   loadSpaceCornerImage,
@@ -64,6 +65,7 @@ import {
   setLiveSocketDebug,
   setPerfOverlay,
   saveSidebarAccountUsage,
+  setScreenshotSize,
   setSpaceCorner,
   setSpaceCornerImage,
   setSpaceCornerScene,
@@ -586,6 +588,25 @@ describe("sidebar account usage", () => {
     assert.equal(loadSidebarAccountUsage(), "off");
     localStorage.setItem("twanagent.sidebarAccountUsage", "hidden");
     assert.equal(loadSidebarAccountUsage(), "full");
+  });
+});
+
+describe("screenshot size", () => {
+  beforeEach(() => {
+    mockStorage();
+  });
+
+  it("defaults to medium, larger than the old chip", () => {
+    assert.equal(loadScreenshotSize(), "medium");
+  });
+
+  it("saves small and large, and ignores anything else", () => {
+    setScreenshotSize("small");
+    assert.equal(loadScreenshotSize(), "small");
+    setScreenshotSize("large");
+    assert.equal(loadScreenshotSize(), "large");
+    localStorage.setItem("twanagent.screenshotSize", "huge");
+    assert.equal(loadScreenshotSize(), "medium");
   });
 });
 

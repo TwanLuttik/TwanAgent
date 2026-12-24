@@ -2,7 +2,7 @@ import type { ChatUsage } from "./context.ts";
 import { parseChatUsage } from "./context.ts";
 import type { ChatMessage, ChatToolCall } from "./core.ts";
 import { keepCompaction, type CompactionState } from "./compact.ts";
-import { withImageDataUrls } from "./image.ts";
+import { persistableMessages } from "./image.ts";
 import * as api from "./tauri";
 import { commitPartialReply, mergeFinishedTranscript, mergeSavedTranscript } from "./turn.ts";
 
@@ -87,11 +87,13 @@ export async function resumeLocalTurn(input: {
       if (event.kind === "stopped") return;
     });
     if (!input.resume) {
-      const prompt = await withImageDataUrls(input.messages, (path) => api.imageDataUrl(path));
+      // Picture bytes stay on disk. The model request reads them once, in the
+      // app process. Sending the data URLs through the window made every prompt
+      // wait on that copy, then copied them again.
       await api.localTurnStart({
         workspace: input.workspace,
         conversationId: input.conversationId,
-        messages: prompt,
+        messages: persistableMessages(input.messages),
         model: input.model,
         effort: input.effort,
         contextWindow: input.contextWindow,

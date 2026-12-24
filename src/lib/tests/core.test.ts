@@ -427,6 +427,42 @@ describe("tool helpers", () => {
     assert.equal(items[items.length - 1]?.kind, "error");
   });
 
+  it("hangs a browser screenshot under the tool row", () => {
+    const images = [
+      {
+        id: "shot-1",
+        path: "/tmp/example.com.png",
+        name: "example.com.png",
+        mime: "image/png",
+        width: 1280,
+        height: 800,
+        resized: false,
+      },
+    ];
+    const items = transcriptItems([
+      { role: "user", content: "look at the homepage" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "shot",
+            name: "browser_screenshot",
+            arguments: '{"url":"https://example.com"}',
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: "shot", content: "Captured https://example.com (1280×800).", images },
+    ]);
+    const tools = items.find((item) => item.kind === "tools");
+    assert.equal(tools?.kind, "tools");
+    if (tools?.kind !== "tools") return;
+    assert.deepEqual(tools.labels, ["Web example.com"]);
+    assert.deepEqual(tools.commands, ["https://example.com"]);
+    assert.deepEqual(tools.shots, images);
+    assert.equal(toolTrailTypeIcon(toolTrailKind("Web example.com")), "globe");
+  });
+
   it("keeps user images on the transcript item", () => {
     const images = [
       {

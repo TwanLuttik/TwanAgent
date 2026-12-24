@@ -1133,6 +1133,8 @@ mod tests {
         assert!(grok.iter().any(|name| name == "exit_plan_mode"));
         assert!(grok.iter().any(|name| name == "grep"));
         assert!(grok.iter().any(|name| name == "glob"));
+        #[cfg(target_os = "macos")]
+        assert!(grok.iter().any(|name| name == "browser_screenshot"));
         let claude = names(tools_json_for(true, false));
         assert!(!claude.iter().any(|name| name == "enter_plan_mode"));
         assert!(!claude.iter().any(|name| name == "exit_plan_mode"));

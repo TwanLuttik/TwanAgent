@@ -547,12 +547,41 @@ fn prepare_transcript(
     workspace: &str,
     id: &str,
     client: Vec<Value>,
-) -> Vec<Value> {
+) -> (Vec<Value>, bool) {
     let stored = stored_messages(data_dir, workspace, id);
     let transcript = extend_with_stored_prefix(&stored, &client);
     live.saved_len
         .store(dirty_index(&stored, &transcript), Ordering::Relaxed);
-    transcript
+    let prompt = last_user_text(&transcript);
+    let already = !prompt.is_empty() && last_user_text(&stored) == prompt;
+    (transcript, already)
+}
+
+pub(super) fn last_user_text(messages: &[Value]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        .map(message_plain)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn message_plain(message: &Value) -> String {
+    match message.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| {
+                part.get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| part.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 fn stored_messages(data_dir: &Path, workspace: &str, id: &str) -> Vec<Value> {
@@ -588,8 +617,19 @@ fn save(
     // The sidebar index is not this table. Copy the saved row, including the
     // clock the store kept. The finish save is what moves that clock.
     if saved.is_ok() {
-        let _ = super::conv::index_saved_conversation(data_dir, workspace, id);
+        index_saved_later(data_dir, workspace, id);
     }
+}
+
+/// The sidebar index can scan every chat. That work does not have to finish
+/// before the model request starts, or between tool rounds.
+pub(super) fn index_saved_later(data_dir: &Path, workspace: &str, id: &str) {
+    let data_dir = data_dir.to_path_buf();
+    let workspace = workspace.to_string();
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        let _ = super::conv::index_saved_conversation(&data_dir, &workspace, &id);
+    });
 }
 
 fn emit_saved(
@@ -993,8 +1033,10 @@ mod tests {
             service_tier: String::new(),
             saved_len: AtomicUsize::new(0),
         };
-        let prepared = prepare_transcript(&live, dir.path(), ws, "tail", client);
+        let (prepared, already) = prepare_transcript(&live, dir.path(), ws, "tail", client);
+        assert!(!already);
         let from = live.saved_len.load(Ordering::Relaxed);
+        assert!(!already);
         assert_eq!(from, stored.len());
         assert_eq!(prepared.last().unwrap()["content"], "five");
         save(dir.path(), ws, "tail", &prepared, from, None);

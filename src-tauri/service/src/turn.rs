@@ -1,11 +1,10 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-#[cfg(test)]
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::error::{Error, Result};
 use crate::keys::ProviderKeys;
@@ -159,7 +158,15 @@ pub trait ScriptedModel {
     fn steps(&self) -> Vec<ModelStep>;
 }
 
-type ExtraHook = Arc<dyn Fn(&str, &str, &str) -> Option<String> + Send + Sync>;
+/// Text a desktop tool returned, plus pictures that belong on the tool row.
+/// Paths only. The desktop fills bytes before the next model request.
+#[derive(Clone, Debug)]
+pub struct ExtraOutput {
+    pub text: String,
+    pub images: Vec<Value>,
+}
+
+type ExtraHook = Arc<dyn Fn(&str, &str, &str) -> Option<ExtraOutput> + Send + Sync>;
 
 struct PermissionHost {
     permission: String,
@@ -169,6 +176,8 @@ struct PermissionHost {
     extra: Option<ExtraHook>,
     /// Tool id for the `extra` call that is running. Spawned subagents get the id directly.
     call_id: Mutex<String>,
+    /// Screenshots from the desktop hook, keyed by the tool id that produced them.
+    shots: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 impl ToolHost for PermissionHost {
@@ -194,8 +203,34 @@ impl ToolHost for PermissionHost {
             .ok()
             .map(|guard| guard.clone())
             .unwrap_or_default();
-        hook(&id, name, arguments)
+        let output = hook(&id, name, arguments)?;
+        if !output.images.is_empty() && !id.is_empty() {
+            if let Ok(mut shots) = self.shots.lock() {
+                shots.insert(id, output.images);
+            }
+        }
+        Some(output.text)
     }
+}
+
+fn take_tool_images(host: &PermissionHost, id: &str) -> Vec<Value> {
+    host.shots
+        .lock()
+        .ok()
+        .and_then(|mut shots| shots.remove(id))
+        .unwrap_or_default()
+}
+
+fn tool_message(id: &str, content: &str, images: Vec<Value>) -> Value {
+    let mut message = json!({
+        "role": "tool",
+        "tool_call_id": id,
+        "content": content,
+    });
+    if !images.is_empty() {
+        message["images"] = Value::Array(images);
+    }
+    message
 }
 
 fn command_description(command: &str) -> String {
@@ -245,6 +280,7 @@ pub fn run_scripted_turn(
         ask: None,
         extra: None,
         call_id: Mutex::new(String::new()),
+        shots: Mutex::new(HashMap::new()),
     };
     for step in model.steps() {
         match step {
@@ -262,11 +298,8 @@ pub fn run_scripted_turn(
                     Some(json!([{ "id": id, "name": name, "arguments": arguments }])),
                 ));
                 let result = dispatch(workspace, &host, &request.permission, &name, &arguments)?;
-                conversation.messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": id,
-                    "content": result
-                }));
+                let images = take_tool_images(&host, &id);
+                conversation.messages.push(tool_message(&id, &result, images));
             }
             ModelStep::Text(text) => {
                 conversation.messages.push(assistant_message(
@@ -419,6 +452,7 @@ pub fn run_live_turn_with(
         ask,
         extra: extra.clone(),
         call_id: Mutex::new(String::new()),
+        shots: Mutex::new(HashMap::new()),
     };
     let model_name = model_id(request).to_string();
     // No tool-round cap. Compaction bounds context, and the user stops a runaway turn.
@@ -670,6 +704,7 @@ pub fn run_live_turn_with(
                         index,
                         std::thread::spawn(move || {
                             hook(&id, &name, &arguments)
+                                .map(|output| output.text)
                                 .unwrap_or_else(|| format!("Unknown tool: {name}"))
                         }),
                     ));
@@ -721,11 +756,8 @@ pub fn run_live_turn_with(
         }
         for (call, content) in round.tool_calls.iter().zip(outputs) {
             let stored = content.unwrap_or_else(|| "Error: the command did not finish.".into());
-            conversation.messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": stored,
-            }));
+            let images = take_tool_images(&host, &call.id);
+            conversation.messages.push(tool_message(&call.id, &stored, images));
         }
         remember_compaction(&mut conversation, &compaction);
         service.save_conversation(&conversation)?;
@@ -1657,6 +1689,7 @@ mod tests {
                 ask: Some(ask),
                 extra: None,
                 call_id: Mutex::new(String::new()),
+                shots: Mutex::new(HashMap::new()),
             };
             crate::tools::dispatch(
                 &workspace,

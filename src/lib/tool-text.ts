@@ -164,6 +164,10 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
       .replace(/\s+/g, " ");
     return query ? `Web search: ${query}` : "Web search";
   }
+  if (name === "browser_screenshot") {
+    const host = pageHost(String(args.url ?? ""));
+    return host ? `Web ${host}` : "Web page";
+  }
   if (name === "run_command") {
     const description = String(args.description ?? "")
       .trim()
@@ -235,6 +239,16 @@ export function webSearchDomains(args: Record<string, unknown>): string[] {
   return out;
 }
 
+function pageHost(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).host;
+  } catch {
+    return trimmed.split(/[/?#]/)[0]?.replace(/^https?:\/\//i, "") ?? "";
+  }
+}
+
 export function siteHost(raw: string): string {
   const trimmed = raw.trim().replace(/^['"]|['"]$/g, "");
   if (!trimmed || /\s/.test(trimmed)) return "";
@@ -288,6 +302,9 @@ export function toolDetail(call: ChatToolCall): string {
   }
   if (call.name === "web_search") {
     return webSearchSitesLabel(webSearchDomains(args));
+  }
+  if (call.name === "browser_screenshot") {
+    return String(args.url ?? "").trim();
   }
   if (call.name === "spawn_subagent") {
     return String(args.prompt ?? "").trim().replace(/\s+/g, " ");

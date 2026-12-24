@@ -61,6 +61,19 @@ pub fn tool_status(name: &str, arguments: &str) -> String {
                 format!("Running {description}")
             }
         }
+        "browser_screenshot" => {
+            let url = args
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let host = page_host(url);
+            if host.is_empty() {
+                "Opening a page".into()
+            } else {
+                format!("Opening {host}")
+            }
+        }
         "load_skill" => {
             let name = args
                 .get("name")
@@ -81,6 +94,19 @@ pub fn tool_status(name: &str, arguments: &str) -> String {
         }
         other => format!("Using {other}"),
     }
+}
+
+fn page_host(raw: &str) -> String {
+    let rest = raw
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    rest.split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('.')
+        .to_string()
 }
 
 fn label(path: &str) -> &str {

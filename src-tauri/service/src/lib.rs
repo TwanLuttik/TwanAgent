@@ -47,8 +47,8 @@ pub use session::serve;
 pub use store::{ChatUsage, Compaction, Conversation, ConversationSummary, Journey, SidebarItem};
 pub use turn::{
     bare_status_error, budget_fit, budget_recover, fold_steps, provider_retry_pause,
-    provider_retry_status, run_live_turn_with, transient_provider_error, Fit, FoldStep, ModelStep,
-    ScriptedModel, TurnGate, TurnRequest,
+    provider_retry_status, run_live_turn_with, transient_provider_error, ExtraOutput, Fit, FoldStep,
+    ModelStep, ScriptedModel, TurnGate, TurnRequest,
 };
 
 /// `twanagent-server --version` prints this. It is the service crate version, not the app version.

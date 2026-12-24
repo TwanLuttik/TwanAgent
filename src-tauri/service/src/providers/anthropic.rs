@@ -279,10 +279,26 @@ pub fn to_messages_body_with_images(
             continue;
         }
         if role == "tool" {
+            let text = content_string(msg.get("content"));
+            let images = if include_images {
+                image_field_blocks(msg.get("images"), &[])
+            } else {
+                Vec::new()
+            };
+            let content = if images.is_empty() {
+                serde_json::Value::String(text)
+            } else {
+                let mut parts = Vec::new();
+                if !text.is_empty() {
+                    parts.push(serde_json::json!({ "type": "text", "text": text }));
+                }
+                parts.extend(images);
+                serde_json::Value::Array(parts)
+            };
             let block = serde_json::json!({
                 "type": "tool_result",
                 "tool_use_id": msg.get("tool_call_id").and_then(|item| item.as_str()).unwrap_or(""),
-                "content": content_string(msg.get("content")),
+                "content": content,
             });
             if let Some(last) = out.last_mut() {
                 if last.get("role").and_then(|item| item.as_str()) == Some("user") {
@@ -1177,8 +1193,39 @@ mod tests {
         assert_eq!(body["messages"][0]["content"][0]["name"], "read_file");
         assert_eq!(body["messages"][0]["content"][0]["input"]["path"], "a.rs");
         assert_eq!(body["messages"][1]["content"][0]["type"], "tool_result");
+        assert_eq!(body["messages"][1]["content"][0]["content"], "fn main() {}");
         assert_eq!(body["tools"][0]["name"], "read_file");
         assert!(body["tools"][0].get("function").is_none());
+    }
+
+    #[test]
+    fn a_tool_screenshot_is_an_image_block_on_the_tool_result() {
+        let url = "data:image/png;base64,iVBORw0KGgo";
+        let body = to_messages_body(
+            &serde_json::json!([
+                { "role": "user", "content": "look" },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{ "id": "call-1", "name": "browser_screenshot", "arguments": "{}" }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call-1",
+                    "content": "Captured https://example.com (1280×800).",
+                    "images": [{ "name": "example.com.png", "dataUrl": url }]
+                }
+            ]),
+            "claude-sonnet-4-6",
+            None,
+            &serde_json::json!([]),
+        );
+        let result = &body["messages"][2]["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(result["content"][0]["type"], "text");
+        assert_eq!(result["content"][1]["type"], "image");
+        assert_eq!(result["content"][1]["source"]["media_type"], "image/png");
+        assert_eq!(result["content"][1]["source"]["data"], "iVBORw0KGgo");
     }
 
     #[test]

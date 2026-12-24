@@ -270,9 +270,6 @@ export function ChatStage() {
                 loadMarkdownOpenMode(),
                 editor.tabs.find((tab: { path: string }) => tab.path === editor.activePath)?.markdownView,
               )}
-              editor={editor}
-              dirtyFiles={dirtyFiles}
-              pendingClosePath={pendingClosePath}
               onMarkdownView={(mode) =>
                 setEditor((prev: typeof editor) => setEditorMarkdownView(prev, editor.activePath ?? "", mode))
               }
@@ -280,9 +277,6 @@ export function ChatStage() {
                 setDirtyFiles((prev: Record<string, boolean>) => (prev[path] === dirty ? prev : { ...prev, [path]: dirty }));
                 if (dirty) setEditor((prev: typeof editor) => pinEditorTab(prev, path));
               }}
-              onSelectTab={(path) => setEditor((prev: typeof editor) => selectEditorTab(prev, path))}
-              onPinTab={(path) => setEditor((prev: typeof editor) => pinEditorTab(prev, path))}
-              onCloseTab={closeFileTab}
               onSendToChat={(snippet) => {
                 closeOverlays();
                 setEditor((prev: typeof editor) => selectChatTab(prev));

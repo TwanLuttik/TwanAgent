@@ -73,8 +73,12 @@ import {
   hideOpenWorktreeMarker,
   placeEditingChat,
   promptWithWorktreeName,
+  publishWorktreeList,
   rememberWorktreeName,
+  storedChatFolder,
   takeWorktreeName,
+  worktreeChatListed,
+  worktreeChatsKnown,
   worktreeListsFor,
 } from "../lib/worktree.ts";
 import type { DetectedSkill } from "../lib/skill";
@@ -278,7 +282,7 @@ export function bindTurn(deps: TurnDeps) {
     setPendingByChat, setEditingPending, setFolderOpen, setActiveId, setBusy, setRunningId, setRunningTurns, setUnseenFinished, setMessages, setConversations, setDrafts, setPastesByChat, setTurnStartedAt,
     setStreamText, setStreamReasoning, setLiveTools, setRunningActivity, setSubagents, setExpandedAgents, setUsageByChat, setUsageTick, bumpFiles, adoptWorktreeName, placeChatOnWorktree,
     setShellQueue, setPlanQueue, planByChatRef, onPlanChange, permissionRef, modelRef, effortRef, contextWindowRef, conversationsRef, activeIdRef, runningIdRef, runningWsRef, busyRef, abortRef, turnsRef, pendingRef, editingRef,
-    deletedIdsRef, mcpServersRef, skillsRef, remoteRef, remoteKnownRef, linkReadyRef, turnMessagesRef, turnLiveRef, liveByChatRef, shownMessagesRef, sideChatIdRef, subagentsByChatRef, stickToBottomRef, viewingChatRef,
+    deletedIdsRef, remoteRef, remoteKnownRef, linkReadyRef, turnMessagesRef, turnLiveRef, liveByChatRef, shownMessagesRef, sideChatIdRef, subagentsByChatRef, stickToBottomRef, viewingChatRef,
     openSeededProjectRef,
   } = deps;
 
@@ -292,8 +296,11 @@ function systemForDetached(ws: string, id: string, settings: { model: string; pe
       ws,
       parsePermissionMode(settings.permission),
       "",
-      mcpServersRef.current,
-      skillsRef.current,
+      // Skill names and MCP status are attached in the app process, after the
+      // servers answer. Building them here only to have that side strip them
+      // made the prompt bigger and less stable.
+      undefined,
+      undefined,
       remoteRef.current,
       settings.model,
       planLine,
@@ -1459,27 +1466,61 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   // The row's folder is the checkout, not whichever linked tree is open.
   let movedFrom = "";
   if (!createdNew && id && !remoteSend) {
-    let listed = worktreeListsFor(treeFrom);
-    if (!listed.length) {
-      try {
-        listed = await api.gitWorktrees(treeFrom);
-      } catch {
-        listed = [];
-      }
-    }
-    const source = await findStoredChat(
-      {
+    const remembered = chatCheckout(id);
+    const openHasChat = conversationsRef.current.some((row) => row.id === id);
+    const folderFrom = (listed: GitWorktree[]) =>
+      storedChatFolder({
         id,
         open: treeFrom,
-        remembered: chatCheckout(id),
-        tabHome: chatHomeFromTabs(id, loadOpenTabs()),
-        worktrees: listed,
-      },
-      async (path) => {
-        await api.getConversation(path, id, undefined, true);
-        return true;
-      },
-    );
+        remembered,
+        openHasChat,
+        listsLoaded: listed.length > 0,
+        linked: listed
+          .filter((row) => !row.main && !row.bare)
+          .map((row) => ({
+            path: row.path,
+            known: worktreeChatsKnown(row.path),
+            hasChat: worktreeChatListed(row.path, id),
+          })),
+      });
+    let listed = worktreeListsFor(treeFrom);
+    // The sidebar list is enough when it already names one folder. Git and the
+    // head probe stay for the case where a linked copy might still be unpublished.
+    let source = folderFrom(listed);
+    if (!source && remembered) {
+      try {
+        await api.getConversation(remembered, id, undefined, true);
+        source = remembered;
+      } catch {
+        source = "";
+      }
+    }
+    if (!source) {
+      if (!listed.length) {
+        try {
+          listed = await api.gitWorktrees(treeFrom);
+          if (listed.length) publishWorktreeList(treeFrom, listed);
+        } catch {
+          listed = [];
+        }
+        source = folderFrom(listed);
+      }
+      if (!source) {
+        source = await findStoredChat(
+          {
+            id,
+            open: treeFrom,
+            remembered,
+            tabHome: chatHomeFromTabs(id, loadOpenTabs()),
+            worktrees: listed,
+          },
+          async (path) => {
+            await api.getConversation(path, id, undefined, true);
+            return true;
+          },
+        );
+      }
+    }
     if (!source) {
       setFlash({ kind: "err", text: "Chat not found in this repo." });
       return;

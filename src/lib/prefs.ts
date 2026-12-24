@@ -682,6 +682,22 @@ export function saveSidebarAccountUsage(mode: SidebarAccountUsageMode): void {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_EVENT));
 }
 
+export type ScreenshotSize = "small" | "medium" | "large";
+
+const SCREENSHOT_SIZE_KEY = "twanagent.screenshotSize";
+
+/** How big a page shot is in the chat. Medium is the default, larger than the old chip. */
+export function loadScreenshotSize(): ScreenshotSize {
+  const raw = localStorage.getItem(SCREENSHOT_SIZE_KEY);
+  if (raw === "small" || raw === "large") return raw;
+  return "medium";
+}
+
+export function setScreenshotSize(size: ScreenshotSize): void {
+  localStorage.setItem(SCREENSHOT_SIZE_KEY, size);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_EVENT));
+}
+
 const DESIGN_V2_KEY = "twanagent.designV2";
 
 /** Choice buttons on a reply that ends in A, B, C. Off until turned on in Appearance. */

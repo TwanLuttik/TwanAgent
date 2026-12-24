@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
@@ -15,13 +15,64 @@ use super::{emit, parse_args, str_arg, LiveTurn};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
+struct CachedCatalog {
+    dir: String,
+    project: String,
+    generation: u64,
+    catalog: twanagent_service::capabilities::TurnCatalog,
+}
+
+fn catalog_cache() -> &'static Mutex<Vec<CachedCatalog>> {
+    static CACHE: OnceLock<Mutex<Vec<CachedCatalog>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 pub(super) fn turn_catalog(
     data_dir: &Path,
     project: &str,
 ) -> twanagent_service::capabilities::TurnCatalog {
+    let generation = crate::appdb::catalog_generation();
+    let dir = data_dir.to_string_lossy().into_owned();
+    let project_key = project.to_string();
+    if let Some(hit) = catalog_cache().lock().ok().and_then(|cache| {
+        cache
+            .iter()
+            .find(|row| {
+                row.generation == generation && row.dir == dir && row.project == project_key
+            })
+            .map(|row| row.catalog.clone())
+    }) {
+        return hit;
+    }
+    let Some(loaded) = read_turn_catalog(data_dir, project) else {
+        return twanagent_service::capabilities::TurnCatalog::default();
+    };
+    // A write that landed during the read bumped the generation. Caching this
+    // snapshot under the new number would skip the servers that write added.
+    if crate::appdb::catalog_generation() == generation {
+        if let Ok(mut cache) = catalog_cache().lock() {
+            cache.retain(|row| !(row.dir == dir && row.project == project_key));
+            cache.push(CachedCatalog {
+                dir,
+                project: project_key,
+                generation,
+                catalog: loaded.clone(),
+            });
+            if cache.len() > 8 {
+                cache.remove(0);
+            }
+        }
+    }
+    loaded
+}
+
+fn read_turn_catalog(
+    data_dir: &Path,
+    project: &str,
+) -> Option<twanagent_service::capabilities::TurnCatalog> {
     let Ok(conn) = crate::appdb::open(data_dir) else {
         eprintln!("mcp catalog was not opened");
-        return twanagent_service::capabilities::TurnCatalog::default();
+        return None;
     };
     if let Err(err) = crate::appdb::ensure_imported(&conn) {
         eprintln!("mcp catalog import failed: {err}");
@@ -39,7 +90,7 @@ pub(super) fn turn_catalog(
         eprintln!("skill switches were not read: {err}");
         Vec::new()
     });
-    twanagent_service::capabilities::TurnCatalog {
+    Some(twanagent_service::capabilities::TurnCatalog {
         disabled_skills,
         kept_skills,
         servers: servers
@@ -54,7 +105,7 @@ pub(super) fn turn_catalog(
                 enabled: server.enabled,
             })
             .collect(),
-    }
+    })
 }
 
 pub(super) struct Round {
@@ -103,7 +154,7 @@ impl RoundWait {
             model,
             effort,
             context_window,
-            messages,
+            mut messages,
             cancel,
             journey_id,
             quiet,
@@ -125,6 +176,8 @@ impl RoundWait {
         let streamed_reasoning_flag = Arc::new(AtomicBool::new(false));
         let streamed_text_progress = streamed_text_flag.clone();
         let streamed_reasoning_progress = streamed_reasoning_flag.clone();
+        // Stored shots keep a path. The model needs the bytes on this request only.
+        attach_stored_image_bytes(&app, &mut messages);
         let collected = tauri::async_runtime::block_on(super::super::chat::collect_chat_round(
             app.clone(),
             state,
@@ -206,6 +259,42 @@ impl RoundWait {
             streamed_text: streamed_text_flag.load(Ordering::Relaxed),
             streamed_reasoning: streamed_reasoning_flag.load(Ordering::Relaxed),
         })
+    }
+}
+
+/// Stored picture bytes stay on disk. Fill `dataUrl` on the request copy only.
+fn attach_stored_image_bytes(app: &AppHandle, messages: &mut [Value]) {
+    let data_dir = app.state::<AppState>().data_dir.clone();
+    for message in messages {
+        let Some(images) = message.get_mut("images").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for image in images {
+            let mime = image
+                .get("mime")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !mime.is_empty() && !mime.starts_with("image/") {
+                continue;
+            }
+            if image
+                .get("dataUrl")
+                .and_then(Value::as_str)
+                .is_some_and(|url| !url.is_empty())
+            {
+                continue;
+            }
+            let Some(path) = image.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(url) = crate::image::image_data_url(&data_dir, path) else {
+                continue;
+            };
+            if let Some(obj) = image.as_object_mut() {
+                obj.insert("dataUrl".into(), Value::String(url));
+            }
+        }
     }
 }
 
@@ -435,7 +524,63 @@ fn dispatch_group_root(
     text
 }
 
+pub(super) struct RanTool {
+    pub text: String,
+    pub images: Vec<Value>,
+}
+
 pub(super) fn run_tool(
+    app: &AppHandle,
+    conversation_id: &str,
+    capability_id: &str,
+    workspace: &Path,
+    data_dir: &Path,
+    workspace_key: &str,
+    call: &DevToolCall,
+    permission: &str,
+    journey_id: Option<&str>,
+    plan: bool,
+    allow_spawn: bool,
+    model: &str,
+    effort: &str,
+    context_window: Option<u64>,
+    live: &Arc<LiveTurn>,
+) -> RanTool {
+    if call.name == "browser_screenshot" {
+        return match crate::browser_shot::capture(app, data_dir, conversation_id, &call.arguments) {
+            Ok(shot) => RanTool {
+                text: shot.text,
+                images: shot.images,
+            },
+            Err(err) => RanTool {
+                text: format!("Error: {err}"),
+                images: Vec::new(),
+            },
+        };
+    }
+    RanTool {
+        text: run_tool_text(
+            app,
+            conversation_id,
+            capability_id,
+            workspace,
+            data_dir,
+            workspace_key,
+            call,
+            permission,
+            journey_id,
+            plan,
+            allow_spawn,
+            model,
+            effort,
+            context_window,
+            live,
+        ),
+        images: Vec::new(),
+    }
+}
+
+fn run_tool_text(
     app: &AppHandle,
     conversation_id: &str,
     capability_id: &str,
@@ -665,5 +810,33 @@ mod tests {
         );
         assert_eq!(wrote, "Wrote api/new.txt");
         assert_eq!(fs::read_to_string(api.join("new.txt")).unwrap(), "n");
+    }
+
+    #[test]
+    fn turn_catalog_follows_a_server_added_after_the_first_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::appdb::open(dir.path()).unwrap();
+        crate::appdb::set_setting(&conn, "mcp_catalog_imported", "1").unwrap();
+        let project = dir.path().join("repo").to_string_lossy().into_owned();
+        let draft = |name: &str| crate::appdb::McpDraft {
+            name: name.into(),
+            transport: "stdio".into(),
+            url: String::new(),
+            command: "echo".into(),
+            args: Vec::new(),
+            template: String::new(),
+        };
+        crate::appdb::add_mcp(&conn, draft("one")).unwrap();
+        let first = super::turn_catalog(dir.path(), &project);
+        assert!(first.servers.iter().any(|server| server.name == "one"));
+        let again = super::turn_catalog(dir.path(), &project);
+        assert!(again.servers.iter().any(|server| server.name == "one"));
+        assert!(!again.servers.iter().any(|server| server.name == "two"));
+        crate::appdb::add_mcp(&conn, draft("two")).unwrap();
+        let third = super::turn_catalog(dir.path(), &project);
+        assert!(
+            third.servers.iter().any(|server| server.name == "two"),
+            "a saved server has to show up on the next send"
+        );
     }
 }

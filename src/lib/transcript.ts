@@ -34,6 +34,8 @@ export type TranscriptItem =
       callIds: string[];
       /** Conversation id for a subagent row, aligned with `callIds`. Empty until the run is saved. */
       opens?: string[];
+      /** Screenshots from `browser_screenshot`, shown under this tool batch. */
+      shots?: ChatImage[];
       /** Set when this tool batch is the end of the turn, so the finish line can follow it. */
       durationMs?: number;
       finishedAt?: string;
@@ -322,6 +324,7 @@ export function transcriptItems(messages: ChatMessage[]): TranscriptItem[] {
     }
     if (msg.role === "tool") {
       fillWebSearchSites(out, msg);
+      fillBrowserShot(out, msg);
       fillLoadedSkill(out, msg);
       fillListedChats(out, msg);
       fillReadChat(out, msg);
@@ -416,6 +419,22 @@ function fillWebSearchSites(items: TranscriptItem[], toolMessage: ChatMessage): 
     const index = item.callIds.indexOf(id);
     if (index < 0 || !item.labels[index]?.startsWith("Web search")) continue;
     item.commands[index] = webSearchSitesLabel(sites);
+    return;
+  }
+}
+
+/** A finished browser shot hangs under the tool row that asked for it. */
+function fillBrowserShot(items: TranscriptItem[], toolMessage: ChatMessage): void {
+  if (toolMessage.role !== "tool") return;
+  const shots = (toolMessage.images ?? []).filter((image) => image.kind !== "file" && image.path);
+  if (!shots.length) return;
+  const id = toolMessage.tool_call_id ?? "";
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!item || item.kind === "user") return;
+    if (item.kind !== "tools") continue;
+    if (id && !item.callIds.includes(id)) continue;
+    item.shots = [...(item.shots ?? []), ...shots];
     return;
   }
 }

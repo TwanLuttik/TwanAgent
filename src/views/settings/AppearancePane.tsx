@@ -9,6 +9,7 @@ import {
   loadLiveSocketDebug,
   loadMarkdownOpenMode,
   loadPerfOverlay,
+  loadScreenshotSize,
   loadSidebarAccountUsage,
   loadSpaceCorner,
   loadSpaceCornerImage,
@@ -21,11 +22,13 @@ import {
   setFileHoverCard,
   setLiveSocketDebug,
   setPerfOverlay,
+  setScreenshotSize,
   setSpaceCorner,
   setSpaceCornerImage,
   setSpaceCornerScene,
   setWrapLines,
   type MarkdownOpenMode,
+  type ScreenshotSize,
   type SidebarAccountUsageMode,
   type SpaceCornerImage,
 } from "../../lib/prefs";
@@ -53,6 +56,7 @@ export function AppearancePane() {
   const [wrapLines, setWrapLinesOn] = useState(() => loadWrapLines());
   const [markdownOpen, setMarkdownOpen] = useState<MarkdownOpenMode>(() => loadMarkdownOpenMode());
   const [accountUsage, setAccountUsage] = useState<SidebarAccountUsageMode>(() => loadSidebarAccountUsage());
+  const [screenshotSize, setScreenshotSizeOn] = useState<ScreenshotSize>(() => loadScreenshotSize());
 
   return (
     <Page title="Appearance" text="Theme, the sidebar, and how chats and files open.">
@@ -188,6 +192,20 @@ export function AppearancePane() {
       </Group>
 
       <Group title="Chat">
+        <Choice
+          title="Screenshots"
+          text="How big a page shot is in the chat. Click one to open it full size."
+          value={screenshotSize}
+          options={[
+            { id: "small", label: "Small" },
+            { id: "medium", label: "Medium" },
+            { id: "large", label: "Large" },
+          ] as const}
+          onChange={(next) => {
+            setScreenshotSizeOn(next);
+            setScreenshotSize(next);
+          }}
+        />
         <Toggle
           title="Design V2"
           text="Choice buttons on A, B, C replies. Tool calls stay on one line, then a short summary when they finish."
