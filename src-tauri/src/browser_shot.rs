@@ -4,39 +4,56 @@
 //! with WKWebView. The in-app page stays where the user left it, and the
 //! picture is what the chat shows.
 
+use serde_json::Value;
+use tauri::AppHandle;
+
+use crate::error::{Error, Result};
+
+#[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
 use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(target_os = "macos")]
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
-use serde_json::Value;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+use tauri::{LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(target_os = "macos")]
 use crate::browser::{allowed_page, page_url};
-use crate::error::{Error, Result};
+#[cfg(target_os = "macos")]
 use crate::image::{prepare_image, PreparedImage};
 
+#[cfg(target_os = "macos")]
 const WINDOW: &str = "agent-browser";
+#[cfg(target_os = "macos")]
 const LOAD_WAIT: Duration = Duration::from_secs(20);
 /// Kept off the desktop. A window that has never been in the hierarchy does not paint.
+#[cfg(target_os = "macos")]
 const OFFSCREEN: (f64, f64) = (-8_000.0, -8_000.0);
 
+#[cfg(target_os = "macos")]
 struct LoadWait {
     id: u64,
     label: String,
     tx: Sender<String>,
 }
 
+#[cfg(target_os = "macos")]
 fn load_waiters() -> &'static Mutex<Vec<LoadWait>> {
     static WAITERS: Mutex<Vec<LoadWait>> = Mutex::new(Vec::new());
     &WAITERS
 }
 
+#[cfg(target_os = "macos")]
 fn next_wait_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[cfg(target_os = "macos")]
 fn capture_lock() -> &'static Mutex<()> {
     static LOCK: Mutex<()> = Mutex::new(());
     &LOCK
@@ -58,6 +75,7 @@ pub(crate) fn settle_ms(value: Option<u64>) -> u64 {
     value.unwrap_or(800).clamp(0, 5_000)
 }
 
+#[cfg(target_os = "macos")]
 fn number_arg(args: &Value, key: &str) -> Option<f64> {
     let value = args.get(key)?;
     value
@@ -66,6 +84,7 @@ fn number_arg(args: &Value, key: &str) -> Option<f64> {
         .or_else(|| value.as_i64().map(|n| n as f64))
 }
 
+#[cfg(target_os = "macos")]
 fn host_of(url: &str) -> String {
     Url::parse(url)
         .ok()
@@ -74,10 +93,12 @@ fn host_of(url: &str) -> String {
         .unwrap_or_else(|| "page".into())
 }
 
+#[cfg(target_os = "macos")]
 fn same_page(left: &str, right: &str) -> bool {
     left.trim_end_matches('/') == right.trim_end_matches('/')
 }
 
+#[cfg(target_os = "macos")]
 fn notify_load(label: &str, url: &str) {
     let Ok(mut waiters) = load_waiters().lock() else {
         return;
@@ -94,6 +115,7 @@ fn notify_load(label: &str, url: &str) {
     *waiters = keep;
 }
 
+#[cfg(target_os = "macos")]
 fn listen_load(label: &str) -> (u64, Receiver<String>) {
     let (tx, rx) = mpsc::channel();
     let id = next_wait_id();
@@ -107,12 +129,14 @@ fn listen_load(label: &str) -> (u64, Receiver<String>) {
     (id, rx)
 }
 
+#[cfg(target_os = "macos")]
 fn cancel_load(id: u64) {
     if let Ok(mut waiters) = load_waiters().lock() {
         waiters.retain(|wait| wait.id != id);
     }
 }
 
+#[cfg(target_os = "macos")]
 fn on_main<T: Send + 'static>(
     app: &AppHandle,
     work: impl FnOnce() -> Result<T> + Send + 'static,
@@ -258,6 +282,7 @@ fn open_agent_window(app: &AppHandle, raw: &str, width: f64, height: f64) -> Res
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn shot_message(url: &str, image: &PreparedImage) -> BrowserShot {
     let text = format!("Captured {url} ({}×{}).", image.width, image.height);
     let images = vec![serde_json::to_value(image).unwrap_or(Value::Null)];
