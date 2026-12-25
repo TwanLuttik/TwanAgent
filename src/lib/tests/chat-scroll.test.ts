@@ -20,6 +20,7 @@ import {
   chatScrollFor,
   chatScrollNearBottom,
   forgetChatScroll,
+  followWhenOpening,
   rememberChatScroll,
   restoreChatScroll,
   restoreOpeningScroll,
@@ -185,6 +186,18 @@ describe("restoreChatScroll", () => {
     forgetChatScroll("restore-chat");
     assert.equal(chatScrollFor("restore-chat"), null);
     assert.equal(chatScrollNearBottom("restore-chat"), false);
+  });
+});
+
+describe("followWhenOpening", () => {
+  it("starts a chat that has not been opened at the end", () => {
+    assert.equal(followWhenOpening(null, false), true);
+  });
+
+  it("keeps a place the reader already left, and follows only from the end", () => {
+    assert.equal(followWhenOpening(40, false), false);
+    assert.equal(followWhenOpening(0, false), false);
+    assert.equal(followWhenOpening(700, true), true);
   });
 });
 

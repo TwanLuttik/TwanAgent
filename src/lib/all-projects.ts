@@ -752,6 +752,7 @@ function keepServerMark(group: ProjectChatGroup, previous: ProjectChatGroup[]): 
 export type { ProjectServerMark } from "./project-sidebar.ts";
 export {
   applyLiveProjectChats,
+  applyProjectPresence,
   conversationForOpen,
   expandCollapsedProject,
   isAppProject,
@@ -767,6 +768,7 @@ export {
   sidebarChatExpected,
   unlistedSidebarChats,
   removeProjectGroup,
+  relocateProjectGroup,
   sameJourneyList,
   sameSidebarConversationList,
   sidebarProjects,

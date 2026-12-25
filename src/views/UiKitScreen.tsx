@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Bar, BarChart } from "recharts";
+import { ActivityStatus } from "../components/ChatTranscript";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../components/ContextMenu";
 import { GridLoader } from "../components/GridLoader";
 import { Symbol } from "../components/Symbol";
+import { Composer } from "../components/Composer";
+import { PastePopup } from "../components/PastePopup";
+import { forgetSeenToolSignature, ToolTrail } from "../components/ToolTrail";
 import type { SidebarThread } from "../lib/all-projects";
+import type { PasteBlock } from "../lib/paste";
+import type { Model } from "../lib/tauri";
 import type { RunningTurn } from "../lib/turn";
+import { publishWorktreeList } from "../lib/worktree";
 import { ThreadList } from "./main/ThreadList";
 import { useDialogMotion } from "../components/ui/dialog-motion";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "../components/ui/chart";
@@ -31,6 +38,7 @@ import {
   menuItemClass,
   menuPanelClass,
 } from "../components/ui";
+import type { PopupPoint, PopupRect } from "../components/ui/popup";
 import { bubbleClass, cardClass } from "../components/ui/styles";
 import type { ChartConfig } from "../components/ui/chart";
 
@@ -39,8 +47,11 @@ const SECTIONS = [
   { id: "fields", label: "Fields" },
   { id: "choice", label: "Choice" },
   { id: "nav", label: "Navigation" },
-  { id: "threads", label: "Threads" },
   { id: "menu", label: "Right click" },
+  { id: "popup", label: "Pasted text" },
+  { id: "threads", label: "Threads" },
+  { id: "activity", label: "Activity" },
+  { id: "composer", label: "Composer" },
   { id: "surfaces", label: "Surfaces" },
   { id: "feedback", label: "Feedback" },
 ] as const;
@@ -79,7 +90,7 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key !== "Escape" || dialog) return;
+      if (event.key !== "Escape" || dialog || document.querySelector("[data-popup]")) return;
       event.preventDefault();
       onClose();
     }
@@ -199,6 +210,10 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                 <RightClickSample />
               </Section>
 
+              <Section id="popup" title="Pasted text">
+                <PopupSample />
+              </Section>
+
               <Section id="threads" title="Threads">
                 <div className="grid max-w-sm gap-3 rounded-[12px] bg-sidebar p-2">
                   {THREAD_SAMPLES.map((sample) => (
@@ -220,6 +235,16 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                     </div>
                   ))}
                 </div>
+              </Section>
+
+              <Section id="activity" title="Activity">
+                <FinishedWorkSamples />
+                <p className="m-0 text-[11px] text-muted">While a turn is running</p>
+                <RunningActivitySample />
+              </Section>
+
+              <Section id="composer" title="Composer">
+                <ComposerSample />
               </Section>
 
               <Section id="surfaces" title="Surfaces">
@@ -360,6 +385,168 @@ const THREAD_SAMPLES: {
   },
 ];
 
+/** Last three stay on the line. The rest fold under "earlier", as in a live turn. */
+const RUNNING_TOOL_LABELS = [
+  ...Array.from({ length: 33 }, (_, index) => `Read src/earlier-${index}.ts`),
+  "Search BITGO_API_URL|bitgo-test",
+  "Find 1 pattern",
+  "Read packages/bitgo-test/src/cli.ts",
+];
+
+/** One at a time, so each arrival pushes the oldest visible line under "earlier". */
+const INCOMING_TOOLS = [
+  "Edit packages/bitgo-test/src/cli.ts",
+  "Run bun test",
+  "Read packages/bitgo-test/src/client.ts",
+  "Search custody",
+  "Write packages/bitgo-test/src/notes.ts",
+];
+
+const INCOMING_EVERY_MS = 1100;
+
+const COMPOSER_WORKSPACE = "/demo/e-platform";
+
+const COMPOSER_MODELS: Model[] = [
+  {
+    id: "grok-4.7",
+    name: "Grok 4.7",
+    provider: "xai",
+    efforts: [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+    ],
+    context_window: 256_000,
+    context_windows: [128_000, 256_000, 1_000_000],
+  },
+];
+
+/** The chat composer: model, context, effort, permissions, plan, and the checkout under it. */
+function ComposerSample() {
+  const [draft, setDraft] = useState("");
+  const [model, setModel] = useState("grok-4.7");
+  const [effort, setEffort] = useState("high");
+  const [contextWindow, setContextWindow] = useState(256_000);
+  const [permission, setPermission] = useState("approve-all");
+  const [planMode, setPlanMode] = useState<"off" | "pending" | "on">("off");
+  useEffect(() => {
+    publishWorktreeList(COMPOSER_WORKSPACE, [
+      { path: COMPOSER_WORKSPACE, branch: "main", bare: false, detached: false, main: true },
+    ]);
+    return () => publishWorktreeList(COMPOSER_WORKSPACE, []);
+  }, []);
+  return (
+    <Composer
+      draft={draft}
+      onDraft={setDraft}
+      onSend={() => setDraft("")}
+      busy={false}
+      ready
+      placeholder="Message Grok…"
+      workspace={COMPOSER_WORKSPACE}
+      showProject={false}
+      showWorkspaceName
+      onOpenWorktree={() => undefined}
+      onCreateWorktree={() => undefined}
+      onOpenFolder={() => undefined}
+      models={COMPOSER_MODELS}
+      model={model}
+      onModel={setModel}
+      effort={effort}
+      onEffort={setEffort}
+      contextWindow={contextWindow}
+      onContextWindow={setContextWindow}
+      permission={permission}
+      onPermission={setPermission}
+      planMode={planMode}
+      onPlanMode={setPlanMode}
+      compact
+      onDictate={async () => null}
+    />
+  );
+}
+
+const FINISHED_LABELS = [
+  ...Array.from({ length: 10 }, (_, index) => `Read src/file-${index}.ts`),
+  "Write src/notes.ts",
+  ...Array.from({ length: 8 }, (_, index) => `Search query ${index}`),
+  ...Array.from({ length: 21 }, (_, index) => `Run bun test ${index}`),
+  "List .",
+  "Web search: rust fmt",
+  "Skill brainstorming",
+  "Git status",
+  "Diff",
+  "Chat notes",
+  "MCP server",
+  "Create chat",
+];
+
+function fileChange(path: string, additions: number, deletions = 0) {
+  const name = path.split("/").pop() ?? path;
+  return {
+    path,
+    name,
+    additions,
+    deletions,
+    added: additions > 0 ? ["const next = true;"] : [],
+    removed: deletions > 0 ? ["const prev = false;"] : [],
+  };
+}
+
+/** The folded line a finished turn leaves behind. Click it to open the calls. */
+function FinishedWorkSamples() {
+  const busyDetails = FINISHED_LABELS.map((label) => (label.startsWith("Write ") ? fileChange("src/notes.ts", 68) : null));
+  return (
+    <div className="grid max-w-md gap-3">
+      <WorkSample label="Finished turn">
+        <ToolTrail labels={FINISHED_LABELS} details={busyDetails} live={false} designV2 />
+      </WorkSample>
+      <WorkSample label="Edits, with lines removed">
+        <ToolTrail
+          labels={["Edit src/App.tsx", "Read src/main.tsx"]}
+          details={[fileChange("src/App.tsx", 12, 4), null]}
+          live={false}
+          designV2
+        />
+      </WorkSample>
+      <WorkSample label="One file">
+        <ToolTrail labels={["Read README.md"]} live={false} designV2 />
+      </WorkSample>
+    </div>
+  );
+}
+
+function WorkSample({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-1">
+      <p className="m-0 px-1 text-[11px] text-muted">{label}</p>
+      <div className="rounded-[12px] bg-sidebar px-3 py-3">{children}</div>
+    </div>
+  );
+}
+
+function RunningActivitySample() {
+  const [startedAt] = useState(() => Date.now() - (3 * 60 + 4) * 1000);
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setStep((value) => value + 1), INCOMING_EVERY_MS);
+    return () => window.clearInterval(id);
+  }, []);
+  // A beat on the resting lines, then the new calls, then the same picture again.
+  const period = INCOMING_TOOLS.length + 1;
+  const round = Math.floor(step / period);
+  const extra = step % period;
+  const conversationId = `ui-kit-running-${round}`;
+  useEffect(() => () => forgetSeenToolSignature(conversationId), [conversationId]);
+  const labels = extra === 0 ? RUNNING_TOOL_LABELS : [...RUNNING_TOOL_LABELS, ...INCOMING_TOOLS.slice(0, extra)];
+  return (
+    <div className="max-w-md rounded-[12px] bg-sidebar px-3 py-3">
+      <ToolTrail labels={labels} live designV2 conversationId={conversationId} />
+      <ActivityStatus label="Waiting for the model" startedAt={startedAt} />
+    </div>
+  );
+}
+
 function RightClickSample() {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -392,6 +579,71 @@ function RightClickSample() {
             Delete
           </MenuItem>
         </AnchoredMenu>
+      ) : null}
+    </div>
+  );
+}
+
+const POPUP_SAMPLE: PasteBlock = {
+  id: "7a218f26",
+  text: `diff --git a/src/components/PastePopup.tsx b/src/components/PastePopup.tsx
+--- a/src/components/PastePopup.tsx
++++ b/src/components/PastePopup.tsx
+@@
++export function PastePopup({ paste, point, anchor, onClose }) {
++  // the same popup the composer opens for a #pasted chip
++}
+`,
+};
+
+function PopupSample() {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [paste, setPaste] = useState(POPUP_SAMPLE);
+  const [hit, setHit] = useState<{ point: PopupPoint; anchor: PopupRect } | null>(null);
+  useEffect(() => {
+    if (!hit) return;
+    function onDoc(event: MouseEvent) {
+      const target = event.target as Node | null;
+      if (!target || trigger.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-popup]")) return;
+      setHit(null);
+    }
+    document.addEventListener("mousedown", onDoc, true);
+    return () => document.removeEventListener("mousedown", onDoc, true);
+  }, [hit]);
+  return (
+    <div className="grid max-w-sm place-items-center rounded-[12px] border border-dashed border-line/80 bg-sidebar px-4 py-8">
+      <button
+        ref={trigger}
+        type="button"
+        className="rounded-[3px] bg-ok/15 px-1.5 py-0.5 font-mono text-[13px] text-ok"
+        onClick={(event) => {
+          if (hit) {
+            setHit(null);
+            return;
+          }
+          const box = event.currentTarget.getBoundingClientRect();
+          setHit({
+            point: event.detail === 0 ? { x: box.left, y: box.bottom } : { x: event.clientX, y: event.clientY },
+            anchor: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
+          });
+        }}
+      >
+        #pasted-{paste.id}
+      </button>
+      {hit ? (
+        <PastePopup
+          key={paste.id}
+          paste={paste}
+          point={hit.point}
+          anchor={hit.anchor}
+          onClose={() => setHit(null)}
+          onFlatten={() => setHit(null)}
+          onSave={(text) => {
+            setPaste((current) => ({ ...current, text }));
+            setHit(null);
+          }}
+        />
       ) : null}
     </div>
   );

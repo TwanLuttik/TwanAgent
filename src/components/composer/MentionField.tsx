@@ -14,8 +14,10 @@ import {
 } from "../../lib/paste";
 import { attachmentFilesFromClipboard, imageSpans } from "../../lib/image";
 import { FileIcon } from "../FileIcon";
+import { PastePopup } from "../PastePopup";
 import { Symbol } from "../Symbol";
-import { menuItemClass, menuPanelClass, popoverClass } from "../ui/styles";
+import { type PopupPoint, type PopupRect } from "../ui/popup";
+import { menuItemClass, menuPanelClass } from "../ui/styles";
 import { MODEL_MENU_EASE } from "./menuEase";
 
 /** Caret box inside a textarea, so the mention menu can sit just above it. */
@@ -356,14 +358,7 @@ export function MentionField({
       <div ref={mirror} aria-hidden className={`pointer-events-none absolute top-0 left-0 z-[2] overflow-hidden ${type}`}>
         {draft && spans.length ? parts : null}
       </div>
-      <PasteHover
-        draft={draft}
-        pastes={pastes}
-        area={area}
-        mirror={mirror}
-        onFlatten={flattenPaste}
-        onSave={savePaste}
-      />
+      <PasteHover draft={draft} pastes={pastes} mirror={mirror} onFlatten={flattenPaste} onSave={savePaste} />
       <textarea
         ref={area}
         data-composer-input=""
@@ -434,47 +429,29 @@ function draftHighlightSpans(
   return [...mentions, ...pasted, ...pictures].sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
+type OpenPaste = { id: string; point: PopupPoint; anchor: PopupRect };
+
 function PasteHover({
   draft,
   pastes,
-  area,
   mirror,
   onFlatten,
   onSave,
 }: {
   draft: string;
   pastes: PasteBlock[];
-  area: RefObject<HTMLTextAreaElement | null>;
   mirror: RefObject<HTMLDivElement | null>;
   onFlatten: (paste: PasteBlock) => void;
   onSave: (paste: PasteBlock, text: string) => void;
 }) {
   const spans = pasteSpans(draft, pastes);
-  const [hover, setHover] = useState<string | null>(null);
-  const [box, setBox] = useState<{ left: number; top: number } | null>(null);
-  const [editing, setEditing] = useState<PasteBlock | null>(null);
-  const [editText, setEditText] = useState("");
-  const paste = pastes.find((row) => row.id === hover) ?? null;
+  const [open, setOpen] = useState<OpenPaste | null>(null);
+  const opened = pastes.find((row) => row.id === open?.id) ?? null;
 
-  useLayoutEffect(() => {
-    const host = mirror.current;
-    if (!host || !paste) {
-      setBox(null);
-      return;
-    }
-    const span = pasteSpans(draft, [paste])[0];
-    if (!span) {
-      setBox(null);
-      return;
-    }
-    const range = textRange(host, span.start, span.end);
-    if (!range) {
-      setBox(null);
-      return;
-    }
-    const chip = range.getBoundingClientRect();
-    setBox({ left: chip.left, top: chip.top });
-  }, [area, draft, hover, mirror, paste]);
+  function showPaste(id: string, event: { detail: number; clientX: number; clientY: number; currentTarget: HTMLElement }) {
+    const hit = clickAnchor(event);
+    setOpen((current) => (current?.id === id ? null : { id, ...hit }));
+  }
 
   return (
     <>
@@ -483,61 +460,48 @@ function PasteHover({
           key={span.id}
           type="button"
           aria-label="Pasted text"
+          aria-haspopup="dialog"
+          aria-expanded={open?.id === span.id}
           className="absolute z-[3] cursor-pointer bg-transparent"
           style={chipStyle(mirror.current, span.start, span.end)}
-          onMouseEnter={() => setHover(span.id)}
-          onMouseLeave={() => setHover((current) => (current === span.id ? null : current))}
-          onClick={() => setHover(span.id)}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => showPaste(span.id, event)}
         />
       ))}
-      {paste && box
-        ? createPortal(
-        <div
-          className={`fixed z-[80] flex items-center gap-0.5 p-0.5 ${popoverClass}`}
-          style={{ left: box.left, top: Math.max(8, box.top - 30) }}
-          onMouseEnter={() => setHover(paste.id)}
-          onMouseLeave={() => setHover((current) => (current === paste.id ? null : current))}
-        >
-          <button
-            type="button"
-            aria-label="Edit pasted text"
-            title="Edit text"
-            className="flex size-6 items-center justify-center rounded text-muted hover:bg-wash hover:text-ink"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              setEditText(paste.text);
-              setEditing(paste);
-            }}
-          >
-            <Symbol name="pencil" className="size-3" />
-          </button>
-          <button
-            type="button"
-            aria-label="Flatten pasted text"
-            title="Flatten"
-            className="flex size-6 items-center justify-center rounded text-muted hover:bg-wash hover:text-ink"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onFlatten(paste)}
-          >
-            <Symbol name="arrow.down.to.line" className="size-3" />
-          </button>
-        </div>,
-        document.body,
-          )
-        : null}
-      {editing ? (
-        <PasteEditor
-          text={editText}
-          onText={setEditText}
-          onCancel={() => setEditing(null)}
-          onSave={() => {
-            onSave(editing, editText);
-            setEditing(null);
+      {open && opened ? (
+        <PastePopup
+          key={opened.id}
+          paste={opened}
+          point={open.point}
+          anchor={open.anchor}
+          onClose={() => setOpen(null)}
+          onFlatten={(text) => {
+            onFlatten({ ...opened, text });
+            setOpen(null);
+          }}
+          onSave={(text) => {
+            onSave(opened, text);
+            setOpen(null);
           }}
         />
       ) : null}
     </>
   );
+}
+
+function clickAnchor(event: {
+  detail: number;
+  clientX: number;
+  clientY: number;
+  currentTarget: HTMLElement;
+}): { point: PopupPoint; anchor: PopupRect } {
+  const box = event.currentTarget.getBoundingClientRect();
+  const anchor = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+  if (event.detail === 0) return { point: { x: box.left, y: box.bottom }, anchor };
+  return { point: { x: event.clientX, y: event.clientY }, anchor };
 }
 
 function chipStyle(host: HTMLDivElement | null, start: number, end: number): CSSProperties {
@@ -577,42 +541,4 @@ function textRange(host: HTMLElement, start: number, end: number): Range | null 
   return range;
 }
 
-function PasteEditor({
-  text,
-  onText,
-  onSave,
-  onCancel,
-}: {
-  text: string;
-  onText: (value: string) => void;
-  onSave: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <div className={`absolute inset-x-2 bottom-full z-30 mb-1 p-2 ${popoverClass}`}>
-      <textarea
-        value={text}
-        aria-label="Edit pasted text"
-        onChange={(event) => onText(event.target.value)}
-        rows={6}
-        className="block max-h-48 w-full resize-y bg-transparent font-mono text-[12px] leading-relaxed outline-none"
-      />
-      <div className="mt-2 flex gap-2">
-        <button
-          type="button"
-          onClick={onSave}
-          className="rounded-md bg-accent px-2.5 py-1 text-[12px] font-medium text-on-accent"
-        >
-          Save
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          className="rounded-md border border-line px-2.5 py-1 text-[12px]"
-        >
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
-}
+

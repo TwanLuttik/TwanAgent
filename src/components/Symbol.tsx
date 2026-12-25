@@ -581,6 +581,13 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M6.1 18.6c.5-3.2 2.8-5 5.9-5s5.4 1.8 5.9 5" fill="currentColor" />
     </>
   ),
+  "person.circle": (
+    <>
+      <circle cx="12" cy="12" r="8.2" {...stroke} />
+      <circle cx="12" cy="10" r="1.85" {...stroke} />
+      <path d="M8.1 16.4c.45-1.9 1.9-2.9 3.9-2.9s3.45 1 3.9 2.9" {...stroke} />
+    </>
+  ),
   "person.2": (
     <>
       <circle cx="9" cy="8.4" r="2.4" {...stroke} />

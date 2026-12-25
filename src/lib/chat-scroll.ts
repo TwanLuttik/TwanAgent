@@ -170,6 +170,16 @@ export function forgetChatScroll(id: string) {
 }
 
 /**
+ * A chat that has not been opened yet starts at the end and follows.
+ * One already opened keeps the place it was left, and follows only if that
+ * place was the end.
+ */
+export function followWhenOpening(savedTop: number | null, nearBottom: boolean): boolean {
+  if (savedTop == null) return true;
+  return nearBottom;
+}
+
+/**
  * A pane follows its own tail only while that pane is at the bottom.
  * The other pane in a split does not count, so one scrolled-up chat stays put.
  */

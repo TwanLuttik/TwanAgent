@@ -14,7 +14,14 @@ export type ProjectServer = {
   providers?: string[];
 };
 
-export type ProjectRow = { name: string; path: string; remote?: boolean; server?: ProjectServer };
+export type ProjectRow = {
+  name: string;
+  path: string;
+  remote?: boolean;
+  server?: ProjectServer;
+  /** The saved folder is gone. A cloud mount is never this: it can be offline without being deleted. */
+  missing?: boolean;
+};
 
 export function projectKey(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();

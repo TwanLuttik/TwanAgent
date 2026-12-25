@@ -346,6 +346,29 @@ export function removeProjectGroup(groups: ProjectChatGroup[], path: string): Pr
   return groups.filter((group) => projectKey(group.path) !== key);
 }
 
+/** Keep a project's chats when its folder moves. The same list comes back when the path is already there. */
+export function relocateProjectGroup(
+  groups: ProjectChatGroup[],
+  from: string,
+  next: { path: string; name?: string },
+): ProjectChatGroup[] {
+  if (!next.path || isSameProject(from, next.path)) {
+    return groups.map((group) => (isSameProject(group.path, from) ? { ...group, missing: false } : group));
+  }
+  const index = groups.findIndex((group) => isSameProject(group.path, from));
+  if (index < 0) return groups;
+  const current = groups[index];
+  if (!current) return groups;
+  const copy = groups.slice();
+  copy[index] = {
+    ...current,
+    path: next.path,
+    name: next.name?.trim() || current.name,
+    missing: false,
+  };
+  return copy;
+}
+
 export function isAppProject(path: string, projectsRoot: string): boolean {
   if (!path || !projectsRoot) return false;
   const folder = projectKey(path);
@@ -374,13 +397,14 @@ export function withRemoteServers<T extends ProjectRow>(
     if (!remote) return row;
     const machine = byId.get(remote.machine_id);
     const host = machine?.host.trim() ?? "";
-    if (!host) return { ...row, remote: true };
+    if (!host) return { ...row, remote: true, missing: false };
     const port = machine && machine.port > 0 ? machine.port : 22;
     const previous = row.server;
     const sameHost = previous?.host.trim().toLowerCase() === host.toLowerCase() && previous.port === port;
     return {
       ...row,
       remote: true,
+      missing: false,
       server: {
         machineName: machine?.name.trim() || remote.name?.trim() || host,
         host,
@@ -392,6 +416,27 @@ export function withRemoteServers<T extends ProjectRow>(
       },
     };
   });
+}
+
+/**
+ * Copy a fresh folder check onto the sidebar rows.
+ * A path the check does not know stays as it is, so a project opened during the
+ * check is not marked missing just because this list was already in flight.
+ */
+export function applyProjectPresence<T extends { path: string; missing?: boolean }>(
+  groups: readonly T[],
+  rows: readonly { path: string; missing?: boolean }[],
+): T[] {
+  if (!groups.length || !rows.length) return groups as T[];
+  const byPath = new Map(rows.map((row) => [projectKey(row.path), Boolean(row.missing)]));
+  let changed = false;
+  const next = groups.map((group) => {
+    const missing = byPath.get(projectKey(group.path));
+    if (missing === undefined || Boolean(group.missing) === missing) return group;
+    changed = true;
+    return { ...group, missing };
+  });
+  return changed ? next : (groups as T[]);
 }
 
 /** Saved projects, including folders outside the default projects directory. Duplicate paths collapse. */

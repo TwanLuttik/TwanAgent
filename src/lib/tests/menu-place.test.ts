@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { menuMotionOrigin, placeMenu } from "../menu-place.ts";
+import { menuMotionOrigin, placeMenu, placePopup, type PopupRect } from "../menu-place.ts";
 
 const view = { width: 400, height: 300 };
 
@@ -19,6 +19,34 @@ describe("placeMenu", () => {
 
   it("stays inside a viewport smaller than the menu", () => {
     assert.deepEqual(placeMenu(10, 10, 200, 200, { width: 120, height: 100 }), { left: 8, top: 8 });
+  });
+});
+
+describe("placePopup", () => {
+  it("opens just below the click, lined up with it", () => {
+    assert.deepEqual(placePopup(20, 40, 160, 90, view), { left: 20, top: 48 });
+  });
+
+  it("opens above the click when the bottom is too close", () => {
+    assert.deepEqual(placePopup(20, 280, 160, 90, view), { left: 20, top: 182 });
+  });
+
+  it("opens to the left when the click is near the right edge", () => {
+    assert.deepEqual(placePopup(360, 40, 160, 90, view), { left: 200, top: 48 });
+  });
+
+  it("stays inside a viewport smaller than the popup", () => {
+    assert.deepEqual(placePopup(10, 10, 200, 200, { width: 120, height: 100 }), { left: 8, top: 8 });
+  });
+
+  it("sits just under the clicked chip and lines up with the click", () => {
+    const chip: PopupRect = { left: 40, top: 100, right: 160, bottom: 122 };
+    assert.deepEqual(placePopup(90, 110, 160, 90, view, 8, 8, chip), { left: 90, top: 130 });
+  });
+
+  it("sits above the chip when the bottom is too close", () => {
+    const chip: PopupRect = { left: 40, top: 250, right: 160, bottom: 272 };
+    assert.deepEqual(placePopup(90, 260, 160, 90, view, 8, 8, chip), { left: 90, top: 152 });
   });
 });
 

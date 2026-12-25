@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import {
@@ -15,7 +15,10 @@ import {
   finishedCountLine,
   finishedToolCounts,
   finishedToolLine,
+  fitSummaryChips,
+  summaryChips,
   type FinishedToolCount,
+  type SummaryChip,
 } from "../lib/tool-line";
 import { toolRevealNextAt, toolRevealSteps, toolRowsVisibleOnMount } from "../lib/tool-reveal";
 import { isSubagentLabel, subagentCardTitle, type SubagentRun } from "../lib/subagent";
@@ -39,9 +42,12 @@ function summedLineChange(details: (ToolFileChange | null)[]): LineChange {
   return { additions, deletions };
 }
 
-function summaryMark(counts: FinishedToolCount[]): string {
-  if (counts.some((row) => row.type === "Edit" || row.type === "Write")) return "pencil";
-  return "wrench.fill";
+/** Spoken after the summary so the green and red counts are not just a bare number. */
+function lineChangeLabel(diff: LineChange): string {
+  const parts: string[] = [];
+  if (diff.additions > 0) parts.push(`${diff.additions} ${diff.additions === 1 ? "line" : "lines"} added`);
+  if (diff.deletions > 0) parts.push(`${diff.deletions} ${diff.deletions === 1 ? "line" : "lines"} removed`);
+  return parts.join(", ");
 }
 
 /**
@@ -170,6 +176,7 @@ export const ToolTrail = memo(function ToolTrail({
   runningOpenIds,
   runs,
   onOpen,
+  designV2: designOverride,
 }: {
   labels: string[];
   /** Kept for callers. Line counts now render on the edit row itself. */
@@ -187,6 +194,8 @@ export const ToolTrail = memo(function ToolTrail({
   /** Live tool label and start time, keyed by the subagent conversation id. */
   runs?: Readonly<Record<string, SubagentRun>>;
   onOpen?: (id: string) => void;
+  /** When set, ignore the Appearance switch. The component screen pins the live look. */
+  designV2?: boolean;
 }) {
   const rows = foldToolTrailRows(labels, details, commands, openIds);
   const signature = rows.map((row) => row.label).join("\n");
@@ -198,7 +207,9 @@ export const ToolTrail = memo(function ToolTrail({
   if (!live) {
     // History renders before the live trail. Writing its labels here made opening
     // a running chat look like a new batch, so every call already finished staggered in.
-    return <ToolTrailRows rows={rows} summary={summary} counts={counts} diff={diff} trail={trail} />;
+    return (
+      <ToolTrailRows rows={rows} summary={summary} counts={counts} diff={diff} trail={trail} designV2={designOverride} />
+    );
   }
   return (
     <LiveToolTrail
@@ -210,6 +221,7 @@ export const ToolTrail = memo(function ToolTrail({
       counts={counts}
       diff={diff}
       trail={trail}
+      designV2={designOverride}
     />
   );
 }, (prev, next) =>
@@ -218,6 +230,7 @@ export const ToolTrail = memo(function ToolTrail({
   prev.model === next.model &&
   prev.modelName === next.modelName &&
   prev.onOpen === next.onOpen &&
+  prev.designV2 === next.designV2 &&
   prev.runningOpenIds === next.runningOpenIds &&
   prev.runs === next.runs &&
   sameStrings(prev.labels, next.labels) &&
@@ -242,6 +255,7 @@ function LiveToolTrail({
   counts,
   diff,
   trail,
+  designV2,
 }: {
   rows: ReturnType<typeof foldToolTrailRows>;
   signature: string;
@@ -250,6 +264,7 @@ function LiveToolTrail({
   counts: FinishedToolCount[];
   diff: LineChange;
   trail: SubagentTrail;
+  designV2?: boolean;
 }) {
   // Read before this paint records itself, so a remount can tell new rows from ones already shown.
   // No signature means we just opened this chat: calls that already ran stay still.
@@ -270,6 +285,7 @@ function LiveToolTrail({
       spinningLast
       animateFrom={settledOnMount}
       trail={trail}
+      designV2={designV2}
     />
   );
 }
@@ -322,25 +338,43 @@ function FinishedToolLine({
   }
 
   const touched = diff.additions > 0 || diff.deletions > 0;
+  const chips = useMemo(() => summaryChips(counts), [counts]);
+  const [lead, ...rest] = chips;
+  const lines = lineChangeLabel(diff);
   return (
     <div className="relative">
       <button
         ref={anchor}
         type="button"
         aria-expanded={open}
+        aria-label={lines ? `${text}. ${lines}` : text}
         aria-describedby={pop ? popId : undefined}
         onClick={onToggle}
         onMouseEnter={armShow}
         onMouseLeave={armHide}
         onFocus={armShow}
         onBlur={armHide}
-        className={`group flex min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-[13px] leading-5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash ${
-          open ? "bg-wash text-ink" : "text-muted hover:text-ink"
+        className={`group inline-flex w-max max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-[8px] py-0.5 pr-2 pl-1 text-left text-[13px] leading-5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash ${
+          open ? "bg-wash" : ""
         }`}
       >
-        <Symbol name={summaryMark(counts)} className="size-3.5 shrink-0 text-muted/80 group-hover:text-ink" />
-        <span className="min-w-0 truncate">{text}</span>
-        {touched ? <LineChangeCounts additions={diff.additions} deletions={diff.deletions} /> : null}
+        <span className="grid size-4 shrink-0 place-items-center text-muted group-hover:text-ink">
+          <Symbol
+            name="chevron.right"
+            className={`size-3 transition-transform duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+              open ? "rotate-90 text-ink" : ""
+            }`}
+          />
+        </span>
+        {lead ? (
+          <>
+            <span className="shrink-0 text-ink">{lead.label}</span>
+            {touched ? <LineChangeCounts additions={diff.additions} deletions={diff.deletions} /> : null}
+            {rest.length > 0 ? <SummaryTail chips={rest} /> : null}
+          </>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-muted">{text}</span>
+        )}
       </button>
       <ToolCountPop
         id={popId}
@@ -352,6 +386,94 @@ function FinishedToolLine({
         onMouseLeave={armHide}
       />
     </div>
+  );
+}
+
+/** One quiet clause in the tail. The dot keeps it from running into the headline. */
+function SummaryClause({ chip, truncate = false }: { chip: SummaryChip; truncate?: boolean }) {
+  return (
+    <span
+      data-summary-chip=""
+      className={`inline-flex items-baseline whitespace-nowrap ${truncate ? "min-w-0" : "shrink-0"}`}
+    >
+      <span aria-hidden className="px-1.5 text-muted/40">
+        ·
+      </span>
+      <span className={truncate ? "min-w-0 truncate" : undefined}>{chip.label}</span>
+    </span>
+  );
+}
+
+/**
+ * Clauses after the headline. They drop off whole, as "N more",
+ * instead of a sentence that ends mid-word.
+ */
+function SummaryTail({ chips }: { chips: SummaryChip[] }) {
+  const frame = useRef<HTMLSpanElement>(null);
+  const sizer = useRef<HTMLSpanElement>(null);
+  const [shown, setShown] = useState(chips.length);
+  const signature = chips.map((chip) => `${chip.key}:${chip.count}:${chip.label}`).join("|");
+
+  useLayoutEffect(() => {
+    const box = frame.current;
+    const measure = sizer.current;
+    if (!box || !measure) return;
+    const fit = () => {
+      const nodes = [...measure.querySelectorAll<HTMLElement>("[data-summary-chip]")];
+      const more = measure.querySelector<HTMLElement>("[data-summary-more]");
+      const widths = nodes.map((node) => node.offsetWidth);
+      const gap =
+        nodes.length > 1
+          ? Math.max(0, (nodes[1]?.offsetLeft ?? 0) - (nodes[0]?.offsetLeft ?? 0) - (nodes[0]?.offsetWidth ?? 0))
+          : 0;
+      const moreLabel = more?.querySelector<HTMLElement>("[data-summary-more-label]");
+      let next = widths.length;
+      for (let guard = 0; guard < 4; guard += 1) {
+        const hidden = chips.slice(next).reduce((sum, chip) => sum + chip.count, 0);
+        if (moreLabel) moreLabel.textContent = hidden > 0 ? `${hidden} more` : "99 more";
+        const fitted = fitSummaryChips(widths, more?.offsetWidth ?? 0, gap, box.clientWidth);
+        if (fitted === next) break;
+        next = fitted;
+      }
+      setShown((current) => (current === next ? current : next));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [chips, signature]);
+
+  const hidden = chips.slice(shown).reduce((sum, chip) => sum + chip.count, 0);
+  const squeeze = shown <= 1;
+  return (
+    <span ref={frame} className="relative flex min-w-0 items-baseline overflow-hidden text-muted">
+      <span
+        ref={sizer}
+        aria-hidden
+        className="pointer-events-none invisible absolute top-0 left-0 flex w-max whitespace-nowrap"
+      >
+        {chips.map((chip) => (
+          <SummaryClause key={chip.key} chip={chip} />
+        ))}
+        <span data-summary-more="" className="inline-flex shrink-0 items-baseline whitespace-nowrap">
+          <span className="px-1.5">·</span>
+          <span data-summary-more-label="" className="tabular-nums">
+            99 more
+          </span>
+        </span>
+      </span>
+      {chips.slice(0, shown).map((chip, index) => (
+        <SummaryClause key={chip.key} chip={chip} truncate={squeeze && index === 0} />
+      ))}
+      {hidden > 0 ? (
+        <span className="shrink-0 whitespace-nowrap">
+          <span aria-hidden className="px-1.5 text-muted/40">
+            ·
+          </span>
+          <span className="tabular-nums">{hidden} more</span>
+        </span>
+      ) : null}
+    </span>
   );
 }
 
@@ -438,7 +560,7 @@ function ToolCountPop({
       role="tooltip"
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
-      className="fixed z-50 w-max rounded-md bg-canvas"
+      className="fixed z-50 w-max rounded-[10px] border border-ink/8 bg-inset shadow-[0_12px_32px_-12px_rgb(0_0_0/0.35)]"
       style={{
         left: place.left,
         top: place.above ? undefined : place.top,
@@ -454,13 +576,13 @@ function ToolCountPop({
         if (!open) setHeld(false);
       }}
     >
-      <div className="flex max-h-64 flex-col gap-1 overflow-y-auto rounded-md bg-wash px-1.5 py-0.5 text-left text-[13px] leading-5 text-ink">
+      <div className="flex max-h-64 flex-col overflow-y-auto p-1 text-left text-[13px] leading-5">
         {counts.map((row) => (
-          <div key={row.type} className="flex min-w-0 items-center gap-2">
-            <Symbol name={row.icon} className="size-3.5 shrink-0 text-ink" />
-            <span className="min-w-0 truncate">
+          <div key={row.type} className="flex min-w-0 items-center gap-2 rounded-[5px] px-1.5 py-1">
+            <Symbol name={row.icon} className="size-3.5 shrink-0 text-muted" />
+            <span className="min-w-0 flex-1 truncate text-ink">
               {finishedCountLine(row)}
-              {row.detail ? <span className="text-muted"> {row.detail}</span> : null}
+              {row.detail ? <span className="text-muted"> · {row.detail}</span> : null}
             </span>
             {touched && countOwnsDiff(row, counts) ? (
               <LineChangeCounts additions={diff.additions} deletions={diff.deletions} />
@@ -487,6 +609,7 @@ function ToolTrailRows({
   spinningLast = false,
   animateFrom = rows.length,
   trail,
+  designV2: designOverride,
 }: {
   rows: ReturnType<typeof foldToolTrailRows>;
   /** Design V2 summary once this batch is done. Empty while the line is still changing. */
@@ -497,8 +620,11 @@ function ToolTrailRows({
   /** First row index that should fade in. Earlier rows render in place. */
   animateFrom?: number;
   trail: SubagentTrail;
+  /** Pins the folded live look. Omit to follow Appearance. */
+  designV2?: boolean;
 }) {
-  const designV2 = useDesignV2();
+  const designPref = useDesignV2();
+  const designV2 = designOverride ?? designPref;
   const reduceMotion = useReducedMotion() ?? prefersReducedMotion();
   const [open, setOpen] = useState(false);
   const doneSummary = designV2 && !spinningLast ? summary : "";
@@ -543,6 +669,11 @@ function ToolTrailRows({
   });
   const earlierSeen = useRef(false);
   const earlierAppear = mountedRows.current && hiddenEarlier > 0 && !earlierSeen.current;
+  // The collapsed live window is always the same few lines. Holding that height
+  // keeps the waiting line, and everything under this trail, from jumping
+  // while one call leaves and the next arrives.
+  const lockedWindow =
+    smooth && !open && hiddenEarlier > 0 && shown.every((row) => !isSubagentLabel(row.label));
   useEffect(() => {
     shownKeys.current = new Set(
       shown.map((row, i) => rowKey(row, i, designV2 && !isSubagentLabel(row.label))),
@@ -565,7 +696,7 @@ function ToolTrailRows({
         {doneSummary ? (
           <ToolCallBody show={open}>
             {() => (
-              <div className="mt-1">
+              <div className="mt-0.5 ml-[11px] border-l border-line/60 pl-2.5">
                 {rows.map((row, i) =>
                   isSubagentLabel(row.label) ? null : (
                     <ToolCallBlock
@@ -605,7 +736,14 @@ function ToolTrailRows({
               </ToolRowSlot>
             ) : null}
           </AnimatePresence>
-          {smooth ? (
+          {lockedWindow ? (
+            <div
+              className="relative shrink-0 overflow-hidden"
+              style={{ height: `${shown.length * 1.25}rem` }}
+            >
+              <AnimatePresence initial={false}>{toolRows}</AnimatePresence>
+            </div>
+          ) : smooth ? (
             <AnimatePresence initial={false}>{toolRows}</AnimatePresence>
           ) : (
             toolRows
@@ -617,9 +755,9 @@ function ToolTrailRows({
 }
 
 /**
- * Live tool rows grow and collapse in flow, so the transcript under them eases
- * instead of jumping. Height stays on the grid track: once open, a folded line
- * can still get taller without a pixel height locking it shut.
+ * Live tool rows grow and collapse on a grid track.
+ * Enter and leave start on the same frame, so a full window stays the same
+ * height instead of dipping while one row waits on the next.
  */
 function ToolRowSlot({
   collapse,
@@ -640,8 +778,9 @@ function ToolRowSlot({
   useLayoutEffect(() => {
     if (!collapse) return;
     if (!present) {
-      setGrown(false);
-      return;
+      if (!grown) return;
+      const frame = requestAnimationFrame(() => setGrown(false));
+      return () => cancelAnimationFrame(frame);
     }
     if (grown) return;
     const frame = requestAnimationFrame(() => setGrown(true));
@@ -661,7 +800,9 @@ function ToolRowSlot({
     );
   }
 
-  const open = grown && present;
+  // `present` is already false on the exit render. Following it here would
+  // collapse the leaving row a frame before the arriving one starts to open.
+  const open = grown;
   return (
     <motion.div
       className={`grid min-w-0 max-w-full transition-[grid-template-rows] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
@@ -681,12 +822,12 @@ function wrapsToolLabel(label: string): boolean {
   return toolTrailKind(label) === "Search";
 }
 
-function ToolMark({ label }: { label: string }) {
+function ToolMark({ label, pinned = false }: { label: string; pinned?: boolean }) {
   return (
     <Symbol
       name={toolTrailTypeIcon(toolTrailKind(label))}
       className={`size-3 shrink-0 text-muted/80 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none group-hover:text-ink ${
-        wrapsToolLabel(label) ? "mt-1" : ""
+        !pinned && wrapsToolLabel(label) ? "mt-1" : ""
       }`}
     />
   );
@@ -696,9 +837,9 @@ const VERB =
   "transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
 
 /** The action stays darker than the path, so a list of reads does not look like one sentence. */
-function ToolLabel({ label }: { label: string }) {
+function ToolLabel({ label, single = false }: { label: string; single?: boolean }) {
   const parts = toolTrailParts(label);
-  const wrap = wrapsToolLabel(label) && Boolean(parts.detail);
+  const wrap = !single && wrapsToolLabel(label) && Boolean(parts.detail);
   if (!parts.detail) {
     return <span className={`tool-verb min-w-0 truncate text-ink/75 ${VERB}`}>{parts.verb}</span>;
   }
@@ -753,7 +894,7 @@ function ToolLine({ label }: { label: string }) {
     >
       <span ref={frame} className="grid min-w-0">
         {reduce ? (
-          <ToolLabel label={label} />
+          <ToolLabel label={label} single />
         ) : (
           <AnimatePresence initial={false}>
             <motion.span
@@ -764,7 +905,7 @@ function ToolLine({ label }: { label: string }) {
               exit={{ opacity: 0, y: -4 }}
               transition={REVEAL}
             >
-              <ToolLabel label={label} />
+              <ToolLabel label={label} single />
             </motion.span>
           </AnimatePresence>
         )}
@@ -867,10 +1008,14 @@ function ExpandableToolCall({
           if (canOpen) setOpen((value) => !value);
         }}
         className={`group flex w-full min-w-0 gap-2 text-left text-[13px] leading-5 hover:[&_.tool-verb]:text-ink ${
-          wrapsToolLabel(label) ? "items-start" : "items-center"
+          lineOnly
+            ? "h-5 items-center overflow-hidden"
+            : wrapsToolLabel(label)
+              ? "items-start"
+              : "items-center"
         } ${canOpen ? "rounded-md" : "cursor-default"}`}
       >
-        <ToolMark label={label} />
+        <ToolMark label={label} pinned={lineOnly} />
         {lineOnly ? (
           <ToolLine label={label} />
         ) : (

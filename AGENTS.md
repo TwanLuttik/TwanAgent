@@ -38,6 +38,12 @@ A view or component that keeps growing gets split into files. `MainView.tsx` wir
 
 Hooks live in `src/hooks/`. A new `use*` file goes there, not next to a view. The shell already shares state through `MainProvider`, so do not add a second state library for the same data.
 
+## Components
+
+Shared controls live in `src/components/ui`. The Components screen (`src/views/UiKitScreen.tsx`) shows them, along with the larger chat pieces. Open it from the grid icon in the sidebar while developing.
+
+Reach for a component on that screen before adding a new one. Do not invent a second button, field, dialog, menu, switch, or chat row for the same job. A generic control goes in `src/components/ui`. Show anything worth sharing on the Components screen.
+
 ## Git
 
 Do not commit or push unless the user asks. Finish the change and leave it in the working tree.

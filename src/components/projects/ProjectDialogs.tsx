@@ -18,6 +18,7 @@ export function ProjectContextMenu({
   onDelete,
   onCopied,
   onReveal,
+  onLocate,
   onGroup,
   addTargets,
   onAddTo,
@@ -34,13 +35,14 @@ export function ProjectContextMenu({
   onDelete: () => void;
   onCopied?: () => void;
   onReveal?: () => void;
+  onLocate?: () => void;
   onGroup?: () => void;
   addTargets?: { path: string; name: string }[];
   onAddTo?: (groupPath: string) => void;
   removeLabel?: string;
 }) {
   const hasActions = Boolean(onNewChat || onFavorite || onSettings);
-  const hasPlace = Boolean(onReveal || path);
+  const hasPlace = Boolean(onReveal || onLocate || path);
   const hasOrganize = Boolean(onGroup || (addTargets && addTargets.length > 0));
   return (
     <AnchoredMenu x={x} y={y} label={name}>
@@ -48,6 +50,7 @@ export function ProjectContextMenu({
       {onFavorite ? <MenuItem onClick={onFavorite}>{favorite ? "Unfavorite" : "Favorite"}</MenuItem> : null}
       {onSettings ? <MenuItem onClick={onSettings}>Settings</MenuItem> : null}
       {hasActions && hasPlace ? <MenuSeparator /> : null}
+      {onLocate ? <MenuItem onClick={onLocate}>Locate folder</MenuItem> : null}
       {onReveal ? <MenuItem onClick={onReveal}>Open in Finder</MenuItem> : null}
       {path ? (
         <MenuItem
@@ -199,5 +202,83 @@ function DeleteChoice({
         <span className="mt-0.5 block text-[11px] leading-snug text-muted">{detail}</span>
       </span>
     </button>
+  );
+}
+
+function locateError(err: unknown): string {
+  if (typeof err === "string" && err.trim()) return err;
+  if (err instanceof Error && err.message.trim()) return err.message;
+  return "Could not use that folder";
+}
+
+/** Point a missing project at the folder it moved to. Chats stay with the project. */
+export function LocateFolderDialog({
+  name,
+  path,
+  onCancel,
+  onConfirm,
+}: {
+  name: string;
+  path: string;
+  onCancel: () => void;
+  onConfirm: (path: string) => Promise<void>;
+}) {
+  const [chosen, setChosen] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function choose() {
+    setError("");
+    const picked = await api.pickDir();
+    if (picked) setChosen(picked);
+  }
+
+  async function confirm() {
+    if (!chosen || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onConfirm(chosen);
+    } catch (err) {
+      setError(locateError(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog label={`Locate ${name}`} onClose={busy ? undefined : onCancel} width="md" zClass="z-50">
+      <div
+        onKeyDown={(ev) => {
+          if (ev.key === "Enter" && chosen && !busy) void confirm();
+        }}
+      >
+        <DialogTitle>Locate {name}</DialogTitle>
+        <DialogDescription>
+          This folder is no longer where it was saved. Choose it if you moved it, and the project continues there.
+        </DialogDescription>
+        <p className="mt-3 mb-0 truncate rounded-[6px] bg-wash px-2 py-1.5 font-mono text-[11px] text-muted" title={path}>
+          {path}
+        </p>
+        <button
+          type="button"
+          onClick={() => void choose()}
+          disabled={busy}
+          className="mt-2 flex w-full items-center rounded-[8px] border border-line bg-panel px-2.5 py-2 text-left text-[12px] hover:bg-wash disabled:opacity-60"
+        >
+          <span className={`min-w-0 flex-1 truncate ${chosen ? "font-mono text-ink" : "text-muted"}`}>
+            {chosen || "Choose folder"}
+          </span>
+        </button>
+        {error ? <p className="mt-2 mb-0 text-[12px] text-err">{error}</p> : null}
+        <DialogFooter>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="button" size="sm" variant="primary" disabled={!chosen || busy} onClick={() => void confirm()}>
+            Continue
+          </Button>
+        </DialogFooter>
+      </div>
+    </Dialog>
   );
 }

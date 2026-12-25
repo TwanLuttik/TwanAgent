@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { collapsedToolRows, finishedCountLine, finishedToolCounts, finishedToolLine } from "../tool-line.ts";
+import {
+  collapsedToolRows,
+  finishedChipLabel,
+  finishedCountLine,
+  finishedToolCounts,
+  finishedToolLine,
+  fitSummaryChips,
+  summaryChips,
+} from "../tool-line.ts";
 
 describe("collapsedToolRows", () => {
   it("keeps the latest three tool calls", () => {
@@ -111,6 +119,50 @@ describe("finishedCountLine", () => {
     assert.equal(finishedCountLine({ type: "$", title: "Run", count: 1 }), "Ran 1 command");
     assert.equal(finishedCountLine({ type: "Web", title: "Web search", count: 1 }), "Web search");
     assert.equal(finishedCountLine({ type: "List", title: "List", count: 2 }), "List 2");
+  });
+});
+
+describe("summary chips", () => {
+  it("names each kind in a few words", () => {
+    assert.equal(finishedChipLabel({ type: "Read", title: "Read", count: 10 }), "Read 10 files");
+    assert.equal(finishedChipLabel({ type: "Read", title: "Read", count: 1 }), "Read 1 file");
+    assert.equal(finishedChipLabel({ type: "Edit", title: "Edit", count: 2 }), "Edited 2 files");
+    assert.equal(finishedChipLabel({ type: "Write", title: "New file", count: 1 }), "Created 1 file");
+    assert.equal(finishedChipLabel({ type: "Search", title: "Search", count: 8 }), "8 searches");
+    assert.equal(finishedChipLabel({ type: "$", title: "Run", count: 21 }), "21 commands");
+    assert.equal(finishedChipLabel({ type: "$", title: "Run", count: 1 }), "1 command");
+    assert.equal(finishedChipLabel({ type: "Web", title: "Web search", count: 1 }), "Web search");
+    assert.equal(finishedChipLabel({ type: "List", title: "List", count: 1 }), "List");
+    assert.equal(finishedChipLabel({ type: "List", title: "List", count: 2 }), "List 2");
+  });
+
+  it("leads with what changed and folds find into search", () => {
+    const chips = summaryChips(
+      finishedToolCounts([
+        "Read a.ts",
+        "Read b.ts",
+        "Search foo",
+        "Find *.ts",
+        "Write c.ts",
+        "Run tests",
+        "List .",
+      ]),
+    ).map(({ key, label, count }) => ({ key, label, count }));
+    assert.deepEqual(chips, [
+      { key: "Write", label: "Created 1 file", count: 1 },
+      { key: "Read", label: "Read 2 files", count: 2 },
+      { key: "$", label: "1 command", count: 1 },
+      { key: "Search", label: "2 searches", count: 2 },
+      { key: "List", label: "List", count: 1 },
+    ]);
+  });
+
+  it("keeps whole chips and reserves room for the rest", () => {
+    assert.equal(fitSummaryChips([40, 40, 40], 28, 8, 136), 3);
+    assert.equal(fitSummaryChips([40, 40, 40], 28, 8, 124), 2);
+    assert.equal(fitSummaryChips([40, 40, 40], 28, 8, 100), 1);
+    assert.equal(fitSummaryChips([80], 28, 8, 10), 1);
+    assert.equal(fitSummaryChips([], 28, 8, 100), 0);
   });
 });
 

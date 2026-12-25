@@ -220,7 +220,7 @@ textarea.text-transparent::selection {
 
 .chrome-tab-marked .chrome-tab-face {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 45%, transparent);
-  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-canvas));
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-inset));
 }
 
 .chrome-tab-grouped + .chrome-tab-grouped::before {
@@ -239,7 +239,7 @@ textarea.text-transparent::selection {
 }
 
 .chrome-tab-on .chrome-tab-face {
-  background: var(--color-canvas);
+  background: var(--color-inset);
   border-color: transparent;
 }
 
@@ -252,12 +252,12 @@ textarea.text-transparent::selection {
   inset: 0;
   border: 0;
   border-radius: calc(10px * var(--ui-radius));
-  background: var(--color-canvas);
+  background: var(--color-inset);
   transition: background-color 150ms ease;
 }
 
 .chrome-tab-face-off {
-  background: var(--color-canvas);
+  background: var(--color-inset);
   border-color: transparent;
 }
 
@@ -269,8 +269,16 @@ textarea.text-transparent::selection {
   color: var(--color-ink);
 }
 
-.chrome-tab-off:hover .chrome-tab-face-off {
-  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-canvas));
+.chrome-tab-off:hover .chrome-tab-face-off,
+.chrome-tab-on:hover .chrome-tab-face {
+  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-inset));
+  border-color: transparent;
+}
+
+.chrome-tab:active .chrome-tab-face,
+.chrome-tab-off:active .chrome-tab-face-off,
+.chrome-tab-on:active .chrome-tab-face {
+  background: color-mix(in srgb, var(--color-ink) 14%, var(--color-inset));
   border-color: transparent;
 }
 

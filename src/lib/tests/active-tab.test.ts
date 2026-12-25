@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { activeTabToClose, type ActiveTabInput } from "../active-tab.ts";
+import { activeTabToClose, type ActiveTabSurface } from "../active-tab.ts";
 
-function input(partial: Partial<ActiveTabInput> = {}): ActiveTabInput {
+function input(partial: Partial<ActiveTabSurface> = {}): ActiveTabSurface {
   return {
     tabBarHidden: false,
     settingsOpen: false,
+    pullFocused: false,
+    pullActiveId: null,
     browserFocused: false,
     browserActiveId: null,
     editorFocus: "chat",
@@ -20,6 +22,13 @@ describe("activeTabToClose", () => {
     assert.deepEqual(activeTabToClose(input({ settingsOpen: true, editorFocus: "file", editorActivePath: "a.ts" })), {
       kind: "settings",
     });
+  });
+
+  it("closes the focused pull request ahead of a chat or file", () => {
+    assert.deepEqual(
+      activeTabToClose(input({ pullFocused: true, pullActiveId: "Twan/coatcheck#148", editorFocus: "file", editorActivePath: "a.ts" })),
+      { kind: "pull", id: "Twan/coatcheck#148" },
+    );
   });
 
   it("closes the focused browser tab ahead of a chat or file", () => {

@@ -162,11 +162,106 @@ export function finishedToolCounts(labels: readonly string[]): FinishedToolCount
     }));
 }
 
-/** One row in the hover popup. Same words as the summary line above it. */
+/** One row in the hover popup. Same words as the summary sentence. */
 export function finishedCountLine(row: Pick<FinishedToolCount, "type" | "title" | "count">): string {
   const n = row.count;
   const text = namedClause(row.type, n) ?? (n === 1 ? row.title : `${row.title} ${n}`);
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** File changes first, then the work that led there. Find is the same chip as search. */
+const CHIP_ORDER = ["Write", "Edit", "Read", "$", "Search", "Web"];
+
+export type SummaryChip = {
+  key: string;
+  icon: string;
+  label: string;
+  count: number;
+};
+
+/** Short label for one chip. A whole phrase, so a narrow row drops a chip instead of cutting a word. */
+export function finishedChipLabel(row: Pick<FinishedToolCount, "type" | "title" | "count">): string {
+  const n = row.count;
+  const files = n === 1 ? "1 file" : `${n} files`;
+  switch (row.type) {
+    case "Read":
+      return `Read ${files}`;
+    case "Edit":
+      return `Edited ${files}`;
+    case "Write":
+      return `Created ${files}`;
+    case "Search":
+    case "Find":
+      return n === 1 ? "1 search" : `${n} searches`;
+    case "$":
+      return n === 1 ? "1 command" : `${n} commands`;
+    case "Web":
+      return n === 1 ? "Web search" : `${n} web searches`;
+    default:
+      return n === 1 ? row.title : `${row.title} ${n}`;
+  }
+}
+
+function chipRank(type: string): number {
+  const index = CHIP_ORDER.indexOf(type);
+  return index === -1 ? CHIP_ORDER.length : index;
+}
+
+/** One chip per tool kind. A long sentence truncates mid-word, so the row uses these instead. */
+export function summaryChips(counts: readonly FinishedToolCount[]): SummaryChip[] {
+  const merged: { row: FinishedToolCount; index: number }[] = [];
+  const at = new Map<string, number>();
+  counts.forEach((row, index) => {
+    const type = row.type === "Find" ? "Search" : row.type;
+    const slot = at.get(type);
+    if (slot == null) {
+      at.set(type, merged.length);
+      const next =
+        type === row.type
+          ? row
+          : { ...row, type: "Search", title: "Search", icon: toolTrailTypeIcon("Search") };
+      merged.push({ row: next, index });
+      return;
+    }
+    const prev = merged[slot];
+    if (!prev) return;
+    prev.row = { ...prev.row, count: prev.row.count + row.count };
+  });
+  merged.sort((a, b) => chipRank(a.row.type) - chipRank(b.row.type) || a.index - b.index);
+  return merged.map(({ row }) => ({
+    key: row.type,
+    icon: row.icon,
+    label: finishedChipLabel(row),
+    count: row.count,
+  }));
+}
+
+/**
+ * How many leading chips fit in `available` pixels.
+ * Anything past that leaves room for a "N more" chip. At least one chip stays.
+ */
+export function fitSummaryChips(
+  widths: readonly number[],
+  moreWidth: number,
+  gap: number,
+  available: number,
+): number {
+  const n = widths.length;
+  if (n === 0) return 0;
+  const total = widths.reduce((sum, width) => sum + width, 0) + gap * (n - 1);
+  if (total <= available) return n;
+  let used = 0;
+  let fit = 1;
+  for (let i = 0; i < n; i++) {
+    const width = widths[i] ?? 0;
+    const between = i > 0 ? gap : 0;
+    const remaining = n - i - 1;
+    const reserve = remaining > 0 ? gap + moreWidth : 0;
+    if (i > 0 && used + between + width + reserve > available) break;
+    used += between + width;
+    fit = i + 1;
+  }
+  return fit;
 }
 
 /** How many of the latest calls stay on screen while a turn is still running. */

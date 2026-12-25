@@ -3,6 +3,7 @@ import type { ProjectChatGroup } from "../../lib/all-projects";
 import type { TabItem, TabMenu } from "../../lib/split-pane";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { BrowserState } from "../../lib/browser";
+import type { PullTabsState } from "../../lib/pull-tabs";
 import type { AppOverlay } from "../../lib/overlay";
 import type { TodoBadge } from "../../lib/todo";
 import type { RunningTurn } from "../../lib/turn";
@@ -44,7 +45,6 @@ export type MainModel = {
   closeServers: MainFn;
   closeSettings: MainFn;
   closeUsage: MainFn;
-  closePullRequest: MainFn;
   closeDocs: MainFn;
   collapsedProjects: any;
   composerDockRef: any;
@@ -63,6 +63,10 @@ export type MainModel = {
   editMcpServer: MainFn;
   editor: any;
   browser: BrowserState;
+  pulls: PullTabsState;
+  selectPullTab: MainFn;
+  closePullTab: MainFn;
+  notePullTitle: MainFn;
   openBrowserLink: MainFn;
   selectBrowserTab: MainFn;
   closeBrowserTab: MainFn;
@@ -197,6 +201,8 @@ export type SidebarSlice = {
   collapsedProjects: string[];
   conversations: ConversationSummary[];
   deleteProjectFromSidebar: MainFn;
+  /** Point a saved project at a folder that exists, and keep its chats. */
+  relocateProject: (from: string, to: string) => Promise<void>;
   /** Drop a project row without deleting its folder. A linked worktree uses this. */
   forgetProjectRow: MainFn;
   legacyProjectsRoot: string;

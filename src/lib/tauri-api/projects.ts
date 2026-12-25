@@ -20,6 +20,11 @@ export function listProjects(): Promise<FolderSuggestion[]> {
   return invoke("list_projects");
 }
 
+/** Point a saved project at a folder that now holds it. Chats stay with the project. */
+export function relocateProject(from: string, to: string): Promise<FolderSuggestion> {
+  return invoke("relocate_project", { from, to });
+}
+
 export function addProject(path: string): Promise<FolderSuggestion> {
   return invoke("app_add_project", { path });
 }
@@ -44,7 +49,7 @@ export function openFolder(path: string): Promise<string> {
   return invoke("open_folder", { path });
 }
 
-export type FolderSuggestion = { name: string; path: string };
+export type FolderSuggestion = { name: string; path: string; missing?: boolean };
 
 export function suggestFolders(path: string): Promise<FolderSuggestion[]> {
   return invoke("suggest_folders", { path });

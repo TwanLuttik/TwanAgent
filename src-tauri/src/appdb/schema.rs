@@ -210,7 +210,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             path TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             added_at TEXT NOT NULL,
-            sort_order INTEGER NOT NULL
+            sort_order INTEGER NOT NULL,
+            missing INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
@@ -312,6 +313,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
 fn ensure_compat(conn: &Connection) -> Result<()> {
     migrate_remote_tables(conn)?;
     migrate_sidebar_cache(conn)?;
+    migrate_project_presence(conn)?;
     migrate_project_groups(conn)?;
     migrate_action_runs(conn)?;
     migrate_account_usage_samples(conn)?;
@@ -386,6 +388,17 @@ fn migrate_action_runs(conn: &Connection) -> Result<()> {
         );
         ",
     )?;
+    Ok(())
+}
+
+/// Older app databases stored a project without recording that its folder was deleted.
+fn migrate_project_presence(conn: &Connection) -> Result<()> {
+    if !column_exists(conn, "projects", "missing")? {
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN missing INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(())
 }
 

@@ -36,6 +36,7 @@ const REGISTERED: &[&str] = &[
     "list_projects",
     "opened_workspaces",
     "forget_workspace",
+    "relocate_project",
     "open_folder",
     "suggest_folders",
     "create_project",

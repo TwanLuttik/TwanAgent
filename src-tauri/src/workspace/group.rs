@@ -471,6 +471,59 @@ pub fn member_of(data_dir: &Path, path: &str) -> Option<String> {
     find_member_group(&conn, &folder).ok().flatten()
 }
 
+/// A saved project moved. Group membership and the group folder itself follow,
+/// and the links inside a group that is still on disk point at the new folder.
+pub fn retarget_project_path(data_dir: &Path, from: &str, to: &str) -> Result<()> {
+    if path_key(from) == path_key(to) {
+        return Ok(());
+    }
+    let conn = crate::appdb::open(data_dir)?;
+    let from_path = Path::new(from);
+    if let Some(group) = find_member_group(&conn, from_path)? {
+        conn.execute(
+            "UPDATE project_group_members SET project_path = ?1
+             WHERE lower(rtrim(replace(project_path, '\\', '/'), '/')) = lower(rtrim(replace(?2, '\\', '/'), '/'))",
+            rusqlite::params![to, path_key(from)],
+        )?;
+        drop(conn);
+        if Path::new(&group).is_dir() {
+            if let Ok(layout) = reload_one(data_dir, Path::new(&group)) {
+                let _ = repair_links(&layout);
+                remember(data_dir, &layout);
+            }
+        }
+        return Ok(());
+    }
+    let Some(stored) = find_group_path(&conn, from_path)? else {
+        return Ok(());
+    };
+    // Members reference the group path. Update both while checks are off, or either
+    // write fails because the other still has the old path.
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let updated = (|| -> Result<()> {
+        conn.execute(
+            "UPDATE project_groups SET path = ?1 WHERE path = ?2",
+            rusqlite::params![to, stored],
+        )?;
+        conn.execute(
+            "UPDATE project_group_members SET group_path = ?1 WHERE group_path = ?2",
+            rusqlite::params![to, stored],
+        )?;
+        Ok(())
+    })();
+    let _ = conn.pragma_update(None, "foreign_keys", true);
+    updated?;
+    drop(conn);
+    lock_cache().remove(&path_key(from));
+    if Path::new(to).is_dir() {
+        if let Ok(layout) = reload_one(data_dir, Path::new(to)) {
+            let _ = repair_links(&layout);
+            remember(data_dir, &layout);
+        }
+    }
+    Ok(())
+}
+
 pub fn repair_links(layout: &GroupLayout) -> Result<()> {
     fs::create_dir_all(&layout.root)?;
     for member in &layout.members {
@@ -922,5 +975,41 @@ mod tests {
         assert_eq!(fs::read_to_string(api.join("keep.txt")).unwrap(), "safe");
         assert!(web.is_dir());
         assert!(list_groups(data.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn retarget_points_a_group_member_at_the_new_folder() {
+        let data = temp_dir();
+        let projects = temp_dir();
+        let api_root = temp_dir();
+        let web_root = temp_dir();
+        let api = api_root.path().join("api");
+        let web = web_root.path().join("web");
+        fs::create_dir(&api).unwrap();
+        fs::create_dir(&web).unwrap();
+        let created = create_group(
+            data.path(),
+            projects.path(),
+            "apps",
+            &[api.clone(), web.clone()],
+        )
+        .unwrap();
+        let old = created
+            .members
+            .iter()
+            .find(|member| member.alias == "api")
+            .unwrap()
+            .path
+            .clone();
+        let moved = api_root.path().join("api-moved");
+        fs::rename(&old, &moved).unwrap();
+        let next = path_string(&fs::canonicalize(&moved).unwrap());
+        retarget_project_path(data.path(), &old, &next).unwrap();
+        let conn = crate::appdb::open(data.path()).unwrap();
+        let group = find_member_group(&conn, Path::new(&next)).unwrap().unwrap();
+        assert_eq!(path_key(&group), path_key(&created.path));
+        assert!(find_member_group(&conn, Path::new(&old)).unwrap().is_none());
+        let link = PathBuf::from(&created.path).join("api");
+        assert_eq!(fs::canonicalize(&link).unwrap(), fs::canonicalize(&moved).unwrap());
     }
 }

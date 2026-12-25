@@ -1,9 +1,9 @@
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { isMacOS } from "../components/WindowButtons";
-import { scrollChatToEnd } from "../lib/chat-scroll";
+import { chatScrollFor, chatScrollNearBottom, followWhenOpening, isNearBottom, rememberChatScroll } from "../lib/chat-scroll";
 import { TRANSCRIPT_PAGE_MESSAGES, cachedTranscript, cachedTranscriptIsLoaded, openedTranscriptIsCurrent, rememberShownTranscript, transcriptTailIsComplete } from "../lib/chat-window";
 import { afterInput } from "../lib/after-input";
-import { beginTranscriptLoad, cancelDeferredTranscript, clearTranscriptPreview, deferTranscriptCommit, hasDeferredTranscript, noteScreenTranscript, setTranscriptPreview } from "../lib/transcript-open";
+import { beginTranscriptLoad, cancelDeferredTranscript, clearTranscriptPreview, deferTranscriptCommit, hasDeferredTranscript, noteScreenTranscript, setTranscriptPreview, transcriptOnScreen } from "../lib/transcript-open";
 import {
   activityFromToolCall,
   backfillFinishedAt,
@@ -26,6 +26,7 @@ import {
   forgetSidebarChat,
   prependChatInGroups,
   prependProjectChat,
+  relocateProjectGroup,
   removeProjectGroup,
   renameConversationInGroups,
   patchProjectConversations,
@@ -42,13 +43,14 @@ import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedFollowSign
 import { persistableCompaction, persistableMessages } from "../lib/image";
 import { endTurnClock, rememberTurnClock, setTurnClock } from "../lib/turn-clock";
 import { setNewThreadOpen } from "../lib/new-thread-open";
-import { forgetPaneWorkspace } from "../lib/pane-sessions";
+import { forgetPaneWorkspace, movePaneWorkspace } from "../lib/pane-sessions";
 import { getLiveStream, setLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
 import { closeTabChat, focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache, type TabItem } from "../lib/split-pane";
 import { shellSessions } from "../lib/shell-terminal";
 
 import { rejoinLocalTurn } from "./useChatSession";
 import { canPersistTurn, chatHasRunningTurn, clearPendingForChat, clearUnseenFinished, commitPartialReply, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, liveTurnMessages, mergeHostedTranscript, messagesShowStream, modelIdForPersist, patchRunningTurn, rememberComposerChipChat, transcriptKeepingLiveTurn, turnModelForOpenedChat, type PendingMessage, type RunningTurn } from "../lib/turn";
+import { publishProjectGroups } from "../lib/project-groups";
 import { publishWorktreeList, worktreeForPath, worktreeListsFor } from "../lib/worktree";
 import type { GitWorktree } from "../lib/tauri";
 import { parsePermissionMode, type PermissionMode } from "../lib/permission";
@@ -57,14 +59,17 @@ import { providerProfile } from "../lib/provider";
 import { rememberUsedModels, replyModelsUsed } from "../lib/provider-stack";
 import { isNewChatHotkey, isSettingsHotkey } from "../lib/hotkeys";
 import {
+  loadCollapsedProjects,
   loadContextWindow,
   clearFolderChatPointer,
   loadConversation,
   loadEffort,
   loadModel,
   loadPermission,
+  loadRecentWorkspaces,
   pushRecentWorkspace,
   removeRecentWorkspace,
+  rewriteStoredProjectPaths,
   saveCollapsedProjects,
   saveConversation,
   saveWorkspace,
@@ -726,6 +731,29 @@ async function forgetProjectRow(path: string) {
   setAllProjectGroups((prev) => removeProjectGroup(prev, path));
 }
 
+/** Point a saved project at a folder that still exists. Chats and the open workspace follow it. */
+async function relocateProject(from: string, to: string) {
+  const next = await api.relocateProject(from, to);
+  rewriteStoredProjectPaths([{ from, to: next.path }]);
+  movePaneWorkspace(from, next.path);
+  const fromKey = projectKey(from);
+  const toKey = projectKey(next.path);
+  const savedEditor = editorsByProjectRef.current[fromKey];
+  if (savedEditor && fromKey !== toKey) {
+    if (!editorsByProjectRef.current[toKey]) editorsByProjectRef.current[toKey] = savedEditor;
+    delete editorsByProjectRef.current[fromKey];
+  }
+  setAllProjectGroups((prev) => relocateProjectGroup(prev, from, { path: next.path, name: next.name }));
+  setCollapsedProjects(loadCollapsedProjects());
+  setRecents(loadRecentWorkspaces());
+  try {
+    publishProjectGroups(await api.listProjectGroups());
+  } catch {
+    // The sidebar row already points at the new folder.
+  }
+  applyWorkspace(next.path, "", next.name);
+}
+
 function rememberOpenedProject(path: string, name = "", remote = false) {
   if (!path) return;
   setAllProjectGroups((prev) => {
@@ -1027,6 +1055,13 @@ function dropRunningTurn(running: Record<string, RunningTurn>, id: string): Reco
   return next;
 }
 
+/** The place on screen, read before the next chat replaces this transcript. */
+function captureVisibleChatScroll(id: string) {
+  const el = scroller.current;
+  if (!id || !el || !transcriptOnScreen(id)) return;
+  rememberChatScroll(id, el.scrollTop, isNearBottom(el));
+}
+
 async function openChat(id: string, tabs = openTabsRef.current, path = workspace) {
   blurBrowserRef.current?.();
   setUnseenFinished((prev) => clearUnseenFinished(prev, id));
@@ -1038,9 +1073,10 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   if (home && !(path && isSameProject(home, path))) path = home;
   else if (path && home !== path) rememberTabHome(id, path);
   if (!path) return;
+  const fromId = activeIdRef.current;
+  if (fromId && fromId !== id) captureVisibleChatScroll(fromId);
   followLocalTurn(id, path);
   if (!isSameProject(path, workspace)) applyWorkspace(path, id);
-  stickToBottomRef.current = true;
   setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
   const here = isSameProject(path, workspace);
   // This transcript is already on screen. Returning before the generation bump
@@ -1048,13 +1084,13 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   // leaving cancelled the load and both rows kept that transcript.
   // An empty screen is not proof this chat has no messages. Reloading is what
   // paints them. A chat that already has rows, or a turn that is running, stays.
+  // Clicking it again must not jump to the end.
   if (
     here &&
     id === activeIdRef.current &&
     shownId.current === id &&
     (messages.length > 0 || chatHasRunningTurn(runningTurns, id))
   ) {
-    requestAnimationFrame(() => scrollChatToEnd(scroller.current, stickToBottomRef.current));
     return;
   }
   // A second click on the chat that is already opening. Bumping the generation
@@ -1062,7 +1098,6 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
   if (here && id === openingChatRef.current) return;
   const generation = ++openGeneration.current;
   cancelDeferredTranscript();
-  const fromId = activeIdRef.current;
   openingChatRef.current = id;
   // Turns read this ref, not the render. Set it now so the chat we left cannot
   // paint its reply over the one just selected.
@@ -1076,6 +1111,8 @@ async function openChat(id: string, tabs = openTabsRef.current, path = workspace
     finishOpen(generation, id);
     return;
   }
+  // A chat we have already opened keeps its place. One we have not opened starts at the end.
+  stickToBottomRef.current = followWhenOpening(chatScrollFor(id), chatScrollNearBottom(id));
   const openLive = liveByChatRef.current.get(id);
   const parked = !openLive?.messages.length ? splitPaneCache(id) : null;
   // An empty list is the follow socket opening, not the saved transcript.
@@ -2100,6 +2137,7 @@ async function reorderChats(fromId: string, toId: string, path = workspace) {
     reorderProjects,
     clearWorkspace,
     deleteProjectFromSidebar,
+    relocateProject,
     forgetProjectRow,
     adoptWorktreeName,
     placeChatOnWorktree,

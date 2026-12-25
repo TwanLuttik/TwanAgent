@@ -187,6 +187,50 @@ mod tests {
     }
 
     #[test]
+    fn list_projects_marks_a_deleted_folder_and_clears_it_when_the_folder_returns() {
+        let data = tempdir().unwrap();
+        let folder = tempdir().unwrap();
+        let conn = open(data.path()).unwrap();
+        let added = add_project(&conn, folder.path()).unwrap();
+        assert!(!added.missing);
+        fs::remove_dir_all(folder.path()).unwrap();
+        let gone = list_projects(&conn).unwrap();
+        assert_eq!(gone.len(), 1);
+        assert!(gone[0].missing);
+        assert!(list_projects(&conn).unwrap()[0].missing);
+        fs::create_dir_all(&added.path).unwrap();
+        assert!(!list_projects(&conn).unwrap()[0].missing);
+    }
+
+    #[test]
+    fn a_cloud_mount_that_is_not_on_disk_is_not_a_missing_folder() {
+        let data = tempdir().unwrap();
+        let conn = open(data.path()).unwrap();
+        let mount = data.path().join("missing-mount");
+        let mount_path = path_string(&mount);
+        conn.execute(
+            "INSERT INTO machines (id, name, user, host, port, auth, key_path, secret_account, created_at)
+             VALUES ('m1', 'box', 'me', '10.0.0.1', 22, 'agent', NULL, NULL, 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO remote_projects (id, machine_id, name, remote_path, mount_path, created_at)
+             VALUES ('p1', 'm1', 'cloud', '/srv/app', ?1, 't')",
+            [&mount_path],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projects (path, name, added_at, sort_order) VALUES (?1, 'cloud', 't', 0)",
+            [&mount_path],
+        )
+        .unwrap();
+        let rows = list_projects(&conn).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].missing);
+    }
+
+    #[test]
     fn settings_upsert() {
         let data = tempdir().unwrap();
         let conn = open(data.path()).unwrap();

@@ -2,6 +2,7 @@ import { useEffect, useState, type Dispatch, type RefObject, type SetStateAction
 
 import {
   applyLiveProjectChats,
+  applyProjectPresence,
   isLocalCloudDraft,
   isSameProject,
   groupsFromSidebarSnapshot,
@@ -236,6 +237,32 @@ export function useProjectIndex({
       return next;
     });
   }, [workspace, conversations, remoteWorkspace, remoteForRef, sidebarLoadedForRef]);
+
+  // A folder deleted in Finder stays in the saved list. Recheck while the window
+  // is open so the warning appears without a restart, and clears if it comes back.
+  useEffect(() => {
+    if (!pathsReady) return;
+    let cancelled = false;
+    const tick = () => {
+      if (document.visibilityState === "hidden") return;
+      void api
+        .listProjects()
+        .then((rows) => {
+          if (cancelled) return;
+          setAllProjectGroups((prev) => applyProjectPresence(prev, rows));
+        })
+        .catch(() => undefined);
+    };
+    const id = window.setInterval(tick, 3000);
+    document.addEventListener("visibilitychange", tick);
+    window.addEventListener("focus", tick);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("focus", tick);
+    };
+  }, [pathsReady]);
 
   return {
     recents,

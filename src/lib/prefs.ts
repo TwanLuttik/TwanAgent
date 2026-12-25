@@ -287,7 +287,25 @@ export function rewriteStoredProjectPaths(moves: ProjectPathMove[]): void {
     const next = remap(focus);
     if (projectKey(next) !== projectKey(focus)) saveSidebarFocus(next);
   }
+
+  const seenFavorites = new Set<string>();
+  const favorites: string[] = [];
+  for (const path of loadProjectFavorites()) {
+    const next = remap(path);
+    const key = projectKey(next);
+    if (seenFavorites.has(key)) continue;
+    seenFavorites.add(key);
+    favorites.push(next);
+  }
+  saveProjectFavorites(favorites);
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(PROJECT_PATHS_EVENT));
+  }
 }
+
+/** Fired after a saved project path is rewritten, so open sidebar state can follow it. */
+export const PROJECT_PATHS_EVENT = "twanagent-project-paths";
 
 export function loadComposerDrafts(): Record<string, string> {
   const out = readComposerDrafts();

@@ -110,7 +110,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
     [existing, workspace, onOpenFile, openLink],
   );
   return (
-    <div className={`text-[13px] leading-[1.65] text-ink/80 [overflow-wrap:break-word] ${className}`}>
+    <div className={`text-[13px] leading-[1.65] text-ink/80 [overflow-wrap:break-word] [&_li:has(input[type=checkbox])]:list-none ${className}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={components}>
         {linkifyBareUrls(closeOpenFence(shown))}
       </Markdown>
@@ -342,7 +342,13 @@ function markdownComponents(
     del: ({ children }) => <del className="text-muted">{children}</del>,
     input: ({ type, checked }) =>
       type === "checkbox" ? (
-        <input type="checkbox" checked={Boolean(checked)} readOnly className="mr-1.5 align-middle" />
+        <input
+          type="checkbox"
+          checked={Boolean(checked)}
+          disabled
+          tabIndex={-1}
+          className="pointer-events-none mr-2 size-3.5 translate-y-px appearance-none rounded-[4px] border border-muted/70 bg-transparent align-[-0.125em] disabled:opacity-100 checked:border-ok checked:bg-ok"
+        />
       ) : null,
   };
 }

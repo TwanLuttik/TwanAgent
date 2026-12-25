@@ -4,7 +4,6 @@ import {
   closeOverlay,
   dismissProjectOverlay,
   openProjectOverlay,
-  openPullOverlay,
   overlayFlags,
   overlayNone,
   showOverlay,
@@ -12,7 +11,7 @@ import {
 } from "../lib/overlay";
 import type { SettingsTab } from "../views/SettingsView";
 
-/** Opening one screen closes the others. Settings fills the canvas. Docs and project settings float. The rest cover the chat. */
+/** Opening one screen closes the others. Settings fills the canvas. Docs and project settings float. Usage and servers cover the chat. */
 export function useOverlays() {
   const [overlay, setOverlay] = useState<AppOverlay>(overlayNone);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("providers");
@@ -36,9 +35,6 @@ export function useOverlays() {
   const closeProjectSettings = useCallback(() => {
     setOverlay((current) => closeOverlay(current, "project"));
   }, []);
-  const closePullRequest = useCallback(() => {
-    setOverlay((current) => closeOverlay(current, "pull"));
-  }, []);
 
   const openSettings = useCallback(() => {
     setOverlay((current) => showOverlay(current, "settings"));
@@ -55,9 +51,6 @@ export function useOverlays() {
   const openProjectSettings = useCallback((path: string, name: string) => {
     setOverlay((current) => openProjectOverlay(current, path, name));
   }, []);
-  const openPullRequest = useCallback((owner: string, repo: string, number: number) => {
-    setOverlay((current) => openPullOverlay(current, owner, repo, number));
-  }, []);
   const dismissProjectSettings = useCallback((path: string, same: (left: string, right: string) => boolean) => {
     setOverlay((current) => dismissProjectOverlay(current, path, same));
   }, []);
@@ -73,13 +66,11 @@ export function useOverlays() {
     closeUsage,
     closeDocs,
     closeProjectSettings,
-    closePullRequest,
     openSettings,
     openServers,
     openUsage,
     openDocs,
     openProjectSettings,
-    openPullRequest,
     dismissProjectSettings,
   };
 }

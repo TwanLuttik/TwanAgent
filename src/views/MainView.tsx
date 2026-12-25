@@ -55,6 +55,15 @@ import {
   setBrowserPage,
   type BrowserState,
 } from "../lib/browser";
+import {
+  blurPullTabs,
+  closePullTab as closePullTabState,
+  emptyPullTabs,
+  openPullTab,
+  selectPullTab as selectPullTabState,
+  titlePullTab,
+  type PullTabsState,
+} from "../lib/pull-tabs";
 import { codeTabEditor, emptyEditor, pinEditorTab, previewEditorTab, selectChatTab, setEditorFileView, skillEditorPath, type EditorState } from "../lib/editor";
 import {
   SIDEBAR_MAX,
@@ -259,8 +268,6 @@ export function MainView() {
     openServers,
     openUsage,
     openDocs,
-    openPullRequest,
-    closePullRequest,
     openProjectSettings,
     dismissProjectSettings,
   } = useOverlays();
@@ -270,6 +277,7 @@ export function MainView() {
     loadActiveTab() === "code" ? codeTabEditor() : emptyEditor(),
   );
   const [browser, setBrowser] = useState<BrowserState>(emptyBrowser);
+  const [pulls, setPulls] = useState<PullTabsState>(emptyPullTabs);
   const editorRef = useLiveRef(editor);
   const [dirtyFiles, setDirtyFiles] = useState<Record<string, boolean>>({});
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
@@ -926,7 +934,7 @@ export function MainView() {
           }
         }
         openingFollow.current = false;
-        if (activeId) rememberChatScroll(activeId, node.scrollTop, true);
+        if (activeId) rememberChatScroll(activeId, node.scrollTop, isNearBottom(node));
         // The scroll event from this move is still queued. Keep holding through it.
         requestAnimationFrame(() => {
           if (openingFollow.current || followFrame.current) return;
@@ -1130,6 +1138,7 @@ export function MainView() {
     reorderProjects,
     deleteProjectFromSidebar,
     forgetProjectRow,
+    relocateProject,
     applyWorkspace,
     assignDraftProject,
     startNewChat,
@@ -1361,6 +1370,7 @@ export function MainView() {
       });
       setTabMenu(null);
       setBrowser((prev) => blurBrowser(prev));
+      setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     },
     [],
@@ -1390,6 +1400,7 @@ export function MainView() {
       });
       setTabMenu(null);
       setBrowser((prev) => blurBrowser(prev));
+      setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     },
     [],
@@ -1408,11 +1419,13 @@ export function MainView() {
   const revealSplitRef = useRef<(id: string) => boolean>(() => false);
   library.blurBrowserRef.current = () => {
     setBrowser((prev) => blurBrowser(prev));
+    setPulls((prev) => blurPullTabs(prev));
   };
   revealSplitRef.current = (id: string) => {
     if (!id) return false;
     if (!splitGroupForChat(openStrip.items, id)) return false;
     setBrowser((prev) => blurBrowser(prev));
+    setPulls((prev) => blurPullTabs(prev));
     setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     const next = focusSplitChat(openStrip.items, id);
     if (next !== openStrip.items) setOpenStrip((prev) => ({ ...prev, items: next }));
@@ -1448,6 +1461,7 @@ export function MainView() {
     (path: string, mode: "preview" | "pin" = "pin", view: "edit" | "diff" = "edit") => {
       closeOverlays();
       setBrowser((prev) => blurBrowser(prev));
+      setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => {
         const next = mode === "preview" ? previewEditorTab(prev, path) : pinEditorTab(prev, path);
         return setEditorFileView(next, path, view);
@@ -1458,20 +1472,48 @@ export function MainView() {
 
   const showChatSurface = useCallback(() => {
     setBrowser((prev) => blurBrowser(prev));
+    setPulls((prev) => blurPullTabs(prev));
     setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+  }, []);
+
+  const openPullRequest = useCallback(
+    (owner: string, repo: string, number: number) => {
+      closeOverlays();
+      setBrowser((prev) => blurBrowser(prev));
+      setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+      setPulls((prev) => openPullTab(prev, owner, repo, number));
+    },
+    [closeOverlays],
+  );
+
+  const selectPullTab = useCallback(
+    (id: string) => {
+      closeOverlays();
+      setBrowser((prev) => blurBrowser(prev));
+      setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+      setPulls((prev) => selectPullTabState(prev, id));
+    },
+    [closeOverlays],
+  );
+
+  const closePullTab = useCallback((id: string) => {
+    setPulls((prev) => closePullTabState(prev, id));
+  }, []);
+
+  const notePullTitle = useCallback((id: string, title: string) => {
+    setPulls((prev) => titlePullTab(prev, id, title));
   }, []);
 
   const openBrowserLink = useCallback(
     (raw: string) => {
       const pull = githubPull(raw);
       if (pull) {
-        setBrowser((prev) => blurBrowser(prev));
-        setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
         openPullRequest(pull.owner, pull.repo, pull.number);
         return;
       }
       if (!pageUrl(raw)) return;
       closeOverlays();
+      setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
       setBrowser((prev) => openBrowserUrl(prev, raw));
     },
@@ -1481,6 +1523,7 @@ export function MainView() {
   const selectBrowserTab = useCallback(
     (id: string) => {
       closeOverlays();
+      setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
       setBrowser((prev) => selectBrowserTabState(prev, id));
     },
@@ -1495,6 +1538,8 @@ export function MainView() {
     {
       tabBarHidden: overlayCoversChat(overlay),
       settingsOpen: showSettings,
+      pullFocused: pulls.focused,
+      pullActiveId: pulls.activeId,
       browserFocused: browser.focused,
       browserActiveId: browser.activeId,
       editorFocus: editor.focus,
@@ -1503,6 +1548,7 @@ export function MainView() {
     },
     (target) => {
       if (target.kind === "settings") closeSettings();
+      else if (target.kind === "pull") closePullTab(target.id);
       else if (target.kind === "browser") closeBrowserTab(target.id);
       else if (target.kind === "file") closeFileTab(target.path);
       else closeChatTab(target.id);
@@ -1612,6 +1658,7 @@ export function MainView() {
     (skill: DetectedSkill) => {
       closeOverlays();
       setBrowser((prev) => blurBrowser(prev));
+      setPulls((prev) => blurPullTabs(prev));
       const path = skill.source.startsWith("~/") ? skillEditorPath(skill.source) : skill.source;
       setEditor((prev) => pinEditorTab(prev, path));
     },
@@ -1701,6 +1748,9 @@ export function MainView() {
       ownScroll.current = caused.pending;
       if (caused.own) {
         lastScrollTop.current = top;
+        // A follow jump stays pinned, so this move is not where the reader stopped.
+        // Once they have let go, keep the place even if an earlier move left a count.
+        if (!stickToBottomRef.current) rememberChatScroll(id, top, isNearBottom(el));
         return;
       }
       // Wheel and keys let go before this event. A thinking row or the composer
@@ -1762,6 +1812,7 @@ export function MainView() {
     collapsedProjects,
     conversations,
     deleteProjectFromSidebar,
+    relocateProject,
     forgetProjectRow,
     legacyProjectsRoot,
     openTodoBadge,
@@ -1820,6 +1871,7 @@ export function MainView() {
       collapsedProjects,
       conversations,
       deleteProjectFromSidebar,
+      relocateProject,
       forgetProjectRow,
       legacyProjectsRoot,
       openTodoBadge,
@@ -1854,6 +1906,7 @@ export function MainView() {
     live.archiveChat = archiveChat;
     live.archiveChats = archiveChats;
     live.deleteProjectFromSidebar = deleteProjectFromSidebar;
+    live.relocateProject = relocateProject;
     live.forgetProjectRow = forgetProjectRow;
     live.openChat = openChat;
     live.openListedChat = openListedChat;
@@ -1907,7 +1960,6 @@ export function MainView() {
     closeSettings,
     closeUsage,
     closeDocs,
-    closePullRequest,
     collapsedProjects,
     composerDockRef,
     composerPad,
@@ -1925,6 +1977,10 @@ export function MainView() {
     editMcpServer,
     editor,
     browser,
+    pulls,
+    selectPullTab,
+    closePullTab,
+    notePullTitle,
     openBrowserLink,
     selectBrowserTab,
     closeBrowserTab,

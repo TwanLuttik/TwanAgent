@@ -11,7 +11,7 @@ import type { ProjectGit } from "../../lib/project-git";
 import { useProjectGroups } from "../../lib/project-groups";
 import type { GitWorktree } from "../../lib/tauri.ts";
 import type { TodoBadge } from "../../lib/todo";
-import { SIDEBAR_DEFAULT, loadProjectFavorites, loadSidebarChatOrder, loadSidebarFocus, saveProjectFavorites, saveSidebarChatOrder, saveSidebarFocus, saveSidebarWidth } from "../../lib/prefs";
+import { PROJECT_PATHS_EVENT, SIDEBAR_DEFAULT, loadProjectFavorites, loadSidebarChatOrder, loadSidebarFocus, saveProjectFavorites, saveSidebarChatOrder, saveSidebarFocus, saveSidebarWidth } from "../../lib/prefs";
 import type { ConversationSummary } from "../../lib/tauri";
 import { ProjectFocusButton } from "./ProjectFocusButton";
 import { useMain, useSidebar } from "./context";
@@ -77,6 +77,14 @@ export function AppSidebar() {
     });
   }, [workspace]);
   const [favoritePaths, setFavoritePaths] = useState(loadProjectFavorites);
+  useEffect(() => {
+    const refresh = () => {
+      setFavoritePaths(loadProjectFavorites());
+      setFocusPath(loadSidebarFocus());
+    };
+    window.addEventListener(PROJECT_PATHS_EVENT, refresh);
+    return () => window.removeEventListener(PROJECT_PATHS_EVENT, refresh);
+  }, []);
   const toggleFavorite = useCallback((path: string) => {
     setFavoritePaths((prev) => {
       const next = toggleProjectFavorite(prev, path);

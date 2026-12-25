@@ -279,7 +279,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
           }
         }
         openingFollow.current = false;
-        rememberChatScroll(chatId, node.scrollTop, true);
+        rememberChatScroll(chatId, node.scrollTop, isNearBottom(node));
         requestAnimationFrame(() => {
           if (openingFollow.current || followFrame.current) return;
           followingRef.current = false;
@@ -378,6 +378,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
           ownScroll.current = caused.pending;
           if (caused.own) {
             lastScrollTop.current = top;
+            if (!stickRef.current) rememberChatScroll(chatId, top, isNearBottom(el));
             return;
           }
           if (stickRef.current) {

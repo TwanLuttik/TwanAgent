@@ -13,6 +13,9 @@ use crate::process::WindowlessCommand;
 pub struct FolderSuggestion {
     pub name: String,
     pub path: String,
+    /// The saved folder is gone. Suggestions and scans of real directories leave this false.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 pub fn suggest_folders(raw: &str) -> Vec<FolderSuggestion> {
@@ -63,6 +66,7 @@ pub fn suggest_folders(raw: &str) -> Vec<FolderSuggestion> {
         rows.push(FolderSuggestion {
             name: name.clone(),
             path: path_string(&dir.join(&name)),
+            missing: false,
         });
         if rows.len() > 80 {
             break;
@@ -228,6 +232,7 @@ pub fn list_projects(roots: &[&Path]) -> Vec<FolderSuggestion> {
             rows.push(FolderSuggestion {
                 name: name.clone(),
                 path: path_string(&path),
+                missing: false,
             });
         }
     }

@@ -184,6 +184,42 @@ export function DeleteWorktreeDialog({
   );
 }
 
+/** The project's folder is gone. Sits on the name, in the same red as the row outline. */
+export function MissingFolderMark({ className = "size-3.5" }: { className?: string }) {
+  return (
+    <span className="flex shrink-0 text-err" title="Folder not found. Click to choose its new location" aria-label="Folder not found">
+      <Symbol name="exclamationmark.triangle" className={className} />
+    </span>
+  );
+}
+
+/** Shown when the project header is hidden because that project is the sidebar focus. */
+export function MissingFolderNote({ onLocate }: { onLocate?: () => void }) {
+  return (
+    <div className="mx-1 mb-1 flex items-center gap-1.5 rounded-[6px] bg-err/10 px-2 py-1 text-err ring-1 ring-inset ring-err/45">
+      <Symbol name="exclamationmark.triangle" className="size-3 shrink-0" />
+      <span className="min-w-0 flex-1 truncate text-[11px] font-medium">Folder not found</span>
+      {onLocate ? (
+        <button
+          type="button"
+          onClick={onLocate}
+          className="shrink-0 rounded px-1 py-0.5 text-[11px] font-medium text-err hover:bg-err/15"
+        >
+          Locate
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Red inset outline for a project whose folder is no longer on disk. */
+export function missingProjectRowClass(missing: boolean | undefined, picked: boolean, current: boolean): string {
+  if (missing) return "bg-err/10 text-ink ring-1 ring-inset ring-err/55";
+  if (picked) return "bg-accent/10";
+  if (current) return "bg-select";
+  return "";
+}
+
 /** Status icons that sit on the project name. Add the next one as another child. */
 export function ProjectMarks({
   remote,

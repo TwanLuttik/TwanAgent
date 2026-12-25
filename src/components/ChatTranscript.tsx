@@ -49,14 +49,6 @@ function FinishedLine({ durationMs, finishedAt }: { durationMs?: number; finishe
   );
 }
 
-function RoleBadge() {
-  return (
-    <span className="inline-flex items-center justify-center text-accent" title="You" aria-label="You">
-      <Symbol name="person.fill" className="size-3.5" />
-    </span>
-  );
-}
-
 type ModelNameList = readonly { id?: string; name?: string }[];
 
 function catalogName(models: ModelNameList | undefined, id: string): string {
@@ -208,7 +200,7 @@ function UserBubble({
   if (!shown && !images?.length) return null;
   const clipped = Boolean(shown) && !open && overflow;
   return (
-    <div className={`w-fit max-w-[min(100%,36rem)] px-3 py-2 ${bubbleClass}`}>
+    <div className={`${bubbleClass} ml-auto w-max max-w-[min(100%,36rem)] min-w-0 px-3 py-2.5 text-left`}>
       {images?.length ? (
         <div className={text ? "mb-2" : undefined}>
           <PromptImages images={images} />
@@ -231,7 +223,7 @@ function UserBubble({
             )}
           </div>
           {clipped ? (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-inset to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-panel to-transparent" />
           ) : null}
         </div>
       ) : null}
@@ -657,10 +649,9 @@ export function PendingUserMessage({
 
   return (
     <div className={`mb-4 ${editing ? "" : "opacity-60"}`}>
-      <div className="mb-1 flex items-center gap-2">
-        <RoleBadge />
+      <div className="mb-1 flex items-center justify-end gap-2">
         <span className="text-[11px] font-medium text-muted/70">{editing ? "Editing" : "Pending"}</span>
-        <div className="ml-auto flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5">
           {editing ? null : (
             <IconButton label="Edit pending message" title="Edit" size="sm" onClick={onEdit}>
               <Symbol name="pencil" className="size-2.5" />
@@ -672,7 +663,7 @@ export function PendingUserMessage({
         </div>
       </div>
       {editing ? (
-        <div className={`max-w-[min(100%,36rem)] px-3 py-2 ${bubbleClass}`}>
+        <div className={`${bubbleClass} ml-auto w-full max-w-[min(100%,36rem)] px-3 py-2.5 text-left`}>
           {images?.length ? (
             <div className="mb-2">
               <PromptImages images={images} />
@@ -757,9 +748,6 @@ function TranscriptTurn({
     <div className="mb-4">
       {turn.user ? (
         <StickyTurnHeader>
-          <div className="mb-1">
-            <RoleBadge />
-          </div>
           <UserBubble text={turn.user.content} images={turn.user.images} mentionFiles={mentionFiles} />
         </StickyTurnHeader>
       ) : null}

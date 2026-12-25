@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -11,14 +12,21 @@ use crate::workspace::{expand_folder_path, path_string, FolderSuggestion};
 
 const LEGACY_IMPORTED_KEY: &str = "projects.legacy_imported";
 
-pub fn list_projects(conn: &Connection) -> Result<Vec<FolderSuggestion>> {
+struct StoredProject {
+    path: String,
+    name: String,
+    missing: bool,
+}
+
+fn read_projects(conn: &Connection) -> Result<Vec<StoredProject>> {
     let mut stmt = conn.prepare(
-        "SELECT path, name FROM projects ORDER BY sort_order ASC, name COLLATE NOCASE ASC, path ASC",
+        "SELECT path, name, missing FROM projects ORDER BY sort_order ASC, name COLLATE NOCASE ASC, path ASC",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(FolderSuggestion {
+        Ok(StoredProject {
             path: row.get(0)?,
             name: row.get(1)?,
+            missing: row.get::<_, i64>(2)? != 0,
         })
     })?;
     let mut out = Vec::new();
@@ -26,6 +34,55 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<FolderSuggestion>> {
         out.push(row?);
     }
     Ok(out)
+}
+
+fn remote_mount_keys(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT mount_path FROM remote_projects")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut keys = HashSet::new();
+    for row in rows {
+        keys.insert(project_key(&row?));
+    }
+    Ok(keys)
+}
+
+/// Remember which saved folders are no longer on disk.
+/// A cloud project is a mount. That folder can be absent while the machine is offline,
+/// so it is not marked missing. The next list clears the flag when the folder comes back.
+pub fn refresh_project_presence(conn: &Connection) -> Result<()> {
+    let remotes = remote_mount_keys(conn)?;
+    let rows = read_projects(conn)?;
+    let changes: Vec<(bool, String)> = rows
+        .iter()
+        .filter_map(|row| {
+            let missing = !remotes.contains(&project_key(&row.path)) && !Path::new(&row.path).is_dir();
+            (missing != row.missing).then_some((missing, row.path.clone()))
+        })
+        .collect();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for (missing, path) in changes {
+        tx.execute(
+            "UPDATE projects SET missing = ?1 WHERE path = ?2",
+            params![if missing { 1i64 } else { 0 }, path],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn list_projects(conn: &Connection) -> Result<Vec<FolderSuggestion>> {
+    refresh_project_presence(conn)?;
+    Ok(read_projects(conn)?
+        .into_iter()
+        .map(|row| FolderSuggestion {
+            path: row.path,
+            name: row.name,
+            missing: row.missing,
+        })
+        .collect())
 }
 
 /// Remember a folder. Returns the stored path. Existing rows keep their place and only refresh the name.
@@ -55,15 +112,16 @@ pub fn add_project_named(
         .unwrap_or(&folder_name)
         .to_string();
     if let Some(existing) = find_project(conn, &stored)? {
-        if existing.name != name {
+        if existing.name != name || existing.missing {
             conn.execute(
-                "UPDATE projects SET name = ?1 WHERE path = ?2",
+                "UPDATE projects SET name = ?1, missing = 0 WHERE path = ?2",
                 params![name, existing.path],
             )?;
         }
         return Ok(FolderSuggestion {
             path: existing.path,
             name,
+            missing: false,
         });
     }
     let sort: i64 = conn.query_row(
@@ -75,18 +133,23 @@ pub fn add_project_named(
         "INSERT INTO projects (path, name, added_at, sort_order) VALUES (?1, ?2, ?3, ?4)",
         params![stored, name, now_iso(), sort - 1],
     )?;
-    Ok(FolderSuggestion { path: stored, name })
+    Ok(FolderSuggestion {
+        path: stored,
+        name,
+        missing: false,
+    })
 }
 
 fn find_project(conn: &Connection, path: &str) -> Result<Option<FolderSuggestion>> {
     conn.query_row(
-        "SELECT path, name FROM projects
+        "SELECT path, name, missing FROM projects
          WHERE lower(rtrim(replace(path, '\\', '/'), '/')) = lower(rtrim(replace(?1, '\\', '/'), '/'))",
         [path_key(path)],
         |row| {
             Ok(FolderSuggestion {
                 path: row.get(0)?,
                 name: row.get(1)?,
+                missing: row.get::<_, i64>(2)? != 0,
             })
         },
     )
@@ -158,7 +221,7 @@ pub fn rename_project_path(conn: &Connection, from: &str, to: &str) -> Result<bo
         return Ok(false);
     }
     conn.execute(
-        "UPDATE projects SET path = ?1, name = ?2 WHERE path = ?3",
+        "UPDATE projects SET path = ?1, name = ?2, missing = 0 WHERE path = ?3",
         params![to, name, existing.path],
     )?;
     let from_key = project_key(&existing.path);
@@ -173,6 +236,17 @@ pub fn rename_project_path(conn: &Connection, from: &str, to: &str) -> Result<bo
             &format!("UPDATE {table} SET project_path = ?1 WHERE project_path = ?2"),
             params![to_key, from_key],
         )?;
+    }
+    // MCP and skill switches store the same normalized path the catalog writes.
+    let catalog_from = super::schema::path_key(&existing.path);
+    let catalog_to = super::schema::path_key(to);
+    if catalog_from != catalog_to {
+        for table in ["mcp_project", "skill_project"] {
+            conn.execute(
+                &format!("UPDATE {table} SET project_path = ?1 WHERE project_path = ?2"),
+                params![catalog_to, catalog_from],
+            )?;
+        }
     }
     Ok(true)
 }

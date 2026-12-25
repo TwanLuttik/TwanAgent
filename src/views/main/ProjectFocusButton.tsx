@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ProjectMark } from "../../components/ProjectMark";
+import { MissingFolderMark } from "../../components/projects/ProjectRows";
 import { menuSurfaceClass } from "../../components/ui/styles";
 import { Symbol } from "../../components/Symbol";
 import { isProjectCollapsed, isProjectFavorite, isSameProject, nestGroupedProjects, sidebarFocusPath } from "../../lib/all-projects";
@@ -12,7 +13,7 @@ import { useSidebar } from "./context";
 
 const MENU_WIDTH = 248;
 
-type FocusProject = { path: string; name: string; remote?: boolean };
+type FocusProject = { path: string; name: string; remote?: boolean; missing?: boolean };
 
 /**
  * The sidebar's project focus. Hover the icon to pick one project, or all of them.
@@ -156,7 +157,13 @@ export function ProjectFocusButton({
           setOpen(true);
         }}
         className={`flex size-7 items-center justify-center rounded-[6px] text-ink hover:bg-wash ${
-          open ? "bg-wash-strong" : current ? "bg-wash" : ""
+          current?.missing
+            ? "bg-err/10 text-err ring-1 ring-inset ring-err/55"
+            : open
+              ? "bg-wash-strong"
+              : current
+                ? "bg-wash"
+                : ""
         }`}
       >
         {current ? (
@@ -205,13 +212,16 @@ export function ProjectFocusButton({
                         }
                         onPick={() => pick(group.path)}
                         mark={
-                          <ProjectMark
-                            path={group.path}
-                            remote={Boolean(group.remote)}
-                            refresh={logoRefresh}
-                            active={isSameProject(group.path, active)}
-                            className="size-3.5"
-                          />
+                          <span className="flex shrink-0 items-center gap-1">
+                            <ProjectMark
+                              path={group.path}
+                              remote={Boolean(group.remote)}
+                              refresh={logoRefresh}
+                              active={isSameProject(group.path, active)}
+                              className="size-3.5"
+                            />
+                            {group.missing ? <MissingFolderMark className="size-3" /> : null}
+                          </span>
                         }
                       />
                     ))

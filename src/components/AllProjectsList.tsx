@@ -32,12 +32,15 @@ import { ProjectMark } from "./ProjectMark";
 import { Symbol } from "./Symbol";
 import {
   DeleteWorktreeDialog,
+  MissingFolderMark,
+  MissingFolderNote,
   ProjectGitRow,
   ProjectMarks,
   ProjectSection,
   WorktreeContextMenu,
+  missingProjectRowClass,
 } from "./projects/ProjectRows";
-import { DeleteProjectDialog, ProjectContextMenu, type ProjectDeleteMode } from "./projects/ProjectDialogs";
+import { DeleteProjectDialog, LocateFolderDialog, ProjectContextMenu, type ProjectDeleteMode } from "./projects/ProjectDialogs";
 
 /** Height transition for a project body. Content stays mounted until the close finishes. */
 function Collapse({ open, children }: { open: boolean; children: ReactNode }) {
@@ -69,6 +72,7 @@ export function AllProjectsList({
   onNewChat,
   onOpenSettings,
   onDeleteProject,
+  onRelocateProject,
   onReorderProject,
   worktreesFor,
   onRemoveWorktree,
@@ -99,6 +103,8 @@ export function AllProjectsList({
   onNewChat: (path: string) => void;
   onOpenSettings: (path: string, name: string) => void;
   onDeleteProject: (path: string, mode: ProjectDeleteMode) => void;
+  /** Point a missing project at the folder it was moved to. */
+  onRelocateProject?: (from: string, to: string) => Promise<void>;
   onReorderProject?: (fromPath: string, toPath: string) => void;
   worktreesFor?: (path: string) => WorktreeChild[];
   onRemoveWorktree?: (path: string) => void;
@@ -128,6 +134,7 @@ export function AllProjectsList({
   const [menu, setMenu] = useState<{ x: number; y: number; group: ProjectChatGroup } | null>(null);
   const [worktreeMenu, setWorktreeMenu] = useState<{ x: number; y: number; child: WorktreeChild } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ProjectChatGroup | null>(null);
+  const [pendingLocate, setPendingLocate] = useState<ProjectChatGroup | null>(null);
   const [pendingWorktree, setPendingWorktree] = useState<WorktreeChild | null>(null);
   const [pickedProjects, setPickedProjects] = useState<string[]>([]);
   const [groupDraft, setGroupDraft] = useState<string[] | null>(null);
@@ -149,6 +156,7 @@ export function AllProjectsList({
         setWorktreeMenu(null);
         setMemberMenu(null);
         setPendingDelete(null);
+        setPendingLocate(null);
         setPendingWorktree(null);
       }
     }
@@ -227,9 +235,11 @@ export function AllProjectsList({
             header={(drag) => headerHidden ? null : (
             <div className="contents">
             <div
-              className={`group flex min-h-8 cursor-pointer items-center rounded-[6px] select-none hover:bg-wash [&_*]:cursor-pointer ${
-                picked ? "bg-accent/10" : current ? "bg-select" : ""
-              } ${group.remote ? "cloud-zebra" : ""}`}
+              className={`group flex min-h-8 cursor-pointer items-center rounded-[6px] select-none hover:bg-wash [&_*]:cursor-pointer ${missingProjectRowClass(
+                group.missing,
+                picked,
+                current,
+              )} ${group.remote ? "cloud-zebra" : ""}`}
               {...drag}
               onContextMenu={(ev) => {
                 ev.preventDefault();
@@ -259,6 +269,10 @@ export function AllProjectsList({
                     return;
                   }
                   setPickedProjects([]);
+                  if (group.missing) {
+                    setPendingLocate(group);
+                    return;
+                  }
                   onOpenProject(group.path);
                 }}
                 className={`flex min-w-0 flex-1 items-center gap-1.5 py-0.5 pr-1 text-left text-[13px] font-medium ${
@@ -273,6 +287,7 @@ export function AllProjectsList({
                   className="size-3.5"
                 />
                 <span className="min-w-0 truncate">{group.name}</span>
+                {group.missing ? <MissingFolderMark /> : null}
                 <ProjectMarks remote={group.remote} server={group.server} />
               </button>
               {onToggleFavorite && favorite ? (
@@ -317,6 +332,9 @@ export function AllProjectsList({
             </div>
             )}
           >
+            {headerHidden && group.missing ? (
+              <MissingFolderNote onLocate={() => setPendingLocate(group)} />
+            ) : null}
             <Collapse open={!closed}>
             {!showArchived ? null : (
               <div className="mx-1 mb-1 flex items-center gap-1.5 rounded-[6px] bg-accent/10 px-2 py-1 text-accent">
@@ -362,7 +380,11 @@ export function AllProjectsList({
                     <div key={projectKey(member.path)}>
                       <div
                         className={`flex w-full items-center rounded-[6px] pr-1 hover:bg-wash ${
-                          memberCurrent ? "bg-select text-ink" : "text-ink/75"
+                          member.missing
+                            ? "bg-err/10 text-ink ring-1 ring-inset ring-err/55"
+                            : memberCurrent
+                              ? "bg-select text-ink"
+                              : "text-ink/75"
                         }`}
                         onContextMenu={(ev) => {
                           ev.preventDefault();
@@ -385,11 +407,18 @@ export function AllProjectsList({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onOpenProject(member.path)}
+                          onClick={() => {
+                            if (member.missing) {
+                              setPendingLocate(member);
+                              return;
+                            }
+                            onOpenProject(member.path);
+                          }}
                           className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1.5 pr-1 text-left text-[12px]"
                         >
                           <ProjectMark path={member.path} remote={Boolean(member.remote)} refresh={logoRefresh} className="size-3" />
                           <span className="min-w-0 flex-1 truncate">{member.name}</span>
+                          {member.missing ? <MissingFolderMark className="size-3" /> : null}
                           {memberGit && !memberShowArchived ? <ProjectGitRow git={memberGit} /> : null}
                         </button>
                         {memberHasArchived ? (
@@ -520,8 +549,16 @@ export function AllProjectsList({
             onAddToGroup?.(groupPath, menu.group.path);
             setMenu(null);
           }}
+          onLocate={
+            menu.group.missing
+              ? () => {
+                  setPendingLocate(menu.group);
+                  setMenu(null);
+                }
+              : undefined
+          }
           onReveal={
-            menu.group.remote || menu.group.server
+            menu.group.remote || menu.group.server || menu.group.missing
               ? undefined
               : () => {
                   const path = menu.group.path;
@@ -564,14 +601,25 @@ export function AllProjectsList({
       ) : null}
       {memberMenu ? (
         <AnchoredMenu x={memberMenu.x} y={memberMenu.y} label={memberMenu.member.name}>
-          <MenuItem
-            onClick={() => {
-              onNewChat(memberMenu.member.path);
-              setMemberMenu(null);
-            }}
-          >
-            New chat
-          </MenuItem>
+          {memberMenu.member.missing ? (
+            <MenuItem
+              onClick={() => {
+                setPendingLocate(memberMenu.member);
+                setMemberMenu(null);
+              }}
+            >
+              Locate folder
+            </MenuItem>
+          ) : (
+            <MenuItem
+              onClick={() => {
+                onNewChat(memberMenu.member.path);
+                setMemberMenu(null);
+              }}
+            >
+              New chat
+            </MenuItem>
+          )}
           <MenuItem
             onClick={() => {
               onRemoveMember?.(memberMenu.groupPath, memberMenu.member.path);
@@ -601,6 +649,17 @@ export function AllProjectsList({
           onConfirm={() => {
             onDeleteGroup?.(pendingGroup.path);
             setPendingGroup(null);
+          }}
+        />
+      ) : null}
+      {pendingLocate ? (
+        <LocateFolderDialog
+          name={pendingLocate.name}
+          path={pendingLocate.path}
+          onCancel={() => setPendingLocate(null)}
+          onConfirm={async (to) => {
+            await onRelocateProject?.(pendingLocate.path, to);
+            setPendingLocate(null);
           }}
         />
       ) : null}

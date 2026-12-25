@@ -100,6 +100,7 @@ pub fn run() {
             workspace::commands::project_cmds::list_projects,
             workspace::commands::project_cmds::opened_workspaces,
             workspace::commands::project_cmds::forget_workspace,
+            workspace::commands::project_cmds::relocate_project,
             workspace::commands::project_cmds::open_folder,
             workspace::commands::project_cmds::suggest_folders,
             workspace::commands::project_cmds::create_project,

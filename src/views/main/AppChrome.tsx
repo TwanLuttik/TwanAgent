@@ -5,6 +5,7 @@ import { FileIcon } from "../../components/FileIcon";
 import { Symbol } from "../../components/Symbol";
 import { isMacOS } from "../../components/WindowButtons";
 import { browserTabLabel, type BrowserState } from "../../lib/browser";
+import { pullTabLabel, type PullTabsState } from "../../lib/pull-tabs";
 import { editorTabTitle, type EditorState } from "../../lib/editor";
 import { conversationTabLabel } from "../../lib/project-tabs";
 import { type TabItem, type TabMenu } from "../../lib/split-pane";
@@ -51,6 +52,9 @@ export function CenterTabs({
   browser,
   onBrowser,
   onCloseBrowser,
+  pulls,
+  onPull,
+  onClosePull,
   settings = null,
   onCloseSettings,
 }: {
@@ -58,6 +62,9 @@ export function CenterTabs({
   browser: BrowserState;
   onBrowser: (id: string) => void;
   onCloseBrowser: (id: string) => void;
+  pulls: PullTabsState;
+  onPull: (id: string) => void;
+  onClosePull: (id: string) => void;
   chats: CenterChat[];
   items: TabItem[];
   activeChatId: string;
@@ -80,7 +87,8 @@ export function CenterTabs({
   onCloseSettings?: () => void;
 }) {
   const browserOn = browser.focused;
-  const chatOn = !browserOn && editor.focus !== "file";
+  const pullOn = pulls.focused;
+  const chatOn = !browserOn && !pullOn && editor.focus !== "file";
   const byId = new Map(chats.map((chat) => [chat.id, chat]));
   const [picked, setPicked] = useState<string[]>([]);
 
@@ -128,7 +136,7 @@ export function CenterTabs({
                 <FileChromeTab
                   key={tab.path}
                   path={tab.path}
-                  selected={!settings && !browserOn && editor.focus === "file" && tab.path === editor.activePath}
+                  selected={!settings && !pullOn && !browserOn && editor.focus === "file" && tab.path === editor.activePath}
                   dirty={Boolean(dirtyFiles[tab.path])}
                   warnClose={Boolean(dirtyFiles[tab.path]) && pendingClosePath === tab.path}
                   onFile={onFile}
@@ -191,12 +199,23 @@ export function CenterTabs({
       {browser.tabs.map((tab) => (
         <ChromeTab
           key={tab.id}
-          selected={!settings && browserOn && tab.id === browser.activeId}
+          selected={!settings && !pullOn && browserOn && tab.id === browser.activeId}
           label={browserTabLabel(tab)}
           tip={tab.url}
           icon={<Symbol name="globe" className="size-3.5 shrink-0" />}
           onClick={() => onBrowser(tab.id)}
           onClose={() => onCloseBrowser(tab.id)}
+        />
+      ))}
+      {pulls.tabs.map((tab) => (
+        <ChromeTab
+          key={tab.id}
+          selected={!settings && pullOn && tab.id === pulls.activeId}
+          label={pullTabLabel(tab)}
+          tip={`${tab.owner}/${tab.repo} #${tab.number}`}
+          icon={<Symbol name="arrow.triangle.branch" className="size-3.5 shrink-0" />}
+          onClick={() => onPull(tab.id)}
+          onClose={() => onClosePull(tab.id)}
         />
       ))}
       {settings ? (

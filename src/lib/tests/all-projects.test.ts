@@ -13,6 +13,7 @@ import {
   toggleProjectFavorite,
   projectHasArchived,
   removeProjectGroup,
+  relocateProjectGroup,
   patchSidebarConversation,
   patchSidebarConversations,
   moveProjectGroup,
@@ -21,6 +22,7 @@ import {
   sidebarProjects,
   toggleCollapsedProject,
   applyLiveProjectChats,
+  applyProjectPresence,
   isLocalCloudDraft,
   groupsFromSidebarSnapshot,
   mergeLoadedProjectGroups,
@@ -1041,12 +1043,73 @@ describe("withRemoteServers", () => {
 
   it("does not mark a folder that is not a cloud mount", () => {
     const rows = withRemoteServers(
-      [{ name: "local", path: "/work/local" }],
+      [{ name: "local", path: "/work/local", missing: true }],
       [{ mount_path: "/mounts/other", remote_path: "/srv/other", machine_id: "m1" }],
       [{ id: "m1", name: "box", host: "10.0.0.1", user: "me", port: 22 }],
     );
     assert.equal(rows[0]?.remote, undefined);
     assert.equal(rows[0]?.server, undefined);
+    assert.equal(rows[0]?.missing, true);
+  });
+
+  it("does not treat a cloud mount as a deleted folder", () => {
+    const rows = withRemoteServers(
+      [{ name: "5cb4c05d", path: "/Mounts/ascii-train-map", missing: true }],
+      [
+        {
+          mount_path: "/mounts/ascii-train-map",
+          remote_path: "/home/twanluttik/projects/ascii-train-map",
+          machine_id: "m1",
+        },
+      ],
+      [{ id: "m1", name: "Testsss", host: "100.127.137.60", user: "twanluttik", port: 22 }],
+    );
+    assert.equal(rows[0]?.remote, true);
+    assert.equal(rows[0]?.missing, false);
+  });
+});
+
+describe("applyProjectPresence", () => {
+  it("saves a deleted folder on the project and clears it when the folder is back", () => {
+    const groups = [
+      { name: "Demo", path: "/work/Demo", missing: false, conversations: [], journeys: [] },
+      { name: "Other", path: "/work/other", conversations: [], journeys: [] },
+    ];
+    const gone = applyProjectPresence(groups, [
+      { path: "/work/demo", missing: true },
+      { path: "/work/other", missing: false },
+    ]);
+    assert.equal(gone[0]?.missing, true);
+    assert.equal(gone[1]?.missing, undefined);
+    assert.equal(gone[0]?.conversations, groups[0]?.conversations);
+    const back = applyProjectPresence(gone, [
+      { path: "/work/demo", missing: false },
+      { path: "/work/other" },
+    ]);
+    assert.equal(back[0]?.missing, false);
+    assert.equal(applyProjectPresence(back, [{ path: "/work/demo", missing: false }]), back);
+    assert.equal(applyProjectPresence([], [{ path: "/work/demo", missing: true }]).length, 0);
+  });
+});
+
+describe("relocateProjectGroup", () => {
+  it("keeps the chats and drops the missing mark when the folder moves", () => {
+    const groups = [
+      {
+        name: "Demo",
+        path: "/old/Demo",
+        missing: true,
+        conversations: [chat("c1")],
+        journeys: [],
+      },
+      { name: "Other", path: "/work/other", conversations: [], journeys: [] },
+    ];
+    const moved = relocateProjectGroup(groups, "/old/demo", { path: "/new/Demo", name: "Demo" });
+    assert.equal(moved[0]?.path, "/new/Demo");
+    assert.equal(moved[0]?.missing, false);
+    assert.equal(moved[0]?.conversations[0]?.id, "c1");
+    assert.equal(moved[1]?.path, "/work/other");
+    assert.equal(relocateProjectGroup(groups, "/missing", { path: "/new/Demo", name: "Demo" }), groups);
   });
 });
 

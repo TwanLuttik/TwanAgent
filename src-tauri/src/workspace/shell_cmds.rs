@@ -34,6 +34,7 @@ mod url_tests {
             vec![FolderSuggestion {
                 path: mount.trim_end_matches('/').into(),
                 name: "8fecb999-263f-458f-b191-39a4f3e71e88".into(),
+                missing: false,
             }],
             &[RemoteProject {
                 id: "8fecb999-263f-458f-b191-39a4f3e71e88".into(),

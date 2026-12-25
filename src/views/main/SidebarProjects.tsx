@@ -87,6 +87,7 @@ export function SidebarProjects({
     archiveChats,
     collapsedProjects,
     deleteProjectFromSidebar,
+    relocateProject,
     forgetProjectRow,
     legacyProjectsRoot,
     openingId,
@@ -347,6 +348,7 @@ export function SidebarProjects({
       onOpenProject={openProjectFromSidebar}
       onNewChat={() => void startNewChat()}
       onOpenSettings={openProjectSettings}
+      onRelocateProject={(from, to) => relocateProject(from, to)}
       onDeleteProject={(path, mode) => {
         const gone = mode === "worktrees" ? (worktreesFor(path) ?? []).map((child) => projectKey(child.path)) : [];
         void deleteProjectFromSidebar(path, mode).then(() => {

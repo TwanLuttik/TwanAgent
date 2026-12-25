@@ -25,6 +25,17 @@ export function forgetPaneWorkspace(workspace: string) {
   panes.delete(key);
 }
 
+/** Keep the open files when a project folder is located somewhere else. */
+export function movePaneWorkspace(from: string, to: string) {
+  const fromKey = projectKey(from);
+  const toKey = projectKey(to);
+  if (!fromKey || !toKey || fromKey === toKey) return;
+  const prev = panes.get(fromKey);
+  if (!prev) return;
+  panes.delete(fromKey);
+  if (!panes.has(toKey)) panes.set(toKey, prev);
+}
+
 /**
  * The file pane reloads only when the project changes.
  * A chat switch, or the same folder coming back under another spelling, does not.

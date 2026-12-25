@@ -10,6 +10,7 @@ import {
   loadPermission,
   loadSidebarWidth,
   loadSidebarCollapsed,
+  loadProjectFavorites,
   loadSidebarFocus,
   loadSidebarList,
   loadPaneCollapsed,
@@ -38,6 +39,7 @@ import {
   savePermission,
   saveSidebarWidth,
   saveSidebarCollapsed,
+  saveProjectFavorites,
   saveSidebarFocus,
   saveSidebarList,
   savePaneCollapsed,
@@ -313,6 +315,7 @@ describe("project path migration", () => {
     saveActiveTab("chat:chat-1");
     saveCollapsedProjects(["/app/projects/demo"]);
     saveSidebarFocus("/app/projects/Demo/");
+    saveProjectFavorites(["/app/projects/Demo", "/Users/me/code"]);
     rewriteStoredProjectPaths([
       { from: "/app/projects/Demo", to: "/Users/me/twanagent/projects/Demo" },
     ]);
@@ -340,6 +343,10 @@ describe("project path migration", () => {
     assert.equal(loadActiveTab(), "chat:chat-1");
     assert.deepEqual(loadCollapsedProjects(), ["/users/me/twanagent/projects/demo"]);
     assert.equal(loadSidebarFocus(), "/Users/me/twanagent/projects/Demo");
+    assert.deepEqual(loadProjectFavorites(), [
+      "/Users/me/twanagent/projects/Demo",
+      "/Users/me/code",
+    ]);
   });
 });
 

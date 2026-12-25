@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::paths::{home_dir, path_string, workspace_id};
-use crate::error::Result;
+use super::paths::{expand_folder_path, home_dir, path_string, workspace_id};
+use super::projects::FolderSuggestion;
+use crate::error::{Error, Result};
 use crate::paths::same_dir;
 
 const LOCATION_FILE: &str = "projects-location.json";
@@ -236,6 +237,36 @@ fn store_aliases(data_dir: &Path, workspace: &str) -> Vec<(String, bool)> {
             (path, adopt)
         })
         .collect()
+}
+
+/// Point a saved project at a folder the user still has. Chats, the sidebar, and a
+/// group membership follow. The old folder is left on disk when it is still there.
+pub fn relocate_saved_project(data_dir: &Path, from: &str, to: &str) -> Result<FolderSuggestion> {
+    let dest = expand_folder_path(to)?;
+    let next = path_string(&dest);
+    let conn = crate::appdb::open(data_dir)?;
+    let rows = crate::appdb::list_projects(&conn)?;
+    let Some(existing) = rows.iter().find(|row| path_key(&row.path) == path_key(from)) else {
+        return Err(Error::Other("that project is not in the sidebar".into()));
+    };
+    if path_key(&existing.path) == path_key(&next) {
+        return rows
+            .into_iter()
+            .find(|row| path_key(&row.path) == path_key(&next))
+            .ok_or_else(|| Error::Other("that project is not in the sidebar".into()));
+    }
+    if rows.iter().any(|row| path_key(&row.path) == path_key(&next)) {
+        return Err(Error::Other("that folder is already a project".into()));
+    }
+    let old = existing.path.clone();
+    drop(conn);
+    relocate_project_records(data_dir, &old, &next)?;
+    crate::workspace::group::retarget_project_path(data_dir, &old, &next)?;
+    let conn = crate::appdb::open(data_dir)?;
+    crate::appdb::list_projects(&conn)?
+        .into_iter()
+        .find(|row| path_key(&row.path) == path_key(&next))
+        .ok_or_else(|| Error::Other("that project is not in the sidebar".into()))
 }
 
 /// Point chats, the sidebar cache, and usage at a worktree after its folder moves.
@@ -624,6 +655,55 @@ mod tests {
         assert!(!rows.iter().any(|row| path_key(&row.path) == path_key(&old)));
         let usage = crate::usage::list_since(data.path(), None).unwrap();
         assert_eq!(usage[0].workspace_path, next);
+    }
+
+    #[test]
+    fn relocate_saved_project_keeps_chats_when_the_folder_moves() {
+        let data = temp_dir();
+        let from = temp_dir();
+        let to = temp_dir();
+        write_legacy_conv(
+            data.path(),
+            from.path(),
+            r#"[{"id":"c1","title":"Moved","created_at":"t","updated_at":"t","messages":[]}]"#,
+        );
+        let old = display_path(from.path());
+        let conn = crate::appdb::open(data.path()).unwrap();
+        crate::appdb::add_project(&conn, from.path()).unwrap();
+        drop(conn);
+        fs::remove_dir_all(from.path()).unwrap();
+        let moved = relocate_saved_project(data.path(), &old, &display_path(to.path())).unwrap();
+        assert!(!moved.missing);
+        assert_eq!(path_key(&moved.path), path_key(&display_path(to.path())));
+        assert_eq!(
+            load_conversations(data.path(), &moved.path).unwrap()[0].title,
+            "Moved"
+        );
+        let conn = crate::appdb::open(data.path()).unwrap();
+        let rows = crate::appdb::list_projects(&conn).unwrap();
+        assert!(rows.iter().any(|row| path_key(&row.path) == path_key(&moved.path) && !row.missing));
+        assert!(!rows.iter().any(|row| path_key(&row.path) == path_key(&old)));
+    }
+
+    #[test]
+    fn relocate_saved_project_refuses_a_folder_that_is_already_a_project() {
+        let data = temp_dir();
+        let from = temp_dir();
+        let to = temp_dir();
+        let conn = crate::appdb::open(data.path()).unwrap();
+        crate::appdb::add_project(&conn, from.path()).unwrap();
+        crate::appdb::add_project(&conn, to.path()).unwrap();
+        drop(conn);
+        let err = relocate_saved_project(
+            data.path(),
+            &display_path(from.path()),
+            &display_path(to.path()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("already a project"));
+        let conn = crate::appdb::open(data.path()).unwrap();
+        let rows = crate::appdb::list_projects(&conn).unwrap();
+        assert!(rows.iter().any(|row| path_key(&row.path) == path_key(&display_path(from.path()))));
     }
 
     #[test]

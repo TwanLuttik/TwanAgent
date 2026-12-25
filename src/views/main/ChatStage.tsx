@@ -46,7 +46,6 @@ export function ChatStage() {
     closeServers,
     closeSettings,
     closeUsage,
-    closePullRequest,
     dirtyFiles,
     editor,
     folderOpen,
@@ -80,12 +79,18 @@ export function ChatStage() {
     blurBrowser,
     selectBrowserTab,
     closeBrowserTab,
+    pulls,
+    selectPullTab,
+    closePullTab,
+    notePullTitle,
   } = useMain();
   const { openProjectFromSidebar, rememberOpenedProject } = useSidebar();
   const fullPage = overlayCoversChat(overlay);
   const settingsOpen = overlay.kind === "settings";
   const settingsSection = SETTINGS_TABS.find((row) => row.id === settingsTab);
-  const chatHidden = fullPage || settingsOpen;
+  const pullTab = pulls.tabs.find((tab) => tab.id === pulls.activeId) ?? null;
+  const pullOpen = pulls.focused && pullTab != null && !settingsOpen && !fullPage;
+  const chatHidden = fullPage || settingsOpen || pullOpen;
   // A new chat has no transcript yet. The files pane stays with a real conversation.
   const newChat = !activeId && messages.length === 0 && !openingId;
   const [paneWorkspace, setPaneWorkspace] = useState(workspace);
@@ -185,6 +190,12 @@ export function ChatStage() {
             }
             onCloseSettings={closeSettings}
             browser={browser}
+            pulls={pulls}
+            onPull={(id) => {
+              if (settingsOpen) closeSettings();
+              selectPullTab(id);
+            }}
+            onClosePull={closePullTab}
             onBrowser={(id) => {
               if (settingsOpen) closeSettings();
               selectBrowserTab(id);
@@ -235,14 +246,6 @@ export function ChatStage() {
           {overlay.kind === "usage" ? (
             <UsageView onClose={folderOpen ? undefined : closeUsage} />
           ) : null}
-          {overlay.kind === "pull" ? (
-            <PullRequestView
-              owner={overlay.owner}
-              repo={overlay.repo}
-              number={overlay.number}
-              onClose={folderOpen ? undefined : closePullRequest}
-            />
-          ) : null}
           {overlay.kind === "servers" ? (
             <ServersDialog
               onClose={folderOpen ? () => undefined : closeServers}
@@ -253,6 +256,18 @@ export function ChatStage() {
           <div className={settingsOpen ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
             <SettingsDialog />
           </div>
+          {pullTab ? (
+            <div className={pullOpen ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+              <PullRequestView
+                key={pullTab.id}
+                owner={pullTab.owner}
+                repo={pullTab.repo}
+                number={pullTab.number}
+                onClose={blurBrowser}
+                onTitle={(title) => notePullTitle(pullTab.id, title)}
+              />
+            </div>
+          ) : null}
           {/* Chat and the file editor stay mounted under a full-page screen. */}
           <div
             className="flex min-h-0 min-w-0 flex-1 flex-col"

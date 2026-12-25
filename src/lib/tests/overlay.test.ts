@@ -5,7 +5,6 @@ import {
   closeOverlay,
   dismissProjectOverlay,
   openProjectOverlay,
-  openPullOverlay,
   overlayCoversChat,
   overlayFlags,
   overlayNone,
@@ -59,16 +58,6 @@ describe("app overlay", () => {
     assert.equal(flags.showUsage, false);
     assert.equal(overlayCoversChat(project), false);
     assert.equal(openProjectOverlay(project, "/repo", "Repo"), project);
-  });
-
-  it("opens a pull request over the chat and keeps the same one", () => {
-    const usage = showOverlay(overlayNone(), "usage");
-    const pull = openPullOverlay(usage, "TwanLuttik", "TwanAgent", 12);
-    assert.equal(pull.kind, "pull");
-    assert.equal(overlayCoversChat(pull), true);
-    assert.equal(overlayFlags(pull).showUsage, false);
-    assert.equal(openPullOverlay(pull, "TwanLuttik", "TwanAgent", 12), pull);
-    assert.equal(closeOverlay(pull, "pull").kind, "none");
   });
 
   it("drops project settings only for that project", () => {
