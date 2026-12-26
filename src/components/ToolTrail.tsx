@@ -15,7 +15,7 @@ import {
   finishedCountLine,
   finishedToolCounts,
   finishedToolLine,
-  fitSummaryChips,
+  fitSummaryVisible,
   summaryChips,
   type FinishedToolCount,
   type SummaryChip,
@@ -28,6 +28,8 @@ import { InlineEditDiff, SubagentConversationCard, ToolDetail } from "./ToolBody
 const REVEAL = { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const };
 const POP_MS = 160;
 const POP_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+const CHIP_HOVER =
+  "rounded-[4px] px-1 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash-strong hover:text-ink";
 
 type LineChange = { additions: number; deletions: number };
 
@@ -368,7 +370,7 @@ function FinishedToolLine({
         </span>
         {lead ? (
           <>
-            <span className="shrink-0 text-ink">{lead.label}</span>
+            <span className={`shrink-0 text-ink ${CHIP_HOVER}`}>{lead.label}</span>
             {touched ? <LineChangeCounts additions={diff.additions} deletions={diff.deletions} /> : null}
             {rest.length > 0 ? <SummaryTail chips={rest} /> : null}
           </>
@@ -399,9 +401,29 @@ function SummaryClause({ chip, truncate = false }: { chip: SummaryChip; truncate
       <span aria-hidden className="px-1.5 text-muted/40">
         ·
       </span>
-      <span className={truncate ? "min-w-0 truncate" : undefined}>{chip.label}</span>
+      <span className={`${CHIP_HOVER} ${truncate ? "min-w-0 truncate" : ""}`}>{chip.label}</span>
     </span>
   );
+}
+
+/**
+ * Room the tail can use in the row. The tail itself shrink-wraps, so its own
+ * width changes when "List" becomes "1 more" and cannot be the measure.
+ */
+function tailRoom(tail: HTMLElement): number {
+  const button = tail.parentElement;
+  const limit = button?.parentElement;
+  if (!button || !limit) return tail.clientWidth;
+  const style = getComputedStyle(button);
+  const pad = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+  const gap = Number.parseFloat(style.columnGap) || Number.parseFloat(style.gap) || 0;
+  let siblings = 0;
+  for (const child of button.children) {
+    if (child === tail) continue;
+    siblings += (child as HTMLElement).offsetWidth;
+  }
+  const gaps = gap * Math.max(0, button.childElementCount - 1);
+  return Math.max(0, limit.clientWidth - pad - siblings - gaps);
 }
 
 /**
@@ -418,7 +440,10 @@ function SummaryTail({ chips }: { chips: SummaryChip[] }) {
     const box = frame.current;
     const measure = sizer.current;
     if (!box || !measure) return;
+    const limit = box.parentElement?.parentElement;
     const fit = () => {
+      const available = tailRoom(box);
+      if (available <= 0) return;
       const nodes = [...measure.querySelectorAll<HTMLElement>("[data-summary-chip]")];
       const more = measure.querySelector<HTMLElement>("[data-summary-more]");
       const widths = nodes.map((node) => node.offsetWidth);
@@ -427,19 +452,16 @@ function SummaryTail({ chips }: { chips: SummaryChip[] }) {
           ? Math.max(0, (nodes[1]?.offsetLeft ?? 0) - (nodes[0]?.offsetLeft ?? 0) - (nodes[0]?.offsetWidth ?? 0))
           : 0;
       const moreLabel = more?.querySelector<HTMLElement>("[data-summary-more-label]");
-      let next = widths.length;
-      for (let guard = 0; guard < 4; guard += 1) {
-        const hidden = chips.slice(next).reduce((sum, chip) => sum + chip.count, 0);
-        if (moreLabel) moreLabel.textContent = hidden > 0 ? `${hidden} more` : "99 more";
-        const fitted = fitSummaryChips(widths, more?.offsetWidth ?? 0, gap, box.clientWidth);
-        if (fitted === next) break;
-        next = fitted;
-      }
+      const next = fitSummaryVisible(widths, gap, available, (firstHidden) => {
+        const hidden = chips.slice(firstHidden).reduce((sum, chip) => sum + chip.count, 0);
+        if (moreLabel) moreLabel.textContent = `${hidden} more`;
+        return more?.offsetWidth ?? 0;
+      });
       setShown((current) => (current === next ? current : next));
     };
     fit();
     const observer = new ResizeObserver(fit);
-    observer.observe(box);
+    if (limit) observer.observe(limit);
     return () => observer.disconnect();
   }, [chips, signature]);
 
@@ -457,7 +479,7 @@ function SummaryTail({ chips }: { chips: SummaryChip[] }) {
         ))}
         <span data-summary-more="" className="inline-flex shrink-0 items-baseline whitespace-nowrap">
           <span className="px-1.5">·</span>
-          <span data-summary-more-label="" className="tabular-nums">
+          <span data-summary-more-label="" className="rounded-[4px] px-1 tabular-nums">
             99 more
           </span>
         </span>
@@ -470,7 +492,7 @@ function SummaryTail({ chips }: { chips: SummaryChip[] }) {
           <span aria-hidden className="px-1.5 text-muted/40">
             ·
           </span>
-          <span className="tabular-nums">{hidden} more</span>
+          <span className={`tabular-nums ${CHIP_HOVER}`}>{hidden} more</span>
         </span>
       ) : null}
     </span>
@@ -578,7 +600,10 @@ function ToolCountPop({
     >
       <div className="flex max-h-64 flex-col overflow-y-auto p-1 text-left text-[13px] leading-5">
         {counts.map((row) => (
-          <div key={row.type} className="flex min-w-0 items-center gap-2 rounded-[5px] px-1.5 py-1">
+          <div
+            key={row.type}
+            className="flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash"
+          >
             <Symbol name={row.icon} className="size-3.5 shrink-0 text-muted" />
             <span className="min-w-0 flex-1 truncate text-ink">
               {finishedCountLine(row)}
@@ -1002,18 +1027,18 @@ function ExpandableToolCall({
     <div>
       <button
         type="button"
-        disabled={!canOpen}
+        tabIndex={canOpen ? undefined : -1}
         aria-expanded={canOpen ? show : undefined}
         onClick={() => {
           if (canOpen) setOpen((value) => !value);
         }}
-        className={`group flex w-full min-w-0 gap-2 text-left text-[13px] leading-5 hover:[&_.tool-verb]:text-ink ${
+        className={`group -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 gap-2 rounded-[6px] px-1 text-left text-[13px] leading-5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash hover:[&_.tool-verb]:text-ink ${
           lineOnly
             ? "h-5 items-center overflow-hidden"
             : wrapsToolLabel(label)
               ? "items-start"
               : "items-center"
-        } ${canOpen ? "rounded-md" : "cursor-default"}`}
+        } ${canOpen ? "cursor-pointer" : "cursor-default"}`}
       >
         <ToolMark label={label} pinned={lineOnly} />
         {lineOnly ? (

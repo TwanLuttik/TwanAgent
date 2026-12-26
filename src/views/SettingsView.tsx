@@ -26,13 +26,13 @@ import { ProjectsPane } from "./settings/ProjectsPane";
 export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp" | "projects";
 
 export const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string; icon: string; group: string }[] = [
-  { id: "appearance", label: "Appearance", hint: "Theme, display, and screenshots", icon: "paintbrush", group: "General" },
-  { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, and OpenAI", icon: "sparkles", group: "Models" },
-  { id: "voice", label: "Voice", hint: "Dictation", icon: "mic", group: "Models" },
-  { id: "projects", label: "Projects", hint: "On this Mac and in the cloud", icon: "folder", group: "System" },
-  { id: "permissions", label: "Permissions", hint: "Folders and chats", icon: "lock", group: "System" },
-  { id: "mcp", label: "MCP", hint: "Servers for every model", icon: "cable.connector", group: "System" },
-  { id: "storage", label: "Storage", hint: "Projects and usage", icon: "externaldrive", group: "System" },
+  { id: "appearance", label: "Appearance", hint: "Theme, display, and screenshots", icon: "paintbrush.fill", group: "General" },
+  { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, and OpenAI", icon: "sparkles.fill", group: "Models" },
+  { id: "voice", label: "Voice", hint: "Dictation", icon: "mic.fill", group: "Models" },
+  { id: "projects", label: "Projects", hint: "On this Mac and in the cloud", icon: "folder.fill", group: "System" },
+  { id: "permissions", label: "Permissions", hint: "Folders and chats", icon: "lock.fill", group: "System" },
+  { id: "mcp", label: "MCP", hint: "Servers for every model", icon: "cable.connector.fill", group: "System" },
+  { id: "storage", label: "Storage", hint: "Projects and usage", icon: "externaldrive.fill", group: "System" },
 ];
 
 export function SettingsView({

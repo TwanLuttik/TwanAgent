@@ -611,6 +611,8 @@ pub struct GitPullRequestPage {
 pub struct GitPullRequestCheck {
     pub name: String,
     pub state: String,
+    /// Check run or status page. Empty when GitHub did not give an http(s) link.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -692,6 +694,7 @@ pub fn parse_pull_request_page(text: &str, diff: &str) -> Option<GitPullRequestP
             checks.push(GitPullRequestCheck {
                 name: clip_text(name, 120),
                 state: check_state(row).to_string(),
+                url: check_url(row),
             });
         }
     }
@@ -769,6 +772,33 @@ fn person_name(value: &serde_json::Value) -> String {
         .unwrap_or("")
         .trim()
         .to_string()
+}
+
+/// `detailsUrl` is a check run. `targetUrl` is a commit status. Anything else is dropped.
+fn check_url(row: &serde_json::Value) -> String {
+    for key in ["detailsUrl", "targetUrl"] {
+        let Some(raw) = row.get(key).and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if let Some(url) = http_url(raw) {
+            return url;
+        }
+    }
+    String::new()
+}
+
+fn http_url(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    if rest.is_empty()
+        || url.len() > 500
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some(url.to_string())
 }
 
 fn check_state(row: &serde_json::Value) -> &'static str {

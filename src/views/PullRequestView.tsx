@@ -102,9 +102,21 @@ function PullRequestBody({ page }: { page: GitPullRequestPage }) {
             {page.head ? ` from ${page.head}` : ""}
           </span>
         </div>
-        <h1 className="mt-2 text-[22px] font-semibold tracking-tight text-ink">
-          {page.title} <span className="font-normal text-muted">#{page.number}</span>
-        </h1>
+        <div className="mt-2 flex items-start justify-between gap-4">
+          <h1 className="min-w-0 text-[22px] font-semibold tracking-tight text-ink">
+            {page.title} <span className="font-normal text-muted">#{page.number}</span>
+          </h1>
+          {page.url ? (
+            <button
+              type="button"
+              onClick={() => void api.openUrl(page.url)}
+              className="mt-1 inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-wash"
+            >
+              <Symbol name="arrow.up.forward" className="size-3.5" />
+              Open on GitHub
+            </button>
+          ) : null}
+        </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
           <span className="max-w-full truncate rounded-md bg-wash px-1.5 py-0.5 font-mono text-[11px] text-ink">
             {page.head || "head"}
@@ -170,7 +182,7 @@ function PullRequestBody({ page }: { page: GitPullRequestPage }) {
                 {checks.length === 0 ? (
                   <Empty>No checks.</Empty>
                 ) : (
-                  <CheckList checks={checks.slice(0, 8)} />
+                  <CheckList checks={checks.slice(0, 8)} pageUrl={page.url} />
                 )}
                 {checks.length > 8 ? (
                   <button type="button" onClick={() => setPane("checks")} className="mt-2 text-[12px] text-muted hover:text-ink">
@@ -223,7 +235,7 @@ function PullRequestBody({ page }: { page: GitPullRequestPage }) {
             ) : (
               <>
                 <p className={`mb-2 text-[13px] font-medium ${toneClass(headline.tone)}`}>{headline.label}</p>
-                <CheckList checks={checks} boxed />
+                <CheckList checks={checks} pageUrl={page.url} boxed />
               </>
             )}
           </div>
@@ -314,24 +326,53 @@ function SideCard({
 
 function CheckList({
   checks,
+  pageUrl,
   boxed = false,
 }: {
-  checks: { name: string; state: string }[];
+  checks: { name: string; state: string; url: string }[];
+  pageUrl: string;
   boxed?: boolean;
 }) {
   return (
     <ul className={boxed ? "overflow-hidden rounded-md border border-line" : "flex flex-col"}>
-      {checks.map((check) => (
-        <li
-          key={check.name}
-          className={`flex items-center gap-2 text-[13px] text-ink ${boxed ? "border-b border-line px-3 py-1.5 last:border-b-0" : "py-0.5"}`}
-        >
-          <CheckMark state={check.state} />
-          <span className="min-w-0 truncate">{check.name}</span>
-        </li>
-      ))}
+      {checks.map((check) => {
+        const href = checkHref(check.url, pageUrl);
+        const row = boxed ? "px-3 py-1.5" : "rounded-md px-1 py-0.5";
+        return (
+          <li key={check.name} className={boxed ? "border-b border-line last:border-b-0" : ""}>
+            {href ? (
+              <button
+                type="button"
+                onClick={() => void api.openUrl(href)}
+                className={`group flex w-full items-center gap-2 text-left text-[13px] text-ink hover:bg-wash ${row}`}
+              >
+                <CheckMark state={check.state} />
+                <span className="min-w-0 flex-1 truncate">{check.name}</span>
+                <Symbol
+                  name="arrow.up.forward"
+                  className={`size-3 text-muted ${boxed ? "" : "opacity-0 group-hover:opacity-100"}`}
+                />
+              </button>
+            ) : (
+              <div className={`flex items-center gap-2 text-[13px] text-ink ${row}`}>
+                <CheckMark state={check.state} />
+                <span className="min-w-0 truncate">{check.name}</span>
+              </div>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
+}
+
+/** The check's own page, or the pull request's checks tab when GitHub gave no link. */
+function checkHref(url: string, pageUrl: string): string {
+  const own = url.trim();
+  if (own.startsWith("https://") || own.startsWith("http://")) return own;
+  const page = pageUrl.trim().replace(/\/+$/, "");
+  if (!page.startsWith("https://") && !page.startsWith("http://")) return "";
+  return page.endsWith("/checks") ? page : `${page}/checks`;
 }
 
 function toneClass(tone: "ok" | "err" | "warn" | "muted"): string {

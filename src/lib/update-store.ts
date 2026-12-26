@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from "react";
 import * as api from "./tauri.ts";
 import {
+  applyCheckedRelease,
   closeDemo,
   failDemo,
   openDemo,
   tickDemo,
-  versionIsNewer,
+  type UpdateCheckOutcome,
   type UpdateModel,
   type UpdatePhase,
 } from "./update.ts";
@@ -47,6 +48,7 @@ let dev = false;
 let snapshot: UpdateSnapshot = serverSnapshot;
 const listeners = new Set<() => void>();
 let started = false;
+let checkGeneration = 0;
 let demoTimer: ReturnType<typeof setInterval> | null = null;
 let demoStartedAt = 0;
 
@@ -97,28 +99,26 @@ function start() {
     });
   });
   void api.appDevBuild().then((isDev) => publish(model, isDev)).catch(() => undefined);
-  void api
-    .appUpdateCheck()
-    .then((found) => {
-      const update = found && versionIsNewer(found.version, __APP_VERSION_LABEL__) ? found : null;
-      if (model.demo) {
-        if (!model.held && update) publish({ ...model, held: update });
-        return;
-      }
-      if (model.phase !== "checking" && model.phase !== "idle") return;
-      publish({
-        ...model,
-        update,
-        total: update?.bytes ?? 0,
-        phase: "idle",
-        received: 0,
-        error: null,
-      });
-    })
-    .catch(() => {
-      if (model.demo || model.phase !== "checking") return;
-      publish({ ...model, phase: "idle" });
-    });
+  void checkAppUpdate().catch(() => undefined);
+}
+
+/** Ask GitHub again. A download already in progress is left alone. */
+export async function checkAppUpdate(): Promise<UpdateCheckOutcome> {
+  const busy = model.phase === "downloading" || model.phase === "installing" || model.phase === "ready";
+  if (!model.demo && busy) return "skipped";
+  const seq = ++checkGeneration;
+  if (!model.demo) publish({ ...model, phase: "checking", error: null });
+  try {
+    const found = await api.appUpdateCheck();
+    if (seq !== checkGeneration) return "skipped";
+    const applied = applyCheckedRelease(model, found, __APP_VERSION_LABEL__);
+    if (applied.model !== model) publish(applied.model);
+    return applied.outcome;
+  } catch (err) {
+    if (seq !== checkGeneration) return "skipped";
+    if (!model.demo && model.phase === "checking") publish({ ...model, phase: "idle" });
+    throw err;
+  }
 }
 
 export function useAppUpdate(): UpdateSnapshot {

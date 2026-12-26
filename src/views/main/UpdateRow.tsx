@@ -1,5 +1,6 @@
+import { Symbol } from "../../components/Symbol";
 import { updateButtonLabel, updateCopy, versionCore } from "../../lib/update";
-import { failUpdateDemo, installAppUpdate, relaunchAppUpdate, toggleUpdateDemo, useAppUpdate } from "../../lib/update-store";
+import { checkAppUpdate, failUpdateDemo, installAppUpdate, relaunchAppUpdate, toggleUpdateDemo, useAppUpdate } from "../../lib/update-store";
 import { useApp } from "../../state/app-state";
 
 export function VersionChip() {
@@ -34,6 +35,7 @@ export function UpdateNotice() {
 
   const bytes = total || update.bytes;
   const busy = phase === "downloading" || phase === "installing";
+  const checking = phase === "checking";
   const copy = updateCopy(phase, update.version, update.notes, received, bytes, error);
   const ratio = bytes > 0 ? Math.min(1, received / bytes) : phase === "installing" ? 1 : 0;
   const percent = Math.round(ratio * 100);
@@ -78,9 +80,10 @@ export function UpdateNotice() {
         ) : (
           <button
             type="button"
+            disabled={checking}
             aria-label={updateButtonLabel(phase, received, bytes)}
             onClick={phase === "ready" ? restart : install}
-            className="shrink-0 rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-medium text-on-accent hover:bg-accent-hover"
+            className="shrink-0 rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60"
           >
             {updateButtonLabel(phase, received, bytes)}
           </button>
@@ -102,5 +105,38 @@ export function UpdateNotice() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Asks GitHub again. Hidden once a release is already on screen. */
+export function UpdateCheckButton() {
+  const { setFlash } = useApp();
+  const { update, phase } = useAppUpdate();
+  const checking = phase === "checking";
+  const installing = phase === "downloading" || phase === "installing" || phase === "ready";
+  if (update || installing) return null;
+
+  function check() {
+    void checkAppUpdate()
+      .then((outcome) => {
+        if (outcome === "current") setFlash({ kind: "ok", text: "TwanAgent is up to date." });
+      })
+      .catch((err) => setFlash({ kind: "err", text: String(err) }));
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={checking}
+      title="Check for updates"
+      onClick={check}
+      className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[13px] text-ink/90 hover:bg-wash hover:text-ink disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+    >
+      <Symbol
+        name="arrow.clockwise"
+        className={`size-4 shrink-0 text-muted ${checking ? "animate-spin motion-reduce:animate-none" : ""}`}
+      />
+      <span className="min-w-0 flex-1 truncate">{checking ? "Checking…" : "Check for updates"}</span>
+    </button>
   );
 }

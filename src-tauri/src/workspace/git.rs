@@ -2017,8 +2017,9 @@ abc1234\trefs/pull/4/merge
       "headRefName": "git-pane",
       "url": "https://github.com/TwanLuttik/TwanAgent/pull/12",
       "statusCheckRollup": [
-        {"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"},
-        {"__typename": "StatusContext", "context": "review", "state": "FAILURE"}
+        {"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/TwanLuttik/TwanAgent/actions/runs/1"},
+        {"__typename": "StatusContext", "context": "review", "state": "FAILURE", "targetUrl": "https://example.com/review"},
+        {"__typename": "CheckRun", "name": "bad", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "javascript:alert(1)"}
       ],
       "comments": [
         {"author": {"login": "ada"}, "body": "Looks good", "createdAt": "2026-11-05T09:00:00Z"}
@@ -2034,7 +2035,13 @@ abc1234\trefs/pull/4/merge
         assert_eq!(page.body, "The description.");
         assert_eq!(page.checks[0].name, "build");
         assert_eq!(page.checks[0].state, "pass");
+        assert_eq!(
+            page.checks[0].url,
+            "https://github.com/TwanLuttik/TwanAgent/actions/runs/1"
+        );
         assert_eq!(page.checks[1].state, "fail");
+        assert_eq!(page.checks[1].url, "https://example.com/review");
+        assert_eq!(page.checks[2].url, "");
         assert_eq!(page.conversation.len(), 2);
         assert_eq!(page.conversation[0].body, "Approved");
         assert_eq!(page.conversation[0].kind, "review");

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Symbol } from "../../components/Symbol";
 import { NavItem } from "../../components/ui";
 import { visibleSettingsTabs } from "../../lib/settings-nav";
+import { versionCore } from "../../lib/update";
 import { useMain } from "../main/context";
+import { UpdateCheckButton, UpdateNotice } from "../main/UpdateRow";
 import { SettingsView, SETTINGS_TABS, type SettingsTab } from "../SettingsView";
 
 /**
@@ -99,7 +101,7 @@ function SettingsNav({
           Settings
         </button>
         <label className="flex h-8 items-center gap-2 rounded-[8px] border border-line/50 bg-inset px-2.5 text-muted">
-          <Symbol name="magnifyingglass" className="size-3.5 shrink-0" />
+          <Symbol name="magnifyingglass.fill" className="size-3.5 shrink-0" />
           <input
             ref={search}
             value={query}
@@ -136,6 +138,11 @@ function SettingsNav({
           })
         )}
       </nav>
+      <div className="px-2 pt-1 pb-2">
+        <p className="px-2 pb-1 text-[11px] tabular-nums text-muted/70">{versionCore(__APP_VERSION_LABEL__)}</p>
+        <UpdateNotice />
+        <UpdateCheckButton />
+      </div>
     </div>
   );
 }

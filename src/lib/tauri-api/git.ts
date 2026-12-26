@@ -184,7 +184,7 @@ export function gitBranchPullRequest(workspace: string): Promise<GitBranchPullRe
   return invoke("git_branch_pull_request", { workspace });
 }
 
-export type GitPullRequestCheck = { name: string; state: string };
+export type GitPullRequestCheck = { name: string; state: string; url: string };
 
 export type GitPullRequestNote = {
   author: string;

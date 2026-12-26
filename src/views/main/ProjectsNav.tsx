@@ -24,7 +24,7 @@ import { enableUiDebug } from "../../lib/ui-debug";
 import { UiDebugPanel } from "../UiDebugPanel";
 import { UiKitScreen } from "../UiKitScreen";
 import { useAppUpdate } from "../../lib/update-store";
-import { UpdateNotice, VersionChip } from "./UpdateRow";
+import { UpdateCheckButton, UpdateNotice, VersionChip } from "./UpdateRow";
 
 /** A settled thread is archived, including the copy a linked worktree still holds. */
 function settleWorktreeChat(
@@ -602,6 +602,7 @@ export function ProjectsNav({
         </button>
         <AccountUsageRow refresh={usageTick} />
         <UpdateNotice />
+        <UpdateCheckButton />
         <div className="flex items-center gap-0.5 px-0.5">
           <DockIcon
             label="Docs"

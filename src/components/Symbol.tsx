@@ -143,6 +143,21 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M12 12.8v3.2M9.4 16h5.2a2 2 0 0 1 2 2v1.4" {...stroke} />
     </>
   ),
+  "cable.connector.fill": (
+    <>
+      <rect x="9.15" y="3.5" width="1.7" height="4.2" rx="0.45" fill="currentColor" />
+      <rect x="13.15" y="3.5" width="1.7" height="4.2" rx="0.45" fill="currentColor" />
+      <rect x="7.2" y="7.2" width="9.6" height="5.6" rx="1.5" fill="currentColor" />
+      <path
+        d="M12 12.6v3.2M9.4 15.8h5.2a2 2 0 0 1 2 2v1.6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </>
+  ),
   desktopcomputer: (
     <>
       <rect x="2.8" y="3.6" width="18.4" height="12.2" rx="2" {...stroke} />
@@ -223,6 +238,16 @@ const ICONS: Record<string, ReactNode> = {
     <>
       <circle cx="11" cy="11" r="6.2" {...stroke} />
       <path d="m15.8 15.8 4.2 4.2" {...stroke} />
+    </>
+  ),
+  "magnifyingglass.fill": (
+    <>
+      <path fill="currentColor" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" d="M15.1 15.1 20.2 20.2" />
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M10.4 3.5a6.9 6.9 0 1 0 .01 0Zm0 2.55a4.35 4.35 0 1 1-.01 0Z"
+      />
     </>
   ),
   tag: <path d="M4 4.8h6.4L20 14.4l-5.6 5.6L4.8 10.4V4.8Z M7.4 8.2h.01" {...stroke} />,
@@ -567,6 +592,13 @@ const ICONS: Record<string, ReactNode> = {
       />
       <path d="M18.2 14.2v3.6M16.4 16h3.6" {...stroke} strokeWidth="1.7" />
       <path d="M6.2 15.4v2.4M5 16.6h2.4" {...stroke} strokeWidth="1.6" />
+    </>
+  ),
+  "sparkles.fill": (
+    <>
+      <path d="M12 3.2 13.7 8.05 18.6 9.8 13.7 11.55 12 16.4 10.3 11.55 5.4 9.8 10.3 8.05Z" fill="currentColor" />
+      <path d="m18.2 13.5.6 1.55 1.55.6-1.55.6-.6 1.55-.6-1.55-1.55-.6 1.55-.6Z" fill="currentColor" />
+      <path d="m6.15 14.7.45 1.15 1.15.45-1.15.45-.45 1.15-.45-1.15-1.15-.45 1.15-.45Z" fill="currentColor" />
     </>
   ),
   person: (

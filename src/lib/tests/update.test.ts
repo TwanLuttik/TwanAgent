@@ -4,6 +4,7 @@ import {
   DEMO_BYTES,
   DEMO_DOWNLOAD_MS,
   DEMO_INSTALL_MS,
+  applyCheckedRelease,
   closeDemo,
   demoFrame,
   demoRelease,
@@ -17,6 +18,7 @@ import {
   updateProgressLabel,
   versionCore,
   versionIsNewer,
+  type ReleaseUpdate,
   type UpdateModel,
 } from "../update.ts";
 
@@ -56,6 +58,45 @@ describe("update button", () => {
     assert.equal(updateNote("macOS only.\n\nMore."), "macOS only.");
     assert.equal(updateNote("# Title\n\nA note."), "A note.");
     assert.equal(updateNote(""), "");
+  });
+});
+
+function release(version: string): ReleaseUpdate {
+  return {
+    version,
+    tag: `v${version}`,
+    name: "TwanAgent",
+    notes: "Notes",
+    url: "https://github.com/TwanLuttik/TwanAgent/releases",
+    bytes: 20,
+    sha256: "abc",
+  };
+}
+
+describe("update check", () => {
+  it("keeps a newer release and drops one that is not", () => {
+    const found = applyCheckedRelease(model(), release("1.0.0-beta.3"), "1.0.0-beta.2");
+    assert.equal(found.outcome, "available");
+    assert.equal(found.model.update?.version, "1.0.0-beta.3");
+    assert.equal(found.model.phase, "idle");
+
+    const same = applyCheckedRelease(model({ update: release("1.0.0-beta.2") }), release("1.0.0-beta.2"), "1.0.0-beta.2");
+    assert.equal(same.outcome, "current");
+    assert.equal(same.model.update, null);
+  });
+
+  it("does not interrupt a download, and a demo only remembers the real release", () => {
+    const downloading = model({ phase: "downloading", update: release("1.0.0-beta.3"), received: 4 });
+    const skipped = applyCheckedRelease(downloading, null, "1.0.0-beta.2");
+    assert.equal(skipped.outcome, "skipped");
+    assert.equal(skipped.model, downloading);
+
+    const demo = model({ demo: true, update: release("1.0.0-beta.99"), phase: "idle" });
+    const held = applyCheckedRelease(demo, release("1.0.0-beta.4"), "1.0.0-beta.2");
+    assert.equal(held.outcome, "available");
+    assert.equal(held.model.update?.version, "1.0.0-beta.99");
+    assert.equal(held.model.held?.version, "1.0.0-beta.4");
+    assert.equal(applyCheckedRelease(held.model, release("1.0.0-beta.5"), "1.0.0-beta.2").model.held?.version, "1.0.0-beta.4");
   });
 });
 

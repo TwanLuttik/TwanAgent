@@ -7,6 +7,7 @@ import {
   finishedToolCounts,
   finishedToolLine,
   fitSummaryChips,
+  fitSummaryVisible,
   summaryChips,
 } from "../tool-line.ts";
 
@@ -163,6 +164,14 @@ describe("summary chips", () => {
     assert.equal(fitSummaryChips([40, 40, 40], 28, 8, 100), 1);
     assert.equal(fitSummaryChips([80], 28, 8, 10), 1);
     assert.equal(fitSummaryChips([], 28, 8, 100), 0);
+  });
+
+  it("sizes the more chip for the clauses it actually hides", () => {
+    const more = (firstHidden: number) => (3 - firstHidden === 1 ? 20 : 70);
+    assert.equal(fitSummaryVisible([40, 40, 40], 0, 120, more), 3);
+    assert.equal(fitSummaryVisible([40, 40, 40], 0, 100, more), 2);
+    assert.equal(fitSummaryVisible([40, 40, 40], 0, 90, more), 1);
+    assert.equal(fitSummaryVisible([], 0, 40, more), 0);
   });
 });
 

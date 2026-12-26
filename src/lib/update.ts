@@ -56,6 +56,39 @@ export function versionIsNewer(candidate: string, current: string): boolean {
 
 export type UpdatePhase = "checking" | "idle" | "downloading" | "installing" | "ready" | "error";
 
+export type UpdateCheckOutcome = "current" | "available" | "skipped";
+
+const UPDATE_BUSY: UpdatePhase[] = ["downloading", "installing", "ready"];
+
+/**
+ * Apply a release-list response. A download, install, or restart is left alone.
+ * A demo keeps playing; a real release is only remembered for when the demo closes.
+ */
+export function applyCheckedRelease(
+  model: UpdateModel,
+  found: ReleaseUpdate | null,
+  currentVersion: string,
+): { model: UpdateModel; outcome: UpdateCheckOutcome } {
+  const update = found && versionIsNewer(found.version, currentVersion) ? found : null;
+  const outcome: UpdateCheckOutcome = update ? "available" : "current";
+  if (model.demo) {
+    if (update && !model.held) return { model: { ...model, held: update }, outcome };
+    return { model, outcome };
+  }
+  if (UPDATE_BUSY.includes(model.phase)) return { model, outcome: "skipped" };
+  return {
+    outcome,
+    model: {
+      ...model,
+      update,
+      total: update?.bytes ?? 0,
+      phase: "idle",
+      received: 0,
+      error: null,
+    },
+  };
+}
+
 export function updateButtonLabel(phase: UpdatePhase, received = 0, total = 0): string {
   if (phase === "checking") return "Checking…";
   if (phase === "installing") return "Installing…";

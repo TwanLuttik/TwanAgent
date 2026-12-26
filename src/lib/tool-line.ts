@@ -264,6 +264,29 @@ export function fitSummaryChips(
   return fit;
 }
 
+/**
+ * Largest prefix that fits. `moreWidth` is the "N more" chip for the chips
+ * that would stay hidden, so a wide remainder cannot be sized as a short one.
+ * One pixel of slack keeps rounding from dropping the last chip.
+ */
+export function fitSummaryVisible(
+  widths: readonly number[],
+  gap: number,
+  available: number,
+  moreWidth: (firstHidden: number) => number,
+): number {
+  const n = widths.length;
+  if (n === 0) return 0;
+  const slack = 1;
+  const total = widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, n - 1);
+  if (total <= available + slack) return n;
+  for (let shown = n - 1; shown >= 1; shown--) {
+    const used = widths.slice(0, shown).reduce((sum, width) => sum + width, 0) + gap * Math.max(0, shown - 1);
+    if (used + gap + moreWidth(shown) <= available + slack) return shown;
+  }
+  return 1;
+}
+
 /** How many of the latest calls stay on screen while a turn is still running. */
 export const LIVE_TOOL_PREVIEW = 3;
 
