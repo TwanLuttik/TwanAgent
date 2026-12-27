@@ -53,6 +53,10 @@ export type ChatMessage = {
   finishedAt?: string;
   /** Model id that wrote this assistant step. Absent on rows saved before this was stored. */
   model?: string;
+  /** Who spoke in a captain channel. Empty on older rows, which stay a normal transcript. */
+  author_kind?: string;
+  author_name?: string;
+  author_id?: string;
 };
 
 export const HEAVY_DIRS = new Set([

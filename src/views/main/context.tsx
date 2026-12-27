@@ -45,6 +45,8 @@ export type MainModel = {
   closeServers: MainFn;
   closeSettings: MainFn;
   closeUsage: MainFn;
+  createCaptain: MainFn;
+  updateCaptain: MainFn;
   closeDocs: MainFn;
   collapsedProjects: any;
   composerDockRef: any;

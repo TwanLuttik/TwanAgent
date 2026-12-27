@@ -121,12 +121,15 @@ export function ProjectMark({
   remote = false,
   refresh = 0,
   active = false,
+  cover = false,
   className = "size-3.5",
 }: {
   path: string;
   remote?: boolean;
   refresh?: number;
   active?: boolean;
+  /** Fill a parent frame. The parent clips the corners. */
+  cover?: boolean;
   className?: string;
 }) {
   const logo = useProjectLogo(path, remote, refresh);
@@ -135,7 +138,12 @@ export function ProjectMark({
     setFailed(false);
   }, [logo, refresh]);
   if (!logo || failed) {
-    return <Symbol name="folder.fill" className={`${className} shrink-0 ${active ? "text-accent" : "text-muted"}`} />;
+    return (
+      <Symbol
+        name="folder.fill"
+        className={`shrink-0 ${cover ? "size-4" : className} ${active ? "text-accent" : "text-muted"}`}
+      />
+    );
   }
   return (
     <img
@@ -143,7 +151,11 @@ export function ProjectMark({
       alt=""
       draggable={false}
       onError={() => setFailed(true)}
-      className={`${className} shrink-0 rounded-[3px] object-contain`}
+      className={
+        cover
+          ? "size-full shrink-0 object-cover"
+          : `${className} shrink-0 rounded-[3px] object-contain`
+      }
     />
   );
 }

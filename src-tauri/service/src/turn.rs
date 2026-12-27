@@ -267,7 +267,7 @@ pub fn run_scripted_turn(
         Err(err) => return Err(err),
     };
     remember_turn_models(&mut conversation, request);
-    if !request.already_prompted {
+    if !request.already_prompted && !prompt_already_waiting(&conversation.messages, prompt) {
         conversation
             .messages
             .push(json!({ "role": "user", "content": prompt }));
@@ -297,7 +297,22 @@ pub fn run_scripted_turn(
                     &request.model,
                     Some(json!([{ "id": id, "name": name, "arguments": arguments }])),
                 ));
-                let result = dispatch(workspace, &host, &request.permission, &name, &arguments)?;
+                let result = match crate::captain::intercept(service, &conversation, &name, &arguments)?
+                {
+                    Some(crate::captain::Early::Assigned(child)) => {
+                        format!("Assigned {} ({})", child.title, child.id)
+                    }
+                    Some(crate::captain::Early::Text(text)) => text,
+                    Some(crate::captain::Early::Pause { question, options: _ }) => {
+                        conversation
+                            .messages
+                            .push(crate::captain::question_message(&question));
+                        conversation.updated_at = now();
+                        service.save_conversation(&conversation)?;
+                        return Ok(conversation);
+                    }
+                    None => dispatch(workspace, &host, &request.permission, &name, &arguments)?,
+                };
                 let images = take_tool_images(&host, &id);
                 conversation.messages.push(tool_message(&id, &result, images));
             }
@@ -361,6 +376,47 @@ pub fn run_live_turn_gated(
     // open the home catalog or hold the turn on those servers.
     let project = service.project.clone();
     let conversation_id = request.conversation_id.clone();
+    let child_ask = ask.clone();
+    let child_keys = keys.clone();
+    let child_cancel = cancel.clone();
+    let child_model = model_id(request).to_string();
+    let child_effort = request.effort.clone();
+    let child_tier = request.service_tier.clone();
+    let mut drive_child = move |child_id: &str| {
+        let child = service.get_conversation(child_id)?;
+        let model = child
+            .model
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| child_model.clone());
+        let effort = child
+            .effort
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| child_effort.clone());
+        let keys = child_keys.clone();
+        let cancel = child_cancel.clone();
+        let passed_cancel = cancel.clone();
+        let tier = child_tier.clone();
+        crate::captain::drive_teammate_with(
+            service,
+            workspace,
+            child_id,
+            &mut |messages, on_delta| {
+                model::run_round(
+                    &keys,
+                    &model,
+                    &effort,
+                    &tier,
+                    messages,
+                    cancel.as_deref(),
+                    on_delta,
+                )
+            },
+            child_ask.clone(),
+            passed_cancel,
+        )
+    };
     let mut session = None;
     let mut prepare = move || {
         if session.is_some() {
@@ -373,7 +429,7 @@ pub fn run_live_turn_gated(
             &home,
         ));
     };
-    run_live_turn_with(
+    run_live_turn_driven(
         service,
         request,
         workspace,
@@ -393,6 +449,7 @@ pub fn run_live_turn_gated(
         cancel.clone(),
         on_event,
         Some(&mut prepare),
+        Some(&mut drive_child),
     )
 }
 
@@ -407,8 +464,37 @@ pub fn run_live_turn_with(
     ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
     extra: Option<ExtraHook>,
     cancel: Option<Arc<AtomicBool>>,
+    on_event: impl FnMut(TurnEvent),
+    prepare: Option<&mut dyn FnMut()>,
+) -> Result<Conversation> {
+    run_live_turn_driven(
+        service,
+        request,
+        workspace,
+        complete,
+        ask,
+        extra,
+        cancel,
+        on_event,
+        prepare,
+        None,
+    )
+}
+
+pub fn run_live_turn_driven(
+    service: &ProjectService,
+    request: &TurnRequest,
+    workspace: &dyn Workspace,
+    complete: &mut dyn FnMut(
+        &[serde_json::Value],
+        &mut dyn FnMut(&str),
+    ) -> Result<crate::model::Round>,
+    ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+    extra: Option<ExtraHook>,
+    cancel: Option<Arc<AtomicBool>>,
     mut on_event: impl FnMut(TurnEvent),
     mut prepare: Option<&mut dyn FnMut()>,
+    mut drive: Option<&mut dyn FnMut(&str) -> Result<String>>,
 ) -> Result<Conversation> {
     let prompt = request.prompt.trim();
     if prompt.is_empty() {
@@ -425,10 +511,15 @@ pub fn run_live_turn_with(
     };
     remember_turn_models(&mut conversation, request);
     let mut saved_len = conversation.messages.len();
-    if !request.already_prompted {
-        conversation
-            .messages
-            .push(json!({ "role": "user", "content": prompt }));
+    let answered = conversation.kind == "captain"
+        && crate::captain::settle_ask(&mut conversation.messages, prompt);
+    if !answered && !request.already_prompted && !prompt_already_waiting(&conversation.messages, prompt) {
+        let mut message = json!({ "role": "user", "content": prompt });
+        if conversation.kind == "captain" {
+            message["author_kind"] = json!("user");
+            message["finishedAt"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        }
+        conversation.messages.push(message);
     }
     if conversation.title.is_empty() || conversation.title == "New chat" {
         conversation.title = title_from(prompt);
@@ -710,6 +801,50 @@ pub fn run_live_turn_with(
                     ));
                     outputs.push(None);
                     continue;
+                }
+            }
+            if let Some(early) =
+                crate::captain::intercept(service, &conversation, &call.name, &call.arguments)?
+            {
+                match early {
+                    crate::captain::Early::Text(text) => {
+                        outputs.push(Some(cap_tool_text(&text)));
+                        continue;
+                    }
+                    crate::captain::Early::Assigned(child) => {
+                        service.save_conversation(&conversation)?;
+                        emit_saved(&conversation, &mut saved_len, &mut on_event);
+                        let summary = if let Some(drive) = drive.as_mut() {
+                            let summary = drive(&child.id)?;
+                            let fresh = service.get_conversation(&conversation.id)?;
+                            conversation.messages = fresh.messages;
+                            summary
+                        } else {
+                            format!("Assigned {} ({})", child.title, child.id)
+                        };
+                        outputs.push(Some(cap_tool_text(&summary)));
+                        continue;
+                    }
+                    crate::captain::Early::Pause { question, options } => {
+                        for (done, content) in round.tool_calls.iter().zip(&outputs) {
+                            let Some(stored) = content else {
+                                continue;
+                            };
+                            let images = take_tool_images(&host, &done.id);
+                            conversation
+                                .messages
+                                .push(tool_message(&done.id, stored, images));
+                        }
+                        conversation
+                            .messages
+                            .push(crate::captain::question_message(&question));
+                        remember_compaction(&mut conversation, &compaction);
+                        conversation.updated_at = now();
+                        service.save_conversation(&conversation)?;
+                        emit_saved(&conversation, &mut saved_len, &mut on_event);
+                        on_event(TurnEvent::NeedsUser { question, options });
+                        return Ok(conversation);
+                    }
                 }
             }
             if let Ok(mut slot) = host.call_id.lock() {
@@ -1099,6 +1234,24 @@ fn with_content_blocks(
         message["content_blocks"] = serde_json::Value::Array(blocks.to_vec());
     }
     message
+}
+
+/// The desktop saves the prompt before the turn. Do not store that same line again.
+fn prompt_already_waiting(messages: &[serde_json::Value], prompt: &str) -> bool {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return false;
+    }
+    let Some(last) = messages.last() else {
+        return false;
+    };
+    last.get("role").and_then(|value| value.as_str()) == Some("user")
+        && last
+            .get("content")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            == prompt
 }
 
 fn refreshes(name: &str, result: &str) -> bool {
@@ -1544,6 +1697,51 @@ mod tests {
         assert_eq!(loaded.messages.len(), 4);
         let workspace = LocalWorkspace { root: project };
         assert_eq!(workspace.read("note.txt").unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_prompt_already_saved_is_not_appended_again() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let service = ProjectService::open(&project, root.path().join("store")).unwrap();
+        stored_chat(
+            &service,
+            vec![json!({ "role": "user", "content": "Hey captain" })],
+            10,
+            500_000,
+        );
+        let saved = run_live_turn_with(
+            &service,
+            &TurnRequest {
+                conversation_id: "c1".into(),
+                prompt: "Hey captain".into(),
+                model: "grok-4".into(),
+                effort: String::new(),
+                permission: "approve-all".into(),
+                project: String::new(),
+                context_window: Some(500_000),
+                service_tier: String::new(),
+                models_used: Vec::new(),
+                already_prompted: false,
+            },
+            &LocalWorkspace { root: project },
+            &mut |_messages: &[Value], _on_delta: &mut dyn FnMut(&str)| Ok(text_round("On main.")),
+            None,
+            None,
+            None,
+            |_| {},
+            None,
+        )
+        .unwrap();
+        let users = saved
+            .messages
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .count();
+        assert_eq!(users, 1);
+        assert_eq!(message_text(&saved.messages[0]), "Hey captain");
+        assert_eq!(message_text(saved.messages.last().unwrap()), "On main.");
     }
 
     #[test]

@@ -73,6 +73,7 @@ export const Workspace = memo(function Workspace({
   onRefresh,
   onOpenWorkspace,
   onCollapse,
+  onShowTeam,
   pending = false,
   caption,
 }: {
@@ -82,6 +83,8 @@ export const Workspace = memo(function Workspace({
   onRefresh?: () => void;
   onOpenWorkspace?: (path: string) => void;
   onCollapse?: () => void;
+  /** Shown while a captain chat has switched this pane to files. */
+  onShowTeam?: () => void;
   /** The project is still opening. Keep the pane frame and cover its contents. */
   pending?: boolean;
   /** Window caption buttons, when this pane owns the top-right of the window. */
@@ -712,7 +715,7 @@ export const Workspace = memo(function Workspace({
       ref={asideRef}
       className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-transparent"
     >
-      <PaneTabs pane={pane} onChange={setPane} onAdd={addKind} onCollapse={onCollapse} caption={caption} />
+      <PaneTabs pane={pane} onChange={setPane} onAdd={addKind} onCollapse={onCollapse} onShowTeam={onShowTeam} caption={caption} />
       <div className="relative flex min-h-0 flex-1 rounded-tl-[12px] rounded-tr-[12px] border border-line/35 bg-canvas">
       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[11px] rounded-tr-[11px]">
       <div

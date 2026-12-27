@@ -12,14 +12,12 @@ export function useDialogMotion(
   overlay: RefObject<HTMLElement | null>,
   panel: RefObject<HTMLElement | null>,
 ) {
-  const exitShell = useRef<HTMLElement | null>(null);
+  const alive = useRef(false);
   useLayoutEffect(() => {
     const overlayNode = overlay.current;
     const panelNode = panel.current;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // Strict Mode runs this cleanup once on mount. Drop that copy before paint.
-    exitShell.current?.remove();
-    exitShell.current = null;
+    alive.current = true;
     if (!reduce && overlayNode) {
       overlayNode.animate([{ opacity: 0 }, { opacity: 1 }], {
         duration: ENTER_MS,
@@ -35,12 +33,15 @@ export function useDialogMotion(
       );
     }
     return () => {
+      alive.current = false;
       if (reduce || !overlayNode) return;
-      // The cleanup runs while the dialog is still in the page. Keep a copy,
-      // let it paint, then fade it. Starting the fade in this same turn ends
-      // on the first paint in WebKit, so the close looks instant.
+      // Parents unmount the dialog immediately. A copy has to paint once at
+      // full opacity before the fade, or WebKit samples the finished frame
+      // and the close looks instant. Strict Mode's extra cleanup sets alive
+      // again before the microtask, so that copy never paints.
       const shell = overlayNode.cloneNode(true) as HTMLElement;
       shell.style.pointerEvents = "none";
+      shell.style.visibility = "hidden";
       shell.style.opacity = "1";
       shell.setAttribute("aria-hidden", "true");
       const face = shell.querySelector("[data-dialog-panel]") as HTMLElement | null;
@@ -49,25 +50,36 @@ export function useDialogMotion(
         face.style.transform = "none";
       }
       document.body.appendChild(shell);
-      exitShell.current = shell;
-      requestAnimationFrame(() => {
-        if (!shell.isConnected) return;
-        exitShell.current = null;
-        const fade = shell.animate([{ opacity: 1 }, { opacity: 0 }], {
-          duration: EXIT_MS,
-          easing: EASE,
-          fill: "forwards",
+      queueMicrotask(() => {
+        if (alive.current || !shell.isConnected) {
+          shell.remove();
+          return;
+        }
+        shell.style.visibility = "visible";
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (alive.current || !shell.isConnected) {
+              shell.remove();
+              return;
+            }
+            const fade = shell.animate([{ opacity: 1 }, { opacity: 0 }], {
+              duration: EXIT_MS,
+              easing: EASE,
+              fill: "forwards",
+            });
+            face?.animate(
+              [
+                { opacity: 1, transform: "translateY(0px) scale(1)" },
+                { opacity: 0, transform: "translateY(6px) scale(0.98)" },
+              ],
+              { duration: EXIT_MS, easing: EASE, fill: "forwards" },
+            );
+            const remove = () => shell.remove();
+            fade.onfinish = remove;
+            fade.oncancel = remove;
+            window.setTimeout(remove, EXIT_MS + 80);
+          });
         });
-        face?.animate(
-          [
-            { opacity: 1, transform: "translateY(0px) scale(1)" },
-            { opacity: 0, transform: "translateY(6px) scale(0.98)" },
-          ],
-          { duration: EXIT_MS, easing: EASE, fill: "forwards" },
-        );
-        const remove = () => shell.remove();
-        fade.onfinish = remove;
-        window.setTimeout(remove, EXIT_MS + 80);
       });
     };
   }, [overlay, panel]);

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ProjectGroupRow } from "../lib/all-projects";
+import { isGlobalCaptainHome } from "../lib/captain-profile";
 import { folderName, projectKey, type ChatImage, type ProjectRow } from "../lib/core";
 import { applyMention, filterMentionFiles, mentionAtCursor, type MentionFile } from "../lib/mention";
 import {
@@ -845,7 +846,9 @@ export function Composer({
               title={workspace}
               className="pointer-events-none max-w-[9rem] select-none truncate px-1.5 text-[11px] text-muted"
             >
-              {projects?.find((row) => projectKey(row.path) === projectKey(workspace))?.name || folderName(workspace)}
+              {isGlobalCaptainHome(workspace)
+                ? "No project"
+                : projects?.find((row) => projectKey(row.path) === projectKey(workspace))?.name || folderName(workspace)}
             </span>
           ) : null}
           <AnimatePresence initial={false}>

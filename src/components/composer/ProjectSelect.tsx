@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
 import { projectMenuRows, type ProjectGroupRow } from "../../lib/all-projects";
+import { isGlobalCaptainHome } from "../../lib/captain-profile";
 import {
   folderName,
   isExistingProjectName,
@@ -50,7 +51,9 @@ export function ProjectSelect({
   const count = shown.length + 1;
   const cursorIndex = count === 0 ? 0 : Math.max(0, Math.min(cursor, count - 1));
   const current = projects.find((row) => projectKey(row.path) === projectKey(workspace));
-  const label = current?.name || (workspace ? folderName(workspace) : "Project");
+  const label = isGlobalCaptainHome(workspace)
+    ? "No project"
+    : current?.name || (workspace ? folderName(workspace) : "Project");
   const hereRemote = Boolean(current?.remote);
 
   useLayoutEffect(() => {

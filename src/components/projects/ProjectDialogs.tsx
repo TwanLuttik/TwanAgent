@@ -12,6 +12,7 @@ export function ProjectContextMenu({
   name,
   path,
   onNewChat,
+  onCaptain,
   onFavorite,
   favorite = false,
   onSettings,
@@ -29,6 +30,7 @@ export function ProjectContextMenu({
   name: string;
   path?: string;
   onNewChat?: () => void;
+  onCaptain?: () => void;
   onFavorite?: () => void;
   favorite?: boolean;
   onSettings?: () => void;
@@ -41,12 +43,13 @@ export function ProjectContextMenu({
   onAddTo?: (groupPath: string) => void;
   removeLabel?: string;
 }) {
-  const hasActions = Boolean(onNewChat || onFavorite || onSettings);
+  const hasActions = Boolean(onNewChat || onCaptain || onFavorite || onSettings);
   const hasPlace = Boolean(onReveal || onLocate || path);
   const hasOrganize = Boolean(onGroup || (addTargets && addTargets.length > 0));
   return (
     <AnchoredMenu x={x} y={y} label={name}>
       {onNewChat ? <MenuItem onClick={onNewChat}>New chat</MenuItem> : null}
+      {onCaptain ? <MenuItem onClick={onCaptain}>Captain</MenuItem> : null}
       {onFavorite ? <MenuItem onClick={onFavorite}>{favorite ? "Unfavorite" : "Favorite"}</MenuItem> : null}
       {onSettings ? <MenuItem onClick={onSettings}>Settings</MenuItem> : null}
       {hasActions && hasPlace ? <MenuSeparator /> : null}

@@ -10,13 +10,16 @@ import {
   loadMarkdownOpenMode,
   loadPerfOverlay,
   loadScreenshotSize,
+  clampSidebarRecentDays,
   loadSidebarAccountUsage,
+  loadSidebarRecentDays,
   loadSpaceCorner,
   loadSpaceCornerImage,
   loadSpaceCornerScene,
   loadWrapLines,
   saveMarkdownOpenMode,
   saveSidebarAccountUsage,
+  saveSidebarRecentDays,
   setDesignV2,
   setExpandEdits,
   setFileHoverCard,
@@ -56,6 +59,7 @@ export function AppearancePane() {
   const [wrapLines, setWrapLinesOn] = useState(() => loadWrapLines());
   const [markdownOpen, setMarkdownOpen] = useState<MarkdownOpenMode>(() => loadMarkdownOpenMode());
   const [accountUsage, setAccountUsage] = useState<SidebarAccountUsageMode>(() => loadSidebarAccountUsage());
+  const [recentDays, setRecentDays] = useState(() => String(loadSidebarRecentDays()));
   const [screenshotSize, setScreenshotSizeOn] = useState<ScreenshotSize>(() => loadScreenshotSize());
 
   return (
@@ -66,7 +70,39 @@ export function AppearancePane() {
         </Block>
       </Group>
 
-      <Group title="Sidebar" text="What sits in the sidebar besides the project list.">
+      <Group title="Sidebar" text="How far back the chat list goes, and what sits under it.">
+        <Block>
+          <div className="flex items-center gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-medium text-ink">Recent chats</div>
+              <div className="mt-0.5 text-[12px] leading-snug text-muted">
+                Show chats from the last few days, plus any that are open or still running. Search still finds older ones.
+              </div>
+            </div>
+            <label className="flex shrink-0 items-center gap-2 text-[12px] text-muted">
+              <input
+                type="number"
+                min={1}
+                max={365}
+                inputMode="numeric"
+                aria-label="Recent chats, in days"
+                value={recentDays}
+                onChange={(event) => setRecentDays(event.target.value)}
+                onBlur={() => {
+                  const next = clampSidebarRecentDays(Number(recentDays));
+                  setRecentDays(String(next));
+                  saveSidebarRecentDays(next);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  event.currentTarget.blur();
+                }}
+                className={`${fieldClass} w-16 text-center`}
+              />
+              days
+            </label>
+          </div>
+        </Block>
         <Choice
           title="Account usage"
           text="Plans and rate limits under Usage. Minimized is one line per account."

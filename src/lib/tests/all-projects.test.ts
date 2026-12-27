@@ -43,6 +43,12 @@ import {
   visibleConversations,
   isProjectChat,
   sidebarThreads,
+  recentSidebarThreads,
+  sidebarAgeSections,
+  sidebarMoveBack,
+  sidebarMoveToPast,
+  sidebarStay,
+  EMPTY_SIDEBAR_CHAT_HOLD,
   threadOpenPath,
   withRemoteServers,
   nextTopSort,
@@ -1181,6 +1187,70 @@ describe("sidebar threads", () => {
       rows.map((row) => [row.path, row.title]),
       [["/work/notes", "On Notes"]],
     );
+  });
+
+  it("keeps a running chat and anything updated inside the recent window", () => {
+    const now = Date.parse("2026-04-10T00:00:00Z");
+    const day = 24 * 60 * 60 * 1000;
+    const rows = [
+      { id: "fresh", updatedAt: new Date(now - day).toISOString() },
+      { id: "edge", updatedAt: new Date(now - 2 * day).toISOString() },
+      { id: "old", updatedAt: new Date(now - 2 * day - 1).toISOString() },
+      { id: "running", updatedAt: new Date(now - 20 * day).toISOString() },
+      { id: "blank", updatedAt: "" },
+    ];
+    assert.deepEqual(
+      recentSidebarThreads(rows, { now, days: 2, activeIds: new Set(["running"]) }).map((row) => row.id),
+      ["fresh", "edge", "running"],
+    );
+  });
+
+  it("keeps older chats in a past section, and can bring one back or leave it active", () => {
+    const now = Date.parse("2026-04-10T00:00:00Z");
+    const day = 24 * 60 * 60 * 1000;
+    const rows = [
+      { id: "fresh", updatedAt: new Date(now - day).toISOString() },
+      { id: "old", updatedAt: new Date(now - 10 * day).toISOString() },
+    ];
+    const empty = { stay: [], returned: {}, parked: {} };
+    assert.deepEqual(
+      sidebarAgeSections(rows, { now, days: 2, hold: empty }).past.map((row) => row.id),
+      ["old"],
+    );
+    const stayed = sidebarStay(empty, "old", true);
+    assert.deepEqual(sidebarAgeSections(rows, { now, days: 2, hold: stayed }).active.map((row) => row.id), [
+      "fresh",
+      "old",
+    ]);
+    const brought = sidebarMoveBack(empty, "old", now);
+    assert.deepEqual(sidebarAgeSections(rows, { now, days: 2, hold: brought }).active.map((row) => row.id), [
+      "fresh",
+      "old",
+    ]);
+    assert.deepEqual(
+      sidebarAgeSections(rows, { now: now + 3 * day, days: 2, hold: brought }).past.map((row) => row.id),
+      ["fresh", "old"],
+    );
+    const parked = sidebarMoveToPast(empty, "fresh", now);
+    assert.deepEqual(sidebarAgeSections(rows, { now, days: 2, hold: parked }).past.map((row) => row.id), [
+      "fresh",
+      "old",
+    ]);
+  });
+
+  it("marks a captain thread so the sidebar can lift it out of the chat list", () => {
+    const rows = sidebarThreads([
+      {
+        name: "Notes",
+        path: "/work/notes",
+        conversations: [
+          { ...chat("talk"), title: "Talk" },
+          { ...chat("lead"), title: "Lead", kind: "captain" },
+        ],
+      },
+    ]);
+    assert.equal(rows.find((row) => row.id === "lead")?.kind, "captain");
+    assert.equal(rows.find((row) => row.id === "talk")?.kind, undefined);
   });
 
   it("keeps the model and whether the project is on a server", () => {

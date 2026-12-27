@@ -136,17 +136,20 @@ export function WorktreeContextMenu({
   y,
   name,
   onNewChat,
+  onCaptain,
   onDelete,
 }: {
   x: number;
   y: number;
   name: string;
   onNewChat: () => void;
+  onCaptain?: () => void;
   onDelete?: () => void;
 }) {
   return (
     <AnchoredMenu x={x} y={y} label={name}>
       <MenuItem onClick={onNewChat}>New chat</MenuItem>
+      {onCaptain ? <MenuItem onClick={onCaptain}>Captain</MenuItem> : null}
       {onDelete ? (
         <>
           <MenuSeparator />

@@ -110,6 +110,8 @@ export type SidebarThread = {
    * row stays selected without sending the user back to the main project.
    */
   homes?: string[];
+  /** Set when this row is a captain, so the sidebar can keep it out of the chat list. */
+  kind?: string;
 };
 
 type ThreadSource = {
@@ -178,6 +180,7 @@ function listedSidebarChat(source: ThreadSource, row: ThreadSource["conversation
     modelsUsed: (row.models_used ?? []).map((id) => id.trim()).filter(Boolean),
     server: threadServer(source),
     homes: [source.path],
+    ...(row.kind === "captain" ? { kind: "captain" } : {}),
     ...threadMachine(source),
   };
 }
@@ -198,6 +201,7 @@ function refreshListedChat(item: ListedSidebarChat, row: ThreadSource["conversat
   if (model) item.model = model;
   const used = (row.models_used ?? []).map((id) => id.trim()).filter(Boolean);
   if (used.length) item.modelsUsed = used;
+  if (row.kind === "captain") item.kind = "captain";
 }
 
 /**
@@ -254,6 +258,101 @@ export function sidebarThreads(groups: readonly ThreadSource[], extra: readonly 
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return items;
+}
+
+const SIDEBAR_DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A running or open chat stays on the list. Everything else has to have been
+ * updated inside the recent window. Order is left as given.
+ */
+export function recentSidebarThreads<T extends { id: string; updatedAt: string }>(
+  threads: readonly T[],
+  options: { now: number; days: number; activeIds?: ReadonlySet<string> },
+): T[] {
+  return sidebarAgeSections(threads, options).active;
+}
+
+/** Chats kept up top, brought back for another window, or sent to the past section early. */
+export type SidebarChatHold = {
+  stay: readonly string[];
+  returned: Readonly<Record<string, number>>;
+  parked: Readonly<Record<string, number>>;
+};
+
+export const EMPTY_SIDEBAR_CHAT_HOLD: SidebarChatHold = { stay: [], returned: {}, parked: {} };
+
+/**
+ * The recent window stays on top. Older chats fall into `past`.
+ * A stayed chat never falls. Parking sends a chat to `past` until a newer update,
+ * even when it is open. Moving one back keeps it on top for another window.
+ * A running or open chat stays on top unless it was parked.
+ */
+export function sidebarAgeSections<T extends { id: string; updatedAt: string }>(
+  threads: readonly T[],
+  options: { now: number; days: number; activeIds?: ReadonlySet<string>; hold?: SidebarChatHold },
+): { active: T[]; past: T[] } {
+  const windowMs = options.days * SIDEBAR_DAY_MS;
+  const hold = options.hold ?? EMPTY_SIDEBAR_CHAT_HOLD;
+  const staying = new Set(hold.stay);
+  const active: T[] = [];
+  const past: T[] = [];
+  for (const row of threads) {
+    if (sidebarChatIsActive(row, options.now, windowMs, options.activeIds, staying, hold)) active.push(row);
+    else past.push(row);
+  }
+  return { active, past };
+}
+
+function sidebarChatIsActive(
+  row: { id: string; updatedAt: string },
+  now: number,
+  windowMs: number,
+  activeIds: ReadonlySet<string> | undefined,
+  staying: ReadonlySet<string>,
+  hold: SidebarChatHold,
+): boolean {
+  if (staying.has(row.id)) return true;
+  const stamp = Date.parse(row.updatedAt);
+  const parkedAt = hold.parked[row.id];
+  if (Number.isFinite(parkedAt) && (!Number.isFinite(stamp) || stamp <= parkedAt)) return false;
+  if (activeIds?.has(row.id)) return true;
+  if (Number.isFinite(stamp) && now - stamp <= windowMs) return true;
+  const returnedAt = hold.returned[row.id];
+  return Number.isFinite(returnedAt) && now - returnedAt <= windowMs;
+}
+
+/** Keep this chat in the active list after the window has passed. */
+export function sidebarStay(hold: SidebarChatHold, id: string, on: boolean): SidebarChatHold {
+  const stay = hold.stay.filter((item) => item !== id);
+  if (on) stay.push(id);
+  const returned = { ...hold.returned };
+  const parked = { ...hold.parked };
+  delete returned[id];
+  delete parked[id];
+  return { stay, returned, parked };
+}
+
+/** Bring a past chat back to the active list for another window. */
+export function sidebarMoveBack(hold: SidebarChatHold, id: string, now: number): SidebarChatHold {
+  const parked = { ...hold.parked };
+  delete parked[id];
+  return {
+    stay: hold.stay.filter((item) => item !== id),
+    returned: { ...hold.returned, [id]: now },
+    parked,
+  };
+}
+
+/** Put a chat in the past section even though it is still inside the window. */
+export function sidebarMoveToPast(hold: SidebarChatHold, id: string, now: number): SidebarChatHold {
+  const returned = { ...hold.returned };
+  delete returned[id];
+  return {
+    stay: hold.stay.filter((item) => item !== id),
+    returned,
+    parked: { ...hold.parked, [id]: now },
+  };
 }
 
 /** Open the chat where the user already is when that folder lists it. Otherwise open the project that owns it. */

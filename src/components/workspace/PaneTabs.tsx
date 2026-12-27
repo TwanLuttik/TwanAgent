@@ -32,12 +32,15 @@ export function PaneTabs({
   onChange,
   onAdd,
   onCollapse,
+  onShowTeam,
   caption,
 }: {
   pane: PaneState;
   onChange: (next: PaneState) => void;
   onAdd: (kind: PaneKind) => void;
   onCollapse?: () => void;
+  /** Captain chats can leave the file pane and come back to the team. */
+  onShowTeam?: () => void;
   /** Window caption buttons. They sit at the end of this header when the pane owns the top-right corner. */
   caption?: ReactNode;
 }) {
@@ -68,6 +71,16 @@ export function PaneTabs({
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-1.5 pr-4" data-tauri-drag-region>
+      {onShowTeam ? (
+        <button
+          type="button"
+          onClick={onShowTeam}
+          className="ml-2 shrink-0 cursor-pointer rounded-[7px] px-2 py-1 text-[13px] font-medium text-muted hover:bg-wash hover:text-ink"
+          data-tauri-drag-region="false"
+        >
+          Team
+        </button>
+      ) : null}
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}

@@ -5,6 +5,7 @@
 //! Tools run here, next to the files. The GUI only renders what comes back.
 
 pub mod capabilities;
+pub mod captain;
 mod codec;
 pub mod compact;
 mod error;
@@ -47,7 +48,8 @@ pub use session::serve;
 pub use store::{ChatUsage, Compaction, Conversation, ConversationSummary, Journey, SidebarItem};
 pub use turn::{
     bare_status_error, budget_fit, budget_recover, fold_steps, provider_retry_pause,
-    provider_retry_status, run_live_turn_with, transient_provider_error, ExtraOutput, Fit, FoldStep,
+    provider_retry_status, run_live_turn_driven, run_live_turn_with, transient_provider_error,
+    ExtraOutput, Fit, FoldStep,
     ModelStep, ScriptedModel, TurnGate, TurnRequest,
 };
 
@@ -92,6 +94,11 @@ pub enum TurnEvent {
     ShellApproval {
         command: String,
         description: String,
+    },
+    /// The captain is waiting for a person. The turn is not done.
+    NeedsUser {
+        question: String,
+        options: Vec<String>,
     },
 }
 
@@ -146,8 +153,14 @@ impl ProjectService {
     }
 
     pub fn save_conversation(&self, conversation: &Conversation) -> Result<()> {
+        let mut owned = conversation.clone();
+        if owned.kind == "captain" {
+            if let Ok(disk) = self.get_conversation(&owned.id) {
+                captain::keep_member_posts(&mut owned.messages, &disk.messages);
+            }
+        }
         store::with_conn(&self.store_dir, |conn| {
-            store::save_conversation(conn, conversation)
+            store::save_conversation(conn, &owned)
         })
     }
 

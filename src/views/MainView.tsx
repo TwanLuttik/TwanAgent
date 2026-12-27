@@ -1095,14 +1095,15 @@ export function MainView() {
     },
     openTabs: openStrip.items,
     tabHomesRef,
-    rememberTabHome: (id: string, path: string) => {
+    rememberTabHome: (id: string, path: string, force = false) => {
       if (!id || !path) return;
       const current = tabHomesRef.current[id];
       if (current === path) return;
       // A chat already filed under another project stays there. A different
       // spelling of the same folder is replaced, so the lowercase path does not stick.
       // A linked checkout of the same repo is still that chat's folder.
-      if (current && projectKey(current) !== projectKey(path)) {
+      // Captain settings pass force when the user picks a new project.
+      if (!force && current && projectKey(current) !== projectKey(path)) {
         const listed = worktreeListsFor(path);
         const sameRepo = listed.length > 0 && worktreeRepoKey(current, listed) === worktreeRepoKey(path, listed);
         if (!sameRepo) return;
@@ -1142,6 +1143,8 @@ export function MainView() {
     applyWorkspace,
     assignDraftProject,
     startNewChat,
+    createCaptain,
+    updateCaptain,
     openSidebarChat,
     openProjectFromSidebar,
     switchToProject,
@@ -2090,6 +2093,8 @@ export function MainView() {
     skillBusy,
     skills,
     startNewChat,
+    createCaptain,
+    updateCaptain,
     subagents,
     toggleMcpServer,
     toggleProjectCollapsed,

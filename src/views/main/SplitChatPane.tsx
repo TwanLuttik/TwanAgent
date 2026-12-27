@@ -13,6 +13,9 @@ import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnS
 import { rememberSplitPane, splitGroupForChat, splitPaneCache, subscribeSplitPanes } from "../../lib/split-pane";
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
+import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
+import { CaptainChannel } from "../../components/CaptainChannel";
+import { CaptainLive } from "./CaptainConversation";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
 
 export function SplitRow({ ids }: { ids: string[] }) {
@@ -83,6 +86,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     closePendingEdit,
     conversations,
     openChat,
+    answerShell,
+    shellWaits,
     subagents,
     editingPending,
     fileDrag,
@@ -419,6 +424,47 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
         }}
       >
         <div className={`relative mx-auto w-full min-w-0 max-w-[720px] px-4 ${subagentParent ? "pt-14" : "pt-5"}`}>
+          {conversations.find((row: { id: string; kind?: string | null }) => row.id === chatId)?.kind === "captain" ? (
+            active ? (
+              <CaptainLive
+                chatId={chatId}
+                messages={messages}
+                shell={channelShell(
+                  channelItems(messages),
+                  shellWaits,
+                  conversations
+                    .filter((row: { id: string; parent_id?: string | null }) => row.parent_id === chatId)
+                    .map((row: { id: string }) => row.id),
+                )}
+                onOpenTeammate={(id) => focusCaptainMember(chatId, id)}
+                onAnswer={(text) => {
+                  void send(chatId, text);
+                }}
+                onShell={(approved, id) => answerShell(approved, id || chatId)}
+                activeRunning={activeRunning}
+                activity={runningTurns[chatId]?.activity}
+                startedAt={runningTurnStartedAt(runningTurns, chatId)}
+              />
+            ) : (
+              <CaptainChannel
+                chatId={chatId}
+                messages={messages}
+                streamText={stream.streamText}
+                shell={channelShell(
+                  channelItems(messages),
+                  shellWaits,
+                  conversations
+                    .filter((row: { id: string; parent_id?: string | null }) => row.parent_id === chatId)
+                    .map((row: { id: string }) => row.id),
+                )}
+                onOpenTeammate={(id) => focusCaptainMember(chatId, id)}
+                onAnswer={(text) => {
+                  void send(chatId, text);
+                }}
+                onShell={(approved, id) => answerShell(approved, id || chatId)}
+              />
+            )
+          ) : (
           <LiveTranscript
             key={chatId}
             messages={messages}
@@ -472,6 +518,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
                 : undefined
             }
           />
+          )
+          }
           {queued.map((item: PendingMessage, i: number) => (
             <PendingUserMessage
               key={`${chatId}-${i}`}

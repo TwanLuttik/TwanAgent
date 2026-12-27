@@ -293,7 +293,8 @@ pub fn submit_streaming<W: Write>(
                         | TurnEvent::Tool { .. }
                         | TurnEvent::Refresh
                         | TurnEvent::Reply(_)
-                        | TurnEvent::Saved { .. } => return,
+                        | TurnEvent::Saved { .. }
+                        | TurnEvent::NeedsUser { .. } => return,
                     };
                     if !record_live(&live_dir, &chat_id, turn_epoch, &frame) {
                         return;

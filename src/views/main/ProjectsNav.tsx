@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { CaptainAvatar } from "../../components/CaptainAvatar";
+import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
+import { Button, Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui";
 import { AccountUsageRow } from "../../components/AccountUsageRow";
 import { PortsPill } from "../../components/PortsPill";
+import { ProjectMark } from "../../components/ProjectMark";
 import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
 import { isMacOS } from "../../components/WindowButtons";
-import { isSameProject, matchesSidebarQuery, sidebarActivity, sidebarFocusPath, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
+import { isSameProject, matchesSidebarQuery, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
 import { conversationActivityLabel, folderName, projectKey, type ChatMessage } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
-import { loadSidebarList, saveSidebarList, type SidebarList } from "../../lib/prefs";
+import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarRecentDays, saveSidebarChatHold, subscribeSidebarChatHold } from "../../lib/prefs";
 import { projectGitKey, projectGitLabel, sameGitLabels, type ProjectGit } from "../../lib/project-git";
 import { publishProjectGroups } from "../../lib/project-groups";
 import { sidebarTodoBadge, todosInLatestTurn, type TodoBadge } from "../../lib/todo";
@@ -15,17 +19,19 @@ import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { GitWorktree } from "../../lib/tauri.ts";
 import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, recallWorktreeChat, subscribeWorktreeLists, withLiveWorktreeChats, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeChatsForThreads, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
+import { captainRemovalIds, splitCaptainRows } from "../../lib/captain";
+import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, removeCaptainProfile, subscribeCaptainProfiles, type CaptainIcon } from "../../lib/captain-profile";
+import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
 import { NewChatMenu } from "./AppChrome";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
-import { SidebarProjects } from "./SidebarProjects";
 import { ThreadList } from "./ThreadList";
 import { SidebarSearch } from "./SidebarSearch";
 import { enableUiDebug } from "../../lib/ui-debug";
 import { UiDebugPanel } from "../UiDebugPanel";
 import { UiKitScreen } from "../UiKitScreen";
 import { useAppUpdate } from "../../lib/update-store";
-import { UpdateCheckButton, UpdateNotice, VersionChip } from "./UpdateRow";
+import { UpdateNotice, VersionChip } from "./UpdateRow";
 
 /** A settled thread is archived, including the copy a linked worktree still holds. */
 function settleWorktreeChat(
@@ -47,9 +53,9 @@ function settleWorktreeChat(
 export function ProjectsNav({
   usageHover,
   setUsageHover,
-  archiveOpen,
-  setArchiveOpen,
-  gitByProject,
+  archiveOpen: _archiveOpen,
+  setArchiveOpen: _setArchiveOpen,
+  gitByProject: _gitByProject,
   setGitByProject,
   worktreesByRepo,
   setWorktreesByRepo,
@@ -61,10 +67,10 @@ export function ProjectsNav({
   openUsage,
   openDocs,
   usageTick,
-  focusPath,
-  chatOrder,
-  favoritePaths = [],
-  onToggleFavorite,
+  focusPath: _focusPath,
+  chatOrder: _chatOrder,
+  favoritePaths: _favoritePaths = [],
+  onToggleFavorite: _onToggleFavorite,
 }: {
   usageHover: boolean;
   setUsageHover: (hover: boolean) => void;
@@ -115,13 +121,26 @@ export function ProjectsNav({
   } = useSidebar();
   const fullPage = Boolean(showUsage || projectSettings);
   const [query, setQuery] = useState("");
-  const [list, setList] = useState<SidebarList>(loadSidebarList);
+  const [recentDays, setRecentDays] = useState(loadSidebarRecentDays);
+  const [recentNow, setRecentNow] = useState(() => Date.now());
   const [uiKit, setUiKit] = useState(false);
   const [uiDebug, setUiDebug] = useState(false);
+  const [captainMenu, setCaptainMenu] = useState<{ x: number; y: number; captain: CaptainIcon } | null>(null);
+  const pendingCaptainDelete = useSyncExternalStore(subscribeCreateCaptain, captainDeleteTarget, () => null);
+  const [deletingCaptain, setDeletingCaptain] = useState(false);
   const { dev } = useAppUpdate();
   useEffect(() => {
     if (dev) enableUiDebug();
   }, [dev]);
+  useEffect(() => {
+    const refresh = () => setRecentDays(loadSidebarRecentDays());
+    window.addEventListener(SIDEBAR_RECENT_DAYS_EVENT, refresh);
+    return () => window.removeEventListener(SIDEBAR_RECENT_DAYS_EVENT, refresh);
+  }, []);
+  useEffect(() => {
+    const timer = window.setInterval(() => setRecentNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   void worktreeTick;
   const sidebarGroups = withoutLinkedWorktrees(allProjectGroups);
@@ -143,15 +162,9 @@ export function ProjectsNav({
     });
     return sidebarActivity(allProjectGroups, runningTurns, unseenFinished, extra);
   }, [allProjectGroups, runningTurns, unseenFinished, worktreeChats, worktreeTick]);
-  const activeFocus = list === "projects" ? sidebarFocusPath(focusPath, sidebarGroups) : "";
   const visibleActivity = useMemo(
-    () =>
-      activity.filter(
-        (item) =>
-          (!activeFocus || isSameProject(item.path, activeFocus)) &&
-          matchesSidebarQuery(query, item.title, item.project),
-      ),
-    [activity, query, activeFocus],
+    () => activity.filter((item) => matchesSidebarQuery(query, item.title, item.project)),
+    [activity, query],
   );
   const threads = useMemo(() => {
     void worktreeTick;
@@ -234,7 +247,6 @@ export function ProjectsNav({
     loadGitLabels.current(false);
   }, [gitRows]);
   const gitRefresh = useSyncExternalStore(subscribeFileRefresh, fileRefreshRevision, fileRefreshRevision);
-  const logoRefresh = gitRefresh;
   const seenGitRefresh = useRef(gitRefresh);
   useEffect(() => {
     if (gitRefresh === seenGitRefresh.current) return;
@@ -472,115 +484,265 @@ export function ProjectsNav({
     };
   }, [todoWatch, openTodoKey, setTodoByChat]);
 
+  useEffect(() => {
+    if (!captainMenu) return;
+    function close() {
+      setCaptainMenu(null);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setCaptainMenu(null);
+    }
+    document.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [captainMenu]);
+  const { captains, chats: chatThreads } = splitCaptainRows(threads);
+  const captainProfiles = useSyncExternalStore(subscribeCaptainProfiles, loadCaptainProfiles, loadCaptainProfiles);
+  const captainMarks = captainIcons(captains, captainProfiles);
+  const chatHold = useSyncExternalStore(subscribeSidebarChatHold, loadSidebarChatHold, loadSidebarChatHold);
+  const stayingIds = useMemo(() => new Set(chatHold.stay), [chatHold]);
+  const ageSplit = query.trim()
+    ? null
+    : sidebarAgeSections(chatThreads, {
+        now: recentNow,
+        days: recentDays,
+        activeIds: activeSidebarIds(activeId, openingId, runningTurns),
+        hold: chatHold,
+      });
+  const visibleChats = ageSplit ? ageSplit.active : chatThreads;
+  const pastChats = ageSplit?.past ?? [];
+  function moveThread(id: string, to: "active" | "past") {
+    const now = Date.now();
+    const hold = loadSidebarChatHold();
+    saveSidebarChatHold(to === "active" ? sidebarMoveBack(hold, id, now) : sidebarMoveToPast(hold, id, now));
+  }
+  function stayThread(id: string, on: boolean) {
+    saveSidebarChatHold(sidebarStay(loadSidebarChatHold(), id, on));
+  }
+  function archiveThread(path: string, id: string) {
+    setWorktreeChats((prev) => {
+      const next = settleWorktreeChat(prev, id);
+      if (next !== prev) queueMicrotask(() => publishWorktreeChats(next));
+      return next;
+    });
+    void archiveChats([{ path, id }], true).then((failed: { path: string; id: string }[] | undefined) => {
+      if (!(failed ?? []).some((row) => row.id === id && isSameProject(row.path, path))) return;
+      setWorktreeChats((prev) => {
+        let changed = false;
+        const next: Record<string, ConversationSummary[]> = {};
+        for (const [key, rows] of Object.entries(prev)) {
+          next[key] = rows.map((row) => {
+            if (row.id !== id || row.archived !== true) return row;
+            changed = true;
+            return { ...row, archived: false };
+          });
+        }
+        if (!changed) return prev;
+        queueMicrotask(() => publishWorktreeChats(next));
+        return next;
+      });
+    });
+  }
+  function deleteThread(path: string, id: string): Promise<boolean> {
+    // The checkout list is a second copy. Leaving the id there paints the thread again.
+    const removed: Record<string, ConversationSummary[]> = {};
+    forgetWorktreeChat(id);
+    setWorktreeChats((prev) => {
+      let changed = false;
+      const next: Record<string, ConversationSummary[]> = {};
+      for (const [key, rows] of Object.entries(prev)) {
+        const kept = rows.filter((row) => row.id !== id);
+        if (kept.length !== rows.length) {
+          changed = true;
+          removed[key] = rows.filter((row) => row.id === id);
+        }
+        next[key] = kept;
+      }
+      if (changed) queueMicrotask(() => publishWorktreeChats(next));
+      return changed ? next : prev;
+    });
+    return removeChat(id, path).then((ok: boolean) => {
+      if (ok !== false) return true;
+      recallWorktreeChat(id);
+      setWorktreeChats((prev) => {
+        const next = { ...prev };
+        for (const [key, rows] of Object.entries(removed)) {
+          const have = new Set((next[key] ?? []).map((row) => row.id));
+          next[key] = [...rows.filter((row) => !have.has(row.id)), ...(next[key] ?? [])];
+        }
+        queueMicrotask(() => publishWorktreeChats(next));
+        return next;
+      });
+      return false;
+    });
+  }
+
+  async function confirmDeleteCaptain() {
+    const captain = pendingCaptainDelete;
+    if (!captain || deletingCaptain) return;
+    setDeletingCaptain(true);
+    const path = captainHome(captain.project);
+    try {
+      await api.localTurnStop(captain.id).catch(() => undefined);
+      const listed = await api.listConversations(path).catch(() => [] as ConversationSummary[]);
+      const known = [
+        ...listed,
+        ...liveConversations,
+        ...allProjectGroups.flatMap((group: { conversations?: ConversationSummary[] }) => group.conversations ?? []),
+      ];
+      for (const id of captainRemovalIds(known, captain.id)) {
+        if (id === captain.id) continue;
+        await api.localTurnStop(id).catch(() => undefined);
+        await deleteThread(path, id);
+      }
+      const removed = await deleteThread(path, captain.id);
+      if (!removed) return;
+      removeCaptainProfile(captain.id);
+      if (captainSettingsTarget()?.id === captain.id) setCaptainSettingsOpen(null);
+      setCaptainDeleteTarget(null);
+    } finally {
+      setDeletingCaptain(false);
+    }
+  }
+
   return (
     <>
       {dev && uiKit ? <UiKitScreen onClose={() => setUiKit(false)} /> : null}
       {dev && uiDebug ? <UiDebugPanel onClose={() => setUiDebug(false)} /> : null}
       <SidebarSearch query={query} onQuery={setQuery} />
-      <div className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-1 pb-1">
-        <ListSwitch
-          value={list}
-          onChange={(next) => {
-            setList(next);
-            saveSidebarList(next);
-          }}
+      {captainMarks.length ? (
+        <div className="relative z-20 grid grid-cols-3 gap-1 px-2 pt-1 pb-1">
+          {captainMarks.map((captain) => {
+            const current = captain.id === activeId;
+            return (
+              <button
+                key={captain.id}
+                type="button"
+                title={captain.name}
+                aria-label={captain.name}
+                aria-current={current ? "true" : undefined}
+                onClick={() => void openSidebarChat(captain.path, captain.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setCaptainMenu({ x: event.clientX, y: event.clientY, captain });
+                }}
+                className={`flex min-w-0 cursor-pointer flex-col items-center gap-1 rounded-[8px] px-1 py-1.5 ${
+                  current ? "bg-select" : "hover:bg-wash"
+                }`}
+              >
+                <CaptainAvatar
+                  type={captain.avatar}
+                  color={captain.color}
+                  seed={captain.seed}
+                  className="size-8 rounded-full [image-rendering:pixelated]"
+                />
+                <span className="w-full truncate text-center text-[10px] leading-3 text-muted">{captain.name}</span>
+              </button>
+            );
+          })}
+          {captainMenu ? (
+            <AnchoredMenu x={captainMenu.x} y={captainMenu.y} label={captainMenu.captain.name}>
+              <MenuItem
+                onClick={() => {
+                  const captain = captainMenu.captain;
+                  setCaptainMenu(null);
+                  setCaptainSettingsOpen({
+                    id: captain.id,
+                    name: captain.name,
+                    project: isGlobalCaptainHome(captain.path) ? "" : captain.path,
+                    avatar: captain.avatar,
+                    color: captain.color,
+                    seed: captain.seed,
+                  });
+                }}
+              >
+                Settings
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem
+                danger
+                onClick={() => {
+                  const captain = captainMenu.captain;
+                  setCaptainMenu(null);
+                  setCaptainDeleteTarget({
+                    id: captain.id,
+                    name: captain.name,
+                    project: isGlobalCaptainHome(captain.path) ? "" : captain.path,
+                    avatar: captain.avatar,
+                    color: captain.color,
+                    seed: captain.seed,
+                  });
+                }}
+              >
+                Delete
+              </MenuItem>
+            </AnchoredMenu>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="relative z-20 flex items-center justify-end px-3.5 pt-1 pb-1">
+        <NewChatMenu
+          disabled={false}
+          onNew={() => void startNewChat()}
+          onCaptain={() => void startNewChat("captain")}
         />
-        <NewChatMenu disabled={false} onNew={() => void startNewChat()} />
       </div>
       <div className="no-scrollbar relative z-10 min-h-0 flex-1 overflow-auto px-2">
-        {sidebarReady && list === "projects" ? (
-          <SidebarProjects
-            groups={sidebarGroups}
-            query={query}
-            activity={activity}
-            focusPath={focusPath}
-            favoritePaths={favoritePaths}
-            onToggleFavorite={onToggleFavorite}
-            archiveOpen={archiveOpen}
-            setArchiveOpen={setArchiveOpen}
-            gitByProject={gitByProject}
-            logoRefresh={logoRefresh}
-            worktreesByRepo={worktreesByRepo}
-            worktreeChats={worktreeChats}
-            setWorktreeChats={setWorktreeChats}
-            chatOrder={chatOrder}
-            todoByChat={todoByChat}
-            fullPage={fullPage}
-            onWorktreesChanged={() => loadWorktrees.current()}
-          />
-        ) : null}
-        {sidebarReady && list === "threads" ? (
+        {sidebarReady ? (
+          <>
           <ThreadList
-            threads={threads}
+            threads={visibleChats}
             activeId={activeId}
             openingId={openingId}
             workspace={workspace}
             runningTurns={runningTurns}
             unseenIds={unseenFinished}
             dimmed={fullPage}
-            emptyLabel={query.trim() ? "No matches." : "No threads yet."}
+            emptyLabel={
+              query.trim()
+                ? "No matches."
+                : `No chats in the last ${recentDays} ${recentDays === 1 ? "day" : "days"}.`
+            }
             todoByChat={todoByChat}
             onOpen={(path, id) => void openSidebarChat(path, id)}
-            onArchive={(path, id) => {
-              setWorktreeChats((prev) => {
-                const next = settleWorktreeChat(prev, id);
-                if (next !== prev) queueMicrotask(() => publishWorktreeChats(next));
-                return next;
-              });
-              void archiveChats([{ path, id }], true).then((failed: { path: string; id: string }[] | undefined) => {
-                if (!(failed ?? []).some((row) => row.id === id && isSameProject(row.path, path))) return;
-                setWorktreeChats((prev) => {
-                  let changed = false;
-                  const next: Record<string, ConversationSummary[]> = {};
-                  for (const [key, rows] of Object.entries(prev)) {
-                    next[key] = rows.map((row) => {
-                      if (row.id !== id || row.archived !== true) return row;
-                      changed = true;
-                      return { ...row, archived: false };
-                    });
-                  }
-                  if (!changed) return prev;
-                  queueMicrotask(() => publishWorktreeChats(next));
-                  return next;
-                });
-              });
-            }}
-            onDelete={(path, id) => {
-              // The checkout list is a second copy. Leaving the id there paints the thread again.
-              const removed: Record<string, ConversationSummary[]> = {};
-              forgetWorktreeChat(id);
-              setWorktreeChats((prev) => {
-                let changed = false;
-                const next: Record<string, ConversationSummary[]> = {};
-                for (const [key, rows] of Object.entries(prev)) {
-                  const kept = rows.filter((row) => row.id !== id);
-                  if (kept.length !== rows.length) {
-                    changed = true;
-                    removed[key] = rows.filter((row) => row.id === id);
-                  }
-                  next[key] = kept;
-                }
-                if (changed) queueMicrotask(() => publishWorktreeChats(next));
-                return changed ? next : prev;
-              });
-              void removeChat(id, path).then((ok: boolean) => {
-                if (ok !== false) return;
-                recallWorktreeChat(id);
-                setWorktreeChats((prev) => {
-                  const next = { ...prev };
-                  for (const [key, rows] of Object.entries(removed)) {
-                    const have = new Set((next[key] ?? []).map((row) => row.id));
-                    next[key] = [...rows.filter((row) => !have.has(row.id)), ...(next[key] ?? [])];
-                  }
-                  queueMicrotask(() => publishWorktreeChats(next));
-                  return next;
-                });
-              });
-            }}
+            onArchive={archiveThread}
+            onDelete={deleteThread}
+            stayingIds={stayingIds}
+            onMove={moveThread}
+            onStay={stayThread}
           />
+          </>
         ) : null}
       </div>
-      <div className="sidebar-dock relative z-20 mx-2 mb-2 flex flex-col gap-0.5 px-1.5 py-1.5">
+      {pastChats.length ? (
+        <div className="relative z-20 shrink-0 border-t border-line/40 px-2 pt-1.5 pb-1">
+          <p className="px-1 pb-1 text-[11px] font-medium text-muted">Past</p>
+          <div className="no-scrollbar max-h-40 overflow-auto">
+            <ThreadList
+              threads={pastChats}
+              activeId={activeId}
+              openingId={openingId}
+              workspace={workspace}
+              runningTurns={runningTurns}
+              unseenIds={unseenFinished}
+              dimmed={fullPage}
+              placement="past"
+              faded
+              stayingIds={stayingIds}
+              todoByChat={todoByChat}
+              onOpen={(path, id) => void openSidebarChat(path, id)}
+              onArchive={archiveThread}
+              onDelete={deleteThread}
+              onMove={moveThread}
+              onStay={stayThread}
+            />
+          </div>
+        </div>
+      ) : null}
+      <div className="relative z-20 mx-2 mb-2 flex flex-col gap-0.5 px-1">
         <ActivityDock
           items={visibleActivity}
           activeId={activeId}
@@ -603,67 +765,103 @@ export function ProjectsNav({
         </button>
         <AccountUsageRow refresh={usageTick} />
         <UpdateNotice />
-        <UpdateCheckButton />
         <PortsPill />
-        <div className="flex items-center gap-0.5 px-0.5">
-          <DockIcon
-            label="Docs"
-            symbol="book"
-            active={showDocs}
-            onClick={() => (showDocs ? closeDocs() : openDocs())}
-          />
-          {dev ? (
-            <DockIcon
-              label="Components"
-              symbol="square.grid.2x2"
-              active={uiKit}
-              onClick={() => setUiKit(true)}
-            />
-          ) : null}
-          {dev ? (
-            <DockIcon
-              label="UI debug"
-              symbol="slider.horizontal.3"
-              active={uiDebug}
-              onClick={() => setUiDebug((open) => !open)}
-            />
-          ) : null}
-          <DockIcon
-            label={isMacOS() ? "Settings ⌘," : "Settings Ctrl+,"}
-            symbol="gearshape"
-            active={showSettings}
-            onClick={() => (showSettings ? closeSettings() : openSettings())}
-          />
-          <div className="ml-auto min-w-0 pr-1">
-            <VersionChip />
-          </div>
-        </div>
+        <SidebarFooter
+          workspace={workspace}
+          remote={Boolean(allProjectGroups.find((group) => isSameProject(group.path, workspace))?.remote)}
+          dev={dev}
+          showDocs={showDocs}
+          showSettings={showSettings}
+          uiKit={uiKit}
+          uiDebug={uiDebug}
+          onDocs={() => (showDocs ? closeDocs() : openDocs())}
+          onSettings={() => (showSettings ? closeSettings() : openSettings())}
+          onComponents={() => setUiKit(true)}
+          onDebug={() => setUiDebug((open) => !open)}
+        />
       </div>
+      {pendingCaptainDelete ? (
+        <Dialog
+          label={`Delete ${pendingCaptainDelete.name}`}
+          onClose={deletingCaptain ? undefined : () => setCaptainDeleteTarget(null)}
+          width="sm"
+          zClass="z-[80]"
+        >
+          <DialogTitle>Delete {pendingCaptainDelete.name}?</DialogTitle>
+          <DialogDescription>
+            This removes the captain, the conversation, and anyone on their team.
+          </DialogDescription>
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" disabled={deletingCaptain} onClick={() => setCaptainDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="danger-fill" size="sm" disabled={deletingCaptain} onClick={() => void confirmDeleteCaptain()}>
+              Delete
+            </Button>
+          </DialogFooter>
+        </Dialog>
+      ) : null}
     </>
   );
 }
 
-/** Threads is the flat list. Projects is the grouped list from before. */
-function ListSwitch({ value, onChange }: { value: SidebarList; onChange: (next: SidebarList) => void }) {
-  const items = [
-    ["threads", "Threads"],
-    ["projects", "Projects"],
-  ] as const;
+function activeSidebarIds(
+  activeId: string,
+  openingId: string,
+  runningTurns: Readonly<Record<string, unknown>>,
+): Set<string> {
+  const ids = new Set<string>();
+  if (activeId) ids.add(activeId);
+  if (openingId) ids.add(openingId);
+  for (const id of Object.keys(runningTurns)) ids.add(id);
+  return ids;
+}
+
+/** Project thumbnail and the same dock icons, in one flat row. */
+function SidebarFooter({
+  workspace,
+  remote,
+  dev,
+  showDocs,
+  showSettings,
+  uiKit,
+  uiDebug,
+  onDocs,
+  onSettings,
+  onComponents,
+  onDebug,
+}: {
+  workspace: string;
+  remote: boolean;
+  dev: boolean;
+  showDocs: boolean;
+  showSettings: boolean;
+  uiKit: boolean;
+  uiDebug: boolean;
+  onDocs: () => void;
+  onSettings: () => void;
+  onComponents: () => void;
+  onDebug: () => void;
+}) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      {items.map(([id, label]) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={value === id}
-          onClick={() => onChange(id)}
-          className={`shrink-0 text-[10px] font-medium leading-none tracking-[0.06em] whitespace-nowrap uppercase ${
-            value === id ? "text-ink/70" : "text-muted/45 hover:text-muted"
-          }`}
-        >
-          {label}
-        </button>
-      ))}
+    <div className="flex items-center gap-2.5 px-0.5 pt-1">
+      <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[8px] bg-wash ring-1 ring-line/40">
+        <ProjectMark path={workspace} remote={remote} cover className="size-full" />
+      </span>
+      <div className="flex min-w-0 items-center gap-0.5">
+        <DockIcon label="Docs" symbol="book" active={showDocs} onClick={onDocs} />
+        {dev ? <DockIcon label="Components" symbol="square.grid.2x2" active={uiKit} onClick={onComponents} /> : null}
+        {dev ? <DockIcon label="UI debug" symbol="slider.horizontal.3" active={uiDebug} onClick={onDebug} /> : null}
+        <DockIcon
+          label={isMacOS() ? "Settings ⌘," : "Settings Ctrl+,"}
+          symbol="gearshape"
+          active={showSettings}
+          onClick={onSettings}
+        />
+      </div>
+      <div className="ml-auto min-w-0 pr-0.5">
+        <VersionChip />
+      </div>
     </div>
   );
 }
@@ -685,11 +883,11 @@ function DockIcon({
       type="button"
       onClick={onClick}
       aria-label={label}
-      className={`group/dock relative flex size-7 items-center justify-center rounded-[6px] ${
-        active ? "bg-wash-strong text-ink" : "text-muted hover:bg-wash hover:text-ink"
+      className={`group/dock relative flex size-7 items-center justify-center rounded-md ${
+        active ? "text-ink" : "text-muted/75 hover:bg-wash hover:text-ink"
       }`}
     >
-      <Symbol name={symbol} className="size-4" />
+      <Symbol name={symbol} weight="light" className="size-[17px]" />
       <span
         role="tooltip"
         className="model-tip pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/dock:opacity-100 group-focus-visible/dock:opacity-100"

@@ -2,7 +2,7 @@
 //! runs the desktop-only tools, and paints service frames on `dev-local-turn`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -89,6 +89,10 @@ pub(super) fn run(
             return;
         }
     };
+    let captain_chat = service
+        .get_conversation(id)
+        .map(|row| row.kind == "captain")
+        .unwrap_or(false);
     let files = DesktopWorkspace {
         root: workspace.to_path_buf(),
         app: app.clone(),
@@ -177,10 +181,15 @@ pub(super) fn run(
                 &model_call,
                 plan,
                 &id_model,
+                captain_chat,
             );
         }
         let tools = if summary {
             Vec::new()
+        } else if captain_chat {
+            let mut tools = turn_tools(&workspace_model, &id_model);
+            tools.extend(super::super::tool_schema::captain_tools());
+            tools
         } else {
             turn_tools(&workspace_model, &id_model)
         };
@@ -225,6 +234,13 @@ pub(super) fn run(
         }
         Ok(service_round(round))
     };
+    let member_model = model.clone();
+    let member_effort = request.effort.clone();
+    let member_permission = permission.clone();
+    let member_window = request
+        .context_window
+        .filter(|value| *value > 0)
+        .unwrap_or(0);
     let turn = twanagent_service::TurnRequest {
         conversation_id: id.to_string(),
         prompt,
@@ -242,26 +258,83 @@ pub(super) fn run(
     let data_paint = data_dir.to_path_buf();
     let workspace_paint = request.workspace.clone();
     let live_paint = live.clone();
-    let outcome = twanagent_service::run_live_turn_with(
-        &service,
-        &turn,
-        &files,
-        &mut complete,
-        Some(ask),
-        Some(extra),
-        Some(live.cancel.clone()),
-        |event| {
-            paint(
-                &app_paint,
-                &id_paint,
-                &data_paint,
-                &workspace_paint,
-                &live_paint,
-                event,
-            )
-        },
-        None,
-    );
+    let parent_for_member = id_paint.clone();
+    let paint_event = |event| {
+        paint(
+            &app_paint,
+            &id_paint,
+            &data_paint,
+            &workspace_paint,
+            &live_paint,
+            event,
+        )
+    };
+    let outcome = if captain_chat {
+        let app_member = app.clone();
+        let data_member = data_dir.to_path_buf();
+        let workspace_member = workspace.to_path_buf();
+        let key_member = request.workspace.clone();
+        let live_member = live.clone();
+        let service_member = service.clone();
+        let mut drive_member = move |child_id: &str| {
+            let child_id = child_id.to_string();
+            let name = service_member
+                .get_conversation(&child_id)
+                .map(|row| row.title)
+                .unwrap_or_else(|_| "A member".into());
+            let app_member = app_member.clone();
+            let data_member = data_member.clone();
+            let workspace_member = workspace_member.clone();
+            let key_member = key_member.clone();
+            let live_member = live_member.clone();
+            let model_member = member_model.clone();
+            let effort_member = member_effort.clone();
+            let permission_member = member_permission.clone();
+            let parent_id = parent_for_member.clone();
+            std::thread::spawn(move || {
+                run_member(
+                    app_member,
+                    data_member,
+                    workspace_member,
+                    key_member,
+                    parent_id,
+                    child_id,
+                    model_member,
+                    effort_member,
+                    permission_member,
+                    member_window,
+                    live_member,
+                );
+            });
+            Ok(format!(
+                "{name} started and is working in the background. Reply to the user now in one short message. Do not wait for them. The user can send another message while they work. Leave them running unless the user wants them stopped."
+            ))
+        };
+        twanagent_service::run_live_turn_driven(
+            &service,
+            &turn,
+            &files,
+            &mut complete,
+            Some(ask),
+            Some(extra),
+            Some(live.cancel.clone()),
+            paint_event,
+            None,
+            Some(&mut drive_member),
+        )
+    } else {
+        twanagent_service::run_live_turn_with(
+            &service,
+            &turn,
+            &files,
+            &mut complete,
+            Some(ask),
+            Some(extra),
+            Some(live.cancel.clone()),
+            paint_event,
+            None,
+        )
+    };
     if let Err(err) = outcome {
         emit(
             &app_paint,
@@ -272,6 +345,128 @@ pub(super) fn run(
             None,
         );
     }
+}
+
+fn emit_channel(
+    app: &AppHandle,
+    data_dir: &Path,
+    workspace: &Path,
+    workspace_key: &str,
+    parent_id: &str,
+) {
+    let store = super::super::conv::conv_store_dir(data_dir, workspace_key);
+    let Ok(service) = twanagent_service::ProjectService::open(workspace, &store) else {
+        return;
+    };
+    let Ok(parent) = service.get_conversation(parent_id) else {
+        return;
+    };
+    emit(
+        app,
+        parent_id,
+        "channel",
+        None,
+        None,
+        Some(json!({
+            "id": parent_id,
+            "messages": parent.messages,
+        })),
+    );
+}
+
+/// The member runs after the lead's turn has already moved on.
+fn run_member(
+    app: AppHandle,
+    data_dir: PathBuf,
+    workspace: PathBuf,
+    workspace_key: String,
+    parent_id: String,
+    child_id: String,
+    model: String,
+    effort: String,
+    permission: String,
+    context_window: u64,
+    live: Arc<LiveTurn>,
+) {
+    let store = super::super::conv::conv_store_dir(&data_dir, &workspace_key);
+    let Ok(service) = twanagent_service::ProjectService::open(&workspace, &store) else {
+        return;
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut children) = live.children.lock() {
+        children.push(cancel.clone());
+    }
+    if let Ok(mut streams) = live.child_streams.lock() {
+        streams.push(child_id.clone());
+    }
+    let files = DesktopWorkspace {
+        root: workspace.clone(),
+        app: app.clone(),
+        conversation_id: child_id.clone(),
+        live: live.clone(),
+    };
+    let app_ask = app.clone();
+    let parent_ask = parent_id.clone();
+    let live_ask = live.clone();
+    let ask = Arc::new(move |command: &str, _description: &str| {
+        ask_shell(&app_ask, &parent_ask, command, &live_ask)
+    });
+    let app_hook = app.clone();
+    let data_hook = data_dir.clone();
+    let workspace_hook = workspace.clone();
+    let key_hook = workspace_key.clone();
+    let parent_hook = parent_id.clone();
+    let round_cancel = cancel.clone();
+    let round_child = child_id.clone();
+    let round_workspace = workspace.clone();
+    let mut complete = move |messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
+        let mut prompt_messages = messages.to_vec();
+        install_instructions(
+            &mut prompt_messages,
+            &round_workspace,
+            "",
+            &permission,
+            &model,
+            false,
+            &round_child,
+            false,
+        );
+        let tools = turn_tools(&round_workspace, &round_child);
+        let wait = stream_round(
+            &app,
+            &round_child,
+            &round_child,
+            None,
+            &model,
+            &effort,
+            context_window,
+            prompt_messages,
+            &round_cancel,
+            None,
+            false,
+            tools,
+        );
+        let round = await_round_reporting(wait, |kind, text| {
+            if !text.is_empty() && kind == "delta" {
+                on_delta(text);
+            }
+        })
+        .map_err(|err| twanagent_service::Error::Other(err.to_string()))?;
+        Ok(service_round(round))
+    };
+    let _ = twanagent_service::captain::with_channel_hook(
+        move || emit_channel(&app_hook, &data_hook, &workspace_hook, &key_hook, &parent_hook),
+        || {
+            twanagent_service::captain::drive_teammate_with(
+                &service,
+                &files,
+                &child_id,
+                &mut complete,
+                Some(ask),
+                Some(cancel),
+            )
+        },
+    );
 }
 
 struct DesktopWorkspace {
@@ -386,6 +581,26 @@ fn summary_request(messages: &[Value]) -> bool {
             == Some("Reply with the summary only. Do not call tools.")
 }
 
+/// The captain is the person in the channel, not a coding agent that disappears into a task.
+fn captain_instructions(workspace: &Path, permission: &str) -> String {
+    let members = match permission {
+        "approve-all" => "Members may edit files and run shell without asking.",
+        "read-only" => "Read-only: members must not edit files or run shell.",
+        _ => "Members' file edits apply immediately. Their shell commands wait for approval in this conversation.",
+    };
+    format!(
+        "You are the team lead in this conversation. The user is talking to you. Reply the way a person would: short, in your own words, about what they just said. Do not dump a status report, a plan outline, or a list of tools.\n\
+Workspace: {workspace}\n\
+{members}\n\
+You stay in this conversation. Real work goes to a member with assign. Members are scout (read and search), builder (edit files and run commands), and reviewer (read the result and report problems). You do not edit files, commit, or spawn a subagent. A short shell command is fine. Anything longer than a quick check goes to a builder.\n\
+assign returns as soon as the member starts. They work in the background and post in this channel. Reply to the user then. Do not wait for them, and do not pretend you are doing their job.\n\
+The user can send another message while a member is still working. That message is the next thing they said. Answer it. Leave the member working unless they want that work stopped or changed. If they do, call stop_member, then assign again when there is a new task. Two members can work at once, and you can talk about something else at the same time.\n\
+ask_user only when a person has to decide. options are buttons. Leave options empty when they should type.\n\
+When a member posts a result, mention it in your next reply if it matters. Do not ignore the user to watch a member.",
+        workspace = workspace.display(),
+    )
+}
+
 fn install_instructions(
     messages: &mut Vec<Value>,
     workspace: &Path,
@@ -394,10 +609,20 @@ fn install_instructions(
     model: &str,
     plan: bool,
     conversation_id: &str,
+    captain: bool,
 ) {
-    let instructions =
-        agent_instructions(workspace, system, permission, model, plan, conversation_id);
     let block = twanagent_service::capabilities::prompt_block(conversation_id);
+    let instructions = if captain {
+        let brief = captain_instructions(workspace, permission);
+        let with_block = if block.is_empty() {
+            brief
+        } else {
+            format!("{brief}\n{block}")
+        };
+        super::context::append_app_tools_line(&with_block)
+    } else {
+        agent_instructions(workspace, system, permission, model, plan, conversation_id)
+    };
     if let Some(first) = messages.first_mut() {
         let role = first.get("role").and_then(Value::as_str);
         let content = first.get("content").and_then(Value::as_str).unwrap_or("");
@@ -531,6 +756,12 @@ fn painted(id: &str, event: twanagent_service::TurnEvent) -> Painted {
         twanagent_service::TurnEvent::ShellApproval { .. } => Painted {
             kind: "status",
             text: None,
+            tool: None,
+            saved: None,
+        },
+        twanagent_service::TurnEvent::NeedsUser { question, .. } => Painted {
+            kind: "needs-user",
+            text: Some(question),
             tool: None,
             saved: None,
         },

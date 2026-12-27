@@ -180,7 +180,7 @@ fn older_store_gains_message_order_index() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
 }
 
 #[test]
@@ -644,7 +644,7 @@ fn older_store_gains_archived_column() {
         })
         .unwrap();
     // Opening any older store runs every later migration, including composer settings.
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
 }
 
 #[test]
@@ -789,7 +789,7 @@ fn older_store_gains_composer_setting_columns() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
 }
 
 #[test]
@@ -954,7 +954,7 @@ fn older_store_gains_finished_at_column() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
 }
 
 #[test]

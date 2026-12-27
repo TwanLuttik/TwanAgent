@@ -14,9 +14,11 @@ import { composerDockPlace } from "../../lib/composer-dock";
 import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
 import { providerProfile } from "../../lib/provider";
 import { rememberSplitPane } from "../../lib/split-pane";
+import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
 import { shellApprovalLabel } from "../../lib/permission";
 import { PlanApproval } from "../../components/PlanApproval";
 import { useLiveStream, useLiveStreamEmpty } from "../../lib/live-stream";
+import { CaptainLive } from "./CaptainConversation";
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
 
@@ -56,6 +58,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     subagents,
     openChat,
     send,
+    shellWaits,
     bumpFiles,
     toggleMcpServer,
     toggleSkill,
@@ -66,6 +69,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const subagentRuns = useMemo(() => subagentRunInfo(subagents, runningTurns), [subagents, runningTurns]);
   const subagentParent = useSubagentParentId(activeId);
   const openRow = conversations.find((row: { id: string; title?: string; parent_id?: string | null; kind?: string | null }) => row.id === activeId);
+  const captain = openRow?.kind === "captain";
   const subagentTitle = openRow?.title?.trim() || "Subagent";
   const parentTitle = conversations.find((row: { id: string; title?: string }) => row.id === subagentParent)?.title?.trim() || "Chat";
   const heldRef = useRef({ id: activeId, messages, model });
@@ -146,6 +150,28 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
             className={`chat-switch relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && subagentParent ? "pt-14" : "pt-5"}`}
           >
             {showingTranscript ? (
+              captain ? (
+                <CaptainLive
+                  key={transcriptId}
+                  chatId={transcriptId}
+                  messages={transcriptMessages}
+                  shell={channelShell(
+                    channelItems(transcriptMessages),
+                    shellWaits,
+                    conversations
+                      .filter((row: { id: string; parent_id?: string | null }) => row.parent_id === transcriptId)
+                      .map((row: { id: string }) => row.id),
+                  )}
+                  onOpenTeammate={(id) => focusCaptainMember(transcriptId, id)}
+                  onAnswer={(text) => {
+                    if (transcriptId) void send(transcriptId, text);
+                  }}
+                  onShell={(approved, chatId) => answerShell(approved, chatId || transcriptId)}
+                  activeRunning={activeRunning}
+                  activity={runningTurns[transcriptId]?.activity}
+                  startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}
+                />
+              ) : (
               <LiveTranscript
                 key={transcriptId}
                 messages={transcriptMessages}
@@ -175,10 +201,11 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                     : undefined
                 }
               />
+              )
             ) : transcriptPending ? (
               <ActivityStatus label="Loading…" />
             ) : null}
-            {pendingShell && (
+            {pendingShell && !captain && (
               <div className="mb-4">
                 <div className="text-[13px] text-ink">
                   {shellApprovalLabel(pendingShell.command, remoteWorkspace?.machineName)}
@@ -449,6 +476,7 @@ export const LiveTranscript = memo(function LiveTranscript({
           scrollerRef={scrollerRef}
           onChooseOption={pendingShell || pendingPlan ? undefined : onChooseOption}
         />
+              )
       {transcriptPending && !activeRunning ? <ActivityStatus label="Loading…" /> : null}
       {activeRunning && !pendingShell && !pendingPlan && (
         <ActivityStatus

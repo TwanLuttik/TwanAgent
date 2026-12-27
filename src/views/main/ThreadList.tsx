@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
 import { ChatLogo } from "../../components/ConversationList";
 import { GridLoader } from "../../components/GridLoader";
@@ -23,9 +24,14 @@ export function ThreadList({
   todoByChat,
   dimmed,
   emptyLabel = "No threads yet.",
+  faded = false,
   onOpen,
   onArchive,
   onDelete,
+  placement = "active",
+  stayingIds,
+  onMove,
+  onStay,
 }: {
   threads: readonly SidebarThread[];
   activeId: string;
@@ -36,9 +42,16 @@ export function ThreadList({
   todoByChat: Readonly<Record<string, TodoBadge>>;
   dimmed: boolean;
   emptyLabel?: string;
+  /** Past rows stay dim until the pointer is on that row. */
+  faded?: boolean;
   onOpen: (path: string, id: string) => void;
   onArchive: (path: string, id: string) => void;
   onDelete: (path: string, id: string) => void;
+  /** Past chats sit under the recent ones. The menu label follows that. */
+  placement?: "active" | "past";
+  stayingIds?: ReadonlySet<string>;
+  onMove?: (id: string, to: "active" | "past") => void;
+  onStay?: (id: string, on: boolean) => void;
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [menu, setMenu] = useState<{ x: number; y: number; thread: SidebarThread } | null>(null);
@@ -108,12 +121,16 @@ export function ThreadList({
               setMenu({ x: event.clientX, y: event.clientY, thread });
             }}
             className={`flex w-full min-w-0 cursor-pointer items-start rounded-[8px] px-2 py-1.5 text-left ${
-              current ? "bg-select text-ink" : unseen ? "bg-warn/15 text-ink hover:bg-warn/25" : "text-ink hover:bg-wash"
-            }`}
+              faded && !current ? "opacity-50 hover:opacity-100" : ""
+            } ${current ? "bg-select text-ink" : unseen ? "bg-warn/15 text-ink hover:bg-warn/25" : "text-ink hover:bg-wash"}`}
           >
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-center gap-1.5">
-                <ChatLogo model={thread.model} modelsUsed={thread.modelsUsed} />
+                {thread.kind === "captain" ? (
+                  <CaptainAvatar still className="size-5 shrink-0 rounded-full [image-rendering:pixelated]" />
+                ) : (
+                  <ChatLogo model={thread.model} modelsUsed={thread.modelsUsed} />
+                )}
                 <span className="min-w-0 flex-1 truncate text-[13px] leading-4">{thread.title}</span>
                 {running && turn?.startedAt ? (
                   <RunningElapsed startedAt={turn.startedAt} className="shrink-0 text-[11px] tabular-nums text-muted" />
@@ -159,6 +176,24 @@ export function ThreadList({
           x={menu.x}
           y={menu.y}
           id={menu.thread.id}
+          placement={placement}
+          staying={stayingIds?.has(menu.thread.id) ?? false}
+          onMove={
+            onMove
+              ? () => {
+                  onMove(menu.thread.id, placement === "past" ? "active" : "past");
+                  setMenu(null);
+                }
+              : undefined
+          }
+          onStay={
+            onStay
+              ? () => {
+                  onStay(menu.thread.id, !(stayingIds?.has(menu.thread.id) ?? false));
+                  setMenu(null);
+                }
+              : undefined
+          }
           onArchive={() => {
             onArchive(menu.thread.path, menu.thread.id);
             setMenu(null);
@@ -189,6 +224,10 @@ function ThreadMenu({
   x,
   y,
   id,
+  placement,
+  staying,
+  onMove,
+  onStay,
   onArchive,
   onDelete,
   onClose,
@@ -196,12 +235,18 @@ function ThreadMenu({
   x: number;
   y: number;
   id: string;
+  placement: "active" | "past";
+  staying: boolean;
+  onMove?: () => void;
+  onStay?: () => void;
   onArchive: () => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
   return (
     <AnchoredMenu x={x} y={y} label="Thread">
+      {onMove ? <MenuItem onClick={onMove}>{placement === "past" ? "Move back" : "Move to past"}</MenuItem> : null}
+      {onStay ? <MenuItem onClick={onStay}>{staying ? "Don't stay active" : "Stay active"}</MenuItem> : null}
       <MenuItem onClick={onArchive}>Settle</MenuItem>
       <MenuItem
         onClick={() => {

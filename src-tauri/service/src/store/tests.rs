@@ -216,3 +216,33 @@ fn old_server_body_is_read_once() {
     assert_eq!(again.messages.len(), 1);
     assert_eq!(again.messages[0]["content"], "hello from server");
 }
+
+#[test]
+fn author_round_trip() {
+    let dir = tempdir().unwrap();
+    {
+        let conn = open(dir.path()).unwrap();
+        let mut row = chat("cap", "2026-01-01T00:00:00Z");
+        row.kind = "captain".into();
+        row.messages = vec![
+            serde_json::json!({"role":"user","content":"goal"}),
+            serde_json::json!({
+                "role":"assistant",
+                "content":"Looking",
+                "author_kind":"teammate",
+                "author_name":"Scout",
+                "author_id":"child-1"
+            }),
+        ];
+        save_conversation(&conn, &row).unwrap();
+    }
+    let conn = open(dir.path()).unwrap();
+    let loaded = get_conversation(&conn, "cap").unwrap();
+    assert_eq!(loaded.kind, "captain");
+    assert_eq!(loaded.messages[0]["author_kind"], "");
+    assert_eq!(loaded.messages[0]["author_name"], "");
+    assert_eq!(loaded.messages[0]["author_id"], "");
+    assert_eq!(loaded.messages[1]["author_kind"], "teammate");
+    assert_eq!(loaded.messages[1]["author_name"], "Scout");
+    assert_eq!(loaded.messages[1]["author_id"], "child-1");
+}

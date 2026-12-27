@@ -163,6 +163,17 @@ export function useChatSession(input: SessionInput) {
       if (gone) return;
       const id = event.stream_id;
       if (!id) return;
+      if (event.kind === "channel" && event.conversation?.messages && !turnsRef.current.has(id)) {
+        const messages = event.conversation.messages as ChatMessage[];
+        liveByChatRef.current.set(id, {
+          messages,
+          streamText: "",
+          streamReasoning: "",
+          liveTools: [],
+          activity: null,
+        });
+        if (activeIdRef.current === id) setMessages(messages);
+      }
       if (event.kind === "shell" && event.text && shouldTakeShell(id)) {
         const command = event.text;
         void confirmShellRef.current(command, id).then((ok) => {

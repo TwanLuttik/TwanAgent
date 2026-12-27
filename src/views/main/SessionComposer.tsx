@@ -18,7 +18,7 @@ import { fileToBase64, imagesForChat, setImagesForChat } from "../../lib/image";
 import { folderName, projectKey, type ChatImage } from "../../lib/core";
 import { dictationFilename, insertTranscript } from "../../lib/speech";
 import { todosFromMessages } from "../../lib/todo";
-import { setNewThreadOpen } from "../../lib/new-thread-open";
+import { newThreadKind, setNewThreadOpen } from "../../lib/new-thread-open";
 import { chatHasRunningTurn, composerSettingsForChat, draftForChat } from "../../lib/turn";
 import { useGroupMembers, useProjectGroups } from "../../lib/project-groups";
 import { useApp } from "../../state/app-state";
@@ -190,7 +190,7 @@ export const SessionComposer = memo(function SessionComposer({
           return;
         }
         const text = boundDraft;
-        setNewThreadOpen(false);
+        setNewThreadOpen(false, "keep");
         void send("", text, runServer);
         setChatDraft(threadDraft, "");
       }}
@@ -201,7 +201,9 @@ export const SessionComposer = memo(function SessionComposer({
         !providerReady
           ? `${signIn} to ${landing || thread ? "start" : "continue"}`
           : thread
-            ? "Ask anything, / for commands, @ for context"
+            ? newThreadKind() === "captain"
+              ? "Give the captain a goal"
+              : "Ask anything, / for commands, @ for context"
             : landing
               ? ask
               : message

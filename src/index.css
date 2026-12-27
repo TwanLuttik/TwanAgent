@@ -83,6 +83,29 @@ body {
   background: var(--color-sidebar);
 }
 
+/* Inline code sits on the channel bubble, so it cannot reuse that same fill. */
+.channel-bubble :not(pre) > code {
+  background: var(--color-wash-strong);
+}
+.channel-bubble pre {
+  background: var(--color-canvas);
+  border-radius: 14px;
+}
+.channel-bubble p {
+  margin-block: 0.8rem;
+}
+.channel-bubble p:first-child {
+  margin-top: 0;
+}
+.channel-bubble p:last-child {
+  margin-bottom: 0;
+}
+.channel-bubble .overflow-x-auto {
+  border-color: transparent;
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--color-canvas) 55%, transparent);
+}
+
 /* Usage, accounts, docs, and settings. Same surface as the composer, just set off the sidebar. */
 .sidebar-dock {
   border-radius: calc(10px * var(--ui-radius));

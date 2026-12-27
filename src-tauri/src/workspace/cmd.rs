@@ -836,19 +836,26 @@ mod tests {
         );
         assert!(out.contains("still running in the background"), "{out}");
         thread::sleep(Duration::from_millis(200));
-        let listed = run_command(dir.path(), "ps -ax -o pid=,command=").unwrap();
+        // A full `ps` listing is longer than the command output cap on a busy Mac, so the
+        // sleep line would be cut off and look like the job had died.
+        let listed = run_command(
+            dir.path(),
+            "ps -ax -o command= | grep -E '(^| )sleep 30$' || true",
+        )
+        .unwrap();
         let alive = listed.lines().any(|line| {
-            let command = line
-                .trim()
-                .split_once(' ')
-                .map(|(_, command)| command.trim());
-            command == Some("sleep 30") || command.is_some_and(|text| text.ends_with(" sleep 30"))
+            let command = line.trim();
+            command == "sleep 30" || command.ends_with(" sleep 30")
         });
         assert!(alive, "background process was killed: {listed}");
         stop_command("bg-sleep").unwrap();
         let gone = std::time::Instant::now();
         while gone.elapsed() < Duration::from_secs(2) {
-            let listed = run_command(dir.path(), "ps -ax -o command=").unwrap();
+            let listed = run_command(
+                dir.path(),
+                "ps -ax -o command= | grep -E '(^| )sleep 30$' || true",
+            )
+            .unwrap();
             let still = listed.lines().any(|line| {
                 let command = line.trim();
                 command == "sleep 30" || command.ends_with(" sleep 30")

@@ -328,3 +328,83 @@ fn base_tools_json() -> serde_json::Value {
         }
     ])
 }
+
+/// Tools only a captain turn is offered. Members do the editing.
+pub(crate) fn captain_tools() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "assign",
+                "description": "Hand work to a team member and return immediately. They work in the background and post in this conversation. role is scout (read and search), builder (edit files and run commands), or reviewer (read the result and report problems). Two members can run at once. Reply to the user after this returns. Do not wait.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "role": { "type": "string", "enum": ["scout", "builder", "reviewer"] },
+                        "task": { "type": "string", "description": "What the member should do. Include what earlier members already reported." },
+                        "name": { "type": "string", "description": "Optional display name. Defaults to the role title." }
+                    },
+                    "required": ["role", "task"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "stop_member",
+                "description": "Stop a member who is still working. Pass the name you assigned, such as Scout. Do not call this just because the user sent another message. Call it only when they want that work stopped or replaced.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Member name or id." }
+                    },
+                    "required": ["name"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "ask_user",
+                "description": "Ask the user when only a person can decide. options are buttons. Leave options empty when they should type the answer.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string" },
+                        "options": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["question"]
+                }
+            }
+        }),
+    ]
+}
+
+/// A captain round offers assign. Hide the tools a lead must not run.
+pub(crate) fn without_captain_denied(tools: &mut Vec<serde_json::Value>) {
+    let captain = tools.iter().any(|tool| tool_function_name(tool) == "assign");
+    if !captain {
+        return;
+    }
+    tools.retain(|tool| {
+        !matches!(
+            tool_function_name(tool),
+            "write_file"
+                | "edit_file"
+                | "git_commit"
+                | "spawn_subagent"
+                | "todo_write"
+                | "enter_plan_mode"
+                | "exit_plan_mode"
+                | "create_chat"
+                | "send_prompt"
+        )
+    });
+}
+
+fn tool_function_name(tool: &serde_json::Value) -> &str {
+    tool.get("function")
+        .and_then(|row| row.get("name"))
+        .and_then(|name| name.as_str())
+        .unwrap_or("")
+}

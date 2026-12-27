@@ -446,6 +446,19 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M12 7.6v4.7l3.3 2" {...stroke} />
     </>
   ),
+  circle: <circle cx="12" cy="12" r="7.2" {...stroke} />,
+  camera: (
+    <>
+      <path d="M9.1 6.2 8.2 8H5.4A1.8 1.8 0 0 0 3.6 9.8v8.2A1.8 1.8 0 0 0 5.4 19.8h13.2a1.8 1.8 0 0 0 1.8-1.8V9.8A1.8 1.8 0 0 0 18.6 8h-2.8l-.9-1.8Z" {...stroke} />
+      <circle cx="12" cy="13.2" r="3.1" {...stroke} />
+    </>
+  ),
+  power: (
+    <>
+      <path d="M12 3.4v6.2" {...stroke} />
+      <path d="M7.1 6.6a6.6 6.6 0 1 0 9.8 0" {...stroke} />
+    </>
+  ),
   "clock.fill": (
     <>
       <circle cx="12" cy="12" r="8.1" fill="currentColor" />

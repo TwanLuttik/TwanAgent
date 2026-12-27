@@ -110,7 +110,11 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
     [existing, workspace, onOpenFile, openLink],
   );
   return (
-    <div className={`text-[13px] leading-[1.65] text-ink/80 [overflow-wrap:break-word] [&_li:has(input[type=checkbox])]:list-none ${className}`}>
+    <div
+      className={`[overflow-wrap:break-word] [&_li:has(input[type=checkbox])]:list-none ${
+        className || "text-[13px] leading-[1.65] text-ink/80"
+      }`}
+    >
       <Markdown remarkPlugins={[remarkGfm]} components={components}>
         {linkifyBareUrls(closeOpenFence(shown))}
       </Markdown>

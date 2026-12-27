@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
 import { BrowserPane } from "./BrowserPane";
@@ -30,12 +30,15 @@ import { Symbol } from "../../components/Symbol";
 import { isMacOS, isWindows, WindowButtons } from "../../components/WindowButtons";
 import { CenterTabs } from "./AppChrome";
 import { useMain, useSidebar } from "./context";
+import { CaptainTeamPane } from "../../components/CaptainTeamPane";
+import { captainMemberPick, subscribeCaptainMember } from "../../lib/captain";
 import { ChatColumn } from "./ChatColumn";
 import { SplitRow } from "./SplitChatPane";
 
 export function ChatStage() {
   const {
     activeId,
+    conversations,
     messages,
     openingId,
     allProjectGroups,
@@ -160,6 +163,24 @@ export function ChatStage() {
     : null;
   // Open, or still sliding shut. The pane column includes the header, so the
   // chat tabs grow into that space as it closes.
+  const captainId =
+    (conversations as { id: string; kind?: string | null }[]).find((row) => row.id === activeId)?.kind === "captain"
+      ? activeId
+      : "";
+  const [paneMode, setPaneMode] = useState<"team" | "files">("team");
+  const memberPick = useSyncExternalStore(subscribeCaptainMember, captainMemberPick, captainMemberPick);
+  const seenMemberPick = useRef(0);
+  useEffect(() => {
+    if (captainId) setPaneMode("team");
+  }, [captainId]);
+  useEffect(() => {
+    if (!memberPick.memberId || memberPick.nonce === seenMemberPick.current) return;
+    if (memberPick.captainId !== captainId) return;
+    seenMemberPick.current = memberPick.nonce;
+    setPaneMode("team");
+    if (paneCollapsed) slidePane(false);
+  }, [memberPick, captainId, paneCollapsed]);
+  const showTeam = Boolean(captainId) && paneMode === "team";
   const paneShown = paneAvailable && (!paneCollapsed || paneSliding);
 
   return (
@@ -324,8 +345,8 @@ export function ChatStage() {
         {paneAvailable && paneCollapsed ? (
           <button
             type="button"
-            aria-label="Show files"
-            title="Show files"
+            aria-label={captainId ? "Show team" : "Show files"}
+            title={captainId ? "Show team" : "Show files"}
             onClick={() => slidePane(false)}
             className="absolute top-2 right-2 z-30 flex size-7 items-center justify-center rounded-[6px] text-muted hover:bg-wash hover:text-ink"
           >
@@ -404,19 +425,33 @@ export function ChatStage() {
               />
             </div>
             <div ref={paneBodyRef} className="relative h-full min-h-0 shrink-0" style={{ width: paneWidth }}>
-              <Workspace
-                workspace={paneWorkspace}
-                selectedPath={paneSelectedPath}
-                onOpenFile={openWorkspaceFile}
-                onRefresh={bumpFiles}
-                onOpenWorkspace={(path) => {
-                  rememberOpenedProject(path);
-                  openProjectFromSidebar(path);
-                }}
-                onCollapse={() => slidePane(true)}
-                pending={paneSwitching}
-                caption={isWindows() && paneShown ? <WindowButtons /> : null}
-              />
+              <div
+                className={showTeam ? "pointer-events-none invisible absolute inset-0 overflow-hidden" : "h-full"}
+                inert={showTeam ? true : undefined}
+              >
+                <Workspace
+                  workspace={paneWorkspace}
+                  selectedPath={paneSelectedPath}
+                  onOpenFile={openWorkspaceFile}
+                  onRefresh={bumpFiles}
+                  onOpenWorkspace={(path) => {
+                    rememberOpenedProject(path);
+                    openProjectFromSidebar(path);
+                  }}
+                  onCollapse={() => slidePane(true)}
+                  onShowTeam={captainId && !showTeam ? () => setPaneMode("team") : undefined}
+                  pending={paneSwitching}
+                  caption={isWindows() && paneShown ? <WindowButtons /> : null}
+                />
+              </div>
+              {showTeam ? (
+                <CaptainTeamPane
+                  chatId={captainId}
+                  onShowFiles={() => setPaneMode("files")}
+                  onCollapse={() => slidePane(true)}
+                  caption={isWindows() && paneShown ? <WindowButtons /> : null}
+                />
+              ) : null}
             </div>
             </div>
           </div>

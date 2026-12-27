@@ -11,6 +11,7 @@ import { AppSidebar } from "./AppSidebar";
 import { ChatStage } from "./ChatStage";
 import { useMain } from "./context";
 import { LandingScreen } from "./LandingScreen";
+import { CreateCaptainDialog } from "./CreateCaptainDialog";
 import { NewThreadModal } from "./NewThreadModal";
 import { newThreadOpen } from "../../lib/new-thread-open";
 import { DocsDialog } from "../docs/DocsDialog";
@@ -23,6 +24,7 @@ export function MainShell() {
       <DocsDialog />
       {showLanding ? <LandingScreen /> : <WorkspaceShell />}
       <NewThreadModal />
+      <CreateCaptainDialog />
     </>
   );
 }
@@ -83,6 +85,10 @@ function WorkspaceShell() {
             path={projectMenu.path}
             onNewChat={() => {
               void startNewChat();
+              setProjectMenu(null);
+            }}
+            onCaptain={() => {
+              void startNewChat("captain");
               setProjectMenu(null);
             }}
             onSettings={() => {

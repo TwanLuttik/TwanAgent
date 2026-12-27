@@ -1,4 +1,4 @@
-import type { SidebarChatOrder } from "./all-projects.ts";
+import type { SidebarChatHold, SidebarChatOrder } from "./all-projects.ts";
 import { projectKey } from "./core.ts";
 import type { MarkdownOpenMode } from "./editor";
 
@@ -499,6 +499,111 @@ export function loadSidebarList(): SidebarList {
 
 export function saveSidebarList(list: SidebarList): void {
   localStorage.setItem(SIDEBAR_LIST_KEY, list === "projects" ? "projects" : "threads");
+}
+
+const SIDEBAR_RECENT_DAYS_KEY = "twanagent.sidebarRecentDays";
+export const SIDEBAR_RECENT_DAYS_EVENT = "twanagent-sidebar-recent-days";
+export const DEFAULT_SIDEBAR_RECENT_DAYS = 2;
+
+/** The chat list never goes below a day or past a year. */
+export function clampSidebarRecentDays(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_SIDEBAR_RECENT_DAYS;
+  return Math.min(365, Math.max(1, Math.round(value)));
+}
+
+export function loadSidebarRecentDays(): number {
+  const raw = localStorage.getItem(SIDEBAR_RECENT_DAYS_KEY);
+  if (raw == null || raw === "") return DEFAULT_SIDEBAR_RECENT_DAYS;
+  return clampSidebarRecentDays(Number(raw));
+}
+
+export function saveSidebarRecentDays(days: number): void {
+  localStorage.setItem(SIDEBAR_RECENT_DAYS_KEY, String(clampSidebarRecentDays(days)));
+  window.dispatchEvent(new Event(SIDEBAR_RECENT_DAYS_EVENT));
+}
+
+const SIDEBAR_CHAT_HOLD_KEY = "twanagent.sidebarChatHold";
+export const SIDEBAR_CHAT_HOLD_EVENT = "twanagent-sidebar-chat-hold";
+
+const EMPTY_CHAT_HOLD: SidebarChatHold = { stay: [], returned: {}, parked: {} };
+let chatHoldRaw: string | null = null;
+let chatHoldCache: SidebarChatHold = EMPTY_CHAT_HOLD;
+
+/** The same object until the saved hold changes, so a sidebar subscription can read it. */
+export function loadSidebarChatHold(): SidebarChatHold {
+  let raw = "";
+  try {
+    raw = localStorage.getItem(SIDEBAR_CHAT_HOLD_KEY) ?? "";
+  } catch {
+    raw = "";
+  }
+  if (raw === chatHoldRaw) return chatHoldCache;
+  chatHoldRaw = raw;
+  chatHoldCache = raw ? parseSidebarChatHold(raw) : EMPTY_CHAT_HOLD;
+  return chatHoldCache;
+}
+
+export function saveSidebarChatHold(hold: SidebarChatHold): void {
+  const raw = JSON.stringify({
+    stay: hold.stay,
+    returned: hold.returned,
+    parked: hold.parked,
+  });
+  try {
+    localStorage.setItem(SIDEBAR_CHAT_HOLD_KEY, raw);
+  } catch {
+    // The list still updates for this session.
+  }
+  chatHoldCache = hold;
+  chatHoldRaw = raw;
+  window.dispatchEvent(new Event(SIDEBAR_CHAT_HOLD_EVENT));
+}
+
+export function subscribeSidebarChatHold(onChange: () => void): () => void {
+  const notify = () => onChange();
+  window.addEventListener(SIDEBAR_CHAT_HOLD_EVENT, notify);
+  window.addEventListener("storage", notify);
+  return () => {
+    window.removeEventListener(SIDEBAR_CHAT_HOLD_EVENT, notify);
+    window.removeEventListener("storage", notify);
+  };
+}
+
+function parseSidebarChatHold(raw: string): SidebarChatHold {
+  try {
+    const parsed = JSON.parse(raw) as { stay?: unknown; returned?: unknown; parked?: unknown };
+    return {
+      stay: stringList(parsed.stay),
+      returned: numberMap(parsed.returned),
+      parked: numberMap(parsed.parked),
+    };
+  } catch {
+    return EMPTY_CHAT_HOLD;
+  }
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function numberMap(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object") return {};
+  const next: Record<string, number> = {};
+  for (const [id, stamp] of Object.entries(value)) {
+    if (!id.trim() || typeof stamp !== "number" || !Number.isFinite(stamp)) continue;
+    next[id] = stamp;
+  }
+  return next;
 }
 
 /** Manual is the stored place. Finished is newest update first. */

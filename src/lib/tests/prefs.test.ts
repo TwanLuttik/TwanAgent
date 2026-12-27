@@ -13,6 +13,12 @@ import {
   loadProjectFavorites,
   loadSidebarFocus,
   loadSidebarList,
+  clampSidebarRecentDays,
+  loadSidebarRecentDays,
+  saveSidebarRecentDays,
+  DEFAULT_SIDEBAR_RECENT_DAYS,
+  loadSidebarChatHold,
+  saveSidebarChatHold,
   loadPaneCollapsed,
   loadDesignV2,
   loadExpandEdits,
@@ -179,6 +185,26 @@ describe("sidebar width", () => {
     assert.equal(loadSidebarList(), "threads");
     localStorage.setItem("twanagent.sidebarList", "nope");
     assert.equal(loadSidebarList(), "threads");
+  });
+
+  it("remembers which chats stay active or were moved", () => {
+    assert.deepEqual(loadSidebarChatHold(), { stay: [], returned: {}, parked: {} });
+    const again = loadSidebarChatHold();
+    assert.equal(again, loadSidebarChatHold());
+    saveSidebarChatHold({ stay: ["a"], returned: { b: 5 }, parked: { c: 9 } });
+    assert.deepEqual(loadSidebarChatHold(), { stay: ["a"], returned: { b: 5 }, parked: { c: 9 } });
+    localStorage.setItem("twanagent.sidebarChatHold", "{");
+    assert.deepEqual(loadSidebarChatHold(), { stay: [], returned: {}, parked: {} });
+  });
+
+  it("shows the last two days until a saved window replaces it", () => {
+    assert.equal(DEFAULT_SIDEBAR_RECENT_DAYS, 2);
+    assert.equal(loadSidebarRecentDays(), 2);
+    assert.equal(clampSidebarRecentDays(Number.NaN), 2);
+    assert.equal(clampSidebarRecentDays(0), 1);
+    assert.equal(clampSidebarRecentDays(400), 365);
+    saveSidebarRecentDays(14.2);
+    assert.equal(loadSidebarRecentDays(), 14);
   });
 
   it("remembers when the sidebar or the right pane is collapsed", () => {

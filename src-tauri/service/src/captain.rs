@@ -1,0 +1,1335 @@
+//! Captain and teammate tool gates.
+//!
+//! The captain reads, runs shell commands, and assigns. Teammates use the same
+//! limits as explore, plan, and general-purpose subagents. Only the captain
+//! can assign or ask.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde_json::{json, Value};
+
+use crate::error::{Error, Result};
+use crate::store::Conversation;
+use crate::ProjectService;
+
+pub const MAX_RUNNING_TEAMMATES: usize = 2;
+
+struct RunningMember {
+    child_id: String,
+    name: String,
+    cancel: Arc<AtomicBool>,
+}
+
+fn running_members() -> &'static Mutex<HashMap<String, Vec<RunningMember>>> {
+    static MEMBERS: OnceLock<Mutex<HashMap<String, Vec<RunningMember>>>> = OnceLock::new();
+    MEMBERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_member(parent_id: &str, child_id: &str, name: &str, cancel: Arc<AtomicBool>) {
+    let Ok(mut map) = running_members().lock() else {
+        return;
+    };
+    let rows = map.entry(parent_id.to_string()).or_default();
+    rows.retain(|row| row.child_id != child_id);
+    rows.push(RunningMember {
+        child_id: child_id.to_string(),
+        name: name.to_string(),
+        cancel,
+    });
+}
+
+fn forget_member(parent_id: &str, child_id: &str) {
+    let Ok(mut map) = running_members().lock() else {
+        return;
+    };
+    if let Some(rows) = map.get_mut(parent_id) {
+        rows.retain(|row| row.child_id != child_id);
+    }
+}
+
+/// Stop every member still working for this captain. Safe when none are.
+pub fn stop_members(parent_id: &str) {
+    let Ok(map) = running_members().lock() else {
+        return;
+    };
+    if let Some(rows) = map.get(parent_id) {
+        for row in rows {
+            row.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn stop_member_named(parent_id: &str, name_or_id: &str) -> String {
+    let wanted = name_or_id.trim();
+    if wanted.is_empty() {
+        return "Error: name is required".into();
+    }
+    let Ok(map) = running_members().lock() else {
+        return "Error: members are busy".into();
+    };
+    let Some(rows) = map.get(parent_id) else {
+        return "No member is running.".into();
+    };
+    let mut stopped = Vec::new();
+    for row in rows {
+        if row.child_id == wanted || row.name.eq_ignore_ascii_case(wanted) {
+            row.cancel.store(true, Ordering::Relaxed);
+            stopped.push(row.name.clone());
+        }
+    }
+    if stopped.is_empty() {
+        format!("No running member named {wanted}.")
+    } else {
+        format!("Stopping {}.", stopped.join(", "))
+    }
+}
+
+thread_local! {
+    static CHANNEL_HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+/// Run `body` while member posts call `hook`. The hook is cleared when `body` returns.
+struct ClearChannelHook;
+
+impl Drop for ClearChannelHook {
+    fn drop(&mut self) {
+        CHANNEL_HOOK.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+pub fn with_channel_hook(
+    hook: impl FnMut() + 'static,
+    body: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    CHANNEL_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    let _clear = ClearChannelHook;
+    body()
+}
+
+fn notify_channel() {
+    CHANNEL_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+}
+
+/// Keep teammate posts that landed on disk while a captain turn still held an older copy.
+pub fn keep_member_posts(memory: &mut Vec<Value>, disk: &[Value]) {
+    let common = memory
+        .iter()
+        .zip(disk.iter())
+        .take_while(|(left, right)| same_channel_row(left, right))
+        .count();
+    if common == 0 {
+        return;
+    }
+    let posts: Vec<Value> = disk[common..]
+        .iter()
+        .filter(|row| row.get("author_kind").and_then(Value::as_str) == Some("teammate"))
+        .cloned()
+        .collect();
+    if posts.is_empty() {
+        return;
+    }
+    let tail = memory[common..].to_vec();
+    memory.truncate(common);
+    for row in posts {
+        if !memory[common..].iter().any(|have| same_channel_row(have, &row)) {
+            memory.push(row);
+        }
+    }
+    for row in tail {
+        if !memory[common..].iter().any(|have| same_channel_row(have, &row)) {
+            memory.push(row);
+        }
+    }
+}
+
+/// Stored rows gain empty author fields. A turn's copy often omits them.
+fn same_channel_row(left: &Value, right: &Value) -> bool {
+    if left == right {
+        return true;
+    }
+    ["role", "content", "tool_call_id", "author_kind", "author_name", "author_id"]
+        .into_iter()
+        .all(|key| match (left.get(key), right.get(key)) {
+            (Some(a), Some(b)) => a == b,
+            (None, Some(Value::String(text))) | (Some(Value::String(text)), None) => text.is_empty(),
+            (None, None) => true,
+            _ => false,
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignArgs {
+    pub role: String,
+    pub task: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskUserArgs {
+    pub question: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Early {
+    Text(String),
+    Pause { question: String, options: Vec<String> },
+    /// The child exists. The caller runs it and posts into the captain channel.
+    Assigned(Conversation),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Started {
+    Conversation(Conversation),
+    Busy,
+}
+
+pub fn captain_tool_allowed(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "list_dir"
+            | "grep"
+            | "glob"
+            | "web_search"
+            | "load_skill"
+            | "run_command"
+            | "assign"
+            | "ask_user"
+            | "stop_member"
+    )
+}
+
+pub fn teammate_tool_allowed(role: &str, name: &str) -> bool {
+    if name == "assign" || name == "ask_user" || name == "stop_member" {
+        return false;
+    }
+    if matches!(
+        name,
+        "spawn_subagent" | "todo_write" | "enter_plan_mode" | "exit_plan_mode"
+    ) {
+        return false;
+    }
+    if role == "builder" {
+        return true;
+    }
+    if role == "scout" || role == "reviewer" {
+        return !matches!(name, "write_file" | "edit_file" | "run_command" | "git_commit");
+    }
+    false
+}
+
+pub fn question_message(question: &str) -> Value {
+    json!({
+        "role": "assistant",
+        "content": question,
+        "author_kind": "captain",
+        "author_name": "Captain",
+        "author_id": "",
+        "finishedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    })
+}
+
+/// The id of an `ask_user` call that has no tool result yet.
+pub fn pending_ask_id(messages: &[Value]) -> Option<String> {
+    let mut open = Vec::new();
+    for message in messages {
+        let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "assistant" {
+            if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                for call in calls {
+                    if call.get("name").and_then(Value::as_str) != Some("ask_user") {
+                        continue;
+                    }
+                    if let Some(id) = call.get("id").and_then(Value::as_str) {
+                        open.push(id.to_string());
+                    }
+                }
+            }
+        }
+        if role == "tool" {
+            if let Some(id) = message.get("tool_call_id").and_then(Value::as_str) {
+                open.retain(|item| item != id);
+            }
+        }
+    }
+    open.pop()
+}
+
+/// Store the user's answer and fill the paused `ask_user` tool result.
+/// Returns false when the captain is not waiting on a question.
+pub fn settle_ask(messages: &mut Vec<Value>, prompt: &str) -> bool {
+    let Some(call_id) = pending_ask_id(messages) else {
+        return false;
+    };
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return false;
+    }
+    let last_is_answer = messages
+        .last()
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str)
+        == Some("user")
+        && messages
+            .last()
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            == prompt;
+    if last_is_answer {
+        if let Some(last) = messages.last_mut() {
+            if last
+                .get("author_kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty()
+            {
+                last["author_kind"] = json!("user");
+                last["author_name"] = json!("");
+                last["author_id"] = json!("");
+            }
+        }
+    } else {
+        messages.push(json!({
+            "role": "user",
+            "content": prompt,
+            "author_kind": "user",
+            "author_name": "",
+            "author_id": "",
+        }));
+    }
+    messages.push(json!({
+        "role": "tool",
+        "tool_call_id": call_id,
+        "content": prompt,
+    }));
+    true
+}
+
+/// `None` means the normal workspace dispatch should run.
+pub fn intercept(
+    service: &ProjectService,
+    conversation: &Conversation,
+    name: &str,
+    arguments: &str,
+) -> Result<Option<Early>> {
+    if conversation.kind == "captain" {
+        if captain_tool_allowed(name)
+            && name != "assign"
+            && name != "ask_user"
+            && name != "stop_member"
+        {
+            return Ok(None);
+        }
+        return Ok(Some(captain_early(
+            service,
+            &conversation.id,
+            name,
+            arguments,
+        )?));
+    }
+    if conversation.kind == "teammate" {
+        let role = teammate_role(conversation);
+        if teammate_tool_allowed(&role, name) {
+            return Ok(None);
+        }
+        return Ok(Some(Early::Text(format!(
+            "Error: {name} is not available to this teammate."
+        ))));
+    }
+    Ok(None)
+}
+
+fn captain_early(
+    service: &ProjectService,
+    parent_id: &str,
+    name: &str,
+    arguments: &str,
+) -> Result<Early> {
+    if name == "assign" {
+        return match parse_assign(arguments) {
+            Ok(args) => {
+                match start_teammate(service, parent_id, &args.role, &args.task, &args.name)? {
+                    Started::Busy => Ok(Early::Text("busy".into())),
+                    Started::Conversation(child) => Ok(Early::Assigned(child)),
+                }
+            }
+            Err(error) => Ok(Early::Text(format!("Error: {error}"))),
+        };
+    }
+    if name == "stop_member" {
+        let who = parse_args(arguments)
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        return Ok(Early::Text(stop_member_named(parent_id, &who)));
+    }
+    if name == "ask_user" {
+        return match parse_ask_user(arguments) {
+            Ok(args) => Ok(Early::Pause {
+                question: args.question,
+                options: args.options,
+            }),
+            Err(error) => Ok(Early::Text(format!("Error: {error}"))),
+        };
+    }
+    Ok(Early::Text(format!(
+        "Error: {name} is not available to the captain."
+    )))
+}
+
+pub fn parse_assign(raw: &str) -> std::result::Result<AssignArgs, String> {
+    let args = parse_args(raw);
+    let role = args.get("role").and_then(Value::as_str).unwrap_or("");
+    if !matches!(role, "scout" | "builder" | "reviewer") {
+        return Err("role must be scout, builder, or reviewer".into());
+    }
+    let task = args
+        .get("task")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if task.is_empty() {
+        return Err("task is required".into());
+    }
+    let custom = args
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let name = if custom.is_empty() {
+        role_title(role).to_string()
+    } else {
+        custom
+    };
+    Ok(AssignArgs {
+        role: role.to_string(),
+        task,
+        name,
+    })
+}
+
+pub fn parse_ask_user(raw: &str) -> std::result::Result<AskUserArgs, String> {
+    let args = parse_args(raw);
+    let question = args
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if question.is_empty() {
+        return Err("question is required".into());
+    }
+    let options = match args.get("options") {
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .map(|row| match row {
+                Value::String(text) => text.trim().to_string(),
+                other => other.to_string(),
+            })
+            .filter(|text| !text.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(AskUserArgs { question, options })
+}
+
+pub fn start_teammate(
+    service: &ProjectService,
+    parent_id: &str,
+    role: &str,
+    task: &str,
+    name: &str,
+) -> Result<Started> {
+    if running_teammates(service, parent_id)? >= MAX_RUNNING_TEAMMATES {
+        return Ok(Started::Busy);
+    }
+    let parent = service.get_conversation(parent_id).ok();
+    let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let conversation = Conversation {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: name.to_string(),
+        created_at: stamp.clone(),
+        updated_at: stamp,
+        kind: "teammate".into(),
+        messages: vec![json!({
+            "role": "user",
+            "content": task,
+            "author_kind": "captain",
+            "author_name": "Captain",
+            "author_id": "",
+        })],
+        context_usage: None,
+        compaction: None,
+        journey_id: parent.as_ref().and_then(|row| row.journey_id.clone()),
+        sort_order: 0,
+        effort: parent.as_ref().and_then(|row| row.effort.clone()),
+        model: parent.as_ref().and_then(|row| row.model.clone()),
+        models_used: Vec::new(),
+        context_window: parent.as_ref().and_then(|row| row.context_window),
+        permission: parent.as_ref().and_then(|row| row.permission.clone()),
+        archived: false,
+        instructions: format!("role:{role}"),
+        parent_id: Some(parent_id.to_string()),
+    };
+    service.save_conversation(&conversation)?;
+    Ok(Started::Conversation(conversation))
+}
+
+pub fn running_teammates(service: &ProjectService, parent_id: &str) -> Result<usize> {
+    let mut count = 0;
+    for row in service.list_conversations()? {
+        if row.kind != "teammate" || row.parent_id.as_deref() != Some(parent_id) {
+            continue;
+        }
+        let child = service.get_conversation(&row.id)?;
+        if teammate_is_running(&child) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn teammate_is_running(conversation: &Conversation) -> bool {
+    !conversation.messages.iter().any(is_final_assistant)
+}
+
+pub fn teammate_role(conversation: &Conversation) -> String {
+    conversation
+        .instructions
+        .strip_prefix("role:")
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn is_final_assistant(message: &Value) -> bool {
+    if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        return false;
+    }
+    let text = message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if text.is_empty() {
+        return false;
+    }
+    match message.get("tool_calls") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(rows)) if rows.is_empty() => true,
+        _ => false,
+    }
+}
+
+fn role_title(role: &str) -> &str {
+    match role {
+        "builder" => "Builder",
+        "reviewer" => "Reviewer",
+        _ => "Scout",
+    }
+}
+
+/// Trim, collapse extra blank lines, and cap at 500 characters.
+pub fn channel_post(text: &str) -> String {
+    let lines: Vec<String> = text
+        .replace("\r\n", "\n")
+        .split('\n')
+        .map(|line| line.trim_end().to_string())
+        .collect();
+    let mut collapsed = String::new();
+    let mut newlines = 0;
+    for ch in lines.join("\n").chars() {
+        if ch == '\n' {
+            newlines += 1;
+            if newlines <= 2 {
+                collapsed.push('\n');
+            }
+        } else {
+            newlines = 0;
+            collapsed.push(ch);
+        }
+    }
+    collapsed.trim().chars().take(500).collect()
+}
+
+pub fn post_channel(
+    service: &ProjectService,
+    parent_id: &str,
+    author_name: &str,
+    author_id: &str,
+    text: &str,
+) -> Result<()> {
+    let mut parent = service.get_conversation(parent_id)?;
+    parent.messages.push(json!({
+        "role": "assistant",
+        "content": channel_post(text),
+        "author_kind": "teammate",
+        "author_name": author_name,
+        "author_id": author_id,
+        "finishedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    }));
+    parent.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    service.save_conversation(&parent)?;
+    notify_channel();
+    Ok(())
+}
+
+type Complete<'a> = dyn FnMut(&[serde_json::Value], &mut dyn FnMut(&str)) -> Result<crate::model::Round> + 'a;
+
+struct MemberDone {
+    parent_id: String,
+    child_id: String,
+}
+
+impl Drop for MemberDone {
+    fn drop(&mut self) {
+        forget_member(&self.parent_id, &self.child_id);
+    }
+}
+
+/// Run one teammate. The parent channel gets a start post, a shell post if a command waits, then the short result.
+pub fn drive_teammate_with(
+    service: &ProjectService,
+    workspace: &dyn crate::tools::Workspace,
+    child_id: &str,
+    complete: &mut Complete<'_>,
+    ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<String> {
+    let child = service.get_conversation(child_id)?;
+    if child.kind != "teammate" {
+        return Err(Error::Other("not a teammate".into()));
+    }
+    let Some(parent_id) = child.parent_id.clone() else {
+        return Err(Error::Other("teammate has no captain".into()));
+    };
+    let task = child
+        .messages
+        .iter()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|message| message.get("content").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if task.is_empty() {
+        return Err(Error::Other("teammate has no task".into()));
+    }
+    post_channel(service, &parent_id, &child.title, &child.id, "Working.")?;
+    let name = child.title.clone();
+    let id = child.id.clone();
+    let parent_for_shell = parent_id.clone();
+    let name_for_shell = name.clone();
+    let id_for_shell = id.clone();
+    let shell_service = ProjectService {
+        project: service.project.clone(),
+        store_dir: service.store_dir.clone(),
+        data_dir: service.data_dir.clone(),
+    };
+    let wrapped_ask = Arc::new(move |command: &str, description: &str| {
+        let _ = post_channel(
+            &shell_service,
+            &parent_for_shell,
+            &name_for_shell,
+            &id_for_shell,
+            &format!("Needs approval: {command}"),
+        );
+        let allow = match &ask {
+            Some(ask) => ask(command, description),
+            None => false,
+        };
+        let outcome = if allow {
+            format!("Approved: {command}")
+        } else {
+            format!("Denied: {command}")
+        };
+        let _ = post_channel(
+            &shell_service,
+            &parent_for_shell,
+            &name_for_shell,
+            &id_for_shell,
+            &outcome,
+        );
+        allow
+    }) as Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+    let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    remember_member(&parent_id, &id, &name, cancel.clone());
+    let _forget = MemberDone {
+        parent_id: parent_id.clone(),
+        child_id: id.clone(),
+    };
+    let permission = child
+        .permission
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "approve-all".into());
+    let model = child.model.clone().unwrap_or_default();
+    let effort = child.effort.clone().unwrap_or_default();
+    let finished = crate::turn::run_live_turn_with(
+        service,
+        &crate::turn::TurnRequest {
+            conversation_id: child.id.clone(),
+            prompt: task,
+            model,
+            effort,
+            permission,
+            project: String::new(),
+            context_window: child.context_window,
+            service_tier: String::new(),
+            models_used: Vec::new(),
+            already_prompted: true,
+        },
+        workspace,
+        complete,
+        Some(wrapped_ask),
+        None,
+        Some(cancel),
+        |_| {},
+        None,
+    )?;
+    let summary = teammate_summary(&finished);
+    post_channel(service, &parent_id, &name, &id, &summary)?;
+    Ok(summary)
+}
+
+fn teammate_summary(conversation: &Conversation) -> String {
+    for message in conversation.messages.iter().rev() {
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        if message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            continue;
+        }
+        let text = message.get("content").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            continue;
+        }
+        let posted = channel_post(text);
+        if posted.is_empty() {
+            break;
+        }
+        return posted;
+    }
+    "Done.".into()
+}
+
+fn parse_args(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use crate::tools::LocalWorkspace;
+    use crate::turn::{run_live_turn_with, ModelStep, ScriptedModel, TurnRequest};
+    use crate::TurnEvent;
+
+    #[test]
+    fn a_captain_save_keeps_a_member_post_the_turn_has_not_seen() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        let mut parent = captain("cap");
+        parent.messages = vec![json!({ "role": "user", "content": "Hi" })];
+        service.save_conversation(&parent).unwrap();
+        post_channel(&service, "cap", "Scout", "child-1", "Working.").unwrap();
+        parent.messages.push(json!({
+            "role": "assistant",
+            "content": "On it",
+            "author_kind": "captain",
+            "author_name": "Captain",
+            "author_id": "",
+        }));
+        service.save_conversation(&parent).unwrap();
+        let saved = service.get_conversation("cap").unwrap();
+        let texts: Vec<_> = saved
+            .messages
+            .iter()
+            .map(|message| message["content"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(texts, ["Hi", "Working.", "On it"]);
+    }
+
+    fn open_service(root: &std::path::Path) -> ProjectService {
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        ProjectService::open(&project, root.join("store")).unwrap()
+    }
+
+    fn captain(id: &str) -> Conversation {
+        Conversation {
+            id: id.into(),
+            title: "Captain".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            kind: "captain".into(),
+            messages: vec![],
+            context_usage: None,
+            compaction: None,
+            journey_id: None,
+            sort_order: 0,
+            effort: None,
+            model: None,
+            models_used: Vec::new(),
+            context_window: None,
+            permission: Some("approve-all".into()),
+            archived: false,
+            instructions: String::new(),
+            parent_id: None,
+        }
+    }
+
+    struct OneTool {
+        name: String,
+        arguments: String,
+    }
+
+    impl ScriptedModel for OneTool {
+        fn steps(&self) -> Vec<ModelStep> {
+            vec![ModelStep::Tool {
+                id: "call-1".into(),
+                name: self.name.clone(),
+                arguments: self.arguments.clone(),
+            }]
+        }
+    }
+
+    #[test]
+    fn captain_write_file_returns_an_error_and_does_not_touch_the_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        let note = service.project.join("note.txt");
+        std::fs::write(&note, "original\n").unwrap();
+        service.save_conversation(&captain("cap")).unwrap();
+        let saved = service
+            .submit_prompt(
+                &TurnRequest {
+                    conversation_id: "cap".into(),
+                    prompt: "change the note".into(),
+                    model: String::new(),
+                    effort: String::new(),
+                    permission: "approve-all".into(),
+                    project: String::new(),
+                    context_window: None,
+                    service_tier: String::new(),
+                    models_used: Vec::new(),
+                    already_prompted: false,
+                },
+                &OneTool {
+                    name: "write_file".into(),
+                    arguments: r#"{"path":"note.txt","contents":"changed"}"#.into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "original\n");
+        let tool = saved
+            .messages
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .unwrap();
+        let text = tool["content"].as_str().unwrap();
+        assert!(text.contains("Error"), "{text}");
+        assert!(text.contains("write_file"), "{text}");
+    }
+
+    #[test]
+    fn captain_run_command_runs_in_the_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        service.save_conversation(&captain("cap")).unwrap();
+        let saved = service
+            .submit_prompt(
+                &TurnRequest {
+                    conversation_id: "cap".into(),
+                    prompt: "start the dev server".into(),
+                    model: String::new(),
+                    effort: String::new(),
+                    permission: "approve-all".into(),
+                    project: String::new(),
+                    context_window: None,
+                    service_tier: String::new(),
+                    models_used: Vec::new(),
+                    already_prompted: false,
+                },
+                &OneTool {
+                    name: "run_command".into(),
+                    arguments: r#"{"command":"echo hello","description":"Say hello"}"#.into(),
+                },
+            )
+            .unwrap();
+        let tool = saved
+            .messages
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .unwrap();
+        let text = tool["content"].as_str().unwrap();
+        assert!(text.contains("hello"), "{text}");
+        assert!(!text.contains("not available"), "{text}");
+    }
+
+    #[test]
+    fn assign_scout_creates_one_child_per_call() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        let first = start_teammate(&service, "cap", "scout", "Find the map", "Scout").unwrap();
+        let Started::Conversation(first) = first else {
+            panic!("first assign should start");
+        };
+        assert_eq!(first.kind, "teammate");
+        assert_eq!(first.parent_id.as_deref(), Some("cap"));
+        assert_eq!(first.instructions, "role:scout");
+        let second = start_teammate(&service, "cap", "scout", "Find the tests", "Scout").unwrap();
+        let Started::Conversation(second) = second else {
+            panic!("second assign should start");
+        };
+        assert_ne!(first.id, second.id);
+        let mates: Vec<_> = service
+            .list_conversations()
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.kind == "teammate" && row.parent_id.as_deref() == Some("cap"))
+            .collect();
+        assert_eq!(mates.len(), 2);
+    }
+
+    #[test]
+    fn a_third_running_assign_is_busy_and_creates_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        start_teammate(&service, "cap", "scout", "one", "Scout").unwrap();
+        start_teammate(&service, "cap", "builder", "two", "Builder").unwrap();
+        let third = start_teammate(&service, "cap", "reviewer", "three", "Reviewer").unwrap();
+        assert_eq!(third, Started::Busy);
+        let mates: Vec<_> = service
+            .list_conversations()
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.kind == "teammate")
+            .collect();
+        assert_eq!(mates.len(), 2);
+    }
+
+    #[test]
+    fn ask_user_stops_before_the_captain_turn_is_done() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        service.save_conversation(&captain("cap")).unwrap();
+        let workspace = LocalWorkspace {
+            root: service.project.clone(),
+        };
+        let mut calls = 0;
+        let mut events = Vec::new();
+        let saved = run_live_turn_with(
+            &service,
+            &TurnRequest {
+                conversation_id: "cap".into(),
+                prompt: "where should this save?".into(),
+                model: "grok-4".into(),
+                effort: String::new(),
+                permission: "approve-all".into(),
+                project: String::new(),
+                context_window: None,
+                service_tier: String::new(),
+                models_used: Vec::new(),
+                already_prompted: false,
+            },
+            &workspace,
+            &mut |_messages, _on_delta: &mut dyn FnMut(&str)| {
+                calls += 1;
+                Ok(crate::model::Round {
+                    text: String::new(),
+                    tool_calls: vec![crate::model::ToolCall {
+                        id: "ask-1".into(),
+                        name: "ask_user".into(),
+                        arguments: r#"{"question":"Local or project?","options":["Local","Project"]}"#
+                            .into(),
+                    }],
+                    error: None,
+                    usage: None,
+                    reasoning: String::new(),
+                    reasoning_items: Vec::new(),
+                    thinking: Vec::new(),
+                    content_blocks: Vec::new(),
+                })
+            },
+            None,
+            None,
+            None,
+            |event| events.push(event),
+            None,
+        )
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TurnEvent::NeedsUser { question, options }
+                if question == "Local or project?" && options == &["Local".to_string(), "Project".to_string()]
+        )));
+        assert!(!events.iter().any(|event| matches!(event, TurnEvent::Done(_))));
+        assert!(saved.messages.iter().any(|message| {
+            message["content"] == "Local or project?" && message["author_kind"] == "captain"
+        }));
+        assert!(!saved
+            .messages
+            .iter()
+            .any(|message| message["role"] == "tool"));
+    }
+
+    #[test]
+    fn a_scout_command_fails_inside_the_service() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        let Started::Conversation(scout) =
+            start_teammate(&service, "cap", "scout", "look around", "Scout").unwrap()
+        else {
+            panic!("scout should start");
+        };
+        let saved = service
+            .submit_prompt(
+                &TurnRequest {
+                    conversation_id: scout.id.clone(),
+                    prompt: "run it".into(),
+                    model: String::new(),
+                    effort: String::new(),
+                    permission: "approve-all".into(),
+                    project: String::new(),
+                    context_window: None,
+                    service_tier: String::new(),
+                    models_used: Vec::new(),
+                    already_prompted: false,
+                },
+                &OneTool {
+                    name: "run_command".into(),
+                    arguments: r#"{"command":"touch poked.txt","description":"poke"}"#.into(),
+                },
+            )
+            .unwrap();
+        assert!(!service.project.join("poked.txt").exists());
+        let tool = saved
+            .messages
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .unwrap();
+        let text = tool["content"].as_str().unwrap();
+        assert!(text.contains("Error"), "{text}");
+        assert!(text.contains("run_command"), "{text}");
+    }
+
+    fn text_round(text: &str) -> crate::model::Round {
+        crate::model::Round {
+            text: text.into(),
+            tool_calls: Vec::new(),
+            error: None,
+            usage: None,
+            reasoning: String::new(),
+            reasoning_items: Vec::new(),
+            thinking: Vec::new(),
+            content_blocks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_finished_teammate_posts_its_summary_on_the_captain() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        service.save_conversation(&captain("cap")).unwrap();
+        let Started::Conversation(child) =
+            start_teammate(&service, "cap", "scout", "Find the map", "Scout").unwrap()
+        else {
+            panic!("scout should start");
+        };
+        let workspace = LocalWorkspace {
+            root: service.project.clone(),
+        };
+        let summary = drive_teammate_with(
+            &service,
+            &workspace,
+            &child.id,
+            &mut |_messages, _delta| Ok(text_round("Done the map")),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary, "Done the map");
+        let parent = service.get_conversation("cap").unwrap();
+        let posts: Vec<_> = parent
+            .messages
+            .iter()
+            .filter(|message| message["author_kind"] == "teammate")
+            .collect();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0]["content"], "Working.");
+        assert_eq!(posts[0]["author_id"], child.id);
+        assert_eq!(posts[1]["content"], "Done the map");
+        assert_eq!(posts[1]["author_id"], child.id);
+        assert_eq!(posts[1]["author_name"], "Scout");
+        let stored = service.get_conversation(&child.id).unwrap();
+        assert!(stored.messages.iter().any(|message| {
+            message["role"] == "assistant" && message["content"] == "Done the map"
+        }));
+    }
+
+    #[test]
+    fn a_shell_wait_is_posted_before_the_teammate_continues() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        let mut parent = captain("cap");
+        parent.permission = Some("ask".into());
+        service.save_conversation(&parent).unwrap();
+        let Started::Conversation(child) =
+            start_teammate(&service, "cap", "builder", "Run the tests", "Builder").unwrap()
+        else {
+            panic!("builder should start");
+        };
+        let child_id = child.id.clone();
+        let ask_service = ProjectService {
+            project: service.project.clone(),
+            store_dir: service.store_dir.clone(),
+            data_dir: service.data_dir.clone(),
+        };
+        let ask = Arc::new(move |command: &str, _description: &str| {
+            let row = ask_service.get_conversation("cap").unwrap();
+            assert!(
+                row.messages.iter().any(|message| {
+                    message["author_id"] == child_id
+                        && message["content"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains(command)
+                }),
+                "channel should already show the command"
+            );
+            true
+        });
+        let workspace = LocalWorkspace {
+            root: service.project.clone(),
+        };
+        let mut calls = 0;
+        let summary = drive_teammate_with(
+            &service,
+            &workspace,
+            &child.id,
+            &mut |_messages, _delta| {
+                calls += 1;
+                if calls == 1 {
+                    return Ok(crate::model::Round {
+                        text: String::new(),
+                        tool_calls: vec![crate::model::ToolCall {
+                            id: "sh".into(),
+                            name: "run_command".into(),
+                            arguments: r#"{"command":"echo ran","description":"Run tests"}"#.into(),
+                        }],
+                        error: None,
+                        usage: None,
+                        reasoning: String::new(),
+                        reasoning_items: Vec::new(),
+                        thinking: Vec::new(),
+                        content_blocks: Vec::new(),
+                    });
+                }
+                Ok(text_round("Done the map"))
+            },
+            Some(ask),
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary, "Done the map");
+        let row = service.get_conversation("cap").unwrap();
+        let posts: Vec<_> = row
+            .messages
+            .iter()
+            .filter(|message| message["author_kind"] == "teammate")
+            .map(|message| message["content"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(posts[0], "Working.");
+        assert!(posts.iter().any(|post| post.contains("echo ran")), "{posts:?}");
+        assert!(posts.iter().any(|post| post.starts_with("Approved:")), "{posts:?}");
+        assert_eq!(posts.last().map(String::as_str), Some("Done the map"));
+    }
+
+    #[test]
+    fn a_denied_command_posts_the_outcome_and_finishes_the_teammate() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        let mut parent = captain("cap");
+        parent.permission = Some("ask".into());
+        service.save_conversation(&parent).unwrap();
+        let Started::Conversation(child) =
+            start_teammate(&service, "cap", "builder", "Run the tests", "Builder").unwrap()
+        else {
+            panic!("builder should start");
+        };
+        let workspace = LocalWorkspace {
+            root: service.project.clone(),
+        };
+        let mut calls = 0;
+        drive_teammate_with(
+            &service,
+            &workspace,
+            &child.id,
+            &mut |_messages, _delta| {
+                calls += 1;
+                if calls == 1 {
+                    return Ok(crate::model::Round {
+                        text: String::new(),
+                        tool_calls: vec![crate::model::ToolCall {
+                            id: "sh".into(),
+                            name: "run_command".into(),
+                            arguments: r#"{"command":"echo ran","description":"Run tests"}"#.into(),
+                        }],
+                        error: None,
+                        usage: None,
+                        reasoning: String::new(),
+                        reasoning_items: Vec::new(),
+                        thinking: Vec::new(),
+                        content_blocks: Vec::new(),
+                    });
+                }
+                Ok(text_round("Stopped."))
+            },
+            Some(Arc::new(|_command, _description| false)),
+            None,
+        )
+        .unwrap();
+        let row = service.get_conversation("cap").unwrap();
+        let posts: Vec<_> = row
+            .messages
+            .iter()
+            .filter(|message| message["author_kind"] == "teammate")
+            .map(|message| message["content"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(posts.iter().any(|post| post == "Denied: echo ran"), "{posts:?}");
+        assert_eq!(posts.last().map(String::as_str), Some("Stopped."));
+        let finished = service.get_conversation(&child.id).unwrap();
+        assert!(!teammate_is_running(&finished));
+    }
+
+    #[test]
+    fn a_user_answer_lets_the_captain_assign_again() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        let mut parent = captain("cap");
+        parent.messages = vec![json!({"role":"user","content":"Build the map","author_kind":"user","author_name":"","author_id":""})];
+        service.save_conversation(&parent).unwrap();
+        let workspace = LocalWorkspace {
+            root: service.project.clone(),
+        };
+        run_live_turn_with(
+            &service,
+            &TurnRequest {
+                conversation_id: "cap".into(),
+                prompt: "Build the map".into(),
+                model: "grok-4".into(),
+                effort: String::new(),
+                permission: "approve-all".into(),
+                project: String::new(),
+                context_window: Some(500_000),
+                service_tier: String::new(),
+                models_used: Vec::new(),
+                already_prompted: true,
+            },
+            &workspace,
+            &mut |_messages, _delta| {
+                Ok(crate::model::Round {
+                    text: String::new(),
+                    tool_calls: vec![crate::model::ToolCall {
+                        id: "ask-1".into(),
+                        name: "ask_user".into(),
+                        arguments: r#"{"question":"Local or project?","options":["Local","Project"]}"#.into(),
+                    }],
+                    error: None,
+                    usage: None,
+                    reasoning: String::new(),
+                    reasoning_items: Vec::new(),
+                    thinking: Vec::new(),
+                    content_blocks: Vec::new(),
+                })
+            },
+            None,
+            None,
+            None,
+            |_| {},
+            None,
+        )
+        .unwrap();
+        run_live_turn_with(
+            &service,
+            &TurnRequest {
+                conversation_id: "cap".into(),
+                prompt: "Project".into(),
+                model: "grok-4".into(),
+                effort: String::new(),
+                permission: "approve-all".into(),
+                project: String::new(),
+                context_window: Some(500_000),
+                service_tier: String::new(),
+                models_used: Vec::new(),
+                already_prompted: false,
+            },
+            &workspace,
+            &mut |_messages, _delta| {
+                static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if call == 0 {
+                    return Ok(crate::model::Round {
+                        text: String::new(),
+                        tool_calls: vec![crate::model::ToolCall {
+                            id: "asg".into(),
+                            name: "assign".into(),
+                            arguments: r#"{"role":"builder","task":"Add the map","name":"Builder"}"#.into(),
+                        }],
+                        error: None,
+                        usage: None,
+                        reasoning: String::new(),
+                        reasoning_items: Vec::new(),
+                        thinking: Vec::new(),
+                        content_blocks: Vec::new(),
+                    });
+                }
+                Ok(text_round("Continuing."))
+            },
+            None,
+            None,
+            None,
+            |_| {},
+            None,
+        )
+        .unwrap();
+        let row = service.get_conversation("cap").unwrap();
+        assert!(row.messages.iter().any(|message| {
+            message["role"] == "user"
+                && message["content"] == "Project"
+                && message["author_kind"] == "user"
+        }));
+        assert!(row.messages.iter().any(|message| {
+            message["role"] == "tool" && message["content"] == "Project"
+        }));
+        let mates = service
+            .list_conversations()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.kind == "teammate")
+            .count();
+        assert_eq!(mates, 1);
+    }
+}

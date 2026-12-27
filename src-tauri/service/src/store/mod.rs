@@ -16,7 +16,7 @@ pub use types::{
     Conversation, ConversationSummary, Journey, SidebarItem,
 };
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 pub fn db_path(dir: &Path) -> PathBuf {
     dir.join("store.db")
@@ -296,6 +296,20 @@ fn init_schema(conn: &Connection) -> Result<()> {
         );
         let _ = conn.execute("ALTER TABLE conversations ADD COLUMN parent_id TEXT", []);
     }
+    if version.unwrap_or(0) < 16 {
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN author_kind TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN author_name TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN author_id TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+    }
     if version != Some(SCHEMA_VERSION) {
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
@@ -372,13 +386,17 @@ fn migrate_server_message_bodies_in(conn: &Connection) -> Result<()> {
                 reasoning_items: None,
                 model: None,
                 error: None,
+                author_kind: String::new(),
+                author_name: String::new(),
+                author_id: String::new(),
             },
         };
         conn.execute(
             "UPDATE messages SET role = ?1, content = ?2, tool_calls = ?3, tool_call_id = ?4,
              images = ?5, reasoning = ?6, duration_ms = ?7, finished_at = ?8,
-             reasoning_items = ?9, model = ?10, error = ?11
-             WHERE id = ?12",
+             reasoning_items = ?9, model = ?10, error = ?11,
+             author_kind = ?12, author_name = ?13, author_id = ?14
+             WHERE id = ?15",
             params![
                 cols.role,
                 cols.content_text,
@@ -391,6 +409,9 @@ fn migrate_server_message_bodies_in(conn: &Connection) -> Result<()> {
                 cols.reasoning_items,
                 cols.model,
                 cols.error,
+                cols.author_kind,
+                cols.author_name,
+                cols.author_id,
                 id,
             ],
         )?;
@@ -544,7 +565,17 @@ fn message_columns(msg: &Value) -> Result<MessageColumns> {
         reasoning_items,
         model,
         error,
+        author_kind: author_text(msg, "author_kind"),
+        author_name: author_text(msg, "author_name"),
+        author_id: author_text(msg, "author_id"),
     })
+}
+
+fn author_text(msg: &Value, key: &str) -> String {
+    msg.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn message_model(msg: &Value) -> Option<String> {
@@ -570,6 +601,9 @@ struct MessageColumns {
     reasoning_items: Option<String>,
     model: Option<String>,
     error: Option<i64>,
+    author_kind: String,
+    author_name: String,
+    author_id: String,
 }
 
 fn insert_message(
@@ -593,6 +627,9 @@ fn insert_message(
         cols.reasoning_items,
         cols.model,
         cols.error,
+        cols.author_kind,
+        cols.author_name,
+        cols.author_id,
     ])?;
     Ok(())
 }
@@ -616,8 +653,8 @@ pub(super) fn replace_messages_from(
         return Ok(());
     }
     let mut stmt = conn.prepare(
-        "INSERT INTO messages (conversation_id, sort_order, role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model, error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        "INSERT INTO messages (conversation_id, sort_order, role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model, error, author_kind, author_name, author_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
     )?;
     for (i, msg) in messages.iter().enumerate().skip(from_index) {
         insert_message(&mut stmt, conversation_id, i as i64, msg)?;
@@ -733,7 +770,12 @@ fn message_same(stored: &Value, incoming: &Value) -> bool {
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
-    finished(stored) == finished(incoming)
+    if finished(stored) != finished(incoming) {
+        return false;
+    }
+    author_text(stored, "author_kind") == author_text(incoming, "author_kind")
+        && author_text(stored, "author_name") == author_text(incoming, "author_name")
+        && author_text(stored, "author_id") == author_text(incoming, "author_id")
 }
 
 fn reasoning_items_key(msg: &Value) -> Option<String> {
@@ -793,6 +835,9 @@ type MessageRow = (
     Option<String>,
     Option<String>,
     Option<i64>,
+    String,
+    String,
+    String,
 );
 
 fn message_from_row(row: MessageRow) -> Result<Value> {
@@ -808,6 +853,9 @@ fn message_from_row(row: MessageRow) -> Result<Value> {
         reasoning_items,
         model,
         error,
+        author_kind,
+        author_name,
+        author_id,
     ) = row;
     let mut obj = serde_json::Map::new();
     obj.insert("role".into(), Value::String(role));
@@ -847,8 +895,32 @@ fn message_from_row(row: MessageRow) -> Result<Value> {
     if error == Some(1) {
         obj.insert("error".into(), Value::Bool(true));
     }
+    obj.insert("author_kind".into(), Value::String(author_kind));
+    obj.insert("author_name".into(), Value::String(author_name));
+    obj.insert("author_id".into(), Value::String(author_id));
     Ok(Value::Object(obj))
 }
+
+fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
+    Ok((
+        row.get::<_, String>(0)?,
+        row.get::<_, Option<String>>(1)?,
+        row.get::<_, Option<String>>(2)?,
+        row.get::<_, Option<String>>(3)?,
+        row.get::<_, Option<String>>(4)?,
+        row.get::<_, Option<String>>(5)?,
+        row.get::<_, Option<i64>>(6)?,
+        row.get::<_, Option<String>>(7)?,
+        row.get::<_, Option<String>>(8)?,
+        row.get::<_, Option<String>>(9)?,
+        row.get::<_, Option<i64>>(10)?,
+        row.get::<_, String>(11)?,
+        row.get::<_, String>(12)?,
+        row.get::<_, String>(13)?,
+    ))
+}
+
+const MESSAGE_COLUMNS: &str = "role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model, error, author_kind, author_name, author_id";
 
 fn load_message_at(
     conn: &Connection,
@@ -857,24 +929,12 @@ fn load_message_at(
 ) -> Result<Option<Value>> {
     let row = conn
         .query_row(
-            "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model, error FROM messages
-             WHERE conversation_id = ?1 AND sort_order = ?2 ORDER BY id ASC LIMIT 1",
+            &format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE conversation_id = ?1 AND sort_order = ?2 ORDER BY id ASC LIMIT 1"
+            ),
             params![conversation_id, sort_order],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<i64>>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, Option<String>>(9)?,
-                    row.get::<_, Option<i64>>(10)?,
-                ))
-            },
+            map_message_row,
         )
         .optional()?;
     row.map(message_from_row).transpose()
@@ -921,24 +981,12 @@ fn load_messages_from(
     min_sort: i64,
 ) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model, error FROM messages
-         WHERE conversation_id = ?1 AND sort_order >= ?2 ORDER BY sort_order ASC, id ASC",
+        &format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+         WHERE conversation_id = ?1 AND sort_order >= ?2 ORDER BY sort_order ASC, id ASC"
+        ),
     )?;
-    let rows = stmt.query_map(params![conversation_id, min_sort], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, Option<String>>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, Option<String>>(3)?,
-            row.get::<_, Option<String>>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            row.get::<_, Option<i64>>(6)?,
-            row.get::<_, Option<String>>(7)?,
-            row.get::<_, Option<String>>(8)?,
-            row.get::<_, Option<String>>(9)?,
-            row.get::<_, Option<i64>>(10)?,
-        ))
-    })?;
+    let rows = stmt.query_map(params![conversation_id, min_sort], map_message_row)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(message_from_row(row?)?);
@@ -948,24 +996,12 @@ fn load_messages_from(
 
 fn load_messages(conn: &Connection, conversation_id: &str) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id, images, reasoning, duration_ms, finished_at, reasoning_items, model, error FROM messages
-         WHERE conversation_id = ?1 ORDER BY sort_order ASC, id ASC",
+        &format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+         WHERE conversation_id = ?1 ORDER BY sort_order ASC, id ASC"
+        ),
     )?;
-    let rows = stmt.query_map([conversation_id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, Option<String>>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, Option<String>>(3)?,
-            row.get::<_, Option<String>>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            row.get::<_, Option<i64>>(6)?,
-            row.get::<_, Option<String>>(7)?,
-            row.get::<_, Option<String>>(8)?,
-            row.get::<_, Option<String>>(9)?,
-            row.get::<_, Option<i64>>(10)?,
-        ))
-    })?;
+    let rows = stmt.query_map([conversation_id], map_message_row)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(message_from_row(row?)?);

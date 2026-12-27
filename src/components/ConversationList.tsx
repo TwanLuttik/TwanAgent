@@ -23,6 +23,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS, type Transform } from "@dnd-kit/utilities";
+import { CaptainAvatar } from "./CaptainAvatar";
 import { GridLoader } from "./GridLoader";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "./ContextMenu";
 import { Symbol } from "./Symbol";
@@ -37,6 +38,7 @@ import type { TodoBadge } from "../lib/todo";
 import { subagentsForParent } from "../lib/subagent-parent";
 import { sidebarActivityIcon, sidebarActivityText } from "../lib/core";
 import { isProviderRetryStatus } from "../lib/turn";
+import { splitCaptainRows } from "../lib/captain";
 
 export const ConversationList = memo(function ConversationList({
   conversations,
@@ -82,11 +84,7 @@ export const ConversationList = memo(function ConversationList({
   /** Subagent chats hidden from this list. Each stays reachable from its parent row. */
   subagentChats?: ConversationSummary[];
 }) {
-  const [draggingId, setDraggingId] = useState<UniqueIdentifier | null>(null);
-  const [overId, setOverId] = useState<UniqueIdentifier | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const listRef = useRef<HTMLDivElement>(null);
-  const [overlayWidth, setOverlayWidth] = useState<number | undefined>();
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const openRowMenu = useMemo(
     () => (ev: MouseEvent, id: string) => {
@@ -96,17 +94,10 @@ export const ConversationList = memo(function ConversationList({
     },
     [],
   );
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  const rows = useMemo(
+    () => (archivedView ? conversations : splitCaptainRows(conversations).chats),
+    [archivedView, conversations],
   );
-
-  const sortableIds = useMemo(() => conversations.map((row) => row.id), [conversations]);
-  const itemIndex = useMemo(() => {
-    const index = new Map<string, number>();
-    conversations.forEach((row, i) => index.set(row.id, i));
-    return index;
-  }, [conversations]);
 
   useEffect(() => {
     function onDoc() {
@@ -123,14 +114,14 @@ export const ConversationList = memo(function ConversationList({
     };
   }, []);
 
-  const ageKey = conversations.map((row) => row.updated_at).join("\n");
+  const ageKey = rows.map((row) => row.updated_at).join("\n");
   useEffect(() => {
     let timer = 0;
     const arm = () => {
       const now = Date.now();
       setNowMs((prev) => (Math.abs(now - prev) < 500 ? prev : now));
       let wait = 60_000;
-      for (const row of conversations) {
+      for (const row of rows) {
         if (row.id in runningIds || loadingId === row.id) continue;
         wait = Math.min(wait, relativeAgeTickMs(row.updated_at, now));
       }
@@ -138,12 +129,112 @@ export const ConversationList = memo(function ConversationList({
     };
     arm();
     return () => window.clearTimeout(timer);
-    // The joined timestamps are the clock input. `conversations` is rebuilt whenever they change.
+    // The joined timestamps are the clock input. `rows` is rebuilt whenever they change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ageKey, runningIds, loadingId]);
 
-  if (conversations.length === 0) return null;
+  if (rows.length === 0) return null;
 
+  const groupProps = {
+    activeId,
+    runningIds,
+    unseenIds,
+    loadingId,
+    runningPreview,
+    todoFor,
+    showSettings,
+    onOpen,
+    onSelect,
+    onDelete,
+    reorderable,
+    selectedIds,
+    onReorder,
+    place,
+    subagentChats,
+    nowMs,
+    onContextMenu: openRowMenu,
+  };
+
+  return (
+    <>
+      <ConversationGroup label="" conversations={rows} {...groupProps} />
+      {menu ? (
+        <ChatContextMenu
+          x={menu.x}
+          y={menu.y}
+          id={menu.id}
+          archivedView={archivedView}
+          archiveCount={selectedIds?.has(menu.id) ? selectedIds.size : 1}
+          onClose={() => setMenu(null)}
+          onDelete={() => {
+            onDelete(menu.id);
+            setMenu(null);
+          }}
+          onArchive={() => {
+            onArchive?.(menu.id, !archivedView);
+            setMenu(null);
+          }}
+        />
+      ) : null}
+    </>
+  );
+});
+
+function ConversationGroup({
+  label,
+  conversations,
+  activeId,
+  runningIds,
+  unseenIds,
+  loadingId,
+  runningPreview,
+  todoFor,
+  showSettings,
+  onOpen,
+  onSelect,
+  onDelete,
+  reorderable,
+  selectedIds,
+  onReorder,
+  place,
+  subagentChats,
+  nowMs,
+  onContextMenu,
+}: {
+  label: string;
+  conversations: ConversationSummary[];
+  activeId: string;
+  runningIds: Readonly<Record<string, { startedAt?: number }>>;
+  unseenIds?: ReadonlySet<string>;
+  loadingId?: string;
+  runningPreview: (id: string) => string;
+  todoFor?: (id: string) => TodoBadge | null;
+  showSettings: boolean;
+  onOpen: (id: string) => void;
+  onSelect?: (id: string, mods: { toggle: boolean; range: boolean }) => void;
+  onDelete: (id: string) => void;
+  reorderable: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onReorder: (fromId: string, toId: string) => void;
+  place: ChatPlace;
+  subagentChats: ConversationSummary[];
+  nowMs: number;
+  onContextMenu: (ev: MouseEvent, id: string) => void;
+}) {
+  const [draggingId, setDraggingId] = useState<UniqueIdentifier | null>(null);
+  const [overId, setOverId] = useState<UniqueIdentifier | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [overlayWidth, setOverlayWidth] = useState<number | undefined>();
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const sortableIds = useMemo(() => conversations.map((row) => row.id), [conversations]);
+  const itemIndex = useMemo(() => {
+    const index = new Map<string, number>();
+    conversations.forEach((row, i) => index.set(row.id, i));
+    return index;
+  }, [conversations]);
   const dragging = conversations.find((row) => row.id === draggingId) ?? null;
 
   function onDragStart(ev: DragStartEvent) {
@@ -178,6 +269,7 @@ export const ConversationList = memo(function ConversationList({
       }}
       onDragEnd={onDragEnd}
     >
+      {label ? <SidebarGroupLabel>{label}</SidebarGroupLabel> : null}
       <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
         <div ref={listRef} className="flex flex-col gap-1" role="list">
           {conversations.map((row) => (
@@ -201,14 +293,12 @@ export const ConversationList = memo(function ConversationList({
               insertAfter={
                 Boolean(draggingId) && (itemIndex.get(String(draggingId)) ?? -1) < (itemIndex.get(row.id) ?? -1)
               }
-              age={
-                !(row.id in runningIds) && loadingId !== row.id ? formatRelativeAge(row.updated_at, nowMs) : ""
-              }
+              age={!(row.id in runningIds) && loadingId !== row.id ? formatRelativeAge(row.updated_at, nowMs) : ""}
               startedAt={runningIds[row.id]?.startedAt}
               reorderable={reorderable}
               onOpen={onOpen}
               onDelete={onDelete}
-              onContextMenu={openRowMenu}
+              onContextMenu={onContextMenu}
               place={place}
               agents={subagentsForParent(row.id, subagentChats)}
               runningIds={runningIds}
@@ -238,27 +328,13 @@ export const ConversationList = memo(function ConversationList({
           </div>
         ) : null}
       </DragOverlay>
-      {menu ? (
-        <ChatContextMenu
-          x={menu.x}
-          y={menu.y}
-          id={menu.id}
-          archivedView={archivedView}
-          archiveCount={selectedIds?.has(menu.id) ? selectedIds.size : 1}
-          onClose={() => setMenu(null)}
-          onDelete={() => {
-            onDelete(menu.id);
-            setMenu(null);
-          }}
-          onArchive={() => {
-            onArchive?.(menu.id, !archivedView);
-            setMenu(null);
-          }}
-        />
-      ) : null}
     </DndContext>
   );
-});
+}
+
+export function SidebarGroupLabel({ children }: { children: string }) {
+  return <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-muted uppercase">{children}</p>;
+}
 
 const SortableRow = memo(function SortableRow({
   row,
@@ -488,15 +564,19 @@ const ConversationCard = memo(function ConversationCard({
         }}
         className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 pr-2 pl-2 text-left text-ink outline-none disabled:cursor-default"
       >
-        <ChatLogo model={row.model} modelsUsed={row.models_used} />
+        {row.kind === "captain" ? (
+          <CaptainAvatar still className="size-5 shrink-0 rounded-full [image-rendering:pixelated]" />
+        ) : (
+          <ChatLogo model={row.model} modelsUsed={row.models_used} />
+        )}
         <span className={`min-w-0 flex-1 ${onDelete ? "transition-[padding] duration-150 ease-out group-hover/chat:pr-4" : ""}`}>
           <span className="flex min-w-0 items-center gap-1.5">
             <span
-              className={`min-w-0 truncate text-[13px] leading-4 font-medium ${
+              className={`flex min-w-0 items-center gap-1.5 text-[13px] leading-4 font-medium ${
                 agents.length && !overlay && !placeholder ? "" : "flex-1"
               }`}
             >
-              {row.title}
+              <span className="min-w-0 truncate">{row.title}</span>
             </span>
             {agents.length && !overlay && !placeholder ? (
               <SubagentCount

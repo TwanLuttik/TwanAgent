@@ -149,6 +149,8 @@ pub fn local_turns() -> Vec<LocalTurnInfo> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn local_turn_stop(conversation_id: String) {
+    // Members keep running after the lead's turn ends. Stop still reaches them.
+    twanagent_service::captain::stop_members(&conversation_id);
     let Some(turn) = turns()
         .lock()
         .ok()
@@ -493,6 +495,42 @@ fn extend_with_stored_prefix(stored: &[Value], client: &[Value]) -> Vec<Value> {
     client.to_vec()
 }
 
+/// Member posts land while the lead is talking. Keep those posts, then the new user line.
+fn merge_captain_transcript(stored: &[Value], client: &[Value]) -> Vec<Value> {
+    if stored.is_empty() {
+        return client.to_vec();
+    }
+    if client.is_empty() {
+        return stored.to_vec();
+    }
+    let common = shared_prefix_len(stored, client);
+    if common == 0 {
+        return extend_with_stored_prefix(stored, client);
+    }
+    let mut merged = stored[..common].to_vec();
+    for row in &stored[common..] {
+        if row.get("author_kind").and_then(Value::as_str) == Some("teammate") {
+            merged.push(row.clone());
+        }
+    }
+    for row in &client[common..] {
+        let already = merged[common..]
+            .iter()
+            .any(|have| same_transcript_row(have, row));
+        if !already {
+            merged.push(row.clone());
+        }
+    }
+    merged
+}
+
+fn conversation_kind(data_dir: &Path, workspace: &str, id: &str) -> String {
+    let dir = super::conv::conv_store_dir(data_dir, workspace);
+    crate::store::with_conn(&dir, |conn| crate::store::get_conversation(conn, id))
+        .map(|row| row.kind)
+        .unwrap_or_default()
+}
+
 fn shared_prefix_len(stored: &[Value], client: &[Value]) -> usize {
     stored
         .iter()
@@ -549,7 +587,11 @@ fn prepare_transcript(
     client: Vec<Value>,
 ) -> (Vec<Value>, bool) {
     let stored = stored_messages(data_dir, workspace, id);
-    let transcript = extend_with_stored_prefix(&stored, &client);
+    let transcript = if conversation_kind(data_dir, workspace, id) == "captain" {
+        merge_captain_transcript(&stored, &client)
+    } else {
+        extend_with_stored_prefix(&stored, &client)
+    };
     live.saved_len
         .store(dirty_index(&stored, &transcript), Ordering::Relaxed);
     let prompt = last_user_text(&transcript);

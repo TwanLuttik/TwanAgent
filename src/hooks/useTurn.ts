@@ -47,6 +47,7 @@ import {
   uniqueImageTokenLabel,
 } from "../lib/image";
 import { expandFileMentions, type MentionFile } from "../lib/mention";
+import { takeNewThreadKind } from "../lib/new-thread-open";
 import { displayProjectMentions, expandProjectMentions, type MentionProject } from "../lib/project-mention";
 import { isOpenAiModel } from "../lib/model-providers/openai";
 import { openaiSpeedChoice } from "../lib/openai-speed";
@@ -1235,7 +1236,10 @@ function releaseUnsavedDraft(id: string) {
 }
 
 function userMessage(text: string, images: ChatImage[]): ChatMessage {
-  return images.length ? { role: "user", content: text, images } : { role: "user", content: text };
+  const finishedAt = new Date().toISOString();
+  return images.length
+    ? { role: "user", content: text, images, finishedAt }
+    : { role: "user", content: text, finishedAt };
 }
 
 /** Drop the name marker from what is on screen. A half-written marker stays hidden. */
@@ -1418,7 +1422,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
       title,
       created_at: now,
       updated_at: now,
-      kind: "chat",
+      kind: takeNewThreadKind(),
       sort_order: sortOrder,
       model: chosenModel || null,
       effort: chosenEffort || null,

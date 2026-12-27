@@ -70,6 +70,7 @@ export function AllProjectsList({
   onToggleCollapsed,
   onOpenProject,
   onNewChat,
+  onCaptain,
   onOpenSettings,
   onDeleteProject,
   onRelocateProject,
@@ -101,6 +102,7 @@ export function AllProjectsList({
   onToggleCollapsed: (path: string) => void;
   onOpenProject: (path: string) => void;
   onNewChat: (path: string) => void;
+  onCaptain?: (path: string) => void;
   onOpenSettings: (path: string, name: string) => void;
   onDeleteProject: (path: string, mode: ProjectDeleteMode) => void;
   /** Point a missing project at the folder it was moved to. */
@@ -510,6 +512,14 @@ export function AllProjectsList({
             onNewChat(menu.group.path);
             setMenu(null);
           }}
+          onCaptain={
+            onCaptain
+              ? () => {
+                  onCaptain(menu.group.path);
+                  setMenu(null);
+                }
+              : undefined
+          }
           favorite={isProjectFavorite(favoritePaths, menu.group.path)}
           onFavorite={
             onToggleFavorite
@@ -579,6 +589,14 @@ export function AllProjectsList({
             onNewChat(worktreeMenu.child.path);
             setWorktreeMenu(null);
           }}
+          onCaptain={
+            onCaptain
+              ? () => {
+                  onCaptain(worktreeMenu.child.path);
+                  setWorktreeMenu(null);
+                }
+              : undefined
+          }
           onDelete={
             onRemoveWorktree
               ? () => {
@@ -611,14 +629,26 @@ export function AllProjectsList({
               Locate folder
             </MenuItem>
           ) : (
-            <MenuItem
-              onClick={() => {
-                onNewChat(memberMenu.member.path);
-                setMemberMenu(null);
-              }}
-            >
-              New chat
-            </MenuItem>
+            <>
+              <MenuItem
+                onClick={() => {
+                  onNewChat(memberMenu.member.path);
+                  setMemberMenu(null);
+                }}
+              >
+                New chat
+              </MenuItem>
+              {onCaptain ? (
+                <MenuItem
+                  onClick={() => {
+                    onCaptain(memberMenu.member.path);
+                    setMemberMenu(null);
+                  }}
+                >
+                  Captain
+                </MenuItem>
+              ) : null}
+            </>
           )}
           <MenuItem
             onClick={() => {
