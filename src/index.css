@@ -109,6 +109,9 @@ html[data-theme-mode="light"] .sidebar-dock {
 .rounded-\[12px\] { border-radius: calc(12px * var(--ui-radius)); }
 .rounded-\[16px\] { border-radius: calc(16px * var(--ui-radius)); }
 .rounded-tl-\[12px\] { border-top-left-radius: calc(12px * var(--ui-radius)); }
+.rounded-tr-\[12px\] { border-top-right-radius: calc(12px * var(--ui-radius)); }
+.rounded-tl-\[11px\] { border-top-left-radius: calc(11px * var(--ui-radius)); }
+.rounded-tr-\[11px\] { border-top-right-radius: calc(11px * var(--ui-radius)); }
 
 /* Cloud projects. A soft glow on the right quarter, behind the server icon. */
 .cloud-zebra {
@@ -300,6 +303,17 @@ textarea.text-transparent::selection {
   app-region: no-drag !important;
 }
 
+/* A scrolled header clips through a tab. Round that edge so it matches the pills and the panel corners. */
+.chrome-tab-scroll.is-scrolled-left {
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
+}
+
+.chrome-tab-scroll.is-scrolled-right {
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+}
+
 .chrome-tab-inner {
   position: relative;
   z-index: 1;
@@ -357,6 +371,26 @@ textarea.text-transparent::selection {
 .chrome-tab-close:hover {
   opacity: 1;
   background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+}
+
+/* Pane tabs use the conversation chrome, and shrink to fit the narrow sidebar header. */
+.pane-tab.chrome-tab {
+  flex-shrink: 1;
+  max-width: 11rem;
+  cursor: grab;
+  touch-action: none;
+}
+
+.pane-tab.chrome-tab:active {
+  cursor: grabbing;
+}
+
+.pane-tab .chrome-tab-label {
+  max-width: none;
+}
+
+.pane-tab .chrome-tab-close {
+  cursor: pointer;
 }
 
 .rail-tip {

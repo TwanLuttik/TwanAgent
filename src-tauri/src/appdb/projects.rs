@@ -55,7 +55,8 @@ pub fn refresh_project_presence(conn: &Connection) -> Result<()> {
     let changes: Vec<(bool, String)> = rows
         .iter()
         .filter_map(|row| {
-            let missing = !remotes.contains(&project_key(&row.path)) && !Path::new(&row.path).is_dir();
+            let missing =
+                !remotes.contains(&project_key(&row.path)) && !Path::new(&row.path).is_dir();
             (missing != row.missing).then_some((missing, row.path.clone()))
         })
         .collect();

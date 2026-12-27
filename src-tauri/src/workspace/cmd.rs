@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -51,6 +51,8 @@ struct LiveCommand {
     pid: u32,
     child: Option<u32>,
     stopped: bool,
+    /// The command line, shortened. The ports list shows this beside the listener.
+    label: String,
 }
 
 fn live_commands() -> &'static Mutex<HashMap<String, LiveCommand>> {
@@ -74,6 +76,7 @@ pub fn stop_command(id: &str) -> Result<()> {
             pid: live.pid,
             child: live.child.take(),
             stopped: true,
+            label: std::mem::take(&mut live.label),
         };
         live.pid = 0;
         live.stopped = true;
@@ -88,7 +91,7 @@ pub fn stop_command(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn remember_running(id: &str, child: u32) {
+fn remember_running(id: &str, child: u32, label: String) {
     if id.is_empty() || child == 0 {
         return;
     }
@@ -101,6 +104,7 @@ fn remember_running(id: &str, child: u32) {
                 pid: 0,
                 child: Some(child),
                 stopped: false,
+                label,
             },
         );
 }
@@ -109,17 +113,72 @@ fn remember_command(id: &str, pid: u32) {
     if id.is_empty() || pid == 0 {
         return;
     }
+    let mut map = live_commands()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    // The foreground shell already stored the command line. Keep it when the job detaches.
+    let label = map
+        .get(id)
+        .map(|live| live.label.clone())
+        .unwrap_or_default();
+    map.insert(
+        id.to_string(),
+        LiveCommand {
+            pid,
+            child: None,
+            stopped: false,
+            label,
+        },
+    );
+}
+
+/// One line, capped, so a port row can name the command that started it.
+fn port_label(command: &str) -> String {
+    let collapsed = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let short: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("{short}…")
+    } else {
+        short
+    }
+}
+
+/// Process ids the ports list should claim: a detached session, or the foreground shell.
+/// The third value is the command id, so stopping the port can close that conversation's terminal.
+pub(crate) fn command_port_roots() -> Vec<(u32, String, String)> {
     live_commands()
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .insert(
-            id.to_string(),
-            LiveCommand {
-                pid,
-                child: None,
-                stopped: false,
-            },
-        );
+        .iter()
+        .filter_map(|(id, live)| {
+            if live.stopped {
+                return None;
+            }
+            let pid = if live.pid != 0 {
+                live.pid
+            } else {
+                live.child.unwrap_or(0)
+            };
+            if pid == 0 {
+                None
+            } else {
+                Some((pid, live.label.clone(), id.clone()))
+            }
+        })
+        .collect()
+}
+
+/// Drop a detached job once nothing is left in its session.
+/// A foreground shell stays until its own runner finishes, so Stop can still find it.
+pub(crate) fn release_dead_command_roots(alive: &HashSet<u32>) {
+    live_commands()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .retain(|_, live| {
+            let detached = live.pid != 0 && live.child.is_none() && !live.stopped;
+            !detached || alive.contains(&live.pid)
+        });
 }
 
 fn forget_command(id: &str) {
@@ -494,7 +553,7 @@ fn run_command_with_timeout(
     }
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
-    remember_running(id, child.id());
+    remember_running(id, child.id(), port_label(trimmed));
     let started = std::time::Instant::now();
     let limit = if detaches {
         Duration::from_secs(CMD_DETACH_SECS)

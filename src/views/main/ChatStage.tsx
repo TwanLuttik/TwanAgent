@@ -158,9 +158,13 @@ export function ChatStage() {
   const browserTab = browser.focused
     ? (browser.tabs.find((tab) => tab.id === browser.activeId) ?? null)
     : null;
+  // Open, or still sliding shut. The pane column includes the header, so the
+  // chat tabs grow into that space as it closes.
+  const paneShown = paneAvailable && (!paneCollapsed || paneSliding);
 
   return (
-    <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
+    <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 bg-transparent ${paneShown ? "gap-2" : ""}`}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="chrome-tab-row relative z-10 flex h-11 shrink-0 items-stretch bg-transparent" data-tauri-drag-region>
         {sidebarCollapsed ? (
           <button
@@ -229,11 +233,17 @@ export function ChatStage() {
         ) : (
           <div className="min-h-11 min-w-0 flex-1 self-stretch" data-tauri-drag-region />
         )}
-        {isWindows() ? <WindowButtons /> : null}
+        {isWindows() && !paneShown ? <WindowButtons /> : null}
       </div>
-      <div className="relative z-10 flex min-h-0 flex-1 rounded-tl-[12px] border border-line/35 bg-canvas">
+      <div
+        className={`relative z-10 flex min-h-0 flex-1 border border-line/35 bg-canvas ${
+          paneShown ? "rounded-tl-[12px] rounded-tr-[12px]" : "rounded-tl-[12px]"
+        }`}
+      >
         {/* Clip sits inside the stroke so the top-left curve is not cut off. */}
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[11px]">
+        <div
+          className={`flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[11px] ${paneShown ? "rounded-tr-[11px]" : ""}`}
+        >
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {overlay.kind === "project" ? (
             <ProjectSettingsView
@@ -322,6 +332,9 @@ export function ChatStage() {
             <Symbol name="sidebar.right" className="size-3.5" />
           </button>
         ) : null}
+        </div>
+      </div>
+      </div>
         {paneAvailable ? (
           <div
             ref={paneSlotRef}
@@ -330,9 +343,7 @@ export function ChatStage() {
               if (event.target !== event.currentTarget || event.propertyName !== "width") return;
               setPaneSliding(false);
             }}
-            className={`relative min-h-0 shrink-0 self-stretch bg-canvas ${
-              paneCollapsed && !paneSliding ? "" : "border-l border-line/35"
-            } ${
+            className={`relative min-h-0 shrink-0 self-stretch ${
               paneMotion && !paneResizing
                 ? "transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
                 : ""
@@ -384,7 +395,8 @@ export function ChatStage() {
                 savePaneWidth(PANE_DEFAULT);
                 requestPaneFit();
               }}
-              className="group absolute inset-y-0 left-0 z-30 w-2 cursor-col-resize touch-none"
+              data-tauri-drag-region="false"
+              className="group absolute top-11 bottom-0 left-0 z-30 w-2 cursor-col-resize touch-none"
             >
               <span
                 aria-hidden
@@ -403,13 +415,12 @@ export function ChatStage() {
                 }}
                 onCollapse={() => slidePane(true)}
                 pending={paneSwitching}
+                caption={isWindows() && paneShown ? <WindowButtons /> : null}
               />
             </div>
             </div>
           </div>
         ) : null}
-        </div>
-      </div>
     </div>
   );
 }

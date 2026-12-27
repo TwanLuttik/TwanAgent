@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { PortsPill } from "../../components/PortsPill";
 import { Symbol } from "../../components/Symbol";
 import { PopChoice, PopMenu } from "../../components/composer/PopMenu";
 import { headerBarClass, isWindows, WindowButtons } from "../../components/WindowButtons";
@@ -246,6 +247,9 @@ function CollapsedRail() {
             </button>
           );
         })}
+      </div>
+      <div className="flex shrink-0 justify-center pb-2">
+        <PortsPill variant="rail" />
       </div>
       {tip
         ? createPortal(

@@ -1010,6 +1010,9 @@ mod tests {
         assert_eq!(path_key(&group), path_key(&created.path));
         assert!(find_member_group(&conn, Path::new(&old)).unwrap().is_none());
         let link = PathBuf::from(&created.path).join("api");
-        assert_eq!(fs::canonicalize(&link).unwrap(), fs::canonicalize(&moved).unwrap());
+        assert_eq!(
+            fs::canonicalize(&link).unwrap(),
+            fs::canonicalize(&moved).unwrap()
+        );
     }
 }

@@ -17,6 +17,7 @@ mod heic;
 mod image;
 mod paths;
 mod perf;
+mod ports;
 mod process;
 mod pty;
 mod secrets;
@@ -217,6 +218,8 @@ pub fn run() {
             pty::pty_write_bytes,
             pty::pty_resize,
             pty::pty_kill,
+            ports::list_listening_ports,
+            ports::stop_listening_port,
             remote::commands::discover_ssh,
             remote::commands::ssh_defaults,
             remote::commands::remote_home,

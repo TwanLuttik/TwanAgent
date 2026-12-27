@@ -27,6 +27,44 @@ fn sessions() -> &'static Mutex<HashMap<String, Arc<PtySession>>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Shell pid for each open terminal. The ports list follows this process, not the app.
+fn shell_pids() -> &'static Mutex<HashMap<String, u32>> {
+    static PIDS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    PIDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_shell(id: &str, pid: u32) {
+    if id.is_empty() || pid == 0 {
+        return;
+    }
+    shell_pids()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(id.to_string(), pid);
+}
+
+fn forget_shell(id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    shell_pids()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(id);
+}
+
+/// In-app terminal shells. A remote shell is an ssh process, so its ports stay on the server.
+pub(crate) fn pty_port_roots() -> Vec<(u32, String)> {
+    shell_pids()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .values()
+        .copied()
+        .filter(|pid| *pid != 0)
+        .map(|pid| (pid, "Terminal".to_string()))
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PtyEvent {
     pub id: String,
@@ -117,6 +155,9 @@ fn spawn_command_pty(
         .master
         .take_writer()
         .map_err(|e| Error::Other(format!("write terminal: {e}")))?;
+    if let Some(pid) = child.process_id() {
+        remember_shell(&id, pid);
+    }
     let killer = child.clone_killer();
     let session = Arc::new(PtySession {
         writer: Mutex::new(writer),
@@ -163,6 +204,7 @@ fn spawn_command_pty(
                     data: None,
                 },
             );
+            forget_shell(&id_r);
             sessions()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -215,6 +257,7 @@ pub fn resize_pty(id: &str, cols: u16, rows: u16) -> Result<()> {
 }
 
 pub fn kill_pty(id: &str) -> Result<()> {
+    forget_shell(id);
     let session = sessions()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

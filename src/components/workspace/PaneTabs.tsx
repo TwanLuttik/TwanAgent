@@ -1,4 +1,4 @@
-import { useRef, useState, type HTMLAttributes } from "react";
+import { useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -22,6 +22,7 @@ import {
   type PaneState,
   type PaneTab,
 } from "../../lib/pane";
+import { ChromeTab } from "../ChromeTabs";
 import { MenuItem } from "../ContextMenu";
 import { Symbol } from "../Symbol";
 import { PopMenu } from "../composer/PopMenu";
@@ -31,11 +32,14 @@ export function PaneTabs({
   onChange,
   onAdd,
   onCollapse,
+  caption,
 }: {
   pane: PaneState;
   onChange: (next: PaneState) => void;
   onAdd: (kind: PaneKind) => void;
   onCollapse?: () => void;
+  /** Window caption buttons. They sit at the end of this header when the pane owns the top-right corner. */
+  caption?: ReactNode;
 }) {
   const [menu, setMenu] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -63,7 +67,7 @@ export function PaneTabs({
   const dragging = pane.tabs.find((tab) => tab.id === draggingId) ?? null;
 
   return (
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line/35 px-2">
+    <div className="flex h-11 shrink-0 items-center gap-1.5 pr-4" data-tauri-drag-region>
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
@@ -73,7 +77,7 @@ export function PaneTabs({
         onDragEnd={onDragEnd}
       >
         <SortableContext items={pane.tabs.map((tab) => tab.id)} strategy={horizontalListSortingStrategy}>
-          <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden" role="tablist" aria-label="Pane">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" role="tablist" aria-label="Pane">
             {pane.tabs.map((tab) => (
               <PaneTabButton
                 key={tab.id}
@@ -90,7 +94,7 @@ export function PaneTabs({
           {dragging ? <PaneTabFace tab={dragging} active={dragging.id === pane.activeId} canClose={canClose} overlay /> : null}
         </DragOverlay>
       </DndContext>
-      <div className="flex shrink-0 items-center gap-0.5 pl-1">
+      <div className="flex shrink-0 items-center gap-0.5 pl-1" data-tauri-drag-region="false">
         <button
           ref={menuButton}
           type="button"
@@ -136,6 +140,7 @@ export function PaneTabs({
             <Symbol name="sidebar.right" className="size-3.5" weight="regular" />
           </button>
         ) : null}
+        {caption}
       </div>
     </div>
   );
@@ -169,20 +174,23 @@ function PaneTabButton({
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: tab.id });
   return (
-    <div
-      ref={setNodeRef}
+    <PaneTabFace
+      tab={tab}
+      active={active}
+      canClose={canClose}
+      rootRef={setNodeRef}
       style={{ transform: paneDragTransform(transform), transition }}
-      className={`min-w-0 ${isDragging ? "opacity-40" : ""}`}
-    >
-      <PaneTabFace
-        tab={tab}
-        active={active}
-        canClose={canClose}
-        drag={{ ...attributes, ...listeners }}
-        onSelect={onSelect}
-        onClose={onClose}
-      />
-    </div>
+      className={isDragging ? "opacity-40" : undefined}
+      drag={{
+        ...listeners,
+        tabIndex: attributes.tabIndex,
+        "aria-disabled": attributes["aria-disabled"],
+        "aria-roledescription": attributes["aria-roledescription"],
+        "aria-describedby": attributes["aria-describedby"],
+      }}
+      onSelect={onSelect}
+      onClose={onClose}
+    />
   );
 }
 
@@ -191,7 +199,10 @@ function PaneTabFace({
   active,
   canClose,
   overlay,
+  className,
+  style,
   drag,
+  rootRef,
   onSelect,
   onClose,
 }: {
@@ -199,56 +210,26 @@ function PaneTabFace({
   active: boolean;
   canClose: boolean;
   overlay?: boolean;
-  drag?: HTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: CSSProperties;
+  drag?: HTMLAttributes<HTMLDivElement>;
+  rootRef?: (node: HTMLDivElement | null) => void;
   onSelect?: () => void;
   onClose?: () => void;
 }) {
   const meta = paneMeta(tab.kind);
   return (
-    <div
-      className={`group flex h-7 max-w-[11rem] min-w-0 items-center rounded-[7px] transition-colors duration-100 ${
-        overlay ? "cursor-grabbing bg-panel shadow-card" : ""
-      } ${active ? "bg-wash-strong text-ink shadow-[inset_0_0_0_1px_rgb(255_255_255/0.04)]" : "text-muted hover:bg-wash hover:text-ink"}`}
-      onMouseDown={(ev) => {
-        if (ev.button === 1) ev.preventDefault();
-      }}
-      onAuxClick={(ev) => {
-        if (ev.button !== 1 || !canClose || !onClose) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        onClose();
-      }}
-    >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={active}
-        onClick={onSelect}
-        {...drag}
-        className={`flex h-7 min-w-0 touch-none items-center gap-1.5 py-0 pr-1.5 pl-2 text-left ${
-          overlay ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing"
-        } ${canClose ? "" : "pr-2"}`}
-      >
-        <Symbol
-          name={meta.icon}
-          weight="regular"
-          className={`size-[15px] shrink-0 ${active ? "text-ink" : "text-muted group-hover:text-ink"}`}
-        />
-        <span className="min-w-0 truncate text-[12px] leading-none">{tab.title}</span>
-      </button>
-      {canClose && onClose ? (
-        <button
-          type="button"
-          aria-label={`Close ${tab.title}`}
-          onPointerDown={(ev) => ev.stopPropagation()}
-          onClick={onClose}
-          className={`mr-1 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted hover:bg-wash-strong hover:text-ink ${
-            active ? "opacity-80" : "opacity-0 group-hover:opacity-100"
-          }`}
-        >
-          <Symbol name="xmark" className="size-2.5" weight="regular" />
-        </button>
-      ) : null}
-    </div>
+    <ChromeTab
+      rootRef={rootRef}
+      style={style}
+      drag={drag}
+      selected={active}
+      label={tab.title}
+      tip={tab.title}
+      className={`pane-tab${overlay ? " cursor-grabbing" : ""}${className ? ` ${className}` : ""}`}
+      icon={<Symbol name={meta.icon} weight="regular" className="size-3.5 shrink-0" />}
+      onClick={() => onSelect?.()}
+      onClose={canClose ? (onClose ?? (() => undefined)) : undefined}
+    />
   );
 }

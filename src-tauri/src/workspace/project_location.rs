@@ -246,7 +246,10 @@ pub fn relocate_saved_project(data_dir: &Path, from: &str, to: &str) -> Result<F
     let next = path_string(&dest);
     let conn = crate::appdb::open(data_dir)?;
     let rows = crate::appdb::list_projects(&conn)?;
-    let Some(existing) = rows.iter().find(|row| path_key(&row.path) == path_key(from)) else {
+    let Some(existing) = rows
+        .iter()
+        .find(|row| path_key(&row.path) == path_key(from))
+    else {
         return Err(Error::Other("that project is not in the sidebar".into()));
     };
     if path_key(&existing.path) == path_key(&next) {
@@ -255,7 +258,10 @@ pub fn relocate_saved_project(data_dir: &Path, from: &str, to: &str) -> Result<F
             .find(|row| path_key(&row.path) == path_key(&next))
             .ok_or_else(|| Error::Other("that project is not in the sidebar".into()));
     }
-    if rows.iter().any(|row| path_key(&row.path) == path_key(&next)) {
+    if rows
+        .iter()
+        .any(|row| path_key(&row.path) == path_key(&next))
+    {
         return Err(Error::Other("that folder is already a project".into()));
     }
     let old = existing.path.clone();
@@ -681,7 +687,9 @@ mod tests {
         );
         let conn = crate::appdb::open(data.path()).unwrap();
         let rows = crate::appdb::list_projects(&conn).unwrap();
-        assert!(rows.iter().any(|row| path_key(&row.path) == path_key(&moved.path) && !row.missing));
+        assert!(rows
+            .iter()
+            .any(|row| path_key(&row.path) == path_key(&moved.path) && !row.missing));
         assert!(!rows.iter().any(|row| path_key(&row.path) == path_key(&old)));
     }
 
@@ -703,7 +711,9 @@ mod tests {
         assert!(err.to_string().contains("already a project"));
         let conn = crate::appdb::open(data.path()).unwrap();
         let rows = crate::appdb::list_projects(&conn).unwrap();
-        assert!(rows.iter().any(|row| path_key(&row.path) == path_key(&display_path(from.path()))));
+        assert!(rows
+            .iter()
+            .any(|row| path_key(&row.path) == path_key(&display_path(from.path()))));
     }
 
     #[test]

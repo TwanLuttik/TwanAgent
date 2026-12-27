@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type MouseEvent, type ReactNode, type Ref } from "react";
 
 /** Middle-click closes a tab the same way the close button does. */
 function middleClickClose(onClose: (() => void) | undefined) {
@@ -19,6 +19,27 @@ function middleClickClose(onClose: (() => void) | undefined) {
 }
 
 export function ChromeTabStrip({ children }: { children: ReactNode }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const read = () => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+    read();
+    el.addEventListener("scroll", read, { passive: true });
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener("scroll", read);
+      observer.disconnect();
+    };
+  }, [children]);
+
   return (
     <div
       className="relative z-10 flex min-h-11 min-w-0 flex-1 items-center self-stretch"
@@ -26,7 +47,11 @@ export function ChromeTabStrip({ children }: { children: ReactNode }) {
       aria-label="Main view"
       data-tauri-drag-region="false"
     >
-      <div className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto px-3" data-tauri-drag-region="false">
+      <div
+        ref={scroller}
+        className={`chrome-tab-scroll no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto px-3${edges.left ? " is-scrolled-left" : ""}${edges.right ? " is-scrolled-right" : ""}`}
+        data-tauri-drag-region="false"
+      >
         {children}
       </div>
       <div className="min-w-0 flex-1 self-stretch" data-tauri-drag-region />
@@ -48,6 +73,10 @@ export function ChromeTab({
   onClick,
   onClose,
   onContextMenu,
+  className,
+  style,
+  drag,
+  rootRef,
 }: {
   selected: boolean;
   label: string;
@@ -67,9 +96,17 @@ export function ChromeTab({
   onClick: (event: MouseEvent<HTMLElement>) => void;
   onClose?: () => void;
   onContextMenu?: (event: MouseEvent<HTMLElement>) => void;
+  className?: string;
+  style?: CSSProperties;
+  /** Pointer drag listeners. Role stays tab. */
+  drag?: HTMLAttributes<HTMLDivElement>;
+  rootRef?: Ref<HTMLDivElement>;
 }) {
   return (
     <div
+      ref={rootRef}
+      style={style}
+      {...drag}
       role="tab"
       aria-selected={selected}
       aria-busy={running || undefined}
@@ -80,7 +117,7 @@ export function ChromeTab({
       onClick={onClick}
       onContextMenu={onContextMenu}
       {...middleClickClose(onClose)}
-      className={`chrome-tab ${selected ? "chrome-tab-on" : "chrome-tab-off"}${onClose ? " chrome-tab-closable" : ""}${grouped ? " chrome-tab-grouped" : ""}${marked ? " chrome-tab-marked" : ""}`}
+      className={`chrome-tab ${selected ? "chrome-tab-on" : "chrome-tab-off"}${onClose ? " chrome-tab-closable" : ""}${grouped ? " chrome-tab-grouped" : ""}${marked ? " chrome-tab-marked" : ""}${className ? ` ${className}` : ""}`}
     >
       {grouped ? null : <span className={`chrome-tab-face${selected ? "" : " chrome-tab-face-off"}`} aria-hidden />}
       <span className="chrome-tab-inner">

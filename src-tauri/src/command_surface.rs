@@ -153,6 +153,8 @@ const REGISTERED: &[&str] = &[
     "pty_write_bytes",
     "pty_resize",
     "pty_kill",
+    "list_listening_ports",
+    "stop_listening_port",
     "discover_ssh",
     "ssh_defaults",
     "remote_home",

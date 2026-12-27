@@ -134,7 +134,11 @@ fn remember_project(state: &AppState, root: &Path) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn relocate_project(app: AppHandle, from: String, to: String) -> Result<FolderSuggestion> {
+pub async fn relocate_project(
+    app: AppHandle,
+    from: String,
+    to: String,
+) -> Result<FolderSuggestion> {
     off_main(move || {
         let state = app.state::<AppState>();
         crate::workspace::project_location::relocate_saved_project(&state.data_dir, &from, &to)

@@ -1,4 +1,4 @@
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { afterInput } from "../lib/after-input";
 import { oneGroupRepo } from "../lib/all-projects";
 import { useGroupMembers } from "../lib/project-groups";
@@ -74,6 +74,7 @@ export const Workspace = memo(function Workspace({
   onOpenWorkspace,
   onCollapse,
   pending = false,
+  caption,
 }: {
   workspace: string;
   selectedPath?: string | null;
@@ -83,6 +84,8 @@ export const Workspace = memo(function Workspace({
   onCollapse?: () => void;
   /** The project is still opening. Keep the pane frame and cover its contents. */
   pending?: boolean;
+  /** Window caption buttons, when this pane owns the top-right of the window. */
+  caption?: ReactNode;
 }) {
   const [pane, setPaneState] = useState<PaneState>(() => paneForWorkspace(workspace));
   const asideRef = useRef<HTMLElement>(null);
@@ -707,11 +710,13 @@ export const Workspace = memo(function Workspace({
   return (
     <aside
       ref={asideRef}
-      className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
+      className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-transparent"
     >
-      <PaneTabs pane={pane} onChange={setPane} onAdd={addKind} onCollapse={onCollapse} />
+      <PaneTabs pane={pane} onChange={setPane} onAdd={addKind} onCollapse={onCollapse} caption={caption} />
+      <div className="relative flex min-h-0 flex-1 rounded-tl-[12px] rounded-tr-[12px] border border-line/35 bg-canvas">
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[11px] rounded-tr-[11px]">
       <div
-        className={`relative min-h-0 flex-1 transition-opacity duration-150 ease-out motion-reduce:transition-none ${
+        className={`absolute inset-0 transition-opacity duration-150 ease-out motion-reduce:transition-none ${
           pending || !treeReady ? "opacity-0" : "opacity-100"
         }`}
         data-pane-pending={pending || !treeReady ? "" : undefined}
@@ -737,10 +742,12 @@ export const Workspace = memo(function Workspace({
         })}
       </div>
       {pending || !treeReady ? (
-        <div className="absolute inset-0 top-9 z-20 flex items-center justify-center bg-canvas" data-pane-loading>
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-canvas" data-pane-loading>
           <span className="size-4 animate-spin rounded-full border border-muted/40 border-t-transparent" aria-label="Loading" />
         </div>
       ) : null}
+      </div>
+      </div>
     </aside>
   );
 });

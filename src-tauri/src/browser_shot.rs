@@ -249,7 +249,11 @@ fn open_agent_window(app: &AppHandle, raw: &str, width: f64, height: f64) -> Res
         window
             .set_size(LogicalSize::new(width, height))
             .map_err(|err| Error::Other(err.to_string()))?;
-        let current = window.url().ok().map(|url| url.to_string()).unwrap_or_default();
+        let current = window
+            .url()
+            .ok()
+            .map(|url| url.to_string())
+            .unwrap_or_default();
         if same_page(&current, &target) {
             window
                 .reload()
@@ -382,9 +386,9 @@ fn png_from_snapshot(
         return Err(Error::Other("the page could not be captured".into()));
     };
     let props: Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> = NSDictionary::new();
-    let Some(png) = (unsafe {
-        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
-    }) else {
+    let Some(png) =
+        (unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) })
+    else {
         return Err(Error::Other("the page could not be captured".into()));
     };
     let bytes = png.to_vec();
@@ -404,7 +408,10 @@ mod tests {
         assert_eq!(viewport(None, None), (1280.0, 800.0));
         assert_eq!(viewport(Some(390.0), Some(844.0)), (390.0, 844.0));
         assert_eq!(viewport(Some(10.0), Some(9_000.0)), (320.0, 1200.0));
-        assert_eq!(viewport(Some(f64::NAN), Some(f64::INFINITY)), (1280.0, 800.0));
+        assert_eq!(
+            viewport(Some(f64::NAN), Some(f64::INFINITY)),
+            (1280.0, 800.0)
+        );
     }
 
     #[test]

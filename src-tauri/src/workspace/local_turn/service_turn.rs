@@ -115,7 +115,10 @@ pub(super) fn run(
     let live_extra = live.clone();
     let plan_extra = plan;
     let extra = Arc::new(
-        move |call_id: &str, name: &str, arguments: &str| -> Option<twanagent_service::ExtraOutput> {
+        move |call_id: &str,
+              name: &str,
+              arguments: &str|
+              -> Option<twanagent_service::ExtraOutput> {
             if !desktop_tool(name) {
                 return None;
             }

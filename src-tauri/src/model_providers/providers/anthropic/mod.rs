@@ -343,7 +343,8 @@ pub async fn live_models(auth: &ClaudeAuth) -> Vec<DevModel> {
             req = req.query(&[("after_id", cursor)]);
         }
         req = if auth.via_cli {
-            req.bearer_auth(&auth.token).header("anthropic-beta", OAUTH_BETA)
+            req.bearer_auth(&auth.token)
+                .header("anthropic-beta", OAUTH_BETA)
         } else {
             req.header("x-api-key", &auth.token)
         };

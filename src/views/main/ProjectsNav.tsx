@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccountUsageRow } from "../../components/AccountUsageRow";
+import { PortsPill } from "../../components/PortsPill";
 import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
 import { isMacOS } from "../../components/WindowButtons";
@@ -603,6 +604,7 @@ export function ProjectsNav({
         <AccountUsageRow refresh={usageTick} />
         <UpdateNotice />
         <UpdateCheckButton />
+        <PortsPill />
         <div className="flex items-center gap-0.5 px-0.5">
           <DockIcon
             label="Docs"
