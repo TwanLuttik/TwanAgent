@@ -110,7 +110,7 @@ pub fn halt_listening_port(pid: u32) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn list_for_roots(roots: &[PortRoot]) -> Result<Vec<ListeningPort>> {
     if roots.is_empty() {
         return Ok(Vec::new());
