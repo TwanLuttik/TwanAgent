@@ -980,12 +980,10 @@ fn load_messages_from(
     conversation_id: &str,
     min_sort: i64,
 ) -> Result<Vec<Value>> {
-    let mut stmt = conn.prepare(
-        &format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages
          WHERE conversation_id = ?1 AND sort_order >= ?2 ORDER BY sort_order ASC, id ASC"
-        ),
-    )?;
+    ))?;
     let rows = stmt.query_map(params![conversation_id, min_sort], map_message_row)?;
     let mut out = Vec::new();
     for row in rows {
@@ -995,12 +993,10 @@ fn load_messages_from(
 }
 
 fn load_messages(conn: &Connection, conversation_id: &str) -> Result<Vec<Value>> {
-    let mut stmt = conn.prepare(
-        &format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages
          WHERE conversation_id = ?1 ORDER BY sort_order ASC, id ASC"
-        ),
-    )?;
+    ))?;
     let rows = stmt.query_map([conversation_id], map_message_row)?;
     let mut out = Vec::new();
     for row in rows {

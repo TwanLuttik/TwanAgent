@@ -476,7 +476,6 @@ export const LiveTranscript = memo(function LiveTranscript({
           scrollerRef={scrollerRef}
           onChooseOption={pendingShell || pendingPlan ? undefined : onChooseOption}
         />
-              )
       {transcriptPending && !activeRunning ? <ActivityStatus label="Loading…" /> : null}
       {activeRunning && !pendingShell && !pendingPlan && (
         <ActivityStatus

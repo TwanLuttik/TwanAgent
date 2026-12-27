@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::{
-    attach_servers, configured, install_prepared, slots, Capabilities, Guard, TurnCatalog,
-    ServerSpec,
+    attach_servers, configured, install_prepared, slots, Capabilities, Guard, ServerSpec,
+    TurnCatalog,
 };
 
 const FAIL_BACKOFF: Duration = Duration::from_secs(60);
@@ -75,11 +75,7 @@ pub(super) fn install(
     guard
 }
 
-fn reuse(
-    id: &str,
-    key: &str,
-    prepared: &super::Prepared,
-) -> Option<Guard> {
+fn reuse(id: &str, key: &str, prepared: &super::Prepared) -> Option<Guard> {
     let (slot, due, failed_at) = {
         let map = residents().lock().ok()?;
         let row = map.get(id)?;
@@ -223,7 +219,10 @@ fn drop_one(map: &mut HashMap<String, Resident>, id: &str) {
         return;
     };
     if let Ok(mut slots) = slots().lock() {
-        if slots.get(id).is_some_and(|slot| Arc::ptr_eq(slot, &row.slot)) {
+        if slots
+            .get(id)
+            .is_some_and(|slot| Arc::ptr_eq(slot, &row.slot))
+        {
             slots.remove(id);
         }
     }
@@ -260,7 +259,10 @@ fn note_attempts(
     let now = mono_ms();
     for name in attempted {
         if caps.failed.iter().any(|(failed, _)| failed == name) {
-            times.insert(name.clone(), now.saturating_add(FAIL_BACKOFF.as_millis() as u64));
+            times.insert(
+                name.clone(),
+                now.saturating_add(FAIL_BACKOFF.as_millis() as u64),
+            );
         } else {
             times.remove(name);
         }

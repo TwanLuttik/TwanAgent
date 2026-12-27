@@ -2,17 +2,7 @@ import { reapplyUiDebug } from "./ui-debug.ts";
 
 export type ThemeMode = "light" | "dark";
 
-export type PresetId =
-  | "agents"
-  | "finder"
-  | "paper"
-  | "moss"
-  | "rose"
-  | "midnight"
-  | "graphite"
-  | "dusk"
-  | "lagoon"
-  | "ember";
+export type PresetId = "agents" | "carbon" | "day" | "mist";
 
 export type ThemeTokens = {
   canvas: string;
@@ -47,10 +37,10 @@ export type ThemeSelection =
 export type Rgb = { r: number; g: number; b: number };
 
 const KEY = "twanagent.theme";
-/** Set once the old Finder default has been offered the Agents shell. A later choice sticks. */
+/** Set once Agents has been offered as the shell. A later choice sticks. */
 const SHELL_KEY = "twanagent.shell";
 export const THEME_SETTING_KEY = "appearance.theme";
-const DEFAULT_ACCENT = "#007aff";
+const DEFAULT_ACCENT = "#346bf1";
 
 export const STATUS = {
   ok: "#34c759",
@@ -58,42 +48,16 @@ export const STATUS = {
   warn: "#ff9f0a",
 } as const;
 
-const LIGHT_CHROME = {
+const AGENTS_WASH = {
+  wash: "rgb(255 255 255 / 0.07)",
+  washStrong: "rgb(255 255 255 / 0.10)",
+  shadowCard: "0 0 0 transparent",
+} as const;
+
+const DAY_WASH = {
   wash: "rgb(0 0 0 / 0.05)",
   washStrong: "rgb(0 0 0 / 0.08)",
-  shadowCard: "0 8px 24px rgb(0 0 0 / 0.08)",
-} as const;
-
-const DARK_CHROME = {
-  wash: "rgb(255 255 255 / 0.06)",
-  washStrong: "rgb(255 255 255 / 0.10)",
-  shadowCard: "0 8px 24px rgb(0 0 0 / 0.45)",
-} as const;
-
-const FINDER_NEUTRALS = {
-  canvas: "#ffffff",
-  sidebar: "#ececec",
-  panel: "#f5f5f7",
-  inset: "#e8e8ed",
-  line: "#d8d8dc",
-  ink: "#3f3f42",
-  muted: "#6e6e73",
-  select: "#c8daf5",
-  ...STATUS,
-  ...LIGHT_CHROME,
-} as const;
-
-const MIDNIGHT_NEUTRALS = {
-  canvas: "#1c1c1e",
-  sidebar: "#2c2c2e",
-  panel: "#242426",
-  inset: "#3a3a3c",
-  line: "#48484a",
-  ink: "#f5f5f7",
-  muted: "#98989d",
-  select: "#243a58",
-  ...STATUS,
-  ...DARK_CHROME,
+  shadowCard: "0 0 0 transparent",
 } as const;
 
 /** T3 Code black. The sidebar is pure black, the page a step up, cards another. */
@@ -107,154 +71,71 @@ const AGENTS_NEUTRALS = {
   muted: "#818181",
   select: "#111111",
   ...STATUS,
-  wash: "rgb(255 255 255 / 0.07)",
-  washStrong: "rgb(255 255 255 / 0.10)",
+  ...AGENTS_WASH,
+} as const;
+
+/** Agents lifted off pure black. Same blue, same steps, charcoal instead of OLED black. */
+const CARBON_NEUTRALS = {
+  canvas: "#1e1e1e",
+  sidebar: "#141414",
+  panel: "#252525",
+  inset: "#323232",
+  line: "#2d2d2d",
+  ink: "#f5f5f5",
+  muted: "#8a8a8a",
+  select: "#252525",
+  ...STATUS,
+  ...AGENTS_WASH,
+} as const;
+
+/** Agents in daylight. The sidebar sits under the page and cards lift to white. */
+const DAY_NEUTRALS = {
+  canvas: "#f5f5f5",
+  sidebar: "#ececec",
+  panel: "#ffffff",
+  inset: "#e8e8e8",
+  line: "#e0e0e0",
+  ink: "#0a0a0a",
+  muted: "#6e6e6e",
+  select: "#e4e4e4",
+  ...STATUS,
+  ...DAY_WASH,
+} as const;
+
+/** Day, with the agents blue cooled into the grays. */
+const MIST_NEUTRALS = {
+  canvas: "#f4f6fa",
+  sidebar: "#e6e9f2",
+  panel: "#ffffff",
+  inset: "#e3e7f1",
+  line: "#d7dce8",
+  ink: "#12141c",
+  muted: "#60677a",
+  select: "#dde3f3",
+  ...STATUS,
+  wash: "rgb(20 28 48 / 0.05)",
+  washStrong: "rgb(20 28 48 / 0.08)",
   shadowCard: "0 0 0 transparent",
 } as const;
 
+const AGENTS_ACCENT = {
+  accent: "#346bf1",
+  accentHover: "#3061d9",
+  onAccent: "#ffffff",
+} as const;
+
 export const PRESETS: Record<PresetId, ThemeTokens> = {
-  agents: {
-    ...AGENTS_NEUTRALS,
-    accent: "#346bf1",
-    accentHover: "#3061d9",
-    onAccent: "#ffffff",
-  },
-  finder: {
-    ...FINDER_NEUTRALS,
-    accent: "#007aff",
-    accentHover: "#0066d6",
-    onAccent: "#ffffff",
-  },
-  paper: {
-    canvas: "#f7f3eb",
-    sidebar: "#ebe4d6",
-    panel: "#f3eee4",
-    inset: "#e6dfd2",
-    line: "#d4cbb8",
-    ink: "#3d3830",
-    muted: "#7a7266",
-    accent: "#007aff",
-    accentHover: "#0066d6",
-    onAccent: "#ffffff",
-    select: "#c8d6ea",
-    wash: "rgb(50 40 20 / 0.06)",
-    washStrong: "rgb(50 40 20 / 0.10)",
-    shadowCard: "0 8px 24px rgb(60 40 20 / 0.10)",
-    ...STATUS,
-  },
-  midnight: {
-    ...MIDNIGHT_NEUTRALS,
-    accent: "#0a84ff",
-    accentHover: "#409cff",
-    onAccent: "#ffffff",
-  },
-  graphite: {
-    canvas: "#161618",
-    sidebar: "#222226",
-    panel: "#1c1c20",
-    inset: "#2e2e34",
-    line: "#3a3a42",
-    ink: "#ececf0",
-    muted: "#8e8e96",
-    accent: "#c7c7cc",
-    accentHover: "#e5e5ea",
-    onAccent: "#1c1c1e",
-    select: "#323238",
-    ...STATUS,
-    ...DARK_CHROME,
-  },
-  dusk: {
-    canvas: "#16141f",
-    sidebar: "#1e1b2b",
-    panel: "#1a1726",
-    inset: "#2a2640",
-    line: "#3d3658",
-    ink: "#f0edf7",
-    muted: "#9b94b0",
-    accent: "#bf5af2",
-    accentHover: "#d478ff",
-    onAccent: "#ffffff",
-    select: "#2a2342",
-    ...STATUS,
-    ...DARK_CHROME,
-  },
-  moss: {
-    canvas: "#f3f6f1",
-    sidebar: "#e4ebe3",
-    panel: "#eef3ec",
-    inset: "#dce5db",
-    line: "#c9d4c7",
-    ink: "#2c332b",
-    muted: "#6d786c",
-    accent: "#2f9e5a",
-    accentHover: "#24824a",
-    onAccent: "#ffffff",
-    select: "#d5eadc",
-    wash: "rgb(20 40 24 / 0.06)",
-    washStrong: "rgb(20 40 24 / 0.10)",
-    shadowCard: "0 8px 24px rgb(20 40 24 / 0.10)",
-    ...STATUS,
-  },
-  rose: {
-    canvas: "#fbf6f7",
-    sidebar: "#f3e6e9",
-    panel: "#f7eef0",
-    inset: "#eadde0",
-    line: "#e0cfd3",
-    ink: "#3d2e32",
-    muted: "#8a7076",
-    accent: "#e24b78",
-    accentHover: "#c43762",
-    onAccent: "#ffffff",
-    select: "#f6d5df",
-    wash: "rgb(60 20 32 / 0.05)",
-    washStrong: "rgb(60 20 32 / 0.09)",
-    shadowCard: "0 8px 24px rgb(60 20 32 / 0.10)",
-    ...STATUS,
-  },
-  lagoon: {
-    canvas: "#10181c",
-    sidebar: "#172226",
-    panel: "#141e22",
-    inset: "#243236",
-    line: "#355056",
-    ink: "#e7f2f4",
-    muted: "#8eaaaf",
-    accent: "#2ec4b6",
-    accentHover: "#5ad4c8",
-    onAccent: "#06211e",
-    select: "#16343a",
-    ...STATUS,
-    ...DARK_CHROME,
-  },
-  ember: {
-    canvas: "#1a1412",
-    sidebar: "#241c18",
-    panel: "#201a17",
-    inset: "#342822",
-    line: "#4a382e",
-    ink: "#f6efe9",
-    muted: "#b09a8c",
-    accent: "#ff7a45",
-    accentHover: "#ff9a70",
-    onAccent: "#2a1208",
-    select: "#3a241c",
-    ...STATUS,
-    ...DARK_CHROME,
-  },
+  agents: { ...AGENTS_NEUTRALS, ...AGENTS_ACCENT },
+  carbon: { ...CARBON_NEUTRALS, ...AGENTS_ACCENT },
+  day: { ...DAY_NEUTRALS, ...AGENTS_ACCENT },
+  mist: { ...MIST_NEUTRALS, ...AGENTS_ACCENT },
 };
 
 export const PRESET_META: { id: PresetId; label: string; mode: ThemeMode }[] = [
   { id: "agents", label: "Agents", mode: "dark" },
-  { id: "finder", label: "Finder", mode: "light" },
-  { id: "paper", label: "Paper", mode: "light" },
-  { id: "moss", label: "Moss", mode: "light" },
-  { id: "rose", label: "Rose", mode: "light" },
-  { id: "midnight", label: "Midnight", mode: "dark" },
-  { id: "graphite", label: "Graphite", mode: "dark" },
-  { id: "dusk", label: "Dusk", mode: "dark" },
-  { id: "lagoon", label: "Lagoon", mode: "dark" },
-  { id: "ember", label: "Ember", mode: "dark" },
+  { id: "carbon", label: "Carbon", mode: "dark" },
+  { id: "day", label: "Day", mode: "light" },
+  { id: "mist", label: "Mist", mode: "light" },
 ];
 
 const PRESET_IDS = new Set<string>(PRESET_META.map((p) => p.id));
@@ -335,25 +216,50 @@ function hslToRgb(h: number, s: number, l: number): Rgb {
   return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 };
 }
 
-/** A fresh custom palette. Pass a mode to keep light or dark. */
+/** Agents blue. Random accents stay on this hue instead of walking the color wheel. */
+const AGENTS_HUE = 222;
+
+/** How far Agents lifts panel, line, and inset off its canvas. */
+const AGENTS_STEP = {
+  panel: 7 / 245,
+  line: 15 / 245,
+  inset: 20 / 245,
+} as const;
+
+/** How far Day drops line and inset from its canvas. Cards lift to white. */
+const DAY_STEP = {
+  line: (224 - 245) / 245,
+  inset: (232 - 245) / 245,
+} as const;
+
+/**
+ * A fresh custom palette in the Agents family.
+ * Accents orbit #346bf1. Surfaces stay on the neutral ramp: near-black with a
+ * darker sidebar, or daylight with a sidebar under the page.
+ */
 export function randomCustomTheme(
   mode?: ThemeMode,
   rand: () => number = Math.random,
 ): Extract<ThemeSelection, { id: "custom" }> {
   const chosen: ThemeMode = mode ?? (rand() < 0.5 ? "light" : "dark");
-  const hue = Math.floor(rand() * 360);
   const light = chosen === "light";
+  const hue = AGENTS_HUE + (rand() - 0.5) * 24;
+  const surfaceSat = rand() * 0.04;
+  const canvasL = light ? 0.955 + rand() * 0.02 : 0.032 + rand() * 0.04;
+  const sidebarL = light
+    ? Math.max(0.9, canvasL - 0.028 - rand() * 0.025)
+    : Math.max(0, canvasL - 0.02 - rand() * 0.02);
   return {
     id: "custom",
     mode: chosen,
-    accent: toHex(hslToRgb(hue, light ? 0.7 : 0.58, light ? 0.42 : 0.64)),
-    canvas: toHex(hslToRgb(hue, light ? 0.06 : 0.1, light ? 0.97 : 0.11)),
-    sidebar: toHex(hslToRgb(hue, light ? 0.08 : 0.12, light ? 0.93 : 0.15)),
+    accent: toHex(hslToRgb(hue, 0.8 + rand() * 0.12, light ? 0.5 + rand() * 0.06 : 0.54 + rand() * 0.08)),
+    canvas: toHex(hslToRgb(hue, surfaceSat, canvasL)),
+    sidebar: toHex(hslToRgb(hue, Math.min(0.05, surfaceSat + 0.012), sidebarL)),
   };
 }
 
 export function surfacesFor(mode: ThemeMode): { canvas: string; sidebar: string } {
-  const n = mode === "light" ? FINDER_NEUTRALS : MIDNIGHT_NEUTRALS;
+  const n = mode === "light" ? DAY_NEUTRALS : AGENTS_NEUTRALS;
   return { canvas: n.canvas, sidebar: n.sidebar };
 }
 
@@ -362,22 +268,22 @@ function surfacesFromCanvas(canvas: Rgb) {
   if (dark) {
     return {
       canvas: toHex(canvas),
-      panel: toHex(shift(canvas, 0.05)),
-      inset: toHex(shift(canvas, 0.12)),
-      line: toHex(shift(canvas, 0.2)),
-      ink: MIDNIGHT_NEUTRALS.ink,
-      muted: MIDNIGHT_NEUTRALS.muted,
-      ...DARK_CHROME,
+      panel: toHex(shift(canvas, AGENTS_STEP.panel)),
+      inset: toHex(shift(canvas, AGENTS_STEP.inset)),
+      line: toHex(shift(canvas, AGENTS_STEP.line)),
+      ink: AGENTS_NEUTRALS.ink,
+      muted: AGENTS_NEUTRALS.muted,
+      ...AGENTS_WASH,
     };
   }
   return {
     canvas: toHex(canvas),
-    panel: toHex(shift(canvas, -0.04)),
-    inset: toHex(shift(canvas, -0.09)),
-    line: toHex(shift(canvas, -0.16)),
-    ink: FINDER_NEUTRALS.ink,
-    muted: FINDER_NEUTRALS.muted,
-    ...LIGHT_CHROME,
+    panel: toHex(shift(canvas, 1)),
+    inset: toHex(shift(canvas, DAY_STEP.inset)),
+    line: toHex(shift(canvas, DAY_STEP.line)),
+    ink: DAY_NEUTRALS.ink,
+    muted: DAY_NEUTRALS.muted,
+    ...DAY_WASH,
   };
 }
 
@@ -386,7 +292,7 @@ export function generateTheme(mode: ThemeMode, colors: string | CustomColors): T
   const parsed = parseHex(extras.accent) ?? parseHex(DEFAULT_ACCENT)!;
   const accent = usableAccent(parsed, mode);
   const hover = shift(accent, mode === "light" ? -0.14 : 0.16);
-  const base = mode === "light" ? FINDER_NEUTRALS : MIDNIGHT_NEUTRALS;
+  const base = mode === "light" ? DAY_NEUTRALS : AGENTS_NEUTRALS;
   const canvas = extras.canvas ? parseHex(extras.canvas) : null;
   const sidebar = extras.sidebar ? parseAccent(extras.sidebar) : null;
   const surface = canvas ? surfacesFromCanvas(canvas) : null;
@@ -547,7 +453,7 @@ function readCustom(raw: unknown): StoredCustom | undefined {
 export function parseStoredTheme(rawText: string | null | undefined): StoredTheme {
   try {
     const raw = JSON.parse(rawText ?? "");
-    if (!raw || typeof raw !== "object") return { id: "finder" };
+    if (!raw || typeof raw !== "object") return { id: "agents" };
     const custom = readCustom(raw.custom) ?? (raw.id === "custom" ? readCustom(raw) : undefined);
     if (raw.id === "custom" && custom) return { id: "custom", custom };
     if (PRESET_IDS.has(raw.id)) return { id: raw.id as PresetId, custom };
@@ -558,8 +464,8 @@ export function parseStoredTheme(rawText: string | null | undefined): StoredThem
 }
 
 /**
- * Someone still on the old default (Finder, or nothing saved) sees Agents once.
- * After that, picking Finder again stays on Finder.
+ * Nothing saved yet lands on Agents once. A later choice sticks.
+ * Presets this build removed also parse as Agents.
  */
 export function themeForShell(raw: string | null | undefined): { selection: ThemeSelection; migrated: boolean } {
   const sel = selectionFromStored(parseStoredTheme(raw));
@@ -569,7 +475,7 @@ export function themeForShell(raw: string | null | undefined): { selection: Them
   } catch {
     introduced = false;
   }
-  if (!introduced && (sel.id === "finder" || raw == null || raw === "")) {
+  if (!introduced && (raw == null || raw === "")) {
     return { selection: { id: "agents" }, migrated: true };
   }
   return { selection: sel, migrated: false };

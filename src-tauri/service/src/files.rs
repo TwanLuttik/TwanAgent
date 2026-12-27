@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-const READ_LIMIT: usize = 400_000;
+pub(crate) const READ_LIMIT: usize = 400_000;
 const WRITE_LIMIT: usize = 2_000_000;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 

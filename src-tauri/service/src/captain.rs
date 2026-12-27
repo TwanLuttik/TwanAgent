@@ -138,12 +138,18 @@ pub fn keep_member_posts(memory: &mut Vec<Value>, disk: &[Value]) {
     let tail = memory[common..].to_vec();
     memory.truncate(common);
     for row in posts {
-        if !memory[common..].iter().any(|have| same_channel_row(have, &row)) {
+        if !memory[common..]
+            .iter()
+            .any(|have| same_channel_row(have, &row))
+        {
             memory.push(row);
         }
     }
     for row in tail {
-        if !memory[common..].iter().any(|have| same_channel_row(have, &row)) {
+        if !memory[common..]
+            .iter()
+            .any(|have| same_channel_row(have, &row))
+        {
             memory.push(row);
         }
     }
@@ -154,14 +160,21 @@ fn same_channel_row(left: &Value, right: &Value) -> bool {
     if left == right {
         return true;
     }
-    ["role", "content", "tool_call_id", "author_kind", "author_name", "author_id"]
-        .into_iter()
-        .all(|key| match (left.get(key), right.get(key)) {
-            (Some(a), Some(b)) => a == b,
-            (None, Some(Value::String(text))) | (Some(Value::String(text)), None) => text.is_empty(),
-            (None, None) => true,
-            _ => false,
-        })
+    [
+        "role",
+        "content",
+        "tool_call_id",
+        "author_kind",
+        "author_name",
+        "author_id",
+    ]
+    .into_iter()
+    .all(|key| match (left.get(key), right.get(key)) {
+        (Some(a), Some(b)) => a == b,
+        (None, Some(Value::String(text))) | (Some(Value::String(text)), None) => text.is_empty(),
+        (None, None) => true,
+        _ => false,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +193,10 @@ pub struct AskUserArgs {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Early {
     Text(String),
-    Pause { question: String, options: Vec<String> },
+    Pause {
+        question: String,
+        options: Vec<String>,
+    },
     /// The child exists. The caller runs it and posts into the captain channel.
     Assigned(Conversation),
 }
@@ -221,7 +237,10 @@ pub fn teammate_tool_allowed(role: &str, name: &str) -> bool {
         return true;
     }
     if role == "scout" || role == "reviewer" {
-        return !matches!(name, "write_file" | "edit_file" | "run_command" | "git_commit");
+        return !matches!(
+            name,
+            "write_file" | "edit_file" | "run_command" | "git_commit"
+        );
     }
     false
 }
@@ -590,7 +609,8 @@ pub fn post_channel(
     Ok(())
 }
 
-type Complete<'a> = dyn FnMut(&[serde_json::Value], &mut dyn FnMut(&str)) -> Result<crate::model::Round> + 'a;
+type Complete<'a> =
+    dyn FnMut(&[serde_json::Value], &mut dyn FnMut(&str)) -> Result<crate::model::Round> + 'a;
 
 struct MemberDone {
     parent_id: String,
@@ -719,7 +739,11 @@ fn teammate_summary(conversation: &Conversation) -> String {
         {
             continue;
         }
-        let text = message.get("content").and_then(Value::as_str).unwrap_or("").trim();
+        let text = message
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         if text.is_empty() {
             continue;
         }
@@ -961,8 +985,9 @@ mod tests {
                     tool_calls: vec![crate::model::ToolCall {
                         id: "ask-1".into(),
                         name: "ask_user".into(),
-                        arguments: r#"{"question":"Local or project?","options":["Local","Project"]}"#
-                            .into(),
+                        arguments:
+                            r#"{"question":"Local or project?","options":["Local","Project"]}"#
+                                .into(),
                     }],
                     error: None,
                     usage: None,
@@ -985,7 +1010,9 @@ mod tests {
             TurnEvent::NeedsUser { question, options }
                 if question == "Local or project?" && options == &["Local".to_string(), "Project".to_string()]
         )));
-        assert!(!events.iter().any(|event| matches!(event, TurnEvent::Done(_))));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Done(_))));
         assert!(saved.messages.iter().any(|message| {
             message["content"] == "Local or project?" && message["author_kind"] == "captain"
         }));
@@ -1112,10 +1139,7 @@ mod tests {
             assert!(
                 row.messages.iter().any(|message| {
                     message["author_id"] == child_id
-                        && message["content"]
-                            .as_str()
-                            .unwrap_or("")
-                            .contains(command)
+                        && message["content"].as_str().unwrap_or("").contains(command)
                 }),
                 "channel should already show the command"
             );
@@ -1162,8 +1186,14 @@ mod tests {
             .map(|message| message["content"].as_str().unwrap_or("").to_string())
             .collect();
         assert_eq!(posts[0], "Working.");
-        assert!(posts.iter().any(|post| post.contains("echo ran")), "{posts:?}");
-        assert!(posts.iter().any(|post| post.starts_with("Approved:")), "{posts:?}");
+        assert!(
+            posts.iter().any(|post| post.contains("echo ran")),
+            "{posts:?}"
+        );
+        assert!(
+            posts.iter().any(|post| post.starts_with("Approved:")),
+            "{posts:?}"
+        );
         assert_eq!(posts.last().map(String::as_str), Some("Done the map"));
     }
 
@@ -1218,7 +1248,10 @@ mod tests {
             .filter(|message| message["author_kind"] == "teammate")
             .map(|message| message["content"].as_str().unwrap_or("").to_string())
             .collect();
-        assert!(posts.iter().any(|post| post == "Denied: echo ran"), "{posts:?}");
+        assert!(
+            posts.iter().any(|post| post == "Denied: echo ran"),
+            "{posts:?}"
+        );
         assert_eq!(posts.last().map(String::as_str), Some("Stopped."));
         let finished = service.get_conversation(&child.id).unwrap();
         assert!(!teammate_is_running(&finished));
@@ -1229,7 +1262,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let service = open_service(root.path());
         let mut parent = captain("cap");
-        parent.messages = vec![json!({"role":"user","content":"Build the map","author_kind":"user","author_name":"","author_id":""})];
+        parent.messages = vec![
+            json!({"role":"user","content":"Build the map","author_kind":"user","author_name":"","author_id":""}),
+        ];
         service.save_conversation(&parent).unwrap();
         let workspace = LocalWorkspace {
             root: service.project.clone(),
@@ -1255,7 +1290,9 @@ mod tests {
                     tool_calls: vec![crate::model::ToolCall {
                         id: "ask-1".into(),
                         name: "ask_user".into(),
-                        arguments: r#"{"question":"Local or project?","options":["Local","Project"]}"#.into(),
+                        arguments:
+                            r#"{"question":"Local or project?","options":["Local","Project"]}"#
+                                .into(),
                     }],
                     error: None,
                     usage: None,
@@ -1321,9 +1358,10 @@ mod tests {
                 && message["content"] == "Project"
                 && message["author_kind"] == "user"
         }));
-        assert!(row.messages.iter().any(|message| {
-            message["role"] == "tool" && message["content"] == "Project"
-        }));
+        assert!(row
+            .messages
+            .iter()
+            .any(|message| { message["role"] == "tool" && message["content"] == "Project" }));
         let mates = service
             .list_conversations()
             .unwrap()

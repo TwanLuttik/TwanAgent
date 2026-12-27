@@ -79,16 +79,23 @@ pub(super) fn skill_files(
 ) -> Vec<(PathBuf, &'static str)> {
     let key = skill_cache_key(workspaces, home, grok);
     let stamp = skill_dir_stamp(workspaces, home, grok);
-    if let Some(hit) = listed_skills()
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(&key).filter(|hit| hit.stamp == stamp).map(|hit| hit.files.clone()))
-    {
+    if let Some(hit) = listed_skills().lock().ok().and_then(|cache| {
+        cache
+            .get(&key)
+            .filter(|hit| hit.stamp == stamp)
+            .map(|hit| hit.files.clone())
+    }) {
         return hit;
     }
     let files = skill_files_uncached(workspaces, home, grok);
     if let Ok(mut cache) = listed_skills().lock() {
-        cache.insert(key, ListedSkills { stamp, files: files.clone() });
+        cache.insert(
+            key,
+            ListedSkills {
+                stamp,
+                files: files.clone(),
+            },
+        );
     }
     files
 }
@@ -226,7 +233,9 @@ pub(super) fn read_skill(path: &Path) -> Option<Skill> {
     let modified = nanos(path);
     if modified != 0 {
         if let Some(hit) = parsed_skills().lock().ok().and_then(|cache| {
-            cache.get(path).and_then(|hit| (hit.modified == modified).then(|| hit.skill.clone()))
+            cache
+                .get(path)
+                .and_then(|hit| (hit.modified == modified).then(|| hit.skill.clone()))
         }) {
             return hit;
         }
@@ -234,7 +243,13 @@ pub(super) fn read_skill(path: &Path) -> Option<Skill> {
     let skill = read_skill_uncached(path);
     if modified != 0 {
         if let Ok(mut cache) = parsed_skills().lock() {
-            cache.insert(path.to_path_buf(), ParsedSkill { modified, skill: skill.clone() });
+            cache.insert(
+                path.to_path_buf(),
+                ParsedSkill {
+                    modified,
+                    skill: skill.clone(),
+                },
+            );
         }
     }
     skill

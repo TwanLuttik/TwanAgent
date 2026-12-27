@@ -62,10 +62,10 @@ describe("theme share text", () => {
 });
 
 describe("generateTheme extras", () => {
-  it("keeps finder neutrals when only an accent is set", () => {
+  it("keeps the agents daylight surfaces when only an accent is set", () => {
     const tokens = generateTheme("light", { accent: "#a8c6fe" });
-    assert.equal(tokens.canvas, PRESETS.finder.canvas);
-    assert.equal(tokens.sidebar, PRESETS.finder.sidebar);
+    assert.equal(tokens.canvas, PRESETS.day.canvas);
+    assert.equal(tokens.sidebar, PRESETS.day.sidebar);
     assert.equal(tokens.accent, "#a8c6fe");
   });
 
@@ -122,6 +122,32 @@ describe("randomCustomTheme", () => {
     const again = randomCustomTheme("dark", rand);
     assert.notEqual(again.accent, theme.accent);
   });
+
+  it("stays in the agents blue and the neutral ramp", () => {
+    let n = 0.05;
+    const rand = () => {
+      n += 0.13;
+      return n % 1;
+    };
+    for (const mode of ["dark", "light"] as const) {
+      const theme = randomCustomTheme(mode, rand);
+      const accent = parseHex(theme.accent)!;
+      const canvas = parseHex(theme.canvas ?? "")!;
+      const sidebar = parseHex(theme.sidebar ?? "")!;
+      assert.ok(accent.b > accent.r + 30 && accent.b > accent.g, `${theme.accent} left the agents blue`);
+      const canvasSpread = Math.max(canvas.r, canvas.g, canvas.b) - Math.min(canvas.r, canvas.g, canvas.b);
+      const sidebarSpread = Math.max(sidebar.r, sidebar.g, sidebar.b) - Math.min(sidebar.r, sidebar.g, sidebar.b);
+      assert.ok(canvasSpread < 20, `canvas ${theme.canvas} is too chromatic`);
+      assert.ok(sidebarSpread < 24, `sidebar ${theme.sidebar} is too chromatic`);
+      if (mode === "dark") {
+        assert.ok(luma(theme.canvas ?? "") < 0.12);
+        assert.ok(luma(theme.sidebar ?? "") <= luma(theme.canvas ?? "") + 0.001);
+      } else {
+        assert.ok(luma(theme.canvas ?? "") > 0.9);
+        assert.ok(luma(theme.sidebar ?? "") <= luma(theme.canvas ?? "") + 0.001);
+      }
+    }
+  });
 });
 
 describe("custom theme persistence", () => {
@@ -151,35 +177,40 @@ describe("custom theme persistence", () => {
   });
 
   it("copies a preset's surfaces when turning it into Custom", () => {
-    const custom = toCustom({ id: "dusk" });
+    const custom = toCustom({ id: "carbon" });
     assert.equal(custom.mode, "dark");
-    assert.equal(custom.accent, PRESETS.dusk.accent);
-    assert.equal(custom.canvas, PRESETS.dusk.canvas);
-    assert.equal(custom.sidebar, PRESETS.dusk.sidebar);
+    assert.equal(custom.accent, PRESETS.carbon.accent);
+    assert.equal(custom.canvas, PRESETS.carbon.canvas);
+    assert.equal(custom.sidebar, PRESETS.carbon.sidebar);
   });
 });
 
 describe("agents shell", () => {
   beforeEach(() => mockStorage());
 
-  it("moves an untouched Finder default onto Agents once", () => {
-    localStorage.setItem("twanagent.theme", JSON.stringify({ id: "finder" }));
-    const first = themeForShell(localStorage.getItem("twanagent.theme"));
+  it("moves an empty shell onto Agents once", () => {
+    const first = themeForShell(null);
     assert.equal(first.migrated, true);
     assert.equal(first.selection.id, "agents");
     markAgentsShell();
-    const again = themeForShell(JSON.stringify({ id: "finder" }));
+    const again = themeForShell(null);
     assert.equal(again.migrated, false);
-    assert.equal(again.selection.id, "finder");
+    assert.equal(again.selection.id, "agents");
   });
 
-  it("leaves a chosen preset alone", () => {
-    const next = themeForShell(JSON.stringify({ id: "midnight" }));
-    assert.equal(next.migrated, false);
-    assert.equal(next.selection.id, "midnight");
+  it("sends a removed preset to Agents and keeps a chosen one", () => {
+    const removed = themeForShell(JSON.stringify({ id: "midnight" }));
+    assert.equal(removed.migrated, false);
+    assert.equal(removed.selection.id, "agents");
+    const day = themeForShell(JSON.stringify({ id: "day" }));
+    assert.equal(day.migrated, false);
+    assert.equal(day.selection.id, "day");
     assert.equal(PRESETS.agents.canvas, "#0a0a0a");
     assert.equal(PRESETS.agents.sidebar, "#000000");
     assert.equal(PRESETS.agents.panel, "#111111");
     assert.equal(PRESETS.agents.accent, "#346bf1");
+    assert.equal(PRESETS.carbon.accent, PRESETS.agents.accent);
+    assert.equal(PRESETS.day.accent, PRESETS.agents.accent);
+    assert.equal(PRESETS.mist.accent, PRESETS.agents.accent);
   });
 });

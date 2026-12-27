@@ -62,11 +62,7 @@ pub fn tool_status(name: &str, arguments: &str) -> String {
             }
         }
         "browser_screenshot" => {
-            let url = args
-                .get("url")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
             let host = page_host(url);
             if host.is_empty() {
                 "Opening a page".into()
@@ -133,7 +129,7 @@ fn read_range_label(args: &Value) -> String {
     }
 }
 
-pub trait Workspace {
+pub trait Workspace: Sync {
     fn read(&self, path: &str) -> Result<String>;
     fn write(&self, path: &str, contents: &str) -> Result<()>;
     fn edit(&self, path: &str, old: &str, new: &str) -> Result<()>;
@@ -143,7 +139,7 @@ pub trait Workspace {
     fn run(&self, command: &str) -> Result<String>;
 }
 
-pub trait ToolHost {
+pub trait ToolHost: Sync {
     fn allow_shell(&self, command: &str) -> bool;
     /// A tool this process runs itself. `None` leaves the workspace tools in charge.
     /// Git, plan, subagents, journey notes, and web search use this on the desktop.

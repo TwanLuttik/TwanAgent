@@ -381,11 +381,7 @@ struct Prepared {
 }
 
 /// Skills and server list before any MCP process is started.
-fn configured(
-    workspaces: &[PathBuf],
-    home: &Path,
-    catalog: Option<&TurnCatalog>,
-) -> Prepared {
+fn configured(workspaces: &[PathBuf], home: &Path, catalog: Option<&TurnCatalog>) -> Prepared {
     let workspace = workspaces.first().cloned().unwrap_or_default();
     let grok = home.join(".grok");
     let (mut disabled_skill_names, mut listed) = match catalog {
@@ -482,7 +478,8 @@ fn attach_servers(
             (name, result)
         }));
     }
-    let mut used_names: HashSet<String> = caps.tools.iter().map(|tool| tool.exposed.clone()).collect();
+    let mut used_names: HashSet<String> =
+        caps.tools.iter().map(|tool| tool.exposed.clone()).collect();
     for join in joins {
         let Ok((name, result)) = join.join() else {
             caps.failed
@@ -1258,11 +1255,7 @@ for line in sys.stdin:
                 enabled: true,
             }],
         };
-        let block = preview_block(
-            &[root.path().to_path_buf()],
-            home.path(),
-            &catalog,
-        );
+        let block = preview_block(&[root.path().to_path_buf()], home.path(), &catalog);
         assert!(block.contains("commit"), "{block}");
         assert!(!block.contains("connected"), "{block}");
         assert!(!block.contains("failed"), "{block}");
@@ -1407,13 +1400,24 @@ for line in sys.stdin:
         drop(install_catalog(&id, &workspaces, home.path(), &catalog));
         let block = prompt_block(&id);
         assert!(block.contains("failed dead"), "{block}");
-        assert!(!block.contains("SystemExit") && !block.contains("closed"), "{block}");
+        assert!(
+            !block.contains("SystemExit") && !block.contains("closed"),
+            "{block}"
+        );
         assert_eq!(start_lines(&log), 1);
         drop(install_catalog(&id, &workspaces, home.path(), &catalog));
-        assert_eq!(start_lines(&log), 1, "a recent failure must not block the next prompt");
+        assert_eq!(
+            start_lines(&log),
+            1,
+            "a recent failure must not block the next prompt"
+        );
         resident::expire_failures(&id);
         drop(install_catalog(&id, &workspaces, home.path(), &catalog));
-        assert_eq!(start_lines(&log), 2, "the backoff is the only thing that skips a retry");
+        assert_eq!(
+            start_lines(&log),
+            2,
+            "the backoff is the only thing that skips a retry"
+        );
         resident::drop_resident(&id);
     }
 

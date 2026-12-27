@@ -38,6 +38,8 @@ import {
   prependProjectChat,
   upsertProjectGroup,
   matchesSidebarQuery,
+  projectScopePaths,
+  chatInProjectScope,
   sidebarActivity,
   runningBadgeWindow,
   visibleConversations,
@@ -215,6 +217,26 @@ describe("runningBadgeWindow", () => {
       extra: 1,
     });
     assert.deepEqual(runningBadgeWindow(["a", "b", "c", "d", "e", "f", "g"]).extra, 3);
+  });
+});
+
+describe("project filter", () => {
+  it("keeps a project and its linked checkouts, and drops the rest", () => {
+    const scope = projectScopePaths("/app/Demo", [
+      [
+        { path: "/app/Demo", main: true },
+        { path: "/app/Demo-feature" },
+      ],
+      [
+        { path: "/other", main: true },
+        { path: "/other-wt" },
+      ],
+    ]);
+    assert.deepEqual(scope, ["/app/Demo", "/app/Demo-feature"]);
+    assert.equal(chatInProjectScope({ path: "/app/demo/" }, scope), true);
+    assert.equal(chatInProjectScope({ path: "/tmp", homes: ["/app/Demo-feature"] }, scope), true);
+    assert.equal(chatInProjectScope({ path: "/other" }, scope), false);
+    assert.equal(chatInProjectScope({ path: "/other" }, []), true);
   });
 });
 

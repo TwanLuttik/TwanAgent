@@ -297,24 +297,29 @@ pub fn run_scripted_turn(
                     &request.model,
                     Some(json!([{ "id": id, "name": name, "arguments": arguments }])),
                 ));
-                let result = match crate::captain::intercept(service, &conversation, &name, &arguments)?
-                {
-                    Some(crate::captain::Early::Assigned(child)) => {
-                        format!("Assigned {} ({})", child.title, child.id)
-                    }
-                    Some(crate::captain::Early::Text(text)) => text,
-                    Some(crate::captain::Early::Pause { question, options: _ }) => {
-                        conversation
-                            .messages
-                            .push(crate::captain::question_message(&question));
-                        conversation.updated_at = now();
-                        service.save_conversation(&conversation)?;
-                        return Ok(conversation);
-                    }
-                    None => dispatch(workspace, &host, &request.permission, &name, &arguments)?,
-                };
+                let result =
+                    match crate::captain::intercept(service, &conversation, &name, &arguments)? {
+                        Some(crate::captain::Early::Assigned(child)) => {
+                            format!("Assigned {} ({})", child.title, child.id)
+                        }
+                        Some(crate::captain::Early::Text(text)) => text,
+                        Some(crate::captain::Early::Pause {
+                            question,
+                            options: _,
+                        }) => {
+                            conversation
+                                .messages
+                                .push(crate::captain::question_message(&question));
+                            conversation.updated_at = now();
+                            service.save_conversation(&conversation)?;
+                            return Ok(conversation);
+                        }
+                        None => dispatch(workspace, &host, &request.permission, &name, &arguments)?,
+                    };
                 let images = take_tool_images(&host, &id);
-                conversation.messages.push(tool_message(&id, &result, images));
+                conversation
+                    .messages
+                    .push(tool_message(&id, &result, images));
             }
             ModelStep::Text(text) => {
                 conversation.messages.push(assistant_message(
@@ -468,16 +473,7 @@ pub fn run_live_turn_with(
     prepare: Option<&mut dyn FnMut()>,
 ) -> Result<Conversation> {
     run_live_turn_driven(
-        service,
-        request,
-        workspace,
-        complete,
-        ask,
-        extra,
-        cancel,
-        on_event,
-        prepare,
-        None,
+        service, request, workspace, complete, ask, extra, cancel, on_event, prepare, None,
     )
 }
 
@@ -513,11 +509,15 @@ pub fn run_live_turn_driven(
     let mut saved_len = conversation.messages.len();
     let answered = conversation.kind == "captain"
         && crate::captain::settle_ask(&mut conversation.messages, prompt);
-    if !answered && !request.already_prompted && !prompt_already_waiting(&conversation.messages, prompt) {
+    if !answered
+        && !request.already_prompted
+        && !prompt_already_waiting(&conversation.messages, prompt)
+    {
         let mut message = json!({ "role": "user", "content": prompt });
         if conversation.kind == "captain" {
             message["author_kind"] = json!("user");
-            message["finishedAt"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+            message["finishedAt"] =
+                json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         }
         conversation.messages.push(message);
     }
@@ -765,96 +765,144 @@ pub fn run_live_turn_driven(
         let extra_hook = extra.clone();
         let mut pending_spawns: Vec<(usize, std::thread::JoinHandle<String>)> = Vec::new();
         let mut outputs: Vec<Option<String>> = Vec::new();
-        for call in &round.tool_calls {
-            if cancelled(&cancel) {
-                outputs.push(Some("Skipped: stopped.".into()));
-                continue;
+        if !cancelled(&cancel) && parallel_file_tools(&conversation, &round.tool_calls) {
+            for call in &round.tool_calls {
+                on_event(TurnEvent::Tool {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                });
+                on_event(TurnEvent::Status(tool_status(&call.name, &call.arguments)));
             }
-            on_event(TurnEvent::Tool {
-                id: call.id.clone(),
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
+            let results = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(round.tool_calls.len());
+                for call in &round.tool_calls {
+                    handles.push(scope.spawn(|| {
+                        dispatch(
+                            workspace,
+                            &host,
+                            &request.permission,
+                            &call.name,
+                            &call.arguments,
+                        )
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle
+                            .join()
+                            .unwrap_or_else(|_| Err(Error::Other("the tool stopped".into())))
+                    })
+                    .collect::<Vec<_>>()
             });
-            let status = tool_status(&call.name, &call.arguments);
-            on_event(TurnEvent::Status(status.clone()));
-            if let Some(text) = crate::capabilities::call(
-                request.conversation_id.trim(),
-                &call.name,
-                &call.arguments,
-            ) {
-                outputs.push(Some(cap_tool_text(&text)));
-                continue;
+            for result in results {
+                let result = match result {
+                    Ok(result) => result,
+                    Err(err) => format!("Error: {err}"),
+                };
+                outputs.push(Some(cap_tool_text(&result)));
             }
-            if call.name == "spawn_subagent" {
-                if let Some(hook) = extra_hook.clone() {
-                    let id = call.id.clone();
-                    let name = call.name.clone();
-                    let arguments = call.arguments.clone();
-                    let index = outputs.len();
-                    pending_spawns.push((
-                        index,
-                        std::thread::spawn(move || {
-                            hook(&id, &name, &arguments)
-                                .map(|output| output.text)
-                                .unwrap_or_else(|| format!("Unknown tool: {name}"))
-                        }),
-                    ));
-                    outputs.push(None);
+        } else {
+            for call in &round.tool_calls {
+                if cancelled(&cancel) {
+                    outputs.push(Some("Skipped: stopped.".into()));
                     continue;
                 }
-            }
-            if let Some(early) =
-                crate::captain::intercept(service, &conversation, &call.name, &call.arguments)?
-            {
-                match early {
-                    crate::captain::Early::Text(text) => {
-                        outputs.push(Some(cap_tool_text(&text)));
+                on_event(TurnEvent::Tool {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                });
+                let status = tool_status(&call.name, &call.arguments);
+                on_event(TurnEvent::Status(status.clone()));
+                if let Some(text) = crate::capabilities::call(
+                    request.conversation_id.trim(),
+                    &call.name,
+                    &call.arguments,
+                ) {
+                    outputs.push(Some(cap_tool_text(&text)));
+                    continue;
+                }
+                if call.name == "spawn_subagent" {
+                    if let Some(hook) = extra_hook.clone() {
+                        let id = call.id.clone();
+                        let name = call.name.clone();
+                        let arguments = call.arguments.clone();
+                        let index = outputs.len();
+                        pending_spawns.push((
+                            index,
+                            std::thread::spawn(move || {
+                                hook(&id, &name, &arguments)
+                                    .map(|output| output.text)
+                                    .unwrap_or_else(|| format!("Unknown tool: {name}"))
+                            }),
+                        ));
+                        outputs.push(None);
                         continue;
-                    }
-                    crate::captain::Early::Assigned(child) => {
-                        service.save_conversation(&conversation)?;
-                        emit_saved(&conversation, &mut saved_len, &mut on_event);
-                        let summary = if let Some(drive) = drive.as_mut() {
-                            let summary = drive(&child.id)?;
-                            let fresh = service.get_conversation(&conversation.id)?;
-                            conversation.messages = fresh.messages;
-                            summary
-                        } else {
-                            format!("Assigned {} ({})", child.title, child.id)
-                        };
-                        outputs.push(Some(cap_tool_text(&summary)));
-                        continue;
-                    }
-                    crate::captain::Early::Pause { question, options } => {
-                        for (done, content) in round.tool_calls.iter().zip(&outputs) {
-                            let Some(stored) = content else {
-                                continue;
-                            };
-                            let images = take_tool_images(&host, &done.id);
-                            conversation
-                                .messages
-                                .push(tool_message(&done.id, stored, images));
-                        }
-                        conversation
-                            .messages
-                            .push(crate::captain::question_message(&question));
-                        remember_compaction(&mut conversation, &compaction);
-                        conversation.updated_at = now();
-                        service.save_conversation(&conversation)?;
-                        emit_saved(&conversation, &mut saved_len, &mut on_event);
-                        on_event(TurnEvent::NeedsUser { question, options });
-                        return Ok(conversation);
                     }
                 }
-            }
-            if let Ok(mut slot) = host.call_id.lock() {
-                *slot = call.id.clone();
-            }
-            let result = if call.name == "run_command" {
-                let mut note = |line: &str| {
-                    on_event(TurnEvent::Status(command_progress(&status, line)));
-                };
-                crate::files::with_command_note(&mut note, || {
+                if let Some(early) =
+                    crate::captain::intercept(service, &conversation, &call.name, &call.arguments)?
+                {
+                    match early {
+                        crate::captain::Early::Text(text) => {
+                            outputs.push(Some(cap_tool_text(&text)));
+                            continue;
+                        }
+                        crate::captain::Early::Assigned(child) => {
+                            service.save_conversation(&conversation)?;
+                            emit_saved(&conversation, &mut saved_len, &mut on_event);
+                            let summary = if let Some(drive) = drive.as_mut() {
+                                let summary = drive(&child.id)?;
+                                let fresh = service.get_conversation(&conversation.id)?;
+                                conversation.messages = fresh.messages;
+                                summary
+                            } else {
+                                format!("Assigned {} ({})", child.title, child.id)
+                            };
+                            outputs.push(Some(cap_tool_text(&summary)));
+                            continue;
+                        }
+                        crate::captain::Early::Pause { question, options } => {
+                            for (done, content) in round.tool_calls.iter().zip(&outputs) {
+                                let Some(stored) = content else {
+                                    continue;
+                                };
+                                let images = take_tool_images(&host, &done.id);
+                                conversation
+                                    .messages
+                                    .push(tool_message(&done.id, stored, images));
+                            }
+                            conversation
+                                .messages
+                                .push(crate::captain::question_message(&question));
+                            remember_compaction(&mut conversation, &compaction);
+                            conversation.updated_at = now();
+                            service.save_conversation(&conversation)?;
+                            emit_saved(&conversation, &mut saved_len, &mut on_event);
+                            on_event(TurnEvent::NeedsUser { question, options });
+                            return Ok(conversation);
+                        }
+                    }
+                }
+                if let Ok(mut slot) = host.call_id.lock() {
+                    *slot = call.id.clone();
+                }
+                let result = if call.name == "run_command" {
+                    let mut note = |line: &str| {
+                        on_event(TurnEvent::Status(command_progress(&status, line)));
+                    };
+                    crate::files::with_command_note(&mut note, || {
+                        dispatch(
+                            workspace,
+                            &host,
+                            &request.permission,
+                            &call.name,
+                            &call.arguments,
+                        )
+                    })
+                } else {
                     dispatch(
                         workspace,
                         &host,
@@ -862,24 +910,16 @@ pub fn run_live_turn_driven(
                         &call.name,
                         &call.arguments,
                     )
-                })
-            } else {
-                dispatch(
-                    workspace,
-                    &host,
-                    &request.permission,
-                    &call.name,
-                    &call.arguments,
-                )
-            };
-            let result = match result {
-                Ok(result) => result,
-                Err(err) => format!("Error: {err}"),
-            };
-            if refreshes(&call.name, &result) {
-                on_event(TurnEvent::Refresh);
+                };
+                let result = match result {
+                    Ok(result) => result,
+                    Err(err) => format!("Error: {err}"),
+                };
+                if refreshes(&call.name, &result) {
+                    on_event(TurnEvent::Refresh);
+                }
+                outputs.push(Some(cap_tool_text(&result)));
             }
-            outputs.push(Some(cap_tool_text(&result)));
         }
         for (index, handle) in pending_spawns {
             let text = handle
@@ -892,7 +932,9 @@ pub fn run_live_turn_driven(
         for (call, content) in round.tool_calls.iter().zip(outputs) {
             let stored = content.unwrap_or_else(|| "Error: the command did not finish.".into());
             let images = take_tool_images(&host, &call.id);
-            conversation.messages.push(tool_message(&call.id, &stored, images));
+            conversation
+                .messages
+                .push(tool_message(&call.id, &stored, images));
         }
         remember_compaction(&mut conversation, &compaction);
         service.save_conversation(&conversation)?;
@@ -1252,6 +1294,20 @@ fn prompt_already_waiting(messages: &[serde_json::Value], prompt: &str) -> bool 
             .unwrap_or("")
             .trim()
             == prompt
+}
+
+/// Read-only file tools in a normal chat have no order. Captain and teammate
+/// calls stay in the sequential loop, which can refuse them.
+fn parallel_file_tools(conversation: &Conversation, calls: &[crate::model::ToolCall]) -> bool {
+    calls.len() > 1
+        && conversation.kind != "captain"
+        && conversation.kind != "teammate"
+        && calls.iter().all(|call| {
+            matches!(
+                call.name.as_str(),
+                "read_file" | "list_dir" | "grep" | "glob"
+            )
+        })
 }
 
 fn refreshes(name: &str, result: &str) -> bool {

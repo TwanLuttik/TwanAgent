@@ -3,47 +3,12 @@ import { ChromeTab, ChromeTabGroup, ChromeTabStrip } from "../../components/Chro
 import { AnchoredMenu, MenuItem } from "../../components/ContextMenu";
 import { FileIcon } from "../../components/FileIcon";
 import { Symbol } from "../../components/Symbol";
-import { isMacOS } from "../../components/WindowButtons";
 import { browserTabLabel, type BrowserState } from "../../lib/browser";
 import { pullTabLabel, type PullTabsState } from "../../lib/pull-tabs";
 import { editorTabTitle, type EditorState } from "../../lib/editor";
 import { conversationTabLabel } from "../../lib/project-tabs";
 import { type TabItem, type TabMenu } from "../../lib/split-pane";
 import { chatHasRunningTurn, type RunningTurn } from "../../lib/turn";
-
-export function NewChatMenu({
-  disabled,
-  onNew,
-  onCaptain,
-}: {
-  disabled: boolean;
-  onNew: () => void;
-  onCaptain?: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-2.5">
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={onNew}
-        title={isMacOS() ? "New chat ⌘N" : "New chat Ctrl+N"}
-        className="text-[11px] font-medium text-ink disabled:opacity-35"
-      >
-        New chat
-      </button>
-      {onCaptain ? (
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={onCaptain}
-          className="text-[11px] font-medium text-ink disabled:opacity-35"
-        >
-          Captain
-        </button>
-      ) : null}
-    </div>
-  );
-}
 
 export type CenterChat = {
   id: string;

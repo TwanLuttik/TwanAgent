@@ -649,7 +649,10 @@ mod tests {
         let body = chat_body("grok-4.6", None, &messages, &serde_json::json!([]));
         let rows = body["messages"].as_array().unwrap();
         assert_eq!(rows[2]["role"], "tool");
-        assert_eq!(rows[2]["content"], "Captured https://example.com (1280×800).");
+        assert_eq!(
+            rows[2]["content"],
+            "Captured https://example.com (1280×800)."
+        );
         assert!(rows[2].get("images").is_none());
         assert_eq!(rows[3]["role"], "user");
         assert_eq!(rows[3]["content"][1]["type"], "image_url");

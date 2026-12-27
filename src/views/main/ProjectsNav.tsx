@@ -4,11 +4,10 @@ import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextM
 import { Button, Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui";
 import { AccountUsageRow } from "../../components/AccountUsageRow";
 import { PortsPill } from "../../components/PortsPill";
-import { ProjectMark } from "../../components/ProjectMark";
 import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
 import { isMacOS } from "../../components/WindowButtons";
-import { isSameProject, matchesSidebarQuery, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
+import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
 import { conversationActivityLabel, folderName, projectKey, type ChatMessage } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
 import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarRecentDays, saveSidebarChatHold, subscribeSidebarChatHold } from "../../lib/prefs";
@@ -22,11 +21,10 @@ import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorkt
 import { captainRemovalIds, splitCaptainRows } from "../../lib/captain";
 import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, removeCaptainProfile, subscribeCaptainProfiles, type CaptainIcon } from "../../lib/captain-profile";
 import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
-import { NewChatMenu } from "./AppChrome";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
 import { ThreadList } from "./ThreadList";
-import { SidebarSearch } from "./SidebarSearch";
+import { SidebarToolbar } from "./SidebarToolbar";
 import { enableUiDebug } from "../../lib/ui-debug";
 import { UiDebugPanel } from "../UiDebugPanel";
 import { UiKitScreen } from "../UiKitScreen";
@@ -121,6 +119,7 @@ export function ProjectsNav({
   } = useSidebar();
   const fullPage = Boolean(showUsage || projectSettings);
   const [query, setQuery] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
   const [recentDays, setRecentDays] = useState(loadSidebarRecentDays);
   const [recentNow, setRecentNow] = useState(() => Date.now());
   const [uiKit, setUiKit] = useState(false);
@@ -144,6 +143,12 @@ export function ProjectsNav({
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   void worktreeTick;
   const sidebarGroups = withoutLinkedWorktrees(allProjectGroups);
+  const activeProject =
+    projectFilter && sidebarGroups.some((group) => isSameProject(group.path, projectFilter)) ? projectFilter : "";
+  const projectScope = useMemo(
+    () => (activeProject ? projectScopePaths(activeProject, Object.values(worktreesByRepo)) : []),
+    [activeProject, worktreesByRepo],
+  );
   const projectPaths = sidebarGroups.map((group) => group.path).join("\n");
   useEffect(() => {
     let cancelled = false;
@@ -160,8 +165,10 @@ export function ProjectsNav({
       const row = linkedWorktrees().find((item) => projectKey(item.path) === key);
       return { path: row?.path || key, conversations };
     });
-    return sidebarActivity(allProjectGroups, runningTurns, unseenFinished, extra);
-  }, [allProjectGroups, runningTurns, unseenFinished, worktreeChats, worktreeTick]);
+    return sidebarActivity(allProjectGroups, runningTurns, unseenFinished, extra).filter((item) =>
+      chatInProjectScope(item, projectScope),
+    );
+  }, [allProjectGroups, projectScope, runningTurns, unseenFinished, worktreeChats, worktreeTick]);
   const visibleActivity = useMemo(
     () => activity.filter((item) => matchesSidebarQuery(query, item.title, item.project)),
     [activity, query],
@@ -193,10 +200,12 @@ export function ProjectsNav({
     });
     // A linked checkout is not its own project. Leaving it in the groups paints
     // its chats again next to the copy under the branch.
-    return sidebarThreads(withoutLinkedWorktrees(allProjectGroups), extra).filter((row) =>
-      matchesSidebarQuery(query, row.title, row.project, row.branch, row.preview),
+    return sidebarThreads(withoutLinkedWorktrees(allProjectGroups), extra).filter(
+      (row) =>
+        chatInProjectScope(row, projectScope) &&
+        matchesSidebarQuery(query, row.title, row.project, row.branch, row.preview),
     );
-  }, [allProjectGroups, liveConversations, query, worktreeChats, worktreeTick, worktreesByRepo, workspace]);
+  }, [allProjectGroups, liveConversations, projectScope, query, worktreeChats, worktreeTick, worktreesByRepo, workspace]);
   const gitRows = allProjectGroups
     .map((group: { path: string; remote?: boolean }) => `${group.remote ? "1" : "0"}\t${group.path}`)
     .join("\n");
@@ -501,7 +510,9 @@ export function ProjectsNav({
   }, [captainMenu]);
   const { captains, chats: chatThreads } = splitCaptainRows(threads);
   const captainProfiles = useSyncExternalStore(subscribeCaptainProfiles, loadCaptainProfiles, loadCaptainProfiles);
-  const captainMarks = captainIcons(captains, captainProfiles);
+  const captainMarks = captainIcons(captains, captainProfiles).filter((captain) =>
+    chatInProjectScope(captain, projectScope),
+  );
   const chatHold = useSyncExternalStore(subscribeSidebarChatHold, loadSidebarChatHold, loadSidebarChatHold);
   const stayingIds = useMemo(() => new Set(chatHold.stay), [chatHold]);
   const ageSplit = query.trim()
@@ -612,7 +623,19 @@ export function ProjectsNav({
     <>
       {dev && uiKit ? <UiKitScreen onClose={() => setUiKit(false)} /> : null}
       {dev && uiDebug ? <UiDebugPanel onClose={() => setUiDebug(false)} /> : null}
-      <SidebarSearch query={query} onQuery={setQuery} />
+      <SidebarToolbar
+        query={query}
+        onQuery={setQuery}
+        projects={sidebarGroups.map((group) => ({
+          path: group.path,
+          name: group.name || folderName(group.path),
+          remote: Boolean(group.remote || group.server),
+        }))}
+        projectPath={activeProject}
+        onProject={setProjectFilter}
+        onNew={() => void startNewChat()}
+        onCaptain={() => void startNewChat("captain")}
+      />
       {captainMarks.length ? (
         <div className="relative z-20 grid grid-cols-3 gap-1 px-2 pt-1 pb-1">
           {captainMarks.map((captain) => {
@@ -683,13 +706,6 @@ export function ProjectsNav({
           ) : null}
         </div>
       ) : null}
-      <div className="relative z-20 flex items-center justify-end px-3.5 pt-1 pb-1">
-        <NewChatMenu
-          disabled={false}
-          onNew={() => void startNewChat()}
-          onCaptain={() => void startNewChat("captain")}
-        />
-      </div>
       <div className="no-scrollbar relative z-10 min-h-0 flex-1 overflow-auto px-2">
         {sidebarReady ? (
           <>
@@ -704,7 +720,9 @@ export function ProjectsNav({
             emptyLabel={
               query.trim()
                 ? "No matches."
-                : `No chats in the last ${recentDays} ${recentDays === 1 ? "day" : "days"}.`
+                : activeProject && pastChats.length === 0
+                  ? "No chats in this project."
+                  : `No chats in the last ${recentDays} ${recentDays === 1 ? "day" : "days"}.`
             }
             todoByChat={todoByChat}
             onOpen={(path, id) => void openSidebarChat(path, id)}
@@ -767,8 +785,6 @@ export function ProjectsNav({
         <UpdateNotice />
         <PortsPill />
         <SidebarFooter
-          workspace={workspace}
-          remote={Boolean(allProjectGroups.find((group) => isSameProject(group.path, workspace))?.remote)}
           dev={dev}
           showDocs={showDocs}
           showSettings={showSettings}
@@ -817,10 +833,8 @@ function activeSidebarIds(
   return ids;
 }
 
-/** Project thumbnail and the same dock icons, in one flat row. */
+/** Dock icons in one flat row. */
 function SidebarFooter({
-  workspace,
-  remote,
   dev,
   showDocs,
   showSettings,
@@ -831,8 +845,6 @@ function SidebarFooter({
   onComponents,
   onDebug,
 }: {
-  workspace: string;
-  remote: boolean;
   dev: boolean;
   showDocs: boolean;
   showSettings: boolean;
@@ -845,9 +857,6 @@ function SidebarFooter({
 }) {
   return (
     <div className="flex items-center gap-2.5 px-0.5 pt-1">
-      <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[8px] bg-wash ring-1 ring-line/40">
-        <ProjectMark path={workspace} remote={remote} cover className="size-full" />
-      </span>
       <div className="flex min-w-0 items-center gap-0.5">
         <DockIcon label="Docs" symbol="book" active={showDocs} onClick={onDocs} />
         {dev ? <DockIcon label="Components" symbol="square.grid.2x2" active={uiKit} onClick={onComponents} /> : null}

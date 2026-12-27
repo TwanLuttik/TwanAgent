@@ -179,9 +179,9 @@ fn function_call_output(msg: &Value) -> Value {
             push_image(&mut parts, url);
         }
     }
-    let has_image = parts.iter().any(|part| {
-        part.get("type").and_then(|item| item.as_str()) == Some("input_image")
-    });
+    let has_image = parts
+        .iter()
+        .any(|part| part.get("type").and_then(|item| item.as_str()) == Some("input_image"));
     if !has_image {
         return serde_json::json!({
             "type": "function_call_output",

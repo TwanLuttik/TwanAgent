@@ -88,6 +88,11 @@ pub fn glob(workspace: &Path, query: &GlobQuery) -> Result<String> {
     ))
 }
 
+/// First batch stays small so a common word stops after a few files.
+/// Later batches are wide enough that a rare word is not one thread.
+const FIRST_WAVE: usize = 32;
+const LATER_WAVE: usize = 256;
+
 fn walk_grep(
     workspace: &Path,
     dir: &Path,
@@ -95,6 +100,43 @@ fn walk_grep(
     glob: &str,
     hits: &mut Vec<String>,
     truncated: &mut bool,
+) -> Result<()> {
+    let mut batch = Vec::new();
+    let mut queued = 0usize;
+    walk_grep_into(
+        workspace,
+        dir,
+        needle,
+        glob,
+        hits,
+        truncated,
+        &mut batch,
+        &mut queued,
+    )?;
+    if hits.len() >= MAX_MATCHES {
+        *truncated = true;
+        return Ok(());
+    }
+    flush_wave(
+        workspace,
+        needle,
+        glob,
+        &mut batch,
+        &mut queued,
+        hits,
+        truncated,
+    )
+}
+
+fn walk_grep_into(
+    workspace: &Path,
+    dir: &Path,
+    needle: &str,
+    glob: &str,
+    hits: &mut Vec<String>,
+    truncated: &mut bool,
+    batch: &mut Vec<std::path::PathBuf>,
+    queued: &mut usize,
 ) -> Result<()> {
     if hits.len() >= MAX_MATCHES {
         *truncated = true;
@@ -116,18 +158,112 @@ fn walk_grep(
             continue;
         }
         let full = entry.path();
-        let dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-        if dir {
-            walk_grep(workspace, &full, needle, glob, hits, truncated)?;
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        if is_dir {
+            walk_grep_into(
+                workspace, &full, needle, glob, hits, truncated, batch, queued,
+            )?;
         } else if entry
             .file_type()
             .map(|kind| kind.is_file())
             .unwrap_or(false)
         {
-            scan_file(workspace, &full, needle, glob, hits, truncated)?;
+            let rel = relative(workspace, &full);
+            if !matches_glob(glob, &rel) {
+                continue;
+            }
+            batch.push(full);
+            if batch.len() >= wave_limit(*queued) {
+                flush_wave(workspace, needle, glob, batch, queued, hits, truncated)?;
+            }
         }
     }
     Ok(())
+}
+
+fn wave_limit(queued: usize) -> usize {
+    if queued < FIRST_WAVE {
+        FIRST_WAVE
+    } else {
+        LATER_WAVE
+    }
+}
+
+fn flush_wave(
+    workspace: &Path,
+    needle: &str,
+    glob: &str,
+    batch: &mut Vec<std::path::PathBuf>,
+    queued: &mut usize,
+    hits: &mut Vec<String>,
+    truncated: &mut bool,
+) -> Result<()> {
+    let files = std::mem::take(batch);
+    if files.is_empty() || hits.len() >= MAX_MATCHES {
+        return Ok(());
+    }
+    *queued += files.len();
+    if files.len() < 8 {
+        for path in &files {
+            scan_file(workspace, path, needle, glob, hits, truncated)?;
+            if hits.len() >= MAX_MATCHES {
+                *truncated = true;
+                return Ok(());
+            }
+        }
+        return Ok(());
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .clamp(2, 8);
+    let width = (files.len() + workers - 1) / workers;
+    let parts = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for group in files.chunks(width.max(1)) {
+            handles.push(scope.spawn(|| scan_group(workspace, group, needle, glob)));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_else(|_| (Vec::new(), false)))
+            .collect::<Vec<_>>()
+    });
+    for (local, local_truncated) in parts {
+        if local_truncated {
+            *truncated = true;
+        }
+        for hit in local {
+            if hits.len() >= MAX_MATCHES {
+                *truncated = true;
+                return Ok(());
+            }
+            hits.push(hit);
+        }
+    }
+    Ok(())
+}
+
+fn scan_group(
+    workspace: &Path,
+    files: &[std::path::PathBuf],
+    needle: &str,
+    glob: &str,
+) -> (Vec<String>, bool) {
+    let mut hits = Vec::new();
+    let mut truncated = false;
+    for path in files {
+        if hits.len() >= MAX_MATCHES {
+            truncated = true;
+            break;
+        }
+        if scan_file(workspace, path, needle, glob, &mut hits, &mut truncated).is_err() {
+            break;
+        }
+        if truncated {
+            break;
+        }
+    }
+    (hits, truncated)
 }
 
 fn scan_file(
@@ -146,7 +282,17 @@ fn scan_file(
     if !matches_glob(glob, &rel) {
         return Ok(());
     }
-    let text = match files::read_file(workspace, &rel) {
+    // The walk already stayed inside the workspace and did not follow links.
+    // `read_file` would resolve that path again, once per file.
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= files::READ_LIMIT as u64 => {}
+        _ => return Ok(()),
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) if bytes.len() <= files::READ_LIMIT && !bytes.contains(&0) => bytes,
+        _ => return Ok(()),
+    };
+    let text = match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(_) => return Ok(()),
     };
@@ -155,11 +301,33 @@ fn scan_file(
             *truncated = true;
             return Ok(());
         }
-        if line.to_ascii_lowercase().contains(needle) {
+        if contains_ascii_ignore(line, needle) {
             hits.push(format!("{rel}:{}:{}", index + 1, clip(line)));
         }
     }
     Ok(())
+}
+
+/// `needle` is already ASCII-lowercased. Avoids a fresh String per line.
+fn contains_ascii_ignore(haystack: &str, needle: &str) -> bool {
+    let hay = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return needle.is_empty();
+    }
+    let last = hay.len() - needle.len();
+    let mut index = 0;
+    while index <= last {
+        if hay[index..index + needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(byte, want)| byte.to_ascii_lowercase() == *want)
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
 
 fn walk_glob(
@@ -263,6 +431,10 @@ pub fn matches_glob(pattern: &str, rel: &str) -> bool {
     if pattern.is_empty() {
         return true;
     }
+    // `*.rs` and `**/*.rs` are what tool calls send. The general matcher allocates.
+    if let Some(ext) = bare_extension_glob(pattern) {
+        return file_name_has_ext(rel, ext);
+    }
     if glob_match(pattern, rel) {
         return true;
     }
@@ -287,6 +459,24 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>(),
     )
+}
+
+fn bare_extension_glob(pattern: &str) -> Option<&str> {
+    let body = pattern.strip_prefix("**/").unwrap_or(pattern);
+    let ext = body.strip_prefix("*.")?;
+    if ext.is_empty() || ext.contains(['*', '?', '/', '\\']) {
+        None
+    } else {
+        Some(ext)
+    }
+}
+
+fn file_name_has_ext(rel: &str, ext: &str) -> bool {
+    let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+    let Some(dot) = name.len().checked_sub(ext.len() + 1) else {
+        return false;
+    };
+    name.as_bytes().get(dot) == Some(&b'.') && name[dot + 1..].eq_ignore_ascii_case(ext)
 }
 
 fn split_glob(pattern: &str) -> Vec<&str> {
@@ -420,6 +610,31 @@ mod tests {
     }
 
     #[test]
+    fn grep_truncates_in_walk_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            let folder = dir.path().join(name);
+            fs::create_dir_all(&folder).unwrap();
+            for file in 0..40 {
+                fs::write(folder.join(format!("f{file:02}.rs")), "fn value() {}\n").unwrap();
+            }
+        }
+        let text = grep(
+            dir.path(),
+            &GrepQuery {
+                pattern: "value".into(),
+                path: String::new(),
+                glob: "*.rs".into(),
+            },
+        )
+        .unwrap();
+        let first = text.lines().next().unwrap_or("");
+        assert!(first.starts_with("a/f00.rs:"), "{first}");
+        assert!(text.contains("results truncated"), "{text}");
+        assert!(!text.contains("c/f39.rs"), "{text}");
+    }
+
+    #[test]
     fn glob_lists_matching_paths() {
         let dir = sample();
         let text = glob(
@@ -443,6 +658,105 @@ mod tests {
         )
         .unwrap();
         assert_eq!(none, "No files.");
+    }
+
+    #[test]
+    fn bench_grep_many_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for bucket in 0..40 {
+            let folder = dir.path().join(format!("pkg{bucket}"));
+            fs::create_dir_all(&folder).unwrap();
+            for file in 0..40 {
+                let body = format!("fn item_{bucket}_{file}() {{}}\nlet value = {file};\n");
+                fs::write(folder.join(format!("file{file}.rs")), body).unwrap();
+            }
+        }
+        let started = std::time::Instant::now();
+        let text = grep(
+            dir.path(),
+            &GrepQuery {
+                pattern: "item_39_39".into(),
+                path: String::new(),
+                glob: "*.rs".into(),
+            },
+        )
+        .unwrap();
+        eprintln!(
+            "BENCH grep {} files in {} ms",
+            40 * 40,
+            started.elapsed().as_millis()
+        );
+        assert!(text.contains("pkg39/file39.rs"), "{text}");
+        let batch = std::time::Instant::now();
+        for pattern in ["item_0_0", "item_10_10", "item_20_20", "item_30_30"] {
+            grep(
+                dir.path(),
+                &GrepQuery {
+                    pattern: pattern.into(),
+                    path: String::new(),
+                    glob: "*.rs".into(),
+                },
+            )
+            .unwrap();
+        }
+        eprintln!(
+            "BENCH 4 greps sequential {} ms",
+            batch.elapsed().as_millis()
+        );
+        let parallel = std::time::Instant::now();
+        let patterns = ["item_1_1", "item_11_11", "item_21_21", "item_31_31"];
+        std::thread::scope(|scope| {
+            for pattern in patterns {
+                scope.spawn(|| {
+                    grep(
+                        dir.path(),
+                        &GrepQuery {
+                            pattern: pattern.into(),
+                            path: String::new(),
+                            glob: "*.rs".into(),
+                        },
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        eprintln!(
+            "BENCH 4 greps parallel {} ms",
+            parallel.elapsed().as_millis()
+        );
+        let dense = std::time::Instant::now();
+        let dense_text = grep(
+            dir.path(),
+            &GrepQuery {
+                pattern: "value".into(),
+                path: String::new(),
+                glob: "*.rs".into(),
+            },
+        )
+        .unwrap();
+        eprintln!(
+            "BENCH dense grep {} ms, {} lines",
+            dense.elapsed().as_millis(),
+            dense_text.lines().count()
+        );
+        assert!(dense_text.contains("pkg0/file0.rs"), "{dense_text}");
+        assert!(dense_text.contains("results truncated"), "{dense_text}");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let workspace = std::time::Instant::now();
+        let found = grep(
+            &root,
+            &GrepQuery {
+                pattern: "foldToolTrailRows".into(),
+                path: String::new(),
+                glob: "*.ts".into(),
+            },
+        )
+        .unwrap();
+        eprintln!(
+            "BENCH workspace grep {} ms, {} lines",
+            workspace.elapsed().as_millis(),
+            found.lines().count()
+        );
     }
 
     #[test]

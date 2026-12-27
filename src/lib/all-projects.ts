@@ -246,6 +246,32 @@ function collectSidebarChats(groups: readonly ThreadSource[], extra: readonly Th
   return items;
 }
 
+/** A project plus the linked checkouts that still belong to it. An empty scope means every project. */
+export function projectScopePaths(
+  projectPath: string,
+  worktrees: readonly (readonly { path: string; main?: boolean }[])[],
+): string[] {
+  const paths = [projectPath];
+  for (const rows of worktrees) {
+    const main = rows.find((row) => row.main);
+    if (!main || !isSameProject(main.path, projectPath)) continue;
+    for (const row of rows) {
+      if (!paths.some((path) => isSameProject(path, row.path))) paths.push(row.path);
+    }
+  }
+  return paths;
+}
+
+/** True when this chat lives in the selected project. No selection keeps every chat. */
+export function chatInProjectScope(
+  chat: { path: string; homes?: readonly string[] },
+  scope: readonly string[],
+): boolean {
+  if (scope.length === 0) return true;
+  if (scope.some((path) => isSameProject(path, chat.path))) return true;
+  return (chat.homes ?? []).some((home) => scope.some((path) => isSameProject(path, home)));
+}
+
 /**
  * Every project chat, newest first. Bots, background tasks, and archived chats stay out.
  */
