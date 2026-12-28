@@ -193,6 +193,23 @@ impl Workspace for LocalWorkspace {
     }
 }
 
+/// History keeps only the path of an earlier write. A copied call has no contents,
+/// or it still carries the old `omitted` marker. Either one must not touch the file.
+fn replayed_write(args: &Value) -> bool {
+    args.get("omitted").is_some() || args.get("contents").and_then(Value::as_str).is_none()
+}
+
+/// Same for edits. `omitted` is not a parameter, so a call that includes it is a replay
+/// even when it also carries text.
+fn replayed_edit(args: &Value) -> bool {
+    args.get("omitted").is_some()
+        || args
+            .get("old_string")
+            .and_then(Value::as_str)
+            .map(str::is_empty)
+            .unwrap_or(true)
+}
+
 pub fn dispatch(
     workspace: &dyn Workspace,
     host: &dyn ToolHost,
@@ -222,9 +239,9 @@ pub fn dispatch(
         "grep" => workspace.grep(&text("pattern"), &text("path"), &text("glob")),
         "glob" => workspace.glob(&text("pattern"), &text("path")),
         "write_file" => {
-            if args.get("omitted").and_then(Value::as_bool) == Some(true) {
+            if replayed_write(&args) {
                 return Err(Error::Other(
-                    "contents were omitted from history. Call write_file with the real file text. Do not replay an omitted history record.".into(),
+                    "This write_file call has no file text. Earlier write_file calls keep only the path. Send the full contents. Do not copy a previous write_file call.".into(),
                 ));
             }
             let path = text("path");
@@ -232,9 +249,9 @@ pub fn dispatch(
             Ok(format!("Wrote {path}"))
         }
         "edit_file" => {
-            if args.get("omitted").and_then(Value::as_bool) == Some(true) {
+            if replayed_edit(&args) {
                 return Err(Error::Other(
-                    "old_string was omitted from history. Read the file and call edit_file with the real text. Do not replay an omitted history record.".into(),
+                    "This edit_file call has no file text. Earlier edit_file calls keep only the path. Read the file and send old_string and new_string. Do not copy a previous edit_file call.".into(),
                 ));
             }
             let path = text("path");
@@ -442,20 +459,87 @@ mod tests {
         let workspace = LocalWorkspace {
             root: dir.path().to_path_buf(),
         };
-        let error = dispatch(
+        let kept = "fn main() {}\n";
+        for arguments in [
+            r#"{"path":"events.rs","omitted":true}"#,
+            r#"{"path":"events.rs","omitted":"true"}"#,
+            r#"{"path":"events.rs"}"#,
+            r#"{"path":"events.rs","omitted":true,"contents":"fn wiped() {}\n"}"#,
+        ] {
+            let error = dispatch(&workspace, &Allow, "approve-all", "write_file", arguments)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("Do not copy a previous write_file call"),
+                "{arguments} {error}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("events.rs")).unwrap(),
+                kept,
+                "{arguments}"
+            );
+        }
+        let created = dispatch(
             &workspace,
             &Allow,
             "approve-all",
             "write_file",
-            r#"{"path":"events.rs","omitted":true}"#,
+            r#"{"path":"fresh.rs","omitted":"true"}"#,
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("omitted"), "{error}");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("events.rs")).unwrap(),
-            "fn main() {}\n"
+        assert!(
+            created.contains("Do not copy a previous write_file call"),
+            "{created}"
         );
+        assert!(!dir.path().join("fresh.rs").exists());
+        dispatch(
+            &workspace,
+            &Allow,
+            "approve-all",
+            "write_file",
+            r#"{"path":"empty.rs","contents":""}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("empty.rs")).unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_replayed_edit_does_not_change_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ticket.rs"), "fn checked_in() {}\n").unwrap();
+        struct Allow;
+        impl ToolHost for Allow {
+            fn allow_shell(&self, _command: &str) -> bool {
+                true
+            }
+        }
+        let workspace = LocalWorkspace {
+            root: dir.path().to_path_buf(),
+        };
+        let kept = "fn checked_in() {}\n";
+        for arguments in [
+            r#"{"path":"ticket.rs","omitted":true}"#,
+            r#"{"path":"ticket.rs","omitted":"true"}"#,
+            r#"{"path":"ticket.rs"}"#,
+            r#"{"path":"ticket.rs","omitted":true,"old_string":"fn checked_in() {}\n","new_string":"fn wiped() {}\n"}"#,
+        ] {
+            let error = dispatch(&workspace, &Allow, "approve-all", "edit_file", arguments)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("Do not copy a previous edit_file call"),
+                "{arguments} {error}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("ticket.rs")).unwrap(),
+                kept,
+                "{arguments}"
+            );
+        }
     }
 
     #[test]

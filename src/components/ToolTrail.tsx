@@ -17,6 +17,7 @@ import {
   finishedToolLine,
   fitSummaryVisible,
   summaryChips,
+  toolMatchesChip,
   type FinishedToolCount,
   type SummaryChip,
 } from "../lib/tool-line";
@@ -297,12 +298,17 @@ function FinishedToolLine({
   counts,
   diff,
   open,
+  focus,
+  onFocus,
   onToggle,
 }: {
   text: string;
   counts: FinishedToolCount[];
   diff: LineChange;
   open: boolean;
+  /** Kinds lit in the expanded list. Empty until a category is hovered. */
+  focus: string[] | null;
+  onFocus: (keys: string[] | null) => void;
   onToggle: () => void;
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
@@ -370,9 +376,11 @@ function FinishedToolLine({
         </span>
         {lead ? (
           <>
-            <span className={`shrink-0 text-ink ${CHIP_HOVER}`}>{lead.label}</span>
+            <SummaryChipLabel chip={lead} active={chipActive(focus, [lead.key])} onFocus={open ? onFocus : undefined} />
             {touched ? <LineChangeCounts additions={diff.additions} deletions={diff.deletions} /> : null}
-            {rest.length > 0 ? <SummaryTail chips={rest} /> : null}
+            {rest.length > 0 ? (
+              <SummaryTail chips={rest} focus={focus} onFocus={open ? onFocus : undefined} />
+            ) : null}
           </>
         ) : (
           <span className="min-w-0 flex-1 truncate text-muted">{text}</span>
@@ -391,8 +399,62 @@ function FinishedToolLine({
   );
 }
 
+/** Drop the row highlight once the pointer leaves the category, even if it stays in the list. */
+function leaveChip(event: { relatedTarget: EventTarget | null }, onFocus: (keys: string[] | null) => void) {
+  const next = event.relatedTarget;
+  if (next instanceof Element && next.closest("[data-summary-focus]")) return;
+  onFocus(null);
+}
+
+function chipActive(focus: string[] | null, keys: string[]): boolean {
+  return focus != null && focus.length === keys.length && focus.every((key, index) => key === keys[index]);
+}
+
+/** One category in the summary. Hovering it lights the matching rows below. */
+function SummaryChipLabel({
+  chip,
+  active,
+  truncate = false,
+  onFocus,
+}: {
+  chip: SummaryChip;
+  active: boolean;
+  truncate?: boolean;
+  onFocus?: (keys: string[] | null) => void;
+}) {
+  return (
+    <span
+      data-summary-focus=""
+      className={`${CHIP_HOVER} text-ink ${truncate ? "min-w-0 truncate" : "shrink-0"} ${
+        active ? "bg-wash-strong" : ""
+      }`}
+      onMouseEnter={
+        onFocus
+          ? (event) => {
+              event.stopPropagation();
+              onFocus([chip.key]);
+            }
+          : undefined
+      }
+      onMouseLeave={onFocus ? (event) => leaveChip(event, onFocus) : undefined}
+    >
+      {chip.label}
+    </span>
+  );
+}
+
 /** One quiet clause in the tail. The dot keeps it from running into the headline. */
-function SummaryClause({ chip, truncate = false }: { chip: SummaryChip; truncate?: boolean }) {
+function SummaryClause({
+  chip,
+  truncate = false,
+  active = false,
+  onFocus,
+}: {
+  chip: SummaryChip;
+  truncate?: boolean;
+  active?: boolean;
+  onFocus?: (keys: string[] | null) => void;
+}) {
   return (
     <span
       data-summary-chip=""
@@ -401,7 +463,7 @@ function SummaryClause({ chip, truncate = false }: { chip: SummaryChip; truncate
       <span aria-hidden className="px-1.5 text-muted/40">
         ·
       </span>
-      <span className={`${CHIP_HOVER} ${truncate ? "min-w-0 truncate" : ""}`}>{chip.label}</span>
+      <SummaryChipLabel chip={chip} active={active} truncate={truncate} onFocus={onFocus} />
     </span>
   );
 }
@@ -430,7 +492,15 @@ function tailRoom(tail: HTMLElement): number {
  * Clauses after the headline. They drop off whole, as "N more",
  * instead of a sentence that ends mid-word.
  */
-function SummaryTail({ chips }: { chips: SummaryChip[] }) {
+function SummaryTail({
+  chips,
+  focus,
+  onFocus,
+}: {
+  chips: SummaryChip[];
+  focus: string[] | null;
+  onFocus?: (keys: string[] | null) => void;
+}) {
   const frame = useRef<HTMLSpanElement>(null);
   const sizer = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(chips.length);
@@ -485,14 +555,36 @@ function SummaryTail({ chips }: { chips: SummaryChip[] }) {
         </span>
       </span>
       {chips.slice(0, shown).map((chip, index) => (
-        <SummaryClause key={chip.key} chip={chip} truncate={squeeze && index === 0} />
+        <SummaryClause
+          key={chip.key}
+          chip={chip}
+          truncate={squeeze && index === 0}
+          active={chipActive(focus, [chip.key])}
+          onFocus={onFocus}
+        />
       ))}
       {hidden > 0 ? (
         <span className="shrink-0 whitespace-nowrap">
           <span aria-hidden className="px-1.5 text-muted/40">
             ·
           </span>
-          <span className={`tabular-nums ${CHIP_HOVER}`}>{hidden} more</span>
+          <span
+            data-summary-focus=""
+            className={`tabular-nums ${CHIP_HOVER} ${
+              chipActive(focus, chips.slice(shown).map((chip) => chip.key)) ? "bg-wash-strong text-ink" : ""
+            }`}
+            onMouseEnter={
+              onFocus
+                ? (event) => {
+                    event.stopPropagation();
+                    onFocus(chips.slice(shown).map((chip) => chip.key));
+                  }
+                : undefined
+            }
+            onMouseLeave={onFocus ? (event) => leaveChip(event, onFocus) : undefined}
+          >
+            {hidden} more
+          </span>
         </span>
       ) : null}
     </span>
@@ -652,6 +744,10 @@ function ToolTrailRows({
   const designV2 = designOverride ?? designPref;
   const reduceMotion = useReducedMotion() ?? prefersReducedMotion();
   const [open, setOpen] = useState(false);
+  const [focus, setFocus] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!open) setFocus(null);
+  }, [open]);
   const doneSummary = designV2 && !spinningLast ? summary : "";
   const running = designV2 && !doneSummary;
   // Only the live window moves. Finished history already has its own open animation.
@@ -715,6 +811,8 @@ function ToolTrailRows({
             counts={counts}
             diff={diff}
             open={open}
+            focus={focus}
+            onFocus={setFocus}
             onToggle={() => setOpen((value) => !value)}
           />
         ) : null}
@@ -724,15 +822,18 @@ function ToolTrailRows({
               <div className="mt-0.5 ml-[11px] border-l border-line/60 pl-2.5">
                 {rows.map((row, i) =>
                   isSubagentLabel(row.label) ? null : (
-                    <ToolCallBlock
-                      key={`${row.label}-${i}`}
-                      label={row.label}
-                      change={row.change}
-                      detail={row.detail}
-                      openId={row.openId}
-                      children={row.children}
-                      trail={trail}
-                    />
+                    <FocusedToolRow key={`${row.label}-${i}`} label={row.label} focus={focus}>
+                      <ToolCallBlock
+                        label={row.label}
+                        change={row.change}
+                        detail={row.detail}
+                        openId={row.openId}
+                        children={row.children}
+                        child
+                        focused={focus != null && toolMatchesChip(row.label, focus)}
+                        trail={trail}
+                      />
+                    </FocusedToolRow>
                   ),
                 )}
               </div>
@@ -862,9 +963,10 @@ const VERB =
   "transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
 
 /** The action stays darker than the path, so a list of reads does not look like one sentence. */
-function ToolLabel({ label, single = false }: { label: string; single?: boolean }) {
+function ToolLabel({ label, single = false, hug = false }: { label: string; single?: boolean; hug?: boolean }) {
   const parts = toolTrailParts(label);
-  const wrap = !single && wrapsToolLabel(label) && Boolean(parts.detail);
+  // A search detail grows with flex-1. On a hugged row that stretches the hover to the column.
+  const wrap = !single && !hug && wrapsToolLabel(label) && Boolean(parts.detail);
   if (!parts.detail) {
     return <span className={`tool-verb min-w-0 truncate text-ink/75 ${VERB}`}>{parts.verb}</span>;
   }
@@ -939,6 +1041,28 @@ function ToolLine({ label }: { label: string }) {
   );
 }
 
+/** Dims a row that is not in the hovered summary category. */
+function FocusedToolRow({
+  label,
+  focus,
+  children,
+}: {
+  label: string;
+  focus: string[] | null;
+  children: ReactNode;
+}) {
+  const dim = focus != null && !toolMatchesChip(label, focus);
+  return (
+    <div
+      className={`transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        dim ? "opacity-30" : "opacity-100"
+      }`}
+    >
+      {children}
+    </div>
+  );
+}
+
 function ToolCallBlock({
   label,
   change,
@@ -947,6 +1071,8 @@ function ToolCallBlock({
   children = [],
   counts = true,
   lineOnly = false,
+  child = false,
+  focused = false,
   trail,
 }: {
   label: string;
@@ -958,6 +1084,10 @@ function ToolCallBlock({
   counts?: boolean;
   /** Design V2. One line, no diff or command body. */
   lineOnly?: boolean;
+  /** A row under an expanded call. Its hover hugs the label instead of the column. */
+  child?: boolean;
+  /** The summary category that owns this row is hovered. */
+  focused?: boolean;
   trail?: SubagentTrail;
 }) {
   if (isSubagentLabel(label)) {
@@ -982,6 +1112,8 @@ function ToolCallBlock({
       children={children}
       counts={counts}
       lineOnly={lineOnly}
+      child={child}
+      focused={focused}
       trail={trail}
     />
   );
@@ -994,6 +1126,8 @@ function ExpandableToolCall({
   children = [],
   counts = true,
   lineOnly = false,
+  child = false,
+  focused = false,
   trail,
 }: {
   label: string;
@@ -1002,6 +1136,10 @@ function ExpandableToolCall({
   children?: ToolTrailRow[];
   counts?: boolean;
   lineOnly?: boolean;
+  /** A row under an expanded call. Its hover hugs the label instead of the column. */
+  child?: boolean;
+  /** The summary category that owns this row is hovered. */
+  focused?: boolean;
   trail?: SubagentTrail;
 }) {
   const hasDiff = change != null && (change.added.length > 0 || change.removed.length > 0);
@@ -1032,19 +1170,21 @@ function ExpandableToolCall({
         onClick={() => {
           if (canOpen) setOpen((value) => !value);
         }}
-        className={`group -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 gap-2 rounded-[6px] px-1 text-left text-[13px] leading-5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash hover:[&_.tool-verb]:text-ink ${
+        className={`group min-w-0 gap-2 rounded-[6px] px-1 text-left text-[13px] leading-5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none hover:bg-wash hover:[&_.tool-verb]:text-ink ${
+          child ? "inline-flex w-max max-w-full" : "-mx-1 flex w-[calc(100%+0.5rem)]"
+        } ${
           lineOnly
             ? "h-5 items-center overflow-hidden"
             : wrapsToolLabel(label)
               ? "items-start"
               : "items-center"
-        } ${canOpen ? "cursor-pointer" : "cursor-default"}`}
+        } ${focused ? "bg-wash-strong [&_.tool-verb]:text-ink" : ""} ${canOpen ? "cursor-pointer" : "cursor-default"}`}
       >
         <ToolMark label={label} pinned={lineOnly} />
         {lineOnly ? (
           <ToolLine label={label} />
         ) : (
-          <ToolLabel label={label} />
+          <ToolLabel label={label} hug={child} />
         )}
         {counts && change && (change.additions > 0 || change.deletions > 0) ? (
           <LineChangeCounts additions={change.additions} deletions={change.deletions} />
@@ -1119,6 +1259,7 @@ function ToolCallTree({ rows, trail }: { rows: ToolTrailRow[]; trail?: SubagentT
             detail={row.detail}
             openId={row.openId}
             counts={false}
+            child
             trail={trail}
           />
         </div>

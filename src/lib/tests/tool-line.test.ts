@@ -9,6 +9,7 @@ import {
   fitSummaryChips,
   fitSummaryVisible,
   summaryChips,
+  toolMatchesChip,
 } from "../tool-line.ts";
 
 describe("collapsedToolRows", () => {
@@ -229,5 +230,21 @@ describe("finishedToolCounts", () => {
     assert.equal(detail("$"), "bun test");
     assert.equal(detail("Web"), "rust fmt");
     assert.equal(detail("List"), "");
+  });
+});
+
+describe("toolMatchesChip", () => {
+  it("lights the rows a summary chip counts", () => {
+    assert.equal(toolMatchesChip("Read package.json", ["Read"]), true);
+    assert.equal(toolMatchesChip("Run bun test", ["$"]), true);
+    assert.equal(toolMatchesChip("Search socket", ["Search"]), true);
+    assert.equal(toolMatchesChip("Find 1 pattern", ["Search"]), true);
+    assert.equal(toolMatchesChip("Find 1 pattern", ["Find"]), true);
+    assert.equal(toolMatchesChip("Web localhost:3000", ["Web"]), true);
+    assert.equal(toolMatchesChip("Editing page.tsx", ["Edit"]), true);
+    assert.equal(toolMatchesChip("Skill using-superpowers", ["List", "Skill"]), true);
+    assert.equal(toolMatchesChip("Read package.json", ["$"]), false);
+    assert.equal(toolMatchesChip("Subagent: look", ["Read"]), false);
+    assert.equal(toolMatchesChip("", ["Read"]), false);
   });
 });

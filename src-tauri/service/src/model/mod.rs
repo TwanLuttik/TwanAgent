@@ -116,7 +116,7 @@ pub fn tool_defs() -> Value {
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Create or overwrite a UTF-8 text file in the workspace.",
+                "description": "Create or overwrite a UTF-8 text file in the workspace. Send the full contents. Do not copy an earlier write_file call; history keeps only the path.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -131,7 +131,7 @@ pub fn tool_defs() -> Value {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Replace one unique occurrence of old_string with new_string.",
+                "description": "Replace one unique occurrence of old_string with new_string. Send the exact text. Do not copy an earlier edit_file call; history keeps only the path.",
                 "parameters": {
                     "type": "object",
                     "properties": {

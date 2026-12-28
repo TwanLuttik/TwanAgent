@@ -189,8 +189,8 @@ pub fn messages_for_context(stored: &[Value], current: Option<&Compaction>) -> V
 ///
 /// Stored rows stay intact. Old tool bodies and images are sent again unchanged:
 /// xAI's prompt cache is a prefix, and editing an earlier message drops the hit
-/// back to the system prompt. Old `write_file` / `edit_file` arguments are still
-/// dropped so a "[N characters]" note is not copied into the next edit.
+/// back to the system prompt. Old `write_file` / `edit_file` arguments keep only
+/// the path. A body or an `omitted` flag would be copied into the next call.
 pub fn api_messages(context: &[Value]) -> Vec<Value> {
     api_messages_with(context, true)
 }
@@ -359,19 +359,18 @@ fn elide_write_args(name: &str, arguments: &str) -> String {
     let Some(obj) = value.as_object_mut() else {
         return arguments.to_string();
     };
-    // A "[N characters]" marker sits in the same field the model must fill with
-    // source text, so later turns copy it into a real edit and the edit fails.
-    // Drop the body instead. The path stays so the model still knows which file.
-    let mut dropped = false;
-    for key in ["contents", "old_string", "new_string"] {
+    // A placeholder in the body, or an `omitted` flag next to the path, is copied
+    // into the next call. Drop both. The path stays so the file is still named.
+    // A copied path-only call has no contents and is refused.
+    let mut changed = false;
+    for key in ["contents", "old_string", "new_string", "omitted"] {
         if obj.remove(key).is_some() {
-            dropped = true;
+            changed = true;
         }
     }
-    if !dropped {
+    if !changed {
         return arguments.to_string();
     }
-    obj.insert("omitted".to_string(), Value::Bool(true));
     serde_json::to_string(&value).unwrap_or_else(|_| arguments.to_string())
 }
 
@@ -875,7 +874,7 @@ mod tests {
         let new_arguments = new_call["tool_calls"][0]["arguments"].as_str().unwrap();
         assert!(!old_arguments.contains(&"a".repeat(50)));
         assert!(old_arguments.contains("src/old.rs"));
-        assert!(old_arguments.contains("\"omitted\":true"));
+        assert!(!old_arguments.contains("omitted"), "{old_arguments}");
         assert!(!old_arguments.contains("characters]"));
         assert!(new_arguments.contains("fresh file"));
         let rendered = serde_json::to_string(&api).unwrap();
@@ -933,10 +932,35 @@ mod tests {
             assert!(parsed.get("new_string").is_none(), "{name} {arguments}");
             assert!(parsed.get("contents").is_none(), "{name} {arguments}");
             assert!(parsed.get("path").is_some(), "{name} {arguments}");
-            assert_eq!(parsed["omitted"], true, "{name} {arguments}");
+            assert!(parsed.get("omitted").is_none(), "{name} {arguments}");
             assert!(!arguments.contains("fn checked_in"), "{arguments}");
             assert!(!arguments.contains("real file body"), "{arguments}");
             assert!(!arguments.contains("characters]"), "{arguments}");
+        }
+    }
+
+    #[test]
+    fn history_strips_an_omitted_flag_the_model_already_copied() {
+        let messages = vec![
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    { "id": "e1", "name": "edit_file", "arguments": r#"{"omitted":true,"path":"src/main.ts"}"# },
+                    { "id": "w1", "name": "write_file", "arguments": r#"{"omitted":"true","path":"src/note.rs"}"# },
+                ]
+            }),
+            json!({ "role": "tool", "tool_call_id": "e1", "content": "Error" }),
+            json!({ "role": "tool", "tool_call_id": "w1", "content": "Error" }),
+            json!({ "role": "assistant", "content": "next" }),
+        ];
+        let api = api_messages(&messages);
+        for call in api[0]["tool_calls"].as_array().unwrap() {
+            let arguments = call["arguments"].as_str().unwrap();
+            let parsed: Value = serde_json::from_str(arguments).unwrap();
+            assert!(parsed.get("omitted").is_none(), "{arguments}");
+            assert!(parsed.get("path").is_some(), "{arguments}");
+            assert!(!arguments.contains("true"), "{arguments}");
         }
     }
 
@@ -1010,12 +1034,12 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("contents"));
-        // Other providers still shorten earlier writes.
+        // Other providers still shorten earlier writes, without a copyable flag.
         let elided = api_messages_with(&second, true);
-        assert!(elided[1]["tool_calls"][0]["arguments"]
-            .as_str()
-            .unwrap()
-            .contains("omitted"));
+        let shortened = elided[1]["tool_calls"][0]["arguments"].as_str().unwrap();
+        assert!(shortened.contains("a.rs"), "{shortened}");
+        assert!(!shortened.contains("fn a()"), "{shortened}");
+        assert!(!shortened.contains("omitted"), "{shortened}");
         assert!(history_is_append_only("claude-opus-5-5"));
         assert!(!history_is_append_only("grok-4.6"));
     }

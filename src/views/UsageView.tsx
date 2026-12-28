@@ -3,7 +3,7 @@ import { AccountForecastView } from "../components/AccountForecast";
 import { Symbol } from "../components/Symbol";
 import { menuSurfaceClass } from "../components/ui/styles";
 import { UsageRhythm } from "../components/UsageRhythm";
-import { accountFromUsage, forecastAccounts, forecastHeadline, historyPoints, type AccountUsageHistory } from "../lib/account-forecast";
+import { accountFromUsage, forecastAccounts, forecastHeadline } from "../lib/account-forecast";
 import { formatTokenCount } from "../lib/context";
 import { projectKey } from "../lib/core";
 import { providerFor, providerProfile, type ProviderId } from "../lib/provider";
@@ -256,38 +256,9 @@ function AccountsPage({ events }: { events: UsageEvent[] }) {
   const minimax = useAccountUsage("minimax");
   const openai = useAccountUsage("openai");
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [history, setHistory] = useState<AccountUsageHistory[]>([]);
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
     return () => window.clearInterval(id);
-  }, []);
-  useEffect(() => {
-    let gone = false;
-    const load = () => {
-      void api
-        .accountUsageHistory()
-        .then((rows) => {
-          if (gone) return;
-          setHistory(
-            historyPoints(
-              rows.map((row) => ({
-                provider: row.provider,
-                windowId: row.window_id,
-                resetsAt: row.resets_at,
-                usedPercent: row.used_percent,
-                recordedAt: row.recorded_at,
-              })),
-            ),
-          );
-        })
-        .catch(() => undefined);
-    };
-    load();
-    const id = window.setInterval(load, 60_000);
-    return () => {
-      gone = true;
-      window.clearInterval(id);
-    };
   }, []);
   const rows = useMemo(() => {
     const accounts = [
@@ -307,7 +278,7 @@ function AccountsPage({ events }: { events: UsageEvent[] }) {
   if (waiting && rows.every((row) => row.account.reconnect)) {
     return <p className="m-0 py-4 text-[12px] text-muted">Checking signed-in accounts…</p>;
   }
-  return <AccountForecastView rows={rows} headline={headline} nowMs={nowMs} history={history} />;
+  return <AccountForecastView rows={rows} headline={headline} nowMs={nowMs} />;
 }
 
 /** Labels, figures, and the cost bar each sit on their own row so the baselines match. */

@@ -367,18 +367,36 @@ function StreamComposerDock({
       }}
       className="pointer-events-none absolute inset-x-0 z-10"
     >
-      <ComposerDockChrome>{children}</ComposerDockChrome>
+      <ComposerDockChrome fade={!composerCentered}>{children}</ComposerDockChrome>
     </motion.div>
   );
 }
 
-export const ComposerDockChrome = memo(function ComposerDockChrome({ children }: { children: ReactNode }) {
+export const ComposerDockChrome = memo(function ComposerDockChrome({
+  children,
+  fade = false,
+}: {
+  children: ReactNode;
+  /** Fade the transcript into the canvas so the docked composer keeps an edge. */
+  fade?: boolean;
+}) {
   return (
-    <div className="pointer-events-auto px-6 pb-3">
-      <div className="mx-auto w-full min-w-0 max-w-[720px]">{children}</div>
+    <div className="pointer-events-auto relative px-6 pb-3">
+      {fade ? <ConversationBottomFade /> : null}
+      <div className="relative mx-auto w-full min-w-0 max-w-[720px]">{children}</div>
     </div>
   );
 });
+
+/** Soft shadow above the docked composer. Text dissolves instead of running into the box. */
+function ConversationBottomFade() {
+  return (
+    <div
+      aria-hidden
+      className="pointer-events-none absolute inset-x-0 -top-20 bottom-0 bg-[linear-gradient(to_top,var(--color-canvas)_0%,var(--color-canvas)_42%,transparent_100%)]"
+    />
+  );
+}
 
 /** True while the composer should sit in the middle. The empty flag is stable across tokens. */
 function useComposerCentered(centeredWithoutStream: boolean): boolean {

@@ -447,6 +447,13 @@ const ICONS: Record<string, ReactNode> = {
     </>
   ),
   circle: <circle cx="12" cy="12" r="7.2" {...stroke} />,
+  "info.circle": (
+    <>
+      <circle cx="12" cy="12" r="8.1" {...stroke} />
+      <path d="M12 11.1v5" {...stroke} />
+      <circle cx="12" cy="7.7" r="0.85" fill="currentColor" />
+    </>
+  ),
   camera: (
     <>
       <path d="M9.1 6.2 8.2 8H5.4A1.8 1.8 0 0 0 3.6 9.8v8.2A1.8 1.8 0 0 0 5.4 19.8h13.2a1.8 1.8 0 0 0 1.8-1.8V9.8A1.8 1.8 0 0 0 18.6 8h-2.8l-.9-1.8Z" {...stroke} />

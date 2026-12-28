@@ -419,7 +419,7 @@ pub fn write_file(workspace: &Path, rel: &str, contents: &str) -> Result<()> {
 pub fn edit_file(workspace: &Path, rel: &str, old: &str, new: &str) -> Result<()> {
     if old.is_empty() {
         return Err(Error::Other(
-            "old_string is empty. Send the exact text from the file; do not replay an omitted history record.".into(),
+            "old_string is empty. Read the file and send the exact text. Do not copy a previous edit_file call.".into(),
         ));
     }
     if is_history_placeholder(old) {

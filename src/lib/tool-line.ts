@@ -236,6 +236,14 @@ export function summaryChips(counts: readonly FinishedToolCount[]): SummaryChip[
   }));
 }
 
+/** Summary chips light the rows they count. Search also covers Find, since they share a chip. */
+export function toolMatchesChip(label: string, chips: readonly string[]): boolean {
+  const kind = toolTrailKind(label);
+  const type = kind === "Editing" ? "Edit" : kind;
+  if (!type || type === "Subagent") return false;
+  return chips.some((chip) => (chip === "Search" ? type === "Search" || type === "Find" : type === chip));
+}
+
 /**
  * How many leading chips fit in `available` pixels.
  * Anything past that leaves room for a "N more" chip. At least one chip stays.

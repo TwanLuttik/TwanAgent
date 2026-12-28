@@ -541,7 +541,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
         </div>
       </div>
       <div ref={dockRef} className={`pointer-events-none absolute inset-x-0 z-10 ${centered ? "top-[42%] -translate-y-1/2" : "bottom-0"}`}>
-        <ComposerDockChrome>
+        <ComposerDockChrome fade={!centered}>
           <SessionComposer placement="chat" chatId={chatId} />
         </ComposerDockChrome>
       </div>
