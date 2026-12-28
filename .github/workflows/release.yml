@@ -5,6 +5,12 @@ name: Release
 # carries `twanagent-server` binaries. Their version is the service crate
 # version, which can move without the desktop version moving.
 #
+# A push to main runs the same release compiles and saves the Rust cache.
+# GitHub only shares caches with a tag from the default branch, so a tag
+# build restores that cache instead of compiling every dependency again.
+# Tag runs do not save a cache. A cache saved on a tag is invisible to the
+# next tag, and it counts against the repository cache limit.
+#
 # Assets:
 #   TwanAgent_<version>_universal.app.tar.gz
 #   TwanAgent_<version>_x64-setup.exe
@@ -18,6 +24,14 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
+
+# A newer push to main cancels a warm compile that is already running.
+# Tag releases are not cancelled.
+concurrency:
+  group: release-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write
@@ -26,6 +40,8 @@ jobs:
   macos:
     name: macOS
     runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
 
@@ -49,6 +65,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend
         run: npm ci
@@ -81,11 +98,23 @@ jobs:
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
           rm -f certificate.p12
 
+      # Tag builds call the same compiler through tauri-action. This step only
+      # fills the cache. Both architectures have to be compiled: a universal
+      # bundle links the two release binaries.
+      - name: Compile universal release binaries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          bun run build
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --manifest-path src-tauri/Cargo.toml --locked --release --target "$target"
+          done
+
       - name: Build and publish
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
           APPLE_SIGNING_IDENTITY: ${{ steps.apple.outputs.identity }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
@@ -163,6 +192,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend from the committed lockfile
         run: |
@@ -170,15 +200,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --exit-code -- package-lock.json bun.lock
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Frontend tests
-        run: bun run test
-
-      - name: Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
-
-      - name: Check Windows target
-        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --target x86_64-pc-windows-msvc
 
       # Tauri downloads NSIS from GitHub the first time it bundles. A 504 there
       # fails the job after the app has already compiled. Seed the cache Tauri
@@ -246,10 +267,16 @@ jobs:
       - name: Build unsigned NSIS installer
         run: bun run tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-sign --ci
 
+      # The service package has its own target directory when Cargo is started
+      # from the repo root. Point it at the app target so this reuses the
+      # dependencies the installer just compiled.
       - name: Build the Windows server
-        run: cargo build --manifest-path src-tauri/service/Cargo.toml --locked --release --target x86_64-pc-windows-msvc --bin twanagent-server
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'src-tauri\target'
+          cargo build --manifest-path src-tauri/service/Cargo.toml --locked --release --target x86_64-pc-windows-msvc --bin twanagent-server
 
       - name: Upload Windows installer
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: TwanAgent-windows-x86_64
@@ -257,11 +284,83 @@ jobs:
           if-no-files-found: error
 
       - name: Upload the Windows server
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: twanagent-server-windows
-          path: src-tauri/service/target/x86_64-pc-windows-msvc/release/twanagent-server.exe
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/twanagent-server.exe
           if-no-files-found: error
+
+  windows-test:
+    name: Windows tests
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CMAKE_GENERATOR: Visual Studio 17 2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup MSVC and Windows SDK
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install NASM
+        run: |
+          choco install nasm -y
+          $nasm = Join-Path $env:ProgramFiles 'NASM'
+          if (!(Test-Path (Join-Path $nasm 'nasm.exe'))) {
+            throw 'NASM installed, but nasm.exe was not found.'
+          }
+          "$nasm" >> $env:GITHUB_PATH
+
+      - name: Configure LLVM for Whisper bindings
+        run: |
+          $llvmBin = Join-Path $env:ProgramFiles 'LLVM/bin'
+          if (!(Test-Path (Join-Path $llvmBin 'libclang.dll'))) {
+            throw 'The Windows runner needs LLVM with libclang.'
+          }
+          $resourceDir = & (Join-Path $llvmBin 'clang.exe') --print-resource-dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msvcInclude = Join-Path $env:VCToolsInstallDir 'include'
+          "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
+          "BINDGEN_EXTRA_CLANG_ARGS=--target=x86_64-pc-windows-msvc -resource-dir `"$resourceDir`" -isystem `"$msvcInclude`"" >> $env:GITHUB_ENV
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install frontend from the committed lockfile
+        run: |
+          bun install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- package-lock.json bun.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Frontend tests
+        run: bun run test
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
 
   server-macos:
     name: twanagent-server macOS
@@ -278,6 +377,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri/service
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build macOS servers
         run: |
@@ -291,6 +391,7 @@ jobs:
           cp "src-tauri/service/target/x86_64-apple-darwin/release/twanagent-server" "server-dist/twanagent-server-${version}-x86_64-apple-darwin"
 
       - name: Upload macOS servers
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: twanagent-server-macos
@@ -312,6 +413,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri/service
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cross-linkers
         run: |
@@ -340,6 +442,7 @@ jobs:
           cp "src-tauri/service/target/x86_64-unknown-linux-gnu/release/twanagent-server" "server-dist/twanagent-server-${version}-x86_64-unknown-linux-gnu"
 
       - name: Upload Linux servers
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: twanagent-server-linux
@@ -348,7 +451,8 @@ jobs:
 
   publish-windows:
     name: Attach Windows installer and servers
-    needs: [macos, windows, server-macos, server-linux]
+    needs: [macos, windows, windows-test, server-macos, server-linux]
+    if: ${{ always() && !cancelled() && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.windows-test.result == 'success' && needs.server-macos.result == 'success' && needs.server-linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -114,10 +114,10 @@ bun run tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-sign --c
 
 The installer lands in
 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/TwanAgent_*-setup.exe`.
-The release workflow tests and checks Windows before packaging, uploads the
-`TwanAgent-windows-x86_64` workflow artifact, then attaches the installer to the
-release after the macOS job has created it. Signing credentials are not needed
-for Windows; SmartScreen may warn because the installer is unsigned.
+The release workflow builds that installer and runs the Windows tests at the
+same time. Tests do not block the compile. The installer is attached only after
+the tests pass. Signing credentials are not needed for Windows; SmartScreen may
+warn because the installer is unsigned.
 
 The existing Tauri configuration uses the default WebView2
 [`downloadBootstrapper` mode](https://v2.tauri.app/distribute/windows-installer/#webview2-installation-options).
@@ -134,7 +134,7 @@ The desktop version and the server version are two numbers.
 - Desktop: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the root `version` in `package-lock.json`. This is the GitHub tag, such as `v1.0.0-beta.39`.
 - Server: `src-tauri/service/Cargo.toml`. `twanagent-server --version` prints this. Bump it whenever the server binary changes, even when the desktop version stays put.
 
-One tag publishes both. Pushing `v*` runs `.github/workflows/release.yml`. The macOS job creates the GitHub release and attaches the universal app. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The server job attaches the macOS and Linux server binaries. The asset names carry the service crate version:
+One tag publishes both. Pushing `v*` runs `.github/workflows/release.yml`. A push to `main` runs the same compiles without publishing, and that is the run that saves the Rust cache. The next tag restores it. The macOS job creates the GitHub release and attaches the universal app. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The server job attaches the macOS and Linux server binaries. The asset names carry the service crate version:
 
 ```
 twanagent-server-<server>-aarch64-apple-darwin

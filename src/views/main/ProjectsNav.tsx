@@ -10,7 +10,7 @@ import { isMacOS } from "../../components/WindowButtons";
 import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
 import { conversationActivityLabel, folderName, projectKey, type ChatMessage } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
-import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarRecentDays, saveSidebarChatHold, subscribeSidebarChatHold } from "../../lib/prefs";
+import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarList, loadSidebarRecentDays, saveSidebarChatHold, saveSidebarList, subscribeSidebarChatHold } from "../../lib/prefs";
 import { projectGitKey, projectGitLabel, sameGitLabels, type ProjectGit } from "../../lib/project-git";
 import { publishProjectGroups } from "../../lib/project-groups";
 import { sidebarTodoBadge, todosInLatestTurn, type TodoBadge } from "../../lib/todo";
@@ -23,6 +23,7 @@ import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, re
 import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
+import { SidebarProjects } from "./SidebarProjects";
 import { ThreadList } from "./ThreadList";
 import { SidebarToolbar } from "./SidebarToolbar";
 import { enableUiDebug } from "../../lib/ui-debug";
@@ -51,9 +52,9 @@ function settleWorktreeChat(
 export function ProjectsNav({
   usageHover,
   setUsageHover,
-  archiveOpen: _archiveOpen,
-  setArchiveOpen: _setArchiveOpen,
-  gitByProject: _gitByProject,
+  archiveOpen,
+  setArchiveOpen,
+  gitByProject,
   setGitByProject,
   worktreesByRepo,
   setWorktreesByRepo,
@@ -66,9 +67,9 @@ export function ProjectsNav({
   openDocs,
   usageTick,
   focusPath: _focusPath,
-  chatOrder: _chatOrder,
-  favoritePaths: _favoritePaths = [],
-  onToggleFavorite: _onToggleFavorite,
+  chatOrder,
+  favoritePaths = [],
+  onToggleFavorite,
 }: {
   usageHover: boolean;
   setUsageHover: (hover: boolean) => void;
@@ -120,6 +121,15 @@ export function ProjectsNav({
   const fullPage = Boolean(showUsage || projectSettings);
   const [query, setQuery] = useState("");
   const [projectFilter, setProjectFilter] = useState("");
+  const [listMode, setListMode] = useState(loadSidebarList);
+  const projectsOpen = listMode === "projects";
+  function toggleProjects() {
+    setListMode((current) => {
+      const next = current === "projects" ? "threads" : "projects";
+      saveSidebarList(next);
+      return next;
+    });
+  }
   const [recentDays, setRecentDays] = useState(loadSidebarRecentDays);
   const [recentNow, setRecentNow] = useState(() => Date.now());
   const [uiKit, setUiKit] = useState(false);
@@ -635,6 +645,8 @@ export function ProjectsNav({
         onProject={setProjectFilter}
         onNew={() => void startNewChat()}
         onCaptain={() => void startNewChat("captain")}
+        projectsOpen={projectsOpen}
+        onToggleProjects={toggleProjects}
       />
       {captainMarks.length ? (
         <div className="relative z-20 grid grid-cols-3 gap-1 px-2 pt-1 pb-1">
@@ -708,7 +720,27 @@ export function ProjectsNav({
       ) : null}
       <div className="no-scrollbar relative z-10 min-h-0 flex-1 overflow-auto px-2">
         {sidebarReady ? (
-          <>
+          projectsOpen ? (
+            <SidebarProjects
+              groups={sidebarGroups}
+              query={query}
+              activity={activity}
+              focusPath={activeProject}
+              favoritePaths={favoritePaths}
+              onToggleFavorite={onToggleFavorite}
+              archiveOpen={archiveOpen}
+              setArchiveOpen={setArchiveOpen}
+              gitByProject={gitByProject}
+              logoRefresh={gitRefresh}
+              worktreesByRepo={worktreesByRepo}
+              worktreeChats={worktreeChats}
+              setWorktreeChats={setWorktreeChats}
+              chatOrder={chatOrder}
+              todoByChat={todoByChat}
+              fullPage={fullPage}
+              onWorktreesChanged={() => loadWorktrees.current()}
+            />
+          ) : (
           <ThreadList
             threads={visibleChats}
             activeId={activeId}
@@ -732,10 +764,10 @@ export function ProjectsNav({
             onMove={moveThread}
             onStay={stayThread}
           />
-          </>
+          )
         ) : null}
       </div>
-      {pastChats.length ? (
+      {!projectsOpen && pastChats.length ? (
         <div className="relative z-20 shrink-0 border-t border-line/40 px-2 pt-1.5 pb-1">
           <p className="px-1 pb-1 text-[11px] font-medium text-muted">Past</p>
           <div className="no-scrollbar max-h-40 overflow-auto">

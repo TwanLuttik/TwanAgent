@@ -30,6 +30,8 @@ export function SidebarToolbar({
   onProject,
   onNew,
   onCaptain,
+  projectsOpen,
+  onToggleProjects,
 }: {
   query: string;
   onQuery: (next: string) => void;
@@ -39,6 +41,9 @@ export function SidebarToolbar({
   onProject: (path: string) => void;
   onNew: () => void;
   onCaptain: () => void;
+  /** The folder tree, with every chat under its project. */
+  projectsOpen: boolean;
+  onToggleProjects: () => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -80,7 +85,21 @@ export function SidebarToolbar({
   return (
     <div ref={bar} className="relative z-20 px-2 pt-2 pb-1">
       <SidebarSearch flush query={query} onQuery={onQuery} />
-      <div className="flex items-center justify-end gap-3 px-1.5 pt-1.5">
+      <div className="flex items-center gap-1 px-1.5 pt-1.5">
+        <button
+          type="button"
+          aria-pressed={projectsOpen}
+          aria-label="Chats by project"
+          title="Chats by project"
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={onToggleProjects}
+          className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] ${
+            projectsOpen ? "bg-wash-strong text-ink" : "text-muted hover:bg-wash hover:text-ink"
+          }`}
+        >
+          <Symbol name="list.tree" className="size-3.5" />
+        </button>
+        <div className="ml-auto flex items-center justify-end gap-3">
         <button
           ref={filterButton}
           type="button"
@@ -109,6 +128,7 @@ export function SidebarToolbar({
           <span>New</span>
           <Symbol name="chevron.down" className="size-2.5 shrink-0 text-muted" />
         </button>
+        </div>
       </div>
       {menu === "add" ? (
         <AnchoredMenu x={anchor.x} y={anchor.y} label="New">
