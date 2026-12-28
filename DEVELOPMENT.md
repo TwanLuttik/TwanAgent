@@ -4,7 +4,7 @@ TwanAgent is a [Tauri](https://tauri.app) 2 app. The interface is React and Type
 
 ## Requirements
 
-- macOS, Linux, or Windows
+- macOS or Windows
 - Node.js 22 or newer
 - Rust stable (`rustup` toolchain)
 - A C toolchain and the system packages Tauri needs for your OS ([Tauri prerequisites](https://tauri.app/start/prerequisites/))
@@ -101,7 +101,7 @@ npm run bundle
 
 The macOS app lands in `src-tauri/target/release/bundle/macos/TwanAgent.app`.
 
-The server binary is separate. `scripts/build-server.sh` (or `npm run build:server`) builds it into the folder the app copies from. A Linux machine needs `scripts/build-server.sh linux`. The steps are in [docs/twanagent-server.md](docs/twanagent-server.md#build).
+The server binary is separate. `scripts/build-server.sh` (or `npm run build:server`) builds it into the folder the app copies from. The steps are in [docs/twanagent-server.md](docs/twanagent-server.md#build).
 
 Build an unsigned Windows x64 NSIS installer from the repo root:
 
@@ -134,13 +134,11 @@ The desktop version and the server version are two numbers.
 - Desktop: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the root `version` in `package-lock.json`. This is the GitHub tag, such as `v1.0.0-beta.40`.
 - Server: `src-tauri/service/Cargo.toml`. `twanagent-server --version` prints this. Bump it whenever the server binary changes, even when the desktop version stays put.
 
-One tag publishes both. Pushing `v*` runs `.github/workflows/release.yml`. A push to `main` runs the same compiles without publishing, and that is the run that saves the Rust cache. The next tag restores it. The macOS job creates the GitHub release and attaches the universal app. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The server job attaches the macOS and Linux server binaries. The asset names carry the service crate version:
+One tag publishes both. Pushing `v*` runs `.github/workflows/release.yml`. A push to `main` runs the same compiles without publishing, and that is the run that saves the Rust cache. The next tag restores it. The macOS job creates the GitHub release and attaches the universal app and the macOS server binaries. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The asset names carry the service crate version:
 
 ```
 twanagent-server-<server>-aarch64-apple-darwin
 twanagent-server-<server>-x86_64-apple-darwin
-twanagent-server-<server>-aarch64-unknown-linux-gnu
-twanagent-server-<server>-x86_64-unknown-linux-gnu
 twanagent-server-<server>-x86_64-pc-windows-msvc.exe
 ```
 

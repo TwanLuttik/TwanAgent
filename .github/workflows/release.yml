@@ -16,8 +16,6 @@ name: Release
 #   TwanAgent_<version>_x64-setup.exe
 #   twanagent-server-<server>-aarch64-apple-darwin
 #   twanagent-server-<server>-x86_64-apple-darwin
-#   twanagent-server-<server>-aarch64-unknown-linux-gnu
-#   twanagent-server-<server>-x86_64-unknown-linux-gnu
 #   twanagent-server-<server>-x86_64-pc-windows-msvc.exe
 on:
   workflow_dispatch:
@@ -43,10 +41,10 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -128,7 +126,7 @@ jobs:
 
             Windows: download the x64 `TwanAgent_*-setup.exe` installer. Windows builds are unsigned.
 
-            Server: `twanagent-server-<version>-<target>` is the headless program. The version in that name is the service crate, not the desktop tag. Targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc.exe`.
+            Server: `twanagent-server-<version>-<target>` is the headless program. The version in that name is the service crate, not the desktop tag. Targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-pc-windows-msvc.exe`.
 
             An ad-hoc signed build still needs to be allowed once in System Settings, Privacy & Security. A Developer ID signature and notarization need the Apple secrets listed in the workflow file.
           releaseDraft: false
@@ -145,10 +143,10 @@ jobs:
     env:
       CMAKE_GENERATOR: Visual Studio 17 2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -163,7 +161,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Setup MSVC and Windows SDK
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: x64
 
@@ -205,7 +203,7 @@ jobs:
       # fails the job after the app has already compiled. Seed the cache Tauri
       # checks, and retry the download, so a gateway timeout is not a failed release.
       - name: Cache NSIS
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: src-tauri/.nsis-cache
           key: nsis-3.11-EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D
@@ -300,10 +298,10 @@ jobs:
     env:
       CMAKE_GENERATOR: Visual Studio 17 2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -318,7 +316,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Setup MSVC and Windows SDK
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: x64
 
@@ -366,7 +364,7 @@ jobs:
     name: twanagent-server macOS
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -398,64 +396,13 @@ jobs:
           path: server-dist/twanagent-server-*
           if-no-files-found: error
 
-  server-linux:
-    name: twanagent-server Linux
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-linux-gnu,x86_64-unknown-linux-gnu
-
-      - name: Cache Rust
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri/service
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cross-linkers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-x86-64-linux-gnu
-          mkdir -p "$HOME/.cargo"
-          cat >> "$HOME/.cargo/config.toml" <<'EOF'
-          [target.aarch64-unknown-linux-gnu]
-          linker = "aarch64-linux-gnu-gcc"
-          [target.x86_64-unknown-linux-gnu]
-          linker = "x86_64-linux-gnu-gcc"
-          EOF
-
-      - name: Build Linux servers
-        env:
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          CC_x86_64_unknown_linux_gnu: x86_64-linux-gnu-gcc
-        run: |
-          set -euo pipefail
-          for target in aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
-            cargo build --manifest-path src-tauri/service/Cargo.toml --locked --release --target "$target" --bin twanagent-server
-          done
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/service/Cargo.toml | head -n 1)
-          mkdir -p server-dist
-          cp "src-tauri/service/target/aarch64-unknown-linux-gnu/release/twanagent-server" "server-dist/twanagent-server-${version}-aarch64-unknown-linux-gnu"
-          cp "src-tauri/service/target/x86_64-unknown-linux-gnu/release/twanagent-server" "server-dist/twanagent-server-${version}-x86_64-unknown-linux-gnu"
-
-      - name: Upload Linux servers
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: twanagent-server-linux
-          path: server-dist/twanagent-server-*
-          if-no-files-found: error
-
   publish-windows:
     name: Attach Windows installer and servers
-    needs: [macos, windows, windows-test, server-macos, server-linux]
-    if: ${{ always() && !cancelled() && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.windows-test.result == 'success' && needs.server-macos.result == 'success' && needs.server-linux.result == 'success' }}
-    runs-on: ubuntu-latest
+    needs: [macos, windows, windows-test, server-macos]
+    if: ${{ always() && !cancelled() && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.windows-test.result == 'success' && needs.server-macos.result == 'success' }}
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: TwanAgent-windows-x86_64
@@ -463,10 +410,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: twanagent-server-macos
-          path: server-dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: twanagent-server-linux
           path: server-dist
       - uses: actions/download-artifact@v4
         with:

@@ -119,7 +119,7 @@ pub fn binary_version(bytes: &[u8]) -> String {
     String::new()
 }
 
-/// macOS builds cannot run on the Linux machine. Pick the binary that matches `uname`.
+/// Pick the server binary that matches `uname`. Linux is not a supported target.
 pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
     let os = os.trim().to_ascii_lowercase();
     let arch = arch.trim();
@@ -135,33 +135,34 @@ pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
             "twanagent-server is not built on this Mac yet. Build it, then install.".into(),
         ));
     }
-    if !os.contains("linux") {
-        return Err(Error::Other(format!(
-            "this machine is {os} {arch}. Install supports macOS and Linux."
-        )));
-    }
-    let triple = match arch {
-        "aarch64" | "arm64" => "aarch64-unknown-linux-gnu",
-        "x86_64" | "amd64" => "x86_64-unknown-linux-gnu",
-        other => {
-            return Err(Error::Other(format!(
-                "this machine is Linux {other}. Install supports arm64 and x86_64."
-            )))
+    if os.contains("windows") || os.contains("mingw") || os.contains("msys") {
+        let found = newest_binary(&[
+            candidate_path(&["target", "release", "twanagent-server.exe"]),
+            candidate_path(&[
+                "target",
+                "x86_64-pc-windows-msvc",
+                "release",
+                "twanagent-server.exe",
+            ]),
+            candidate_path(&["service", "target", "release", "twanagent-server.exe"]),
+            candidate_path(&[
+                "service",
+                "target",
+                "x86_64-pc-windows-msvc",
+                "release",
+                "twanagent-server.exe",
+            ]),
+            candidate_path(&["target", "debug", "twanagent-server.exe"]),
+        ]);
+        if let Some(path) = found {
+            return Ok(path);
         }
-    };
-    // Cargo only honours `target-dir` from the workspace root. A build that missed that
-    // config wrote the binary under the service crate instead, so check both.
-    let found = newest_binary(&[
-        candidate_path(&["target", triple, "release", "twanagent-server"]),
-        candidate_path(&["service", "target", triple, "release", "twanagent-server"]),
-        candidate_path(&["target", triple, "debug", "twanagent-server"]),
-        candidate_path(&["service", "target", triple, "debug", "twanagent-server"]),
-    ]);
-    if let Some(path) = found {
-        return Ok(path);
+        return Err(Error::Other(
+            "twanagent-server is not built for Windows yet. Build it, then install.".into(),
+        ));
     }
     Err(Error::Other(format!(
-        "the Linux server program is not built yet. Build twanagent-server for {triple}, then install."
+        "this machine is {os} {arch}. Install supports macOS and Windows."
     )))
 }
 
@@ -408,7 +409,7 @@ pub fn file_version_script() -> String {
 /// the program that is already there.
 ///
 /// `version` is the string baked into the file being copied, not the crate version compiled into
-/// this app. A Linux binary built before the crate moved to a newer beta still prints the old one.
+/// this app. A binary built before the crate moved to a newer beta still prints the old one.
 /// Writing the crate version beside that file made the check say the copy had the wrong version.
 pub fn binary_install_command(bytes: u64, version: &str) -> String {
     let version = version
@@ -900,13 +901,14 @@ mod tests {
     }
 
     #[test]
-    fn linux_arm_does_not_ask_for_the_mac_binary() {
-        let err = binary_for_target("i686", "Linux").unwrap_err().to_string();
-        assert!(err.contains("arm64 and x86_64"));
+    fn linux_is_not_a_server_target() {
+        let err = binary_for_target("aarch64", "Linux").unwrap_err().to_string();
+        assert!(err.contains("macOS and Windows"));
+        assert!(!err.contains("not built"));
         let other = binary_for_target("aarch64", "FreeBSD")
             .unwrap_err()
             .to_string();
-        assert!(other.contains("macOS and Linux"));
+        assert!(other.contains("macOS and Windows"));
     }
 
     #[test]

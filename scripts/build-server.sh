@@ -3,8 +3,6 @@
 # See docs/twanagent-server.md.
 #
 #   scripts/build-server.sh            this machine, release
-#   scripts/build-server.sh linux      Linux arm64
-#   scripts/build-server.sh linux-x64  Linux x86_64
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -20,15 +18,13 @@ target_dir=src-tauri/target
 kind=${1:-host}
 
 usage() {
-  echo "usage: scripts/build-server.sh [host|linux|linux-x64]" >&2
+  echo "usage: scripts/build-server.sh [host]" >&2
   exit 2
 }
 
 if [ "$kind" = "-h" ] || [ "$kind" = "--help" ]; then
-  echo "usage: scripts/build-server.sh [host|linux|linux-x64]"
+  echo "usage: scripts/build-server.sh [host]"
   echo "  host       this machine, release (default)"
-  echo "  linux      Linux arm64"
-  echo "  linux-x64  Linux x86_64"
   exit 0
 fi
 
@@ -53,34 +49,17 @@ export TWANAGENT_SERVER_VERSION
 build_host() {
   cargo build --manifest-path "$manifest" --target-dir "$target_dir" --release --bin twanagent-server
   bin="$root/$target_dir/release/twanagent-server"
+  if [ ! -x "$bin" ] && [ -f "${bin}.exe" ]; then
+    bin="${bin}.exe"
+  fi
   echo ""
   echo "Version $TWANAGENT_SERVER_VERSION"
   echo "Built $bin"
   "$bin" --version
-  echo "The app copies this file onto a macOS server. A Linux server needs: scripts/build-server.sh linux"
-}
-
-build_linux() {
-  triple=$1
-  if ! command -v cargo-zigbuild >/dev/null 2>&1; then
-    echo "Linux builds need cargo-zigbuild and Zig." >&2
-    echo "  brew install zig && cargo install cargo-zigbuild" >&2
-    exit 1
-  fi
-  rustup target add "$triple"
-  cargo zigbuild --manifest-path "$manifest" \
-    --target-dir "$target_dir" \
-    --release --target "$triple" --bin twanagent-server
-  bin="$root/$target_dir/$triple/release/twanagent-server"
-  echo ""
-  echo "Built $bin"
-  echo "twanagent-server $TWANAGENT_SERVER_VERSION"
-  echo "The app copies this file when you update a Linux server ($triple)."
+  echo "The app copies this file onto a server running this same system."
 }
 
 case "$kind" in
   host | mac | macos | darwin) build_host ;;
-  linux | linux-arm | linux-arm64 | aarch64-unknown-linux-gnu) build_linux aarch64-unknown-linux-gnu ;;
-  linux-x64 | linux-amd64 | x86_64-unknown-linux-gnu) build_linux x86_64-unknown-linux-gnu ;;
   *) usage ;;
 esac

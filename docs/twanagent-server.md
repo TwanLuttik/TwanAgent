@@ -6,7 +6,7 @@ Pairing writes `~/.twanagent/auth-token` on the machine. That token is not an SS
 
 The server version is the `twanagent-service` crate version, not the app version. `scripts/build-server.sh` stamps `1.0.0-beta.<unix time>` onto that build, so Update sees a newer server without editing `Cargo.toml`. The manifest version stays the release number. A build that calls Cargo directly, including a GitHub release, keeps the version in the manifest. An unchanged version counts as already installed.
 
-A desktop release also publishes the server. The GitHub tag is the app version (`v1.0.0-beta.40`). The same release carries `twanagent-server-<server>-<target>` assets for macOS arm64 and x86_64, Linux arm64 and x86_64, and Windows x64. See [DEVELOPMENT.md](../DEVELOPMENT.md#release).
+A desktop release also publishes the server. The GitHub tag is the app version (`v1.0.0-beta.40`). The same release carries `twanagent-server-<server>-<target>` assets for macOS arm64 and x86_64, and Windows x64. See [DEVELOPMENT.md](../DEVELOPMENT.md#release).
 
 ## Check
 
@@ -27,33 +27,20 @@ ssh <user>@<machine>@orb ~/.twanagent/bin/twanagent-server --version
 Building the app does not build the server. From the repo root:
 
 ```sh
-scripts/build-server.sh            # this Mac
-scripts/build-server.sh linux      # Linux arm64
-scripts/build-server.sh linux-x64  # Linux x86_64
+scripts/build-server.sh
 ```
 
-`npm run build:server` is the Mac build. Pass the same argument through npm with `npm run build:server -- linux`.
+`npm run build:server` is the same build. It builds for this machine. A Mac binary will not run on Windows, and a Windows binary will not run on a Mac.
 
 The script keeps `--target-dir src-tauri/target`. Without that, Cargo writes to `src-tauri/service/target`, and the app copies the newest binary it finds. Rebuild before pressing Update.
 
-Mac server. The binary lands at `src-tauri/target/release/twanagent-server`.
+The binary lands at `src-tauri/target/release/twanagent-server` on macOS, and `twanagent-server.exe` on Windows.
 
 ```sh
 cargo build --manifest-path src-tauri/service/Cargo.toml \
   --target-dir src-tauri/target \
   --release --bin twanagent-server
 ```
-
-Linux. The Mac binary will not run there. `cargo-zigbuild` and Zig have to be installed (`brew install zig && cargo install cargo-zigbuild`). The arm64 binary lands at `src-tauri/target/aarch64-unknown-linux-gnu/release/twanagent-server`.
-
-```sh
-rustup target add aarch64-unknown-linux-gnu
-cargo zigbuild --manifest-path src-tauri/service/Cargo.toml \
-  --target-dir src-tauri/target \
-  --release --target aarch64-unknown-linux-gnu --bin twanagent-server
-```
-
-Use `x86_64-unknown-linux-gnu` for x86_64. That binary lands at `src-tauri/target/x86_64-unknown-linux-gnu/release/twanagent-server`.
 
 ## Run
 

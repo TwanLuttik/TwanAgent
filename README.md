@@ -2,7 +2,7 @@
 
 TwanAgent is a desktop IDE where a coding agent works in your project with you. Open a folder, talk to Grok or Claude, and watch it read files, edit code, run commands, and search the web. The chat, the editor, and the terminal stay in one window.
 
-It runs on macOS, Linux, and Windows.
+It runs on macOS and Windows.
 
 ## What you can do
 
