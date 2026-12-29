@@ -1,4 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type RefObject } from "react";
+import type { ThoughtSource } from "../lib/live-stream";
+import { shareTranscriptTurns, thoughtLayout } from "../lib/transcript";
 import { letteredChoice, type LetteredChoice } from "../lib/lettered-choice";
 import { loadDesignV2, subscribePrefs } from "../lib/prefs";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -32,7 +34,10 @@ import { PinnedPromptCard, PinnedPromptSlot } from "./PinnedPrompt";
 import { RunningElapsed } from "./RunningElapsed";
 import { ThinkingTrace } from "./ThinkingTrace";
 
-function FinishedLine({ durationMs, finishedAt }: { durationMs?: number; finishedAt?: string }) {
+const NO_AGENTS: SubagentRecord[] = [];
+const noSubscription = () => () => {};
+
+const FinishedLine = memo(function FinishedLine({ durationMs, finishedAt }: { durationMs?: number; finishedAt?: string }) {
   const time = finishedAt ? formatMessageTime(finishedAt) : "";
   if (typeof durationMs !== "number" && !time) return null;
   return (
@@ -48,7 +53,7 @@ function FinishedLine({ durationMs, finishedAt }: { durationMs?: number; finishe
       ) : null}
     </div>
   );
-}
+});
 
 type ModelNameList = readonly { id?: string; name?: string }[];
 
@@ -78,7 +83,7 @@ function markName(shown: string, stored: string, composerModel: string, composer
 }
 
 /** Provider mark and name for the model that wrote this turn. Same colors as the composer chip. */
-function ModelMark({ model, name }: { model: string; name?: string }) {
+const ModelMark = memo(function ModelMark({ model, name }: { model: string; name?: string }) {
   const profile = providerProfile(model);
   const color =
     profile.id === "anthropic" ? "text-[#d97757]" : profile.id === "minimax" ? "text-[#e21680]" : "text-ink/80";
@@ -94,7 +99,7 @@ function ModelMark({ model, name }: { model: string; name?: string }) {
       <span className="text-[12px]">{label}</span>
     </span>
   );
-}
+});
 
 function useDesignV2(): boolean {
   const [on, setOn] = useState(() => loadDesignV2());
@@ -242,7 +247,7 @@ function UserBubble({
   );
 }
 
-export function ActivityStatus({ label, startedAt }: { label: string; startedAt?: number }) {
+export const ActivityStatus = memo(function ActivityStatus({ label, startedAt }: { label: string; startedAt?: number }) {
   const down = isProviderRetryStatus(label);
   return (
     <div className={`mb-3 flex items-center gap-1.5 text-[11px] ${down ? "text-warn" : "text-muted/55"}`} aria-live="polite">
@@ -256,7 +261,7 @@ export function ActivityStatus({ label, startedAt }: { label: string; startedAt?
       <RunningElapsed startedAt={startedAt} />
     </div>
   );
-}
+});
 
 export function DropImagesHint() {
   return (
@@ -270,7 +275,7 @@ type UserMessage = { text: string; images?: ChatImage[]; mentionFiles?: MentionF
 
 /** The user message stays in flow. Once it scrolls away, a compact copy floats
  * over the rest of the turn, so its size never moves the transcript. */
-function StickyTurnHeader(message: UserMessage) {
+const StickyTurnHeader = memo(function StickyTurnHeader(message: UserMessage) {
   return (
     <>
       <div className="pt-1">
@@ -280,7 +285,7 @@ function StickyTurnHeader(message: UserMessage) {
       <div className="h-5" aria-hidden />
     </>
   );
-}
+});
 
 function PinnedPrompt({ text, images, mentionFiles, shown, onJump }: UserMessage & { shown: boolean; onJump: () => void }) {
   const mentionProjects = useMentionProjects();
@@ -312,7 +317,8 @@ function PinnedPrompt({ text, images, mentionFiles, shown, onJump }: UserMessage
 export function ChatTranscript({
   messages,
   streamText,
-  streamReasoning = "",
+  streamReasoning: givenReasoning = "",
+  thoughtSource,
   liveTools,
   busy,
   conversationId = "",
@@ -323,7 +329,7 @@ export function ChatTranscript({
   liveModel = "",
   onLoadOlder,
   scrollerRef,
-  subagents = [],
+  subagents = NO_AGENTS,
   subagentRuns,
   onOpenConversation,
   onChooseOption,
@@ -331,6 +337,8 @@ export function ChatTranscript({
   messages: ChatMessage[];
   streamText: string;
   streamReasoning?: string;
+  /** Live reasoning the thought row follows itself. Replaces `streamReasoning`. */
+  thoughtSource?: ThoughtSource;
   liveTools: LiveToolInput[];
   busy: boolean;
   conversationId?: string;
@@ -375,15 +383,28 @@ export function ChatTranscript({
     if (revealed !== 0) setRevealed(0);
   }
   const limit = revealed > 0 ? revealed : TRANSCRIPT_PAGE_MESSAGES;
+  const layoutThought = () =>
+    thoughtSource ? thoughtLayout(messages, limit, thoughtSource.get()) : givenReasoning;
+  const streamReasoning = useSyncExternalStore(thoughtSource?.subscribe ?? noSubscription, layoutThought, layoutThought);
   // History above this page stays unparsed. A wider page parses only the new gap.
   const split = useMemo(
     () => splitLiveTranscript(messages, streamText, liveTools, streamReasoning, limit),
     [messages, streamText, liveTools, streamReasoning, limit],
   );
-  const visible = useMemo(
-    () => visibleTranscriptEnd(split.settled, split.tail, limit),
-    [split, limit],
-  );
+  const sharedRef = useRef<{ id: string; settled: TranscriptTurn[]; tail: TranscriptItem[] } | null>(null);
+  const shared = useMemo(() => {
+    const next = splitLiveTranscript(messages, "", [], "", limit);
+    const prev = sharedRef.current;
+    return shareTranscriptTurns(prev && prev.id === conversationId ? prev : next, next);
+  }, [messages, limit, conversationId]);
+  useLayoutEffect(() => {
+    sharedRef.current = { id: conversationId, settled: shared.settled, tail: shared.tail };
+  }, [shared, conversationId]);
+  const visible = useMemo(() => {
+    const view = visibleTranscriptEnd(shared.settled, split.tail, limit);
+    if (shared.swap.size) view.tail = view.tail.map((item) => shared.swap.get(item) ?? item);
+    return view;
+  }, [split, shared, limit]);
   const runningOpenIds = useMemo(() => {
     const ids = new Set<string>();
     for (const agent of subagents) {
@@ -479,6 +500,7 @@ export function ChatTranscript({
       {showTail ? (
         <LiveTail
           items={visible.tail}
+          thoughtSource={thoughtSource}
           keyStart={tailKeyStart}
           busy={busy}
           mentionFiles={mentionFiles}
@@ -548,6 +570,22 @@ const SettledTurn = memo(function SettledTurn({
   );
 });
 
+/** Owns the `openIds` array, so a token elsewhere in the turn leaves this trail alone. */
+const TrailRow = memo(function TrailRow({
+  item,
+  subagents,
+  ...rest
+}: Omit<ComponentProps<typeof ToolTrail>, "labels" | "files" | "details" | "commands" | "openIds"> & {
+  item: Extract<TranscriptItem, { kind: "tools" }>;
+  subagents: SubagentRecord[];
+}) {
+  const openIds = useMemo(
+    () => item.labels.map((label, index) => subagentOpenId(label, item.opens?.[index] ?? "", item.callIds[index] ?? "", subagents)),
+    [item, subagents],
+  );
+  return <ToolTrail labels={item.labels} files={item.files} details={item.details} commands={item.commands} openIds={openIds} {...rest} />;
+});
+
 /** Agents that have started but whose tool call is not in the transcript yet. */
 function EarlySubagentCards({
   items,
@@ -591,6 +629,7 @@ function EarlySubagentCards({
 
 function LiveTail({
   items,
+  thoughtSource,
   keyStart = 0,
   busy,
   mentionFiles,
@@ -606,6 +645,7 @@ function LiveTail({
   onChooseOption,
 }: {
   items: TranscriptItem[];
+  thoughtSource?: ThoughtSource;
   /** Index of `items[0]` in the full open turn, so keys stay put as older rows mount. */
   keyStart?: number;
   busy: boolean;
@@ -640,6 +680,7 @@ function LiveTail({
       modelName={modelName}
       models={models}
       liveFallback={busy}
+      thoughtSource={thoughtSource}
       subagents={subagents}
       runningOpenIds={runningOpenIds}
       subagentRuns={subagentRuns}
@@ -743,7 +784,8 @@ function TranscriptTurn({
   modelName = "",
   models,
   liveFallback = false,
-  subagents = [],
+  thoughtSource,
+  subagents = NO_AGENTS,
   runningOpenIds,
   subagentRuns,
   onOpenConversation,
@@ -762,6 +804,7 @@ function TranscriptTurn({
   models?: ModelNameList;
   /** The composer may label only the reply that is still being written. */
   liveFallback?: boolean;
+  thoughtSource?: ThoughtSource;
   subagents?: SubagentRecord[];
   runningOpenIds?: ReadonlySet<string>;
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
@@ -785,20 +828,15 @@ function TranscriptTurn({
         const rowKey = restKeyStart + i;
         const last = i === turn.rest.length - 1;
         if (item.kind === "thinking") {
-          return <ThinkingTrace key={rowKey} text={item.content} live={item.live} />;
+          return <ThinkingTrace key={rowKey} text={item.content} live={item.live} source={item.live ? thoughtSource : undefined} />;
         }
         if (item.kind === "tools") {
           const live = liveIndex === index;
           return (
             <div key={rowKey} className={live ? undefined : `[content-visibility:auto] [contain-intrinsic-size:${item.shots?.length ? "auto_240px" : "auto_64px"}]`}>
-              <ToolTrail
-                labels={item.labels}
-                files={item.files}
-                details={item.details}
-                commands={item.commands}
-                openIds={item.labels.map((label, index) =>
-                  subagentOpenId(label, item.opens?.[index] ?? "", item.callIds[index] ?? "", subagents),
-                )}
+              <TrailRow
+                item={item}
+                subagents={subagents}
                 live={live}
                 conversationId={conversationId}
                 model={trailModel}
@@ -837,12 +875,11 @@ function TranscriptTurn({
             </p>
           );
         }
-        const streaming = liveIndex >= 0 && last && item.kind === "assistant" && typeof item.durationMs !== "number";
         const unfinished =
           item.kind === "assistant" && typeof item.durationMs !== "number" && !item.finishedAt;
         const liveLabel = liveFallback && i === finalReply && unfinished;
         const replyId = visibleReplyModel(item.kind === "assistant" ? item.model : "", model, liveLabel);
-        const showChoice = Boolean(choice) && i === finalReply && !streaming;
+        const showChoice = Boolean(choice) && i === finalReply;
         const body = showChoice && choice ? choice.lead : item.content;
         return (
           <div
@@ -863,7 +900,7 @@ function TranscriptTurn({
                 />
               </div>
             ) : null}
-            {body.trim() ? <ChatMarkdown text={body} live={streaming} /> : null}
+            {body.trim() ? <ChatMarkdown text={body} /> : null}
             {showChoice && choice && onChooseOption ? (
               <OptionSelector options={choice.options} onChoose={onChooseOption} />
             ) : null}

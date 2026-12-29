@@ -71,6 +71,7 @@ export function WorkspaceFileLinks({
 
 const STREAM_PARSE_MS = 80;
 const EMPTY_PATHS: string[] = [];
+const REMARK = [remarkGfm];
 
 /**
  * While `live` is set, tokens arrive faster than markdown can be parsed.
@@ -115,7 +116,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
         className || "text-[13px] leading-[1.65] text-ink/80"
       }`}
     >
-      <Markdown remarkPlugins={[remarkGfm]} components={components}>
+      <Markdown remarkPlugins={REMARK} components={components}>
         {linkifyBareUrls(closeOpenFence(shown))}
       </Markdown>
     </div>
@@ -125,24 +126,29 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
 function useSettledStream(text: string, live: boolean): string {
   const [shown, setShown] = useState(text);
   const timer = useRef(0);
+  const [wasLive, setWasLive] = useState(live);
   const latest = useRef(text);
   latest.current = text;
+  if (live !== wasLive) {
+    setWasLive(live);
+    setShown(text);
+  }
   useEffect(() => {
     if (!live) {
       window.clearTimeout(timer.current);
       timer.current = 0;
-      setShown(text);
       return;
     }
-    if (timer.current) return;
+    if (timer.current || text === shown) return;
     timer.current = window.setTimeout(() => {
       timer.current = 0;
       setShown(latest.current);
     }, STREAM_PARSE_MS);
-  }, [text, live]);
+  }, [text, shown, live]);
   useEffect(
     () => () => {
       window.clearTimeout(timer.current);
+      timer.current = 0;
     },
     [],
   );

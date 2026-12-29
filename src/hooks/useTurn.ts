@@ -2143,7 +2143,10 @@ function settleSubagentRuns(parentId: string) {
 
 function noteSubagent(parentId: string, workspace: string, event: SubagentEvent, showInParent: boolean) {
   const dock = applySubagentToChat(subagentsByChatRef.current, parentId, event);
-  if (showInParent) {
+  // The parent shows only an agent's status and tools. Tokens reach the child's
+  // own transcript through the live stream instead of rendering the whole app.
+  const token = event.type === "delta" || event.type === "reasoning";
+  if (showInParent && !token) {
     setSubagents(dock.agents);
     setExpandedAgents(dock.expanded);
   }

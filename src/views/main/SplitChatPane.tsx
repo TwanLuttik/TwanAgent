@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { insertCompactionEvent } from "../../lib/compact";
 import type { ChatMessage } from "../../lib/core";
-import { getSecondaryLiveStream, subscribeLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveStream, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
+import { getSecondaryLiveStream, subscribeLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveText, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
 import { DropImagesHint, PendingUserMessage } from "../../components/ChatTranscript";
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
@@ -19,6 +19,11 @@ import { CaptainLive } from "./CaptainConversation";
 import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
 import type { SubagentRecord } from "../../lib/subagent";
+
+/** Only the channel follows the side stream, so tokens do not render the whole pane. */
+function SideCaptainChannel(props: Omit<ComponentProps<typeof CaptainChannel>, "streamText">) {
+  return <CaptainChannel {...props} streamText={useSecondaryLiveText()} />;
+}
 
 const NO_SUBAGENTS: SubagentRecord[] = [];
 const NO_SUBAGENT_RUNS: ReturnType<typeof subagentRunInfo> = {};
@@ -214,7 +219,6 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       });
     }
   }, [chatId, messages, transcriptShowing]);
-  const stream = useSecondaryLiveStream();
   const streamEmpty = useSecondaryLiveStreamEmpty();
   const activeRunning = chatHasRunningTurn(runningTurns, chatId);
   const queued = pendingForChat(pendingByChat, chatId);
@@ -482,10 +486,9 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
                 startedAt={runningTurnStartedAt(runningTurns, chatId)}
               />
             ) : (
-              <CaptainChannel
+              <SideCaptainChannel
                 chatId={chatId}
                 messages={messages}
-                streamText={stream.streamText}
                 shell={channelShell(
                   channelItems(messages),
                   shellWaits,
@@ -522,10 +525,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             pendingPlan={false}
             activity={runningTurns[chatId]?.activity}
             startedAt={runningTurnStartedAt(runningTurns, chatId)}
-            streamText={active ? undefined : stream.streamText}
-            streamReasoning={active ? undefined : stream.streamReasoning}
-            liveTools={active ? undefined : stream.liveTools}
-            runningActivity={active ? undefined : stream.runningActivity}
+            secondary={!active}
             onChooseOption={chatId ? onChooseOption : undefined}
           />
           )

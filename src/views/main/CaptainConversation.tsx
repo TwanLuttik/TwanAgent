@@ -6,7 +6,7 @@ import { stopCaptain } from "../../lib/captain-store";
 import { captainActivityLabel } from "../../lib/captain";
 import { loadCaptainProfiles, subscribeCaptainProfiles } from "../../lib/captain-profile";
 import { conversationActivityLabel, type ChatMessage } from "../../lib/core";
-import { useLiveStream } from "../../lib/live-stream";
+import { LIVE_CHANNEL, useLiveLayout } from "../../lib/live-stream";
 
 /** Captain chat. The feed is the channel. The status line speaks as the captain. */
 export function CaptainLive({
@@ -30,7 +30,7 @@ export function CaptainLive({
   activity?: Parameters<typeof conversationActivityLabel>[0];
   startedAt?: number;
 }) {
-  const live = useLiveStream();
+  const live = useLiveLayout(LIVE_CHANNEL);
   const profiles = useSyncExternalStore(subscribeCaptainProfiles, loadCaptainProfiles, loadCaptainProfiles);
   const name = profiles.find((row) => row.id === chatId)?.name.trim() || "Captain";
   const label = captainActivityLabel(name, conversationActivityLabel(activity ?? live.runningActivity));

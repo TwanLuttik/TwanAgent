@@ -185,6 +185,95 @@ export function resetLiveStreamForTests(): void {
   secondaryListeners.clear();
 }
 
+/**
+ * A live line moves once per pace instead of once per frame. The first change
+ * after a pause shows at once. `urgent` changes never wait.
+ */
+const THOUGHT_PACE_MS = 50;
+const REPLY_PACE_MS = 60;
+
+function paced(
+  subscribe: (cb: () => void) => () => void,
+  ms: number,
+  urgent: () => boolean = () => false,
+): (cb: () => void) => () => void {
+  return (cb) => {
+    let last = -Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fire = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      last = Date.now();
+      cb();
+    };
+    const stop = subscribe(() => {
+      if (typeof requestAnimationFrame !== "function" || urgent()) return fire();
+      const wait = last + ms - Date.now();
+      if (wait <= 0 || wait > ms) return fire();
+      timer ??= setTimeout(fire, wait);
+    });
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  };
+}
+
+/**
+ * One stream seen two ways. `layout` changes only when rows of the transcript
+ * can change. A growing thought moves only `thought`, which the row showing it reads.
+ */
+function liveChannel(get: () => LiveStream, subscribe: (cb: () => void) => () => void) {
+  let seen: LiveStream | null = null;
+  let layout = EMPTY_LIVE_STREAM;
+  const thought: ThoughtSource = { get: () => get().streamReasoning, subscribe: paced(subscribe, THOUGHT_PACE_MS) };
+  let heard = EMPTY_LIVE_STREAM;
+  const channel = {
+    thought,
+    subscribe: paced(subscribe, REPLY_PACE_MS, () => {
+      const now = get();
+      const onlyGrew = heard.streamText !== "" && now.streamText.startsWith(heard.streamText) &&
+        Boolean(now.streamReasoning) === Boolean(heard.streamReasoning) &&
+        sameLiveTools(heard.liveTools, now.liveTools) && sameActivity(heard.runningActivity, now.runningActivity);
+      if (!onlyGrew) heard = now;
+      return !onlyGrew;
+    }),
+    getText: () => get().streamText,
+    getLayout(): LiveStream {
+      const now = get();
+      if (now === seen) return layout;
+      seen = now;
+      const liveTools = sameLiveTools(layout.liveTools, now.liveTools) ? layout.liveTools : now.liveTools;
+      if (
+        layout.streamText !== now.streamText ||
+        layout.streamReasoning !== (now.streamReasoning ? "…" : "") ||
+        liveTools !== layout.liveTools ||
+        !sameActivity(layout.runningActivity, now.runningActivity)
+      ) {
+        layout = { ...now, liveTools, streamReasoning: now.streamReasoning ? "…" : "" };
+      }
+      return layout;
+    },
+  };
+  return channel;
+}
+
+/** The text of a thought that is still arriving. */
+export type ThoughtSource = { get: () => string; subscribe: (cb: () => void) => () => void };
+
+export const LIVE_CHANNEL = liveChannel(getLiveStream, subscribeLiveStream);
+export const SECONDARY_LIVE_CHANNEL = liveChannel(getSecondaryLiveStream, subscribeSecondaryLiveStream);
+
+/** The stream without thought updates. `streamReasoning` here only says whether a thought exists. */
+export function useLiveLayout(channel: typeof LIVE_CHANNEL): LiveStream {
+  return useSyncExternalStore(channel.subscribe, channel.getLayout, channel.getLayout);
+}
+
+export function useSecondaryLiveText(): string {
+  const channel = SECONDARY_LIVE_CHANNEL;
+  return useSyncExternalStore(channel.subscribe, channel.getText, channel.getText);
+}
+
 export function useLiveStream(): LiveStream {
   return useSyncExternalStore(subscribeLiveStream, getLiveStream, getLiveStream);
 }

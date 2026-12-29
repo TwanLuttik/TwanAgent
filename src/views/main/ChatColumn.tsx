@@ -18,7 +18,7 @@ import { rememberSplitPane } from "../../lib/split-pane";
 import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
 import { shellApprovalLabel } from "../../lib/permission";
 import { PlanApproval } from "../../components/PlanApproval";
-import { useLiveStream, useLiveStreamEmpty } from "../../lib/live-stream";
+import { LIVE_CHANNEL, SECONDARY_LIVE_CHANNEL, useLiveLayout, useLiveStreamEmpty } from "../../lib/live-stream";
 import { CaptainLive } from "./CaptainConversation";
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
@@ -438,10 +438,7 @@ export const LiveTranscript = memo(function LiveTranscript({
   activity,
   startedAt,
   onChooseOption,
-  streamText: givenText,
-  streamReasoning: givenReasoning,
-  liveTools: givenTools,
-  runningActivity: givenActivity,
+  secondary = false,
 }: {
   messages: Parameters<typeof ChatTranscript>[0]["messages"];
   model: string;
@@ -465,16 +462,11 @@ export const LiveTranscript = memo(function LiveTranscript({
   activity: Parameters<typeof conversationActivityLabel>[0];
   startedAt: number;
   onChooseOption?: (letter: string) => void;
-  streamText?: string;
-  streamReasoning?: string;
-  liveTools?: Parameters<typeof ChatTranscript>[0]["liveTools"];
-  runningActivity?: Parameters<typeof conversationActivityLabel>[0];
+  /** Follow the split pane's stream instead of the focused one. */
+  secondary?: boolean;
 }) {
-  const live = useLiveStream();
-  const streamText = givenText ?? live.streamText;
-  const streamReasoning = givenReasoning ?? live.streamReasoning;
-  const liveTools = givenTools ?? live.liveTools;
-  const runningActivity = givenActivity === undefined ? live.runningActivity : givenActivity;
+  const channel = secondary ? SECONDARY_LIVE_CHANNEL : LIVE_CHANNEL;
+  const { streamText, streamReasoning, liveTools, runningActivity } = useLiveLayout(channel);
   const showEmpty = centeredWithoutStream && !streamText && !streamReasoning;
   return (
     <>
@@ -486,7 +478,7 @@ export const LiveTranscript = memo(function LiveTranscript({
       <ChatTranscript
           messages={messages}
           streamText={streamText}
-          streamReasoning={streamReasoning}
+          thoughtSource={channel.thought}
           liveTools={liveTools}
           busy={activeRunning}
           conversationId={conversationId}

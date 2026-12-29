@@ -131,6 +131,8 @@ export function nextTranscriptLimit(length: number, shown: number, page = TRANSC
 
 type WindowTurn = { user?: unknown; rest: readonly unknown[] };
 
+const cutTurns = new WeakMap<WindowTurn, { keep: number; turn: WindowTurn }>();
+
 function turnRows(turn: WindowTurn): number {
   return (turn.user ? 1 : 0) + turn.rest.length;
 }
@@ -160,12 +162,14 @@ export function visibleTranscriptEnd<T extends WindowTurn, I>(
       continue;
     }
     const keep = budget;
-    if (turn.user) {
-      const restKeep = Math.max(0, keep - 1);
-      shown.push({ ...turn, rest: turn.rest.slice(turn.rest.length - restKeep) });
-    } else {
-      shown.push({ ...turn, rest: turn.rest.slice(turn.rest.length - keep) });
+    // The same cut is the same object, so the turn's memo holds while the tail streams.
+    const restKeep = turn.user ? Math.max(0, keep - 1) : keep;
+    let cut = cutTurns.get(turn);
+    if (!cut || cut.keep !== restKeep) {
+      cut = { keep: restKeep, turn: { ...turn, rest: turn.rest.slice(turn.rest.length - restKeep) } };
+      cutTurns.set(turn, cut);
     }
+    shown.push(cut.turn as T);
     budget = 0;
   }
   shown.reverse();

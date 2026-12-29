@@ -643,6 +643,7 @@ export function messageIndexForEnd(messages: readonly ChatMessage[], rowBudget: 
 type WindowedTranscript = {
   start: number;
   turns: TranscriptTurn[];
+  settled: TranscriptTurn[];
   toolLabels: Set<string>;
 };
 
@@ -670,7 +671,7 @@ function windowedTranscript(messages: ChatMessage[], rowBudget: number): Windowe
     ? groupTranscriptTurns(transcriptItems(messages.slice(start, cached.start)))
     : groupTranscriptTurns(transcriptItems(messages.slice(start)));
   const turns = cached ? [...older, ...cached.turns] : older;
-  const entry = { start, turns, toolLabels: toolLabelsOf(turns) };
+  const entry = { start, turns, settled: turns.slice(0, -1), toolLabels: toolLabelsOf(turns) };
   windowedByMessages.set(messages, entry);
   return entry;
 }
@@ -769,6 +770,53 @@ function appendLiveTranscript(
   return out;
 }
 
+const SHOWN_THOUGHT = "\u0000";
+
+/**
+ * What the layout needs to know about live reasoning: whether its row shows.
+ * The result holds still while words arrive, so only the row renders per token.
+ */
+export function thoughtLayout(messages: ChatMessage[], rowBudget: number, text: string): string {
+  if (!text) return "";
+  const turns = windowedTranscript(messages, rowBudget).turns;
+  const rest = turns[turns.length - 1]?.rest ?? [];
+  return thinkingAlreadyShown(rest, text) ? "" : SHOWN_THOUGHT;
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((value, i) => sameValue(value, b[i]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => key in right && sameValue(left[key], right[key]));
+}
+
+/**
+ * Every save brings a fresh copy of the history. Reuse the rows that did not
+ * change so memoized components skip them. Turns match from the end.
+ */
+export function shareTranscriptTurns(
+  prev: { settled: TranscriptTurn[]; tail: TranscriptItem[] },
+  next: { settled: TranscriptTurn[]; tail: TranscriptItem[] },
+): { settled: TranscriptTurn[]; tail: TranscriptItem[]; swap: Map<TranscriptItem, TranscriptItem> } {
+  const shift = next.settled.length - prev.settled.length;
+  const settled = prev.settled === next.settled ? prev.settled : next.settled.map((turn, i) => {
+    const old = prev.settled[i - shift];
+    return old && sameValue(old, turn) ? old : turn;
+  });
+  const swap = new Map<TranscriptItem, TranscriptItem>();
+  next.tail.forEach((item, i) => {
+    const old = prev.tail[i];
+    if (old && old !== item && sameValue(old, item)) swap.set(item, old);
+  });
+  return { settled, swap, tail: next.tail.map((item) => swap.get(item) ?? item) };
+}
+
 /**
  * Split a transcript so finished turns stay referentially stable while a reply streams.
  * `settled` is every turn before the one that is still growing. `tail` is that open turn,
@@ -797,7 +845,7 @@ export function splitLiveTranscript(
     };
   }
   const windowed = windowedTranscript(messages, rowBudget);
-  const settled = windowed.turns.slice(0, -1);
+  const settled = windowed.settled;
   const open = windowed.turns[windowed.turns.length - 1];
   const openItems: TranscriptItem[] = [];
   if (open?.user) openItems.push(open.user);
