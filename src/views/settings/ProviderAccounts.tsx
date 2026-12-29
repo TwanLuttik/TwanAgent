@@ -2,23 +2,51 @@ import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
 import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui/dialog";
 import { Field, Input } from "../../components/ui/field";
-import { accountTail, defaultAccountLabel, defaultAccountNote } from "../../lib/claude-accounts";
+import { accountTail } from "../../lib/claude-accounts";
 import type { ProviderAccount, ProviderAccountList } from "../../lib/provider-accounts";
 import type { ProviderId } from "../../lib/provider";
 import * as api from "../../lib/tauri";
 import { useApp } from "../../state/app-state";
+import { CliAccount, type DetectedCli } from "./CliAccount";
 import { Group } from "./SettingsChrome";
+import { SavedKeyAccount } from "./SavedKeyAccount";
 
-/** Extra logins for one provider. Default stays the saved key, then the environment or CLI. */
+/** Extra logins for one provider. A detected CLI and a saved key are accounts in the list. */
 export function ProviderAccounts({
   provider,
+  title,
   placeholder,
+  cli = null,
+  revealed = false,
+  onToggleReveal,
+  updating = false,
+  onUpdate,
   savedKey,
+  envKey = false,
+  envName,
+  draft,
+  onDraft,
+  saving = false,
+  onSave,
+  onClear,
   onChange,
 }: {
   provider: Exclude<ProviderId, "anthropic">;
+  title: string;
   placeholder: string;
+  cli?: DetectedCli | null;
+  revealed?: boolean;
+  onToggleReveal?: () => void;
+  updating?: boolean;
+  onUpdate?: () => void;
   savedKey: boolean;
+  envKey?: boolean;
+  envName: string;
+  draft: string;
+  onDraft: (value: string) => void;
+  saving?: boolean;
+  onSave: () => void;
+  onClear: () => void;
   onChange?: () => void;
 }) {
   const { setFlash } = useApp();
@@ -62,7 +90,7 @@ export function ProviderAccounts({
   return (
     <Group
       title="Accounts"
-      text="Each chat picks an account from the model menu. Default is this key."
+      text="A detected CLI and a saved key are accounts. A chat picks one from the model menu."
       action={
         <Button size="sm" variant="primary" onClick={() => setDialog({ nickname: "", token: "" })}>
           Add
@@ -70,7 +98,25 @@ export function ProviderAccounts({
       }
       scroll={(list?.accounts.length ?? 0) > 6}
     >
-      <AccountLine label={defaultAccountLabel(null, savedKey)} detail={defaultAccountNote(savedKey)} />
+      <CliAccount
+        cli={cli}
+        name={`${title} CLI`}
+        revealed={revealed}
+        onToggleReveal={onToggleReveal}
+        updating={updating}
+        onUpdate={onUpdate}
+      />
+      <SavedKeyAccount
+        saved={savedKey}
+        env={envKey}
+        envName={envName}
+        placeholder={placeholder}
+        draft={draft}
+        onDraft={onDraft}
+        saving={saving}
+        onSave={onSave}
+        onClear={onClear}
+      />
       {list == null ? <p className="m-0 px-3.5 py-2.5 text-[12px] text-muted">Checking accounts…</p> : null}
       {list?.accounts.map((account) => (
         <AccountLine
@@ -154,7 +200,7 @@ function AccountDialog({
       {step === "remove" ? (
         <>
           <DialogTitle>Remove {draft.nickname}?</DialogTitle>
-          <DialogDescription>The token is deleted from this app. The saved default key is left as it is.</DialogDescription>
+          <DialogDescription>The token is deleted from this app.</DialogDescription>
           <DialogFooter>
             <Button size="sm" disabled={busy} onClick={() => setStep("form")}>
               Back
@@ -220,7 +266,7 @@ function AccountLine({ label, detail, onEdit }: { label: string; detail: string;
         <p className="m-0 truncate text-[13px] text-ink">{label}</p>
         <p className="m-0 truncate text-[12px] text-muted">{detail}</p>
       </button>
-      {onEdit ? null : <span className="text-[12px] text-muted">Default</span>}
+
     </div>
   );
 }

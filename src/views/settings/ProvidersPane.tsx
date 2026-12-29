@@ -5,12 +5,11 @@ import { Dialog, DialogDescription, DialogTitle } from "../../components/ui/dial
 import { controlTransition } from "../../components/ui/styles";
 import { accountUsageMeter, type AccountUsage } from "../../lib/account-usage";
 import { useAccountUsage, useClaudeAccountUsages } from "../../lib/account-usage-store";
-import { activeAccountLabel, DEFAULT_CLAUDE_ACCOUNT, type ClaudeAccountList } from "../../lib/claude-accounts";
-import { maskEmail } from "../../lib/mask";
+import { DEFAULT_CLAUDE_ACCOUNT, type ClaudeAccountList } from "../../lib/claude-accounts";
 import * as api from "../../lib/tauri";
 import { ClaudeAccounts } from "./ClaudeAccounts";
 import { ProviderAccounts } from "./ProviderAccounts";
-import { Block, fieldClass, Group, Line, Page } from "./SettingsChrome";
+import { Page } from "./SettingsChrome";
 
 export type ProviderCardId = "xai" | "anthropic" | "minimax" | "openai" | "deepseek";
 
@@ -36,7 +35,7 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     id: "xai",
     cli: "grokCli",
     title: "Grok",
-    text: "xAI models. Default uses the saved key, then the CLI. A chat can pick another account.",
+    text: "xAI models. A detected CLI is an account, and so is a saved key.",
     logo: "logo.grok",
     markClass: "bg-[#1a1a1a] text-white",
     keyLabel: "xAI API key",
@@ -50,7 +49,7 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     id: "anthropic",
     cli: "claudeCli",
     title: "Claude",
-    text: "Anthropic models. Default uses the saved key, then the CLI. Other accounts are in the list below.",
+    text: "Anthropic models. A detected CLI is an account, and so is a saved key.",
     logo: "logo.claude",
     markClass: "bg-[#d97757] text-[#faf9f5]",
     keyLabel: "Anthropic API key",
@@ -64,7 +63,7 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     id: "minimax",
     cli: "minimaxCli",
     title: "MiniMax",
-    text: "MiniMax models. Default uses the saved key, then the mmx login. A chat can pick another account.",
+    text: "MiniMax models. A detected CLI is an account, and so is a saved key.",
     logo: "logo.minimax",
     markClass: "bg-wash",
     keyLabel: "MiniMax API key",
@@ -77,7 +76,7 @@ export const PROVIDER_CARDS: ProviderCard[] = [
   {
     id: "openai",
     title: "OpenAI",
-    text: "OpenAI models. Default is the saved key. A chat can pick another account.",
+    text: "OpenAI models. A saved key is an account. Add another for a different login.",
     logo: "logo.openai",
     markClass: "bg-[#10a37f] text-white",
     keyLabel: "OpenAI API key",
@@ -90,7 +89,7 @@ export const PROVIDER_CARDS: ProviderCard[] = [
   {
     id: "deepseek",
     title: "DeepSeek",
-    text: "DeepSeek models. Default is the saved key. A chat can pick another account.",
+    text: "DeepSeek models. A saved key is an account. Add another for a different login.",
     logo: "logo.deepseek",
     markClass: "bg-[#4d6bfe] text-white",
     keyLabel: "DeepSeek API key",
@@ -136,22 +135,37 @@ type AccountItem = {
   active: boolean;
 };
 
-/** Logins nested under a provider. Claude lists every saved account, not only the one in use. */
+function cliAccountLabel(cli: CliRow): string {
+  if (cli.logged_in && cli.email) return cli.email;
+  return "CLI";
+}
+
+/** Logins nested under a provider. A detected CLI and a saved key are both entries. */
 function accountItems(
   card: ProviderCard,
   cli: CliRow | null,
   key: { saved: boolean; env: boolean } | null,
   claude: ClaudeAccountList | null,
 ): AccountItem[] {
+  const items: AccountItem[] = [];
+  const cliReady = Boolean(cli?.installed && cli.logged_in);
   if (card.id === "anthropic") {
-    const items: AccountItem[] = [];
-    const defaultLabel = cli?.logged_in && cli.email ? cli.email : cli?.logged_in ? "CLI" : key?.saved ? "Saved key" : key?.env ? "Environment" : null;
-    if (defaultLabel) {
+    const defaultActive = (claude?.active ?? DEFAULT_CLAUDE_ACCOUNT) === DEFAULT_CLAUDE_ACCOUNT;
+    if (cli?.installed) {
       items.push({
         id: DEFAULT_CLAUDE_ACCOUNT,
-        label: defaultLabel,
-        active: (claude?.active ?? DEFAULT_CLAUDE_ACCOUNT) === DEFAULT_CLAUDE_ACCOUNT,
+        label: cliAccountLabel(cli),
+        active: defaultActive,
       });
+    }
+    if (key?.saved) {
+      items.push({
+        id: cli?.installed ? "saved-key" : DEFAULT_CLAUDE_ACCOUNT,
+        label: "Saved key",
+        active: !cli?.installed && defaultActive,
+      });
+    } else if (key?.env && !cli?.installed) {
+      items.push({ id: "env", label: "Environment", active: defaultActive });
     }
     for (const account of claude?.accounts ?? []) {
       const label = account.label.trim();
@@ -160,11 +174,10 @@ function accountItems(
     }
     return items;
   }
-  if (cli?.logged_in && cli.email) return [{ id: "cli", label: cli.email, active: true }];
-  if (cli?.logged_in) return [{ id: "cli", label: "CLI", active: true }];
-  if (key?.saved) return [{ id: "key", label: "Saved key", active: true }];
-  if (key?.env) return [{ id: "env", label: "Environment", active: true }];
-  return [];
+  if (cli?.installed) items.push({ id: "cli", label: cliAccountLabel(cli), active: cliReady });
+  if (key?.saved) items.push({ id: "key", label: "Saved key", active: !cliReady });
+  else if (key?.env) items.push({ id: "env", label: "Environment", active: !cliReady });
+  return items;
 }
 
 const USAGE_COLOR: Partial<Record<ProviderCardId, string>> = {
@@ -276,7 +289,6 @@ export function ProvidersPane({
   const minimaxUsage = useAccountUsage("minimax").usage;
   const openaiUsage = useAccountUsage("openai").usage;
   const claudeLogins = useClaudeAccountUsages().usages;
-  const claudeAccount = activeAccountLabel(claudeList);
   function refreshClaudeAccounts() {
     void api.claudeAccounts().then(setClaudeList).catch(() => undefined);
   }
@@ -293,7 +305,7 @@ export function ProvidersPane({
   return (
     <Page
       title="Providers"
-      text="A saved key is used first, then the signed-in CLI. Manage opens the key and the login."
+      text="A detected CLI and a saved key are accounts. Manage opens the list."
       action={
         <Button
           size="sm"
@@ -396,17 +408,19 @@ export function ProvidersPane({
                         {accounts.length > 1 && account.active ? (
                           <span className="shrink-0 text-[12px] text-ok">In use</span>
                         ) : null}
-                        <AccountUsageMeter
-                          usage={usageForAccount(card.id, account.id, {
-                            xai: grokUsage,
-                            anthropic: claudeUsage,
-                            minimax: minimaxUsage,
-                            openai: openaiUsage,
-                            claude: claudeLogins,
-                          })}
-                          remaining={card.id === "minimax"}
-                          color={USAGE_COLOR[card.id] ?? "var(--color-ink)"}
-                        />
+                        {account.active || accounts.length === 1 ? (
+                          <AccountUsageMeter
+                            usage={usageForAccount(card.id, account.id, {
+                              xai: grokUsage,
+                              anthropic: claudeUsage,
+                              minimax: minimaxUsage,
+                              openai: openaiUsage,
+                              claude: claudeLogins,
+                            })}
+                            remaining={card.id === "minimax"}
+                            color={USAGE_COLOR[card.id] ?? "var(--color-ink)"}
+                          />
+                        ) : null}
                       </span>
                     </td>
                     <td />
@@ -450,7 +464,6 @@ export function ProvidersPane({
               onUpdate={() => onUpdate(selected)}
               onClear={() => onClear(selected)}
               onSave={() => onSave(selected)}
-              claudeAccount={claudeAccount}
               onClaudeAccount={() => refreshClaudeAccounts()}
               onAccountsChange={onAccountsChange}
             />
@@ -474,7 +487,6 @@ function ProviderDetail({
   onUpdate,
   onClear,
   onSave,
-  claudeAccount,
   onClaudeAccount,
   onAccountsChange,
 }: {
@@ -490,175 +502,58 @@ function ProviderDetail({
   onUpdate: () => void;
   onClear: () => void;
   onSave: () => void;
-  claudeAccount: string | null;
   onClaudeAccount: (label: string | null) => void;
   onAccountsChange?: () => void;
 }) {
-  const canUpdate = cliCanUpdate(cli);
-  const login = !cli
-    ? "Checking…"
-    : cli.logged_in
-      ? cli.email
-        ? maskEmail(cli.email, revealed)
-        : "Signed in"
-      : "Not signed in";
-  return (
-    <>
-      {card.cli ? (
-      <Group
-        title="Connection"
-        action={
-          card.cli && canUpdate ? (
-            <button
-              type="button"
-              disabled={updating}
-              title={`Install ${cli?.update}`}
-              onClick={onUpdate}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ok/15 px-2 py-0.5 text-[11px] font-medium text-ok hover:bg-ok/25 disabled:opacity-60"
-            >
-              <Symbol name="arrow.up" className={`size-2.5 ${updating ? "animate-pulse" : ""}`} />
-              {updating ? "Updating…" : cli?.update}
-            </button>
-          ) : null
-        }
-      >
-        {card.cli ? (
-          <>
-        <Line
-          label="CLI"
-          value={cli ? (cli.installed ? cli.version || "Installed" : "Not found") : "Checking…"}
-          tone={cli?.installed ? "ok" : cli ? "err" : "muted"}
-        />
-        <Line
-          label="Path"
-          value={cli?.installed && cli.path ? cli.path : "Not found"}
-          mono
-          tone={cli?.installed ? undefined : "muted"}
-          title={cli?.path}
-        />
-        <Line
-          label="Login"
-          value={login}
-          tone={cli?.logged_in ? "ok" : cli ? "err" : "muted"}
-          title={cli?.email ?? login}
-          action={
-            cli?.email ? (
-              <button
-                type="button"
-                aria-label={revealed ? "Hide email" : "Show email"}
-                onClick={onToggleReveal}
-                className="flex size-5 items-center justify-center rounded text-muted hover:bg-wash hover:text-ink"
-              >
-                <Symbol name={revealed ? "eye.slash" : "eye"} className="size-3.5" />
-              </button>
-            ) : null
-          }
-        />
-          </>
-        ) : null}
-      </Group>
-      ) : null}
-      <Group
-        title="Default key"
-        text={
-          card.id === "anthropic"
-            ? "Used while Default is in use. It stays saved when you switch accounts."
-            : "Used while a chat is on Default. It stays saved when that chat picks another account."
-        }
-      >
-        <Block>
-          <KeyField
-            value={draft}
-            onChange={onDraft}
-            placeholder={status?.saved ? "Key saved — paste to replace" : card.placeholder}
-            status={status}
-            envName={card.envName}
-            instead={card.id === "anthropic" ? claudeAccount : null}
-            saving={saving}
-            onClear={onClear}
-            onSave={onSave}
-          />
-        </Block>
-      </Group>
-      {card.id === "anthropic" ? (
-        <ClaudeAccounts
-          savedKey={Boolean(status?.saved)}
-          connectionEmail={cli?.logged_in ? cli.email : null}
-          revealed={revealed}
-          onActiveLabel={onClaudeAccount}
-          onChange={onAccountsChange}
-        />
-      ) : (
-        <ProviderAccounts
-          provider={card.id}
-          placeholder={card.placeholder}
-          savedKey={Boolean(status?.saved)}
-          onChange={onAccountsChange}
-        />
-      )}
-    </>
-  );
-}
-
-function KeyField({
-  value,
-  onChange,
-  placeholder,
-  status,
-  envName,
-  instead,
-  saving,
-  onSave,
-  onClear,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  placeholder: string;
-  status: { saved: boolean; env: boolean } | null;
-  envName: string;
-  /** Set when chats are using a named account instead of this key. */
-  instead?: string | null;
-  saving: boolean;
-  onSave: () => void;
-  onClear: () => void;
-}) {
-  const note = instead
-    ? status?.saved
-      ? `Saved here. Chats are using ${instead}.`
-      : `Chats are using ${instead}.`
-    : status?.saved
-      ? "Using the saved key."
-      : status?.env
-        ? `Using ${envName} from the environment.`
-        : "No key saved here.";
-  const tone = instead || status?.saved || status?.env ? "text-ok" : "text-muted";
-  return (
-    <div className="grid gap-2">
-      <input
-        type="password"
-        value={value}
-        autoComplete="off"
-        aria-label="API key"
-        placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        className={fieldClass}
-      />
-      <div className="flex items-center justify-between gap-2">
-        <p className={`m-0 flex items-center gap-1.5 text-[12px] ${tone}`}>
-          <Symbol name={status?.saved || status?.env ? "lock.fill" : "lock"} className="size-3" />
-          {note}
-        </p>
-        <div className="flex shrink-0 gap-2">
-          {status?.saved ? (
-            <Button size="sm" disabled={saving} onClick={onClear}>
-              Clear
-            </Button>
-          ) : null}
-          <Button size="sm" variant="primary" disabled={saving || !value.trim()} onClick={onSave}>
-            {saving ? "Saving…" : "Save"}
-          </Button>
-        </div>
-      </div>
-    </div>
+  const key = {
+    saved: Boolean(status?.saved),
+    env: Boolean(status?.env) && !status?.saved,
+    envName: card.envName,
+    placeholder: card.placeholder,
+    draft,
+    onDraft,
+    saving,
+    onSave,
+    onClear,
+  };
+  return card.id === "anthropic" ? (
+    <ClaudeAccounts
+      cli={cli}
+      revealed={revealed}
+      onToggleReveal={onToggleReveal}
+      updating={updating}
+      onUpdate={onUpdate}
+      savedKey={key.saved}
+      envKey={key.env}
+      envName={key.envName}
+      placeholder={key.placeholder}
+      draft={key.draft}
+      onDraft={key.onDraft}
+      saving={key.saving}
+      onSave={key.onSave}
+      onClear={key.onClear}
+      onActiveLabel={onClaudeAccount}
+      onChange={onAccountsChange}
+    />
+  ) : (
+    <ProviderAccounts
+      provider={card.id}
+      title={card.title}
+      cli={card.cli ? cli : null}
+      revealed={revealed}
+      onToggleReveal={onToggleReveal}
+      updating={updating}
+      onUpdate={onUpdate}
+      placeholder={key.placeholder}
+      savedKey={key.saved}
+      envKey={key.env}
+      envName={key.envName}
+      draft={key.draft}
+      onDraft={key.onDraft}
+      saving={key.saving}
+      onSave={key.onSave}
+      onClear={key.onClear}
+      onChange={onAccountsChange}
+    />
   );
 }

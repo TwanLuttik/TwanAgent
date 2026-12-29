@@ -7,28 +7,48 @@ import {
   accountTail,
   activeAccountLabel,
   DEFAULT_CLAUDE_ACCOUNT,
-  defaultAccountLabel,
-  defaultAccountNote,
   type ClaudeAccount,
   type ClaudeAccountList,
 } from "../../lib/claude-accounts";
-import { maskEmail } from "../../lib/mask";
 import * as api from "../../lib/tauri";
 import { useApp } from "../../state/app-state";
+import { CliAccount, type DetectedCli } from "./CliAccount";
 import { Group } from "./SettingsChrome";
+import { SavedKeyAccount } from "./SavedKeyAccount";
 
-/** Extra Claude logins. Default stays the saved key, then the environment, then the CLI. */
+/** Extra Claude logins. A detected CLI and a saved key are accounts in the list. */
 export function ClaudeAccounts({
-  savedKey,
-  connectionEmail,
+  cli = null,
   revealed = false,
+  onToggleReveal,
+  updating = false,
+  onUpdate,
+  savedKey = false,
+  envKey = false,
+  envName = "",
+  placeholder = "sk-ant-…",
+  draft = "",
+  onDraft,
+  saving = false,
+  onSave,
+  onClear,
   onActiveLabel,
   onChange,
 }: {
-  savedKey: boolean;
-  /** The CLI login already signed in. That connection is the default account. */
-  connectionEmail?: string | null;
+  cli?: DetectedCli | null;
   revealed?: boolean;
+  onToggleReveal?: () => void;
+  updating?: boolean;
+  onUpdate?: () => void;
+  savedKey?: boolean;
+  envKey?: boolean;
+  envName?: string;
+  placeholder?: string;
+  draft?: string;
+  onDraft?: (value: string) => void;
+  saving?: boolean;
+  onSave?: () => void;
+  onClear?: () => void;
   onActiveLabel: (label: string | null) => void;
   onChange?: () => void;
 }) {
@@ -77,7 +97,7 @@ export function ClaudeAccounts({
   return (
     <Group
       title="Accounts"
-      text="The signed-in connection is the default. Switch accounts from the model menu."
+      text="A detected CLI and a saved key are accounts. Switch from the model menu."
       action={
         <Button size="sm" variant="primary" onClick={() => setDialog({ nickname: "", token: "", useNow: false })}>
           Add
@@ -85,23 +105,36 @@ export function ClaudeAccounts({
       }
       scroll={(list?.accounts.length ?? 0) > 6}
     >
-      <AccountLine
-        label={
-          connectionEmail?.trim()
-            ? maskEmail(connectionEmail, revealed)
-            : defaultAccountLabel(null, savedKey)
-        }
-        detail={defaultAccountNote(savedKey, connectionEmail)}
+      <CliAccount
+        cli={cli}
+        name="Claude CLI"
+        revealed={revealed}
+        onToggleReveal={onToggleReveal}
+        updating={updating}
+        onUpdate={onUpdate}
         active={active === DEFAULT_CLAUDE_ACCOUNT}
         busy={busy === DEFAULT_CLAUDE_ACCOUNT}
         onUse={() =>
           void run(
             DEFAULT_CLAUDE_ACCOUNT,
             () => api.claudeAccountUse(DEFAULT_CLAUDE_ACCOUNT),
-            "Claude chats use the default account.",
+            "Claude chats use the CLI login.",
           )
         }
       />
+      {onDraft && onSave && onClear ? (
+        <SavedKeyAccount
+          saved={savedKey}
+          env={envKey}
+          envName={envName}
+          placeholder={placeholder}
+          draft={draft}
+          onDraft={onDraft}
+          saving={saving}
+          onSave={onSave}
+          onClear={onClear}
+        />
+      ) : null}
       {list == null ? <p className="m-0 px-3.5 py-2.5 text-[12px] text-muted">Checking accounts…</p> : null}
       {list?.accounts.map((account) => (
         <AccountLine
@@ -181,7 +214,7 @@ function AccountDialog({
       {step === "remove" ? (
         <>
           <DialogTitle>Remove {draft.nickname}?</DialogTitle>
-          <DialogDescription>The token is deleted from this app. The saved default key is left as it is.</DialogDescription>
+          <DialogDescription>The token is deleted from this app.</DialogDescription>
           <DialogFooter>
             <Button size="sm" disabled={busy} onClick={() => setStep("form")}>
               Back

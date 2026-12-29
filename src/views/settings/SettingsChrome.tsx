@@ -72,6 +72,7 @@ export function Line({
   tone,
   title,
   action,
+  nested = false,
 }: {
   label: string;
   value: string;
@@ -80,10 +81,12 @@ export function Line({
   tone?: "ok" | "err" | "muted";
   title?: string;
   action?: ReactNode;
+  /** Indents a row that belongs to the account above it. */
+  nested?: boolean;
 }) {
   const color = tone === "ok" || ok ? "text-ok" : tone === "err" ? "text-err" : tone === "muted" ? "text-muted" : "text-ink";
   return (
-    <div className="flex min-h-8 items-center gap-3 px-3 py-1.5">
+    <div className={`flex min-h-8 items-center gap-3 py-1.5 ${nested ? "pr-3 pl-8" : "px-3"}`}>
       <span className="w-14 shrink-0 text-[12px] text-muted">{label}</span>
       <span className="flex min-w-0 flex-1 items-center justify-end gap-1">
         <span title={title ?? value} className={`min-w-0 truncate text-right text-[13px] ${mono ? "font-mono" : ""} ${color}`}>
