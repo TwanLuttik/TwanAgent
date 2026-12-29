@@ -17,6 +17,9 @@ pub const DEFAULT_ID: &str = "default";
 const LABEL_MAX: usize = 80;
 const TOKEN_MIN: usize = 8;
 const TOKEN_MAX: usize = 8192;
+/// `created_at` has one-second precision and ids are random, so `rowid` keeps insertion order.
+const LIST_SQL: &str =
+    "SELECT id, label, token FROM claude_accounts ORDER BY created_at ASC, rowid ASC";
 
 /// The account chats should call. `None` means Default, which is resolved elsewhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,8 +203,7 @@ fn saved_flag(data_dir: &Path) -> bool {
 }
 
 fn list_with(conn: &rusqlite::Connection, saved_key: bool) -> Result<ClaudeAccounts> {
-    let mut stmt = conn
-        .prepare("SELECT id, label, token FROM claude_accounts ORDER BY created_at ASC, id ASC")?;
+    let mut stmt = conn.prepare(LIST_SQL)?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -315,9 +317,7 @@ pub fn stored_oauth_accounts(data_dir: &Path) -> Vec<StoredOAuthAccount> {
     let Ok(conn) = appdb::open(data_dir) else {
         return Vec::new();
     };
-    let Ok(mut stmt) = conn
-        .prepare("SELECT id, label, token FROM claude_accounts ORDER BY created_at ASC, id ASC")
-    else {
+    let Ok(mut stmt) = conn.prepare(LIST_SQL) else {
         return Vec::new();
     };
     let Ok(rows) = stmt.query_map([], |row| {
@@ -421,6 +421,32 @@ mod tests {
             crate::secrets::get_anthropic_key(dir.path()).as_deref(),
             Some("sk-ant-saved")
         );
+    }
+
+    #[test]
+    fn accounts_created_in_the_same_second_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = appdb::open(dir.path()).unwrap();
+        for (id, label) in [("ffff", "First"), ("aaaa", "Second")] {
+            conn.execute(
+                "INSERT INTO claude_accounts (id, label, token, kind, created_at)
+                 VALUES (?1, ?2, 'sk-ant-work-token', 'api', '2026-01-01T00:00:00Z')",
+                params![id, label],
+            )
+            .unwrap();
+        }
+        let listed: Vec<String> = list_claude_accounts(dir.path())
+            .unwrap()
+            .accounts
+            .into_iter()
+            .map(|account| account.label)
+            .collect();
+        assert_eq!(listed, ["First", "Second"]);
+        let stored: Vec<String> = stored_oauth_accounts(dir.path())
+            .into_iter()
+            .map(|account| account.label)
+            .collect();
+        assert_eq!(stored, ["First", "Second"]);
     }
 
     #[test]

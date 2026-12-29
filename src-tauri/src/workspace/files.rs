@@ -1,6 +1,5 @@
 use std::fs;
 use std::io::Read;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use base64::Engine;
@@ -28,14 +27,21 @@ const TREE_SKIP: &[&str] = &[
     ".turbo",
 ];
 
-/// Bumped by every mutating helper so a same-second create still misses the cache.
-static TREE_GENERATION: AtomicU64 = AtomicU64::new(0);
-
 struct CachedTree {
+    /// Changed by every mutating helper that overlaps this root.
     generation: u64,
     /// Directories visited by the last walk, including the workspace root.
     dir_mtimes: Vec<(PathBuf, SystemTime)>,
-    snapshot: TreeSnapshot,
+    /// `None` until a walk of the current generation finishes.
+    snapshot: Option<TreeSnapshot>,
+}
+
+impl CachedTree {
+    fn valid(&self) -> Option<&TreeSnapshot> {
+        self.snapshot
+            .as_ref()
+            .filter(|_| dirs_unchanged(&self.dir_mtimes))
+    }
 }
 
 fn tree_cache() -> &'static Mutex<std::collections::HashMap<PathBuf, CachedTree>> {
@@ -43,8 +49,23 @@ fn tree_cache() -> &'static Mutex<std::collections::HashMap<PathBuf, CachedTree>
     CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
-fn bump_tree_generation() {
-    TREE_GENERATION.fetch_add(1, Ordering::Relaxed);
+/// Drop the cached trees that overlap `workspace`, so a same-second create still misses
+/// the cache. Other workspaces keep theirs.
+fn invalidate_trees(workspace: &Path) {
+    let changed = resolve_in_workspace(workspace, "").ok();
+    let Ok(mut cache) = tree_cache().lock() else {
+        return;
+    };
+    for (root, cached) in cache.iter_mut() {
+        let overlaps = changed
+            .as_ref()
+            .is_none_or(|changed| root.starts_with(changed) || changed.starts_with(root));
+        if overlaps {
+            cached.generation += 1;
+            cached.dir_mtimes = Vec::new();
+            cached.snapshot = None;
+        }
+    }
 }
 
 fn dir_mtime(path: &Path) -> Option<SystemTime> {
@@ -66,13 +87,8 @@ pub fn cached_tree_signature(workspace: &Path) -> Option<String> {
         return None;
     }
     let root = resolve_in_workspace(workspace, "").ok()?;
-    let generation = TREE_GENERATION.load(Ordering::Relaxed);
     let cache = tree_cache().lock().ok()?;
-    let cached = cache.get(&root)?;
-    if cached.generation != generation || !dirs_unchanged(&cached.dir_mtimes) {
-        return None;
-    }
-    Some(cached.snapshot.signature.clone())
+    Some(cache.get(&root)?.valid()?.signature.clone())
 }
 
 /// Stable fingerprint of file and folder paths. Content edits do not change it.
@@ -81,13 +97,18 @@ pub fn tree_snapshot(workspace: &Path) -> Result<TreeSnapshot> {
         return group_tree(&layout);
     }
     let root = resolve_in_workspace(workspace, "")?;
-    let generation = TREE_GENERATION.load(Ordering::Relaxed);
-    if let Ok(cache) = tree_cache().lock() {
-        if let Some(cached) = cache.get(&root) {
-            if cached.generation == generation && dirs_unchanged(&cached.dir_mtimes) {
-                return Ok(cached.snapshot.clone());
-            }
+    let mut generation = 0;
+    if let Ok(mut cache) = tree_cache().lock() {
+        // Register the root before walking so a change made during the walk is seen.
+        let cached = cache.entry(root.clone()).or_insert_with(|| CachedTree {
+            generation: 0,
+            dir_mtimes: Vec::new(),
+            snapshot: None,
+        });
+        if let Some(snapshot) = cached.valid() {
+            return Ok(snapshot.clone());
         }
+        generation = cached.generation;
     }
     let mut rows = Vec::new();
     let mut dir_mtimes = Vec::new();
@@ -106,14 +127,12 @@ pub fn tree_snapshot(workspace: &Path) -> Result<TreeSnapshot> {
         unchanged: false,
     };
     if let Ok(mut cache) = tree_cache().lock() {
-        cache.insert(
-            root,
-            CachedTree {
-                generation,
-                dir_mtimes,
-                snapshot: snapshot.clone(),
-            },
-        );
+        if let Some(cached) = cache.get_mut(&root) {
+            if cached.generation == generation {
+                cached.dir_mtimes = dir_mtimes;
+                cached.snapshot = Some(snapshot.clone());
+            }
+        }
     }
     Ok(snapshot)
 }
@@ -448,7 +467,7 @@ pub fn move_path(workspace: &Path, from: &str, to: &str) -> Result<String> {
         fs::create_dir_all(parent)?;
     }
     fs::rename(&src, &dest)?;
-    bump_tree_generation();
+    invalidate_trees(workspace);
     Ok(to_rel.replace('\\', "/"))
 }
 
@@ -495,7 +514,7 @@ pub fn delete_paths(workspace: &Path, rels: &[String]) -> Result<()> {
             return Err(Error::Other(format!("not found: {rel}")));
         }
     }
-    bump_tree_generation();
+    invalidate_trees(workspace);
     Ok(())
 }
 
@@ -526,7 +545,7 @@ pub fn create_dir(workspace: &Path, parent: &str, name: &str) -> Result<String> 
         ));
     }
     fs::create_dir_all(&path)?;
-    bump_tree_generation();
+    invalidate_trees(workspace);
     Ok(rel)
 }
 
@@ -540,7 +559,7 @@ pub fn write_file(workspace: &Path, rel: &str, contents: &str) -> Result<()> {
     twanagent_service::write_file(workspace, rel, contents).map_err(crate::error::Error::from)?;
     // A new file changes the tree. Rewriting one that already exists does not.
     if creating {
-        bump_tree_generation();
+        invalidate_trees(workspace);
     }
     Ok(())
 }
@@ -1035,6 +1054,28 @@ mod tests {
             cached_tree_signature(dir.path()).as_deref(),
             Some(walked.signature.as_str())
         );
+    }
+
+    #[test]
+    fn a_new_file_only_invalidates_overlapping_cached_trees() {
+        let dir = temp_ws();
+        let other = temp_ws();
+        let nested = dir.path().join("src");
+        write_file(dir.path(), "src/a.txt", "a").unwrap();
+        tree_snapshot(dir.path()).unwrap();
+        let inner = tree_snapshot(&nested).unwrap();
+        write_file(other.path(), "b.txt", "b").unwrap();
+        assert_eq!(cached_tree_signature(&nested), Some(inner.signature));
+        tree_snapshot(other.path()).unwrap();
+
+        write_file(&nested, "c.txt", "c").unwrap();
+        assert_eq!(cached_tree_signature(&nested), None);
+        assert_eq!(cached_tree_signature(dir.path()), None);
+        assert!(cached_tree_signature(other.path()).is_some());
+
+        tree_snapshot(&nested).unwrap();
+        write_file(dir.path(), "d.txt", "d").unwrap();
+        assert_eq!(cached_tree_signature(&nested), None);
     }
 
     #[test]

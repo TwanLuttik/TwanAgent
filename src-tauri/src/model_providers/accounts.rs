@@ -163,10 +163,11 @@ fn list_with(
     provider: &str,
     saved_key: bool,
 ) -> Result<ProviderAccountList> {
+    // `created_at` has one-second precision and ids are random, so `rowid` keeps insertion order.
     let mut stmt = conn.prepare(
         "SELECT id, label, token FROM provider_accounts
          WHERE provider = ?1
-         ORDER BY created_at ASC, id ASC",
+         ORDER BY created_at ASC, rowid ASC",
     )?;
     let rows = stmt.query_map([provider], |row| {
         Ok((
@@ -341,6 +342,27 @@ mod tests {
             crate::secrets::get_openai_key(dir.path()).as_deref(),
             Some("sk-saved-openai")
         );
+    }
+
+    #[test]
+    fn accounts_created_in_the_same_second_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = appdb::open(dir.path()).unwrap();
+        for (id, label) in [("ffff", "First"), ("aaaa", "Second")] {
+            conn.execute(
+                "INSERT INTO provider_accounts (id, provider, label, token, kind, created_at)
+                 VALUES (?1, ?2, ?3, 'sk-named-work-token', 'api', '2026-01-01T00:00:00Z')",
+                params![id, OPENAI, label],
+            )
+            .unwrap();
+        }
+        let listed: Vec<String> = list_provider_accounts(dir.path(), OPENAI)
+            .unwrap()
+            .accounts
+            .into_iter()
+            .map(|account| account.label)
+            .collect();
+        assert_eq!(listed, ["First", "Second"]);
     }
 
     #[test]
