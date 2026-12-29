@@ -57,6 +57,24 @@ fn dirs_unchanged(dirs: &[(PathBuf, SystemTime)]) -> bool {
         .all(|(path, cached)| dir_mtime(path) == Some(*cached))
 }
 
+/// Signature of a tree that is already cached and whose directories have not changed.
+/// Does not clone the file list. `None` means the tree has to be walked.
+pub fn cached_tree_signature(workspace: &Path) -> Option<String> {
+    // A group root is several checkouts. Its snapshot is built from each member,
+    // so this single-root cache cannot answer it.
+    if super::group::layout(workspace).is_some() {
+        return None;
+    }
+    let root = resolve_in_workspace(workspace, "").ok()?;
+    let generation = TREE_GENERATION.load(Ordering::Relaxed);
+    let cache = tree_cache().lock().ok()?;
+    let cached = cache.get(&root)?;
+    if cached.generation != generation || !dirs_unchanged(&cached.dir_mtimes) {
+        return None;
+    }
+    Some(cached.snapshot.signature.clone())
+}
+
 /// Stable fingerprint of file and folder paths. Content edits do not change it.
 pub fn tree_snapshot(workspace: &Path) -> Result<TreeSnapshot> {
     if let Some(layout) = super::group::layout(workspace) {
@@ -997,6 +1015,25 @@ mod tests {
         assert_ne!(
             tree_snapshot(dir.path()).unwrap().signature,
             first.signature
+        );
+    }
+
+    #[test]
+    fn cached_tree_signature_matches_without_copying_the_file_list() {
+        let dir = temp_ws();
+        write_file(dir.path(), "src/a.txt", "a").unwrap();
+        let first = tree_snapshot(dir.path()).unwrap();
+        assert_eq!(
+            cached_tree_signature(dir.path()).as_deref(),
+            Some(first.signature.as_str())
+        );
+        write_file(dir.path(), "src/b.txt", "b").unwrap();
+        assert_eq!(cached_tree_signature(dir.path()), None);
+        let walked = tree_snapshot(dir.path()).unwrap();
+        assert_ne!(walked.signature, first.signature);
+        assert_eq!(
+            cached_tree_signature(dir.path()).as_deref(),
+            Some(walked.signature.as_str())
         );
     }
 

@@ -82,6 +82,14 @@ impl WorkspaceFiles {
         }
     }
 
+    /// Signature only, when the last local walk is still valid. Remote trees are not cached.
+    pub(crate) fn cached_tree_signature(&self) -> Option<String> {
+        match self {
+            Self::Local { root } => files::cached_tree_signature(root),
+            Self::Remote(_) => None,
+        }
+    }
+
     pub(crate) fn preview(&self, rel: &str) -> Result<FilePreview> {
         match self {
             Self::Local { root } => files::file_preview(root, rel),

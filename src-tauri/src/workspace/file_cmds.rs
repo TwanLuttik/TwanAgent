@@ -17,6 +17,20 @@ pub async fn tree_signature(
 ) -> Result<TreeSnapshot> {
     let files = WorkspaceFiles::open(&state, &workspace)?;
     off_main(move || {
+        // The client already has this signature. Skip cloning the cached path
+        // lists, which the reply would throw away.
+        if let Some(known_sig) = known.as_deref().filter(|sig| !sig.is_empty()) {
+            if let Some(signature) = files.cached_tree_signature() {
+                if signature == known_sig {
+                    return Ok(TreeSnapshot {
+                        signature,
+                        dirs: Vec::new(),
+                        files: Vec::new(),
+                        unchanged: true,
+                    });
+                }
+            }
+        }
         let snap = files.tree()?;
         if known
             .as_deref()

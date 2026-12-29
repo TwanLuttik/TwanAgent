@@ -79,49 +79,77 @@ export function draftMentionSpans(text: string, files: MentionFile[]): MentionSp
   return spans;
 }
 
-const MENTION_LEAD = String.raw`(?:^|[\s([{])`;
-const MENTION_TAIL = String.raw`(?=$|[\s)\]}.,;:!?])`;
-/** One alternation past this is large enough for the JS regex compiler to throw. */
-const MENTION_PATTERN_MAX = 32_000;
+type MentionIndex = Map<string, string>;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const mentionIndex = new WeakMap<readonly MentionFile[], MentionIndex>();
+
+/** Path to display name. Built once per file-list identity, not once per message. */
+function fileMentionIndex(files: readonly MentionFile[]): MentionIndex {
+  const cached = mentionIndex.get(files);
+  if (cached) return cached;
+  const byPath: MentionIndex = new Map();
+  for (const file of files) {
+    const path = file.path.replace(/\\/g, "/");
+    const name = file.name || fileBaseName(file.path);
+    if (!name || !path.includes("/") || byPath.has(path)) continue;
+    byPath.set(path, name);
+  }
+  mentionIndex.set(files, byPath);
+  return byPath;
+}
+
+/** A `.` can be an extension or a sentence. Peel trailing punctuation until the path is known. */
+function mentionName(byPath: MentionIndex, token: string): { name: string; length: number } | null {
+  let end = token.length;
+  while (end > 0) {
+    const path = token.slice(0, end);
+    const name = byPath.get(path);
+    if (name) return { name, length: end };
+    if (!".,;:!?".includes(token[end - 1] ?? "")) return null;
+    end -= 1;
+  }
+  return null;
 }
 
 /**
  * Show a sent file mention as `@name`. The stored prompt keeps the workspace path
  * so the model still sees it; only paths from the mention list are folded.
- * The file list can be every file in the project. Compiling that into one regex
- * throws "regular expression too large" and the chat render takes down the window.
+ * The file list can be every file in the project. Matching the text's own tokens
+ * avoids scanning that list, and compiling it into one regex, on every bubble.
  */
 export function displayFileMentions(text: string, files: MentionFile[]): string {
   if (!text || !files.length || !text.includes("/")) return text;
-  const byPath = new Map<string, string>();
-  for (const file of files) {
-    const path = file.path.replace(/\\/g, "/");
-    const name = file.name || fileBaseName(file.path);
-    if (!name || !path.includes("/") || path.length > text.length || byPath.has(path)) continue;
-    if (!text.includes(path)) continue;
-    byPath.set(path, name);
+  const byPath = fileMentionIndex(files);
+  let out = "";
+  let cursor = 0;
+  let changed = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "/") continue;
+    let start = i;
+    while (start > 0 && isMentionPathChar(text[start - 1] ?? "")) start -= 1;
+    if (start > 0 && !isMentionLead(text[start - 1] ?? "")) continue;
+    let end = i + 1;
+    while (end < text.length && isMentionPathChar(text[end] ?? "")) end += 1;
+    const found = mentionName(byPath, text.slice(start, end));
+    if (!found) continue;
+    changed = true;
+    out += text.slice(cursor, start);
+    out += `@${found.name}`;
+    cursor = start + found.length;
+    i = cursor - 1;
   }
-  if (!byPath.size) return text;
-  const ordered = [...byPath.keys()].sort((a, b) => b.length - a.length);
-  const fold = (source: string, pattern: string) =>
-    source.replace(new RegExp(`(${MENTION_LEAD})(${pattern})${MENTION_TAIL}`, "g"), (full, lead: string, path: string) => {
-      const name = byPath.get(path);
-      return name ? `${lead}@${name}` : full;
-    });
-  const pattern = ordered.map(escapeRegExp).join("|");
-  if (pattern.length <= MENTION_PATTERN_MAX) {
-    try {
-      return fold(text, pattern);
-    } catch {
-      // The compiler can still reject a pattern under the character cap.
-    }
-  }
-  let out = text;
-  for (const path of ordered) out = fold(out, escapeRegExp(path));
+  if (!changed) return text;
+  out += text.slice(cursor);
   return out;
+}
+
+function isMentionLead(ch: string): boolean {
+  return /\s/.test(ch) || ch === "(" || ch === "[" || ch === "{";
+}
+
+function isMentionPathChar(ch: string): boolean {
+  // `.` stays inside the token so `prefs.ts` is one path. Trailing punctuation is peeled later.
+  return ch !== "" && !/[\s()[\]{},;:!?]/.test(ch);
 }
 
 /** Replace each picked `@name` with that file's workspace path. Unpicked mentions stay. */
