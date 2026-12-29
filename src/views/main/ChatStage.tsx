@@ -183,6 +183,9 @@ export function ChatStage() {
   const showTeam = Boolean(captainId) && paneMode === "team";
   const paneShown = paneAvailable && (!paneCollapsed || paneSliding);
 
+  // Conversations sit straight on the window background. Other screens keep their fill.
+  const chatShown = !chatHidden && !browserTab && !(editor.focus === "file" && editor.activePath && opened);
+
   return (
     <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 bg-transparent ${paneShown ? "gap-2" : ""}`}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -257,7 +260,7 @@ export function ChatStage() {
         {isWindows() && !paneShown ? <WindowButtons /> : null}
       </div>
       <div
-        className={`relative z-10 flex min-h-0 flex-1 border border-line/35 bg-canvas ${
+        className={`relative z-10 flex min-h-0 flex-1 border ${chatShown ? "border-transparent bg-transparent" : "border-line/35 bg-canvas"} ${
           paneShown ? "rounded-tl-[12px] rounded-tr-[12px]" : "rounded-tl-[12px]"
         }`}
       >

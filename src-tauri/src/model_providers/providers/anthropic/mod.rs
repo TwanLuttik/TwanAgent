@@ -172,7 +172,8 @@ pub fn claude_model(
 
 /// A chat model id from Anthropic. Dated snapshots (`claude-sonnet-4-5-20250929`) count.
 pub fn is_claude_model(id: &str) -> bool {
-    twanagent_service::anthropic::is_claude_model(id)
+    twanagent_service::registry::find_by_prefix(id)
+        == twanagent_service::registry::ProviderId::Anthropic
 }
 
 pub fn provider_for(id: &str) -> Provider {

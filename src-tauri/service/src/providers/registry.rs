@@ -9,6 +9,8 @@ pub enum ProviderId {
     DeepSeek,
 }
 
+pub use super::custom::{install as install_custom, route as custom_route, CustomRoute};
+
 /// Window to compact against. A chosen size wins. Otherwise the catalog default.
 pub fn budget_window(chosen: u64, model: &str) -> u64 {
     if chosen > 0 {
@@ -23,13 +25,22 @@ pub fn output_reserve(model: &str) -> u64 {
     match find(model) {
         ProviderId::Anthropic => u64::from(super::anthropic::max_tokens_for(model)),
         ProviderId::Minimax => u64::from(super::minimax::max_output_tokens(model)),
-        ProviderId::OpenAi => u64::from(super::openai::MAX_OUTPUT_TOKENS),
-        ProviderId::DeepSeek => u64::from(super::deepseek::MAX_OUTPUT_TOKENS),
+        ProviderId::OpenAi => u64::from(super::custom::output_cap(
+            model,
+            super::openai::MAX_OUTPUT_TOKENS,
+        )),
+        ProviderId::DeepSeek => u64::from(super::custom::output_cap(
+            model,
+            super::deepseek::MAX_OUTPUT_TOKENS,
+        )),
         ProviderId::Xai => 0,
     }
 }
 
 fn catalog_window(model: &str) -> Option<u64> {
+    if let Some(window) = super::custom::context_window(model) {
+        return Some(window);
+    }
     match find(model) {
         ProviderId::Anthropic => super::anthropic::context_window_for(model),
         ProviderId::Minimax => super::minimax::context_window_for(model),
@@ -119,14 +130,23 @@ fn assistant_reply_model(message: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The provider a custom id was tied to, otherwise the one its prefix names.
 pub fn find(model_id: &str) -> ProviderId {
-    if super::minimax::is_minimax_model(model_id) {
+    match super::custom::route(model_id) {
+        Some(route) => route.provider,
+        None => find_by_prefix(model_id),
+    }
+}
+
+/// Routing that ignores custom ids. This is what a server does.
+pub fn find_by_prefix(model_id: &str) -> ProviderId {
+    if super::minimax::has_prefix(model_id) {
         ProviderId::Minimax
-    } else if super::anthropic::is_claude_model(model_id) {
+    } else if super::anthropic::has_prefix(model_id) {
         ProviderId::Anthropic
-    } else if super::openai::is_openai_model(model_id) {
+    } else if super::openai::has_prefix(model_id) {
         ProviderId::OpenAi
-    } else if super::deepseek::is_deepseek_model(model_id) {
+    } else if super::deepseek::has_prefix(model_id) {
         ProviderId::DeepSeek
     } else {
         ProviderId::Xai

@@ -144,6 +144,54 @@ pub fn install_catalog(
     resident::install(id, workspaces, home, Some(catalog))
 }
 
+/// A narrower choice for one captain. `None` keeps everything the project enables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub skills: Option<Vec<String>>,
+    pub connectors: Option<Vec<String>>,
+}
+
+fn scoped(mut prepared: Prepared, scope: &Scope) -> Prepared {
+    let caps = &mut prepared.caps;
+    if let Some(skills) = &scope.skills {
+        caps.skills.retain(|skill| skills.contains(&skill.name));
+        caps.disabled_skills = 0;
+    }
+    if let Some(connectors) = &scope.connectors {
+        prepared.servers.retain(|server| connectors.contains(&server.name));
+        caps.disabled_mcp.clear();
+    }
+    prepared
+}
+
+pub fn install_scoped(
+    id: &str,
+    workspaces: &[PathBuf],
+    home: &Path,
+    catalog: Option<&TurnCatalog>,
+    scope: &Scope,
+) -> Guard {
+    resident::install_from(id, scoped(configured(workspaces, home, catalog), scope))
+}
+
+/// Let a member use the session its captain opened, without connecting again.
+pub fn share(from: &str, to: &str) -> Option<Guard> {
+    resident::share(from.trim(), to.trim())
+}
+
+/// Names of the skills and MCP servers this project enables.
+pub fn available(
+    workspaces: &[PathBuf],
+    home: &Path,
+    catalog: Option<&TurnCatalog>,
+) -> (Vec<String>, Vec<String>) {
+    let prepared = configured(workspaces, home, catalog);
+    (
+        prepared.caps.skills.into_iter().map(|skill| skill.name).collect(),
+        prepared.servers.into_iter().map(|server| server.name).collect(),
+    )
+}
+
 /// Point this thread at a session that was installed elsewhere.
 /// MCP connect runs on a side thread so the transcript can be saved at the same time.
 /// The model call then runs here, and it has to see that session.

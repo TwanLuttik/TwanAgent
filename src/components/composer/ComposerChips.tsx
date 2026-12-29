@@ -3,6 +3,7 @@ import { orderedVoiceTrace } from "../../lib/mic-capture";
 import type { MicDevice } from "../../lib/speech";
 import type { Effort } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
+import { chipStateClass, composerChipClass } from "../ui/styles";
 import { PopChoice, PopMenu } from "./PopMenu";
 
 /** Bars drawn beside the mic. The capture buffer is longer than this. */
@@ -106,13 +107,10 @@ export function ChipSelect({
         title={title}
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
-        className={`flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors duration-150 ease-out hover:bg-wash motion-reduce:transition-none ${
-          open ? "bg-wash text-ink" : "text-muted hover:text-ink"
-        }`}
+        className={`${composerChipClass} ${chipStateClass(open)}`}
       >
-        <Symbol name={chipButtonIcon(title, value)} className="size-3" />
+        <Symbol name={chipButtonIcon(title, value)} className="size-3 opacity-80" />
         <span className="max-w-[132px] truncate">{label}</span>
-        <Symbol name="chevron.down" className="size-2.5 opacity-70" />
       </button>
       <PopMenu open={open} anchor={button} label={title} width={wide ? 280 : 200} onClose={() => setOpen(false)}>
         {items.map((item) => (
@@ -157,11 +155,9 @@ export function PlanToggle({
       aria-pressed={on}
       title={title}
       onClick={onToggle}
-      className={`flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors duration-150 ease-out hover:bg-wash motion-reduce:transition-none ${
-        on ? "bg-accent/15 text-accent" : "text-muted hover:text-ink"
-      }`}
+      className={`${composerChipClass} ${on ? "bg-accent/15 text-accent hover:bg-accent/25" : chipStateClass(false)}`}
     >
-      <Symbol name="doc.fill" className="size-3" />
+      <Symbol name="doc.fill" className={`size-3 ${on ? "" : "opacity-80"}`} />
       <span>Plan</span>
     </button>
   );

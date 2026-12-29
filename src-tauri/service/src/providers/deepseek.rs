@@ -32,6 +32,10 @@ pub fn catalog() -> &'static [(&'static str, &'static str, &'static [&'static st
 
 /// A DeepSeek chat id. `deepseek-` alone stays on xAI. The prefix is lowercase, matching the API.
 pub fn is_deepseek_model(id: &str) -> bool {
+    has_prefix(id) || super::custom::claimed_by(id, super::ProviderId::DeepSeek)
+}
+
+pub(super) fn has_prefix(id: &str) -> bool {
     let Some(rest) = id.trim().strip_prefix("deepseek-") else {
         return false;
     };
@@ -123,7 +127,7 @@ pub fn chat_body(model: &str, effort: Option<&str>, messages: &Value, tools: &Va
         "stream": true,
         "stream_options": { "include_usage": true },
         "messages": api_messages(messages, accepts_images(model)),
-        "max_tokens": MAX_OUTPUT_TOKENS,
+        "max_tokens": super::custom::output_cap(model, MAX_OUTPUT_TOKENS),
         "thinking": { "type": if thinking { "enabled" } else { "disabled" } },
     });
     if let Some(effort) = effort {

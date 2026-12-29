@@ -524,38 +524,42 @@ mod tests {
             archived: false,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         }
     }
 
     #[test]
     fn a_second_reader_sees_frames_written_after_it_started() {
         let root = tempfile::tempdir().unwrap();
-        begin(root.path(), "c1").unwrap();
-        append(root.path(), "c1", &LiveFrame::Delta { text: "Hel".into() }).unwrap();
-        let (first, cursor) = read_since(root.path(), "c1", 0).unwrap();
+        // Tails are shared by the whole process, so each test needs its own id.
+        let id = "second-reader";
+        begin(root.path(), id).unwrap();
+        append(root.path(), id, &LiveFrame::Delta { text: "Hel".into() }).unwrap();
+        let (first, cursor) = read_since(root.path(), id, 0).unwrap();
         assert_eq!(first, vec![LiveFrame::Delta { text: "Hel".into() }]);
-        append(root.path(), "c1", &LiveFrame::Delta { text: "lo".into() }).unwrap();
+        append(root.path(), id, &LiveFrame::Delta { text: "lo".into() }).unwrap();
         append(
             root.path(),
-            "c1",
+            id,
             &LiveFrame::Done {
                 conversation: chat("Hello"),
             },
         )
         .unwrap();
-        let (rest, _) = read_since(root.path(), "c1", cursor).unwrap();
+        let (rest, _) = read_since(root.path(), id, cursor).unwrap();
         assert_eq!(rest[0], LiveFrame::Delta { text: "lo".into() });
         assert!(matches!(rest[1], LiveFrame::Done { .. }));
-        assert!(!active(root.path(), "c1", Duration::from_secs(30)).unwrap());
+        assert!(!active(root.path(), id, Duration::from_secs(30)).unwrap());
     }
 
     #[test]
     fn a_partial_frame_is_not_returned() {
         let root = tempfile::tempdir().unwrap();
-        begin(root.path(), "c1").unwrap();
-        let path = live_path(root.path(), "c1").unwrap();
+        let id = "partial-frame";
+        begin(root.path(), id).unwrap();
+        let path = live_path(root.path(), id).unwrap();
         fs::write(&path, [0, 0, 0, 20]).unwrap();
-        let (frames, cursor) = read_since(root.path(), "c1", 0).unwrap();
+        let (frames, cursor) = read_since(root.path(), id, 0).unwrap();
         assert!(frames.is_empty());
         assert_eq!(cursor, 0);
     }
@@ -563,9 +567,10 @@ mod tests {
     #[test]
     fn begin_drops_the_previous_tail() {
         let root = tempfile::tempdir().unwrap();
-        append(root.path(), "c1", &LiveFrame::Delta { text: "old".into() }).unwrap();
-        begin(root.path(), "c1").unwrap();
-        let (frames, _) = read_since(root.path(), "c1", 0).unwrap();
+        let id = "drops-previous-tail";
+        append(root.path(), id, &LiveFrame::Delta { text: "old".into() }).unwrap();
+        begin(root.path(), id).unwrap();
+        let (frames, _) = read_since(root.path(), id, 0).unwrap();
         assert!(frames.is_empty());
     }
 

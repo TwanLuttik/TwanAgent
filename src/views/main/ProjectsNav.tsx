@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
 import { Button, Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui";
@@ -19,7 +19,9 @@ import type { ConversationSummary } from "../../lib/tauri";
 import type { GitWorktree } from "../../lib/tauri.ts";
 import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, recallWorktreeChat, subscribeWorktreeLists, withLiveWorktreeChats, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeChatsForThreads, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
 import { captainRemovalIds, splitCaptainRows } from "../../lib/captain";
-import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, removeCaptainProfile, subscribeCaptainProfiles, type CaptainIcon } from "../../lib/captain-profile";
+import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, subscribeCaptainProfiles, type CaptainIcon } from "../../lib/captain-profile";
+import { captainBadge } from "../../lib/captain-settings";
+import { captainOverview, deleteCaptainRecord, stopCaptain, subscribeCaptains } from "../../lib/captain-store";
 import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
@@ -520,6 +522,7 @@ export function ProjectsNav({
   }, [captainMenu]);
   const { captains, chats: chatThreads } = splitCaptainRows(threads);
   const captainProfiles = useSyncExternalStore(subscribeCaptainProfiles, loadCaptainProfiles, loadCaptainProfiles);
+  const captainBoard = useSyncExternalStore(subscribeCaptains, captainOverview, captainOverview);
   const captainMarks = captainIcons(captains, captainProfiles).filter((captain) =>
     chatInProjectScope(captain, projectScope),
   );
@@ -608,6 +611,7 @@ export function ProjectsNav({
     const path = captainHome(captain.project);
     try {
       await api.localTurnStop(captain.id).catch(() => undefined);
+      await stopCaptain(captain.id).catch(() => undefined);
       const listed = await api.listConversations(path).catch(() => [] as ConversationSummary[]);
       const known = [
         ...listed,
@@ -621,13 +625,35 @@ export function ProjectsNav({
       }
       const removed = await deleteThread(path, captain.id);
       if (!removed) return;
-      removeCaptainProfile(captain.id);
+      void deleteCaptainRecord(captain.id, path).catch(() => undefined);
       if (captainSettingsTarget()?.id === captain.id) setCaptainSettingsOpen(null);
       setCaptainDeleteTarget(null);
     } finally {
       setDeletingCaptain(false);
     }
   }
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  // The list runs under the dock, so it needs the dock's size to make room for it.
+  useLayoutEffect(() => {
+    const listNode = listRef.current;
+    const dock = dockRef.current;
+    if (!listNode || !dock) return;
+    const measure = () => {
+      const style = getComputedStyle(dock);
+      const height = dock.offsetHeight + (parseFloat(style.marginBottom) || 0);
+      const card = (dock.firstElementChild as HTMLElement | null)?.offsetHeight ?? 0;
+      for (const node of [listNode, dock]) {
+        node.style.setProperty("--dock-height", `${height}px`);
+        node.style.setProperty("--dock-card", `${card}px`);
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <>
@@ -652,12 +678,16 @@ export function ProjectsNav({
         <div className="relative z-20 grid grid-cols-3 gap-1 px-2 pt-1 pb-1">
           {captainMarks.map((captain) => {
             const current = captain.id === activeId;
+            let badge = captainBadge(captainBoard, captain.id);
+            if (badge !== "needs you" && runningTurns[captain.id]) badge = "working";
+            if (current && badge === "unread") badge = "";
+            const label = badge ? `${captain.name} · ${badge}` : captain.name;
             return (
               <button
                 key={captain.id}
                 type="button"
-                title={captain.name}
-                aria-label={captain.name}
+                title={label}
+                aria-label={label}
                 aria-current={current ? "true" : undefined}
                 onClick={() => void openSidebarChat(captain.path, captain.id)}
                 onContextMenu={(event) => {
@@ -668,12 +698,22 @@ export function ProjectsNav({
                   current ? "bg-select" : "hover:bg-wash"
                 }`}
               >
-                <CaptainAvatar
-                  type={captain.avatar}
-                  color={captain.color}
-                  seed={captain.seed}
-                  className="size-8 rounded-full [image-rendering:pixelated]"
-                />
+                <span className="relative flex">
+                  <CaptainAvatar
+                    type={captain.avatar}
+                    color={captain.color}
+                    seed={captain.seed}
+                    className="size-8 rounded-full [image-rendering:pixelated]"
+                  />
+                  {badge ? (
+                    <span
+                      aria-hidden
+                      className={`absolute -top-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-canvas ${
+                        badge === "needs you" ? "bg-warn" : badge === "unread" ? "bg-accent" : "animate-pulse bg-ok"
+                      }`}
+                    />
+                  ) : null}
+                </span>
                 <span className="w-full truncate text-center text-[10px] leading-3 text-muted">{captain.name}</span>
               </button>
             );
@@ -718,7 +758,10 @@ export function ProjectsNav({
           ) : null}
         </div>
       ) : null}
-      <div className="no-scrollbar relative z-10 min-h-0 flex-1 overflow-auto px-2">
+      <div
+        ref={listRef}
+        className={`no-scrollbar relative z-10 min-h-0 flex-1 overflow-auto px-2 ${!projectsOpen && pastChats.length ? "" : "sidebar-under-dock"}`}
+      >
         {sidebarReady ? (
           projectsOpen ? (
             <SidebarProjects
@@ -792,30 +835,35 @@ export function ProjectsNav({
           </div>
         </div>
       ) : null}
-      <div className="relative z-20 mx-2 mb-2 flex flex-col gap-0.5 px-1">
-        <ActivityDock
-          items={visibleActivity}
-          activeId={activeId}
-          runningPreview={(id) => conversationActivityLabel(runningTurns[id]?.activity)}
-          runningStartedAt={(id) => runningTurns[id]?.startedAt ?? 0}
-          onOpen={(path, id) => void openSidebarChat(path, id)}
-        />
-        <button
-          type="button"
-          onClick={openUsage}
-          onMouseEnter={() => setUsageHover(true)}
-          onMouseLeave={() => setUsageHover(false)}
-          className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-[5px] text-left text-[13px] ${
-            showUsage ? "bg-wash-strong text-ink" : "text-ink/90 hover:bg-wash"
-          }`}
-        >
-          <Symbol name="chart.xyaxis.line" className="size-5 shrink-0" />
-          <span>Usage</span>
-          <UsageTeaser refresh={usageTick} hover={usageHover} />
-        </button>
-        <AccountUsageRow refresh={usageTick} />
-        <UpdateNotice />
-        <PortsPill />
+      <div
+        ref={dockRef}
+        className={`relative z-20 mx-2 mb-2 flex shrink-0 flex-col gap-0.5 ${!projectsOpen && pastChats.length ? "mt-2" : "sidebar-dock-float"}`}
+      >
+        <div className="sidebar-dock flex flex-col gap-0.5 p-1.5">
+          <ActivityDock
+            items={visibleActivity}
+            activeId={activeId}
+            runningPreview={(id) => conversationActivityLabel(runningTurns[id]?.activity)}
+            runningStartedAt={(id) => runningTurns[id]?.startedAt ?? 0}
+            onOpen={(path, id) => void openSidebarChat(path, id)}
+          />
+          <button
+            type="button"
+            onClick={openUsage}
+            onMouseEnter={() => setUsageHover(true)}
+            onMouseLeave={() => setUsageHover(false)}
+            className={`flex w-full items-center gap-2 rounded-[10px] px-2 py-[5px] text-left text-[13px] ${
+              showUsage ? "bg-wash-strong text-ink" : "text-ink/90 hover:bg-wash"
+            }`}
+          >
+            <Symbol name="chart.xyaxis.line" className="size-5 shrink-0" />
+            <span>Usage</span>
+            <UsageTeaser refresh={usageTick} hover={usageHover} />
+          </button>
+          <AccountUsageRow refresh={usageTick} />
+          <UpdateNotice />
+          <PortsPill />
+        </div>
         <SidebarFooter
           dev={dev}
           showDocs={showDocs}
@@ -888,7 +936,7 @@ function SidebarFooter({
   onDebug: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2.5 px-0.5 pt-1">
+    <div className="mt-1.5 flex items-center gap-2.5 px-1">
       <div className="flex min-w-0 items-center gap-0.5">
         <DockIcon label="Docs" symbol="book" active={showDocs} onClick={onDocs} />
         {dev ? <DockIcon label="Components" symbol="square.grid.2x2" active={uiKit} onClick={onComponents} /> : null}

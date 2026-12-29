@@ -48,8 +48,27 @@ pub(super) fn install(
     home: &Path,
     catalog: Option<&TurnCatalog>,
 ) -> Guard {
+    install_from(id, configured(workspaces, home, catalog))
+}
+
+pub(super) fn share(from: &str, to: &str) -> Option<Guard> {
+    let map = residents().lock().ok()?;
+    let row = map.get(from)?;
+    row.holders.fetch_add(1, Ordering::Relaxed);
+    let slot = row.slot.clone();
+    drop(map);
+    if let Ok(mut map) = slots().lock() {
+        map.insert(to.to_string(), slot.clone());
+    }
+    super::bind_current(to);
+    Some(Guard {
+        id: to.to_string(),
+        slot,
+    })
+}
+
+pub(super) fn install_from(id: &str, prepared: super::Prepared) -> Guard {
     let id = id.trim();
-    let prepared = configured(workspaces, home, catalog);
     let creds = credential_stamp(&prepared.grok.join("mcp_credentials.json"));
     let key = server_key(&prepared.servers, &creds);
     evict_idle();
@@ -165,10 +184,12 @@ pub(super) fn release(id: &str, slot: &Arc<Mutex<Capabilities>>) {
     let Ok(map) = residents().lock() else {
         return;
     };
-    let Some(row) = map.get(id) else {
-        return;
-    };
-    if Arc::ptr_eq(&row.slot, slot) {
+    // A member may share the session opened for its captain.
+    let row = map
+        .get(id)
+        .filter(|row| Arc::ptr_eq(&row.slot, slot))
+        .or_else(|| map.values().find(|row| Arc::ptr_eq(&row.slot, slot)));
+    if let Some(row) = row {
         row.holders.fetch_sub(1, Ordering::Relaxed);
     }
 }

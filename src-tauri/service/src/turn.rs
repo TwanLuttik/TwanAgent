@@ -178,11 +178,14 @@ struct PermissionHost {
     call_id: Mutex<String>,
     /// Screenshots from the desktop hook, keyed by the tool id that produced them.
     shots: Mutex<HashMap<String, Vec<Value>>>,
+    /// Permission a captain rule set for the call that is running.
+    ruled: Mutex<Option<&'static str>>,
 }
 
 impl ToolHost for PermissionHost {
     fn allow_shell(&self, command: &str) -> bool {
-        match self.permission.as_str() {
+        let ruled = self.ruled.lock().ok().and_then(|slot| *slot);
+        match ruled.unwrap_or(self.permission.as_str()) {
             "approve-all" => true,
             "ask" => {
                 let Some(ask) = &self.ask else {
@@ -281,6 +284,7 @@ pub fn run_scripted_turn(
         extra: None,
         call_id: Mutex::new(String::new()),
         shots: Mutex::new(HashMap::new()),
+        ruled: Mutex::new(None),
     };
     for step in model.steps() {
         match step {
@@ -359,6 +363,11 @@ pub fn run_live_turn_gated(
     gate: Option<&TurnGate>,
     on_event: impl FnMut(TurnEvent),
 ) -> Result<Conversation> {
+    if let Ok(row) = service.get_conversation(request.conversation_id.trim()) {
+        if row.kind == "captain" {
+            return run_captain_turn(service, request, workspace, keys, gate, &row, on_event);
+        }
+    }
     let ask = gate.map(|gate| {
         let cancel = gate.cancel.clone();
         let shell = gate.shell.clone();
@@ -458,6 +467,121 @@ pub fn run_live_turn_gated(
     )
 }
 
+/// One model round for a captain or member on a server, with its brief and tools.
+fn briefed_round(
+    keys: &ProviderKeys,
+    request: &TurnRequest,
+    turn: &crate::captain_runtime::Turn,
+    messages: &[Value],
+    cancel: Option<&AtomicBool>,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<model::Round> {
+    let summary = messages.first().and_then(|m| m.get("content")).and_then(Value::as_str)
+        == Some("Reply with the summary only. Do not call tools.");
+    let (prompt, tools) = if summary {
+        (messages.to_vec(), model::tool_defs())
+    } else {
+        let block = crate::capabilities::prompt_block(request.conversation_id.trim());
+        (
+            crate::captain_runtime::with_brief(messages, turn.brief(), &block),
+            crate::captain_runtime::server_tools(turn),
+        )
+    };
+    model::run_round_with(
+        keys,
+        model_id(request),
+        &request.effort,
+        &request.service_tier,
+        &prompt,
+        &tools,
+        cancel,
+        on_delta,
+    )
+}
+
+/// A server captain turn. On the resident server members run in the background.
+fn run_captain_turn(
+    service: &ProjectService,
+    request: &TurnRequest,
+    workspace: &dyn Workspace,
+    keys: &ProviderKeys,
+    gate: Option<&TurnGate>,
+    row: &Conversation,
+    on_event: impl FnMut(TurnEvent),
+) -> Result<Conversation> {
+    use crate::captain_runtime as runtime;
+    let cancel = gate
+        .map(|gate| gate.cancel.clone())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let background = gate.is_some() && runtime::hosted(&service.data_dir);
+    let mut request = request.clone();
+    let home = service.project.to_string_lossy().into_owned();
+    let turn = runtime::begin(service, row, &home, &mut request, background, cancel.clone())?;
+    let choice = runtime::scope_for(&service.data_dir, &row.id);
+    let roots = [service.project.clone()];
+    let mut session = None;
+    let mut prepare = || {
+        if session.is_none() {
+            session = Some(crate::capabilities::install_scoped(
+                &row.id,
+                &roots,
+                &crate::capabilities::user_home(),
+                None,
+                &choice,
+            ));
+        }
+    };
+    let base = request.clone();
+    let live = &turn;
+    let mut drive_child = |child_id: &str| {
+        let (child, stop) = live.reserve(child_id)?;
+        let started = live.started_text(&child.title);
+        let child_request = TurnRequest { conversation_id: child.id.clone(), ..base.clone() };
+        let keys = keys.clone();
+        let service = service.clone();
+        let caps = crate::capabilities::share(&base.conversation_id, &child.id);
+        let hook = crate::captain_runtime::server_extra(service.clone(), child.id.clone());
+        let files = crate::tools::LocalWorkspace { root: service.project.clone() };
+        let run = move || {
+            let _caps = caps;
+            let mut report = String::new();
+            crate::captain_runtime::run_member(&service, &files, &child, stop.clone(), Some(hook), |member, drive| {
+                report = drive(&mut |messages, on_delta| {
+                    briefed_round(&keys, &child_request, member, messages, Some(&stop), on_delta)
+                })
+                .unwrap_or_else(|err| format!("Error: {err}"));
+            });
+            report
+        };
+        if !background {
+            return Ok(run());
+        }
+        std::thread::spawn(run);
+        Ok(started)
+    };
+    let extra = runtime::server_extra(service.clone(), request.conversation_id.clone());
+    let outcome = run_live_turn_driven(
+        service,
+        &request,
+        workspace,
+        &mut |messages, on_delta| {
+            briefed_round(keys, &request, &turn, messages, Some(&cancel), on_delta)
+        },
+        turn.ask(),
+        Some(extra),
+        Some(cancel.clone()),
+        on_event,
+        Some(&mut prepare),
+        Some(&mut drive_child),
+    );
+    drop(session);
+    turn.finish(
+        cancel.load(Ordering::Relaxed),
+        outcome.as_ref().err().map(|err| err.to_string()),
+    );
+    outcome
+}
+
 pub fn run_live_turn_with(
     service: &ProjectService,
     request: &TurnRequest,
@@ -544,12 +668,27 @@ pub fn run_live_turn_driven(
         extra: extra.clone(),
         call_id: Mutex::new(String::new()),
         shots: Mutex::new(HashMap::new()),
+        ruled: Mutex::new(None),
+    };
+    // Only a live captain or member turn has one. It adds rules, memory, and routines.
+    let scope = match conversation.kind.as_str() {
+        "captain" | "teammate" => crate::captain_runtime::active(id),
+        _ => None,
     };
     let model_name = model_id(request).to_string();
     // No tool-round cap. Compaction bounds context, and the user stops a runaway turn.
     loop {
         if cancelled(&cancel) {
             return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
+        }
+        if scope.as_ref().is_some_and(|scope| scope.over_budget()) {
+            return stop_with_message(
+                service,
+                &mut conversation,
+                &mut saved_len,
+                &mut on_event,
+                "this automatic run reached its step limit.",
+            );
         }
         let folded = compaction.clone();
         match fit_prompt(
@@ -816,6 +955,23 @@ pub fn run_live_turn_driven(
                 });
                 let status = tool_status(&call.name, &call.arguments);
                 on_event(TurnEvent::Status(status.clone()));
+                if let Some(scope) = &scope {
+                    scope.progress(&status);
+                    let ruled = match scope.check(&call.name, &call.arguments) {
+                        Ok(ruled) => ruled,
+                        Err(text) => {
+                            outputs.push(Some(cap_tool_text(&text)));
+                            continue;
+                        }
+                    };
+                    if let Ok(mut slot) = host.ruled.lock() {
+                        *slot = ruled;
+                    }
+                    if let Some(text) = scope.call(&call.name, &call.arguments) {
+                        outputs.push(Some(cap_tool_text(&text)));
+                        continue;
+                    }
+                }
                 if let Some(text) = crate::capabilities::call(
                     request.conversation_id.trim(),
                     &call.name,
@@ -893,11 +1049,13 @@ pub fn run_live_turn_driven(
                     let mut note = |line: &str| {
                         on_event(TurnEvent::Status(command_progress(&status, line)));
                     };
+                    // dispatch only consults the host in ask mode.
+                    let permission = host.ruled.lock().ok().and_then(|slot| *slot).unwrap_or(&request.permission);
                     crate::files::with_command_note(&mut note, || {
                         dispatch(
                             workspace,
                             &host,
-                            &request.permission,
+                            permission,
                             &call.name,
                             &call.arguments,
                         )
@@ -1945,6 +2103,7 @@ mod tests {
                 extra: None,
                 call_id: Mutex::new(String::new()),
                 shots: Mutex::new(HashMap::new()),
+                ruled: Mutex::new(None),
             };
             crate::tools::dispatch(
                 &workspace,
@@ -2103,6 +2262,7 @@ mod tests {
                 archived: false,
                 instructions: String::new(),
                 parent_id: None,
+                provider_account: None,
             })
             .unwrap();
     }

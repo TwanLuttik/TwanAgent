@@ -34,7 +34,7 @@ import { CommandRunPill } from "./CommandRunPill";
 import { ContextUsageChip, ContextUsageReadout } from "./ContextUsageChip";
 import { PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
-import { composerShellClass } from "./ui/styles";
+import { composerIconClass, composerShellClass } from "./ui/styles";
 import { TodoSteps } from "./TodoSteps";
 import { ChipSelect, MicSelect, PlanToggle, VoiceWave } from "./composer/ComposerChips";
 import { MentionField, MentionMenu, type MentionMenuRow } from "./composer/MentionField";
@@ -652,12 +652,9 @@ export function Composer({
         className={`relative box-border outline-none ${
           thread
             ? "border-0 bg-transparent shadow-none"
-            : `border-0 bg-panel shadow-[inset_0_0_0_1px_var(--composer-edge)] [--composer-edge:color-mix(in_srgb,var(--color-line)_35%,transparent)] ${
-                dragOver
-                  ? "[--composer-edge:color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
-                  : "has-[[data-composer-input]:focus]:[--composer-edge:color-mix(in_srgb,var(--color-accent)_45%,transparent)]"
-              } ${composerShellClass}`
+            : `border-0 ${composerShellClass}`
         }`}
+        data-drag-over={dragOver ? "" : undefined}
         onDragEnter={onDragEnter}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
@@ -689,7 +686,7 @@ export function Composer({
           <ContextUsageChip usage={usage} windowSize={usageWindow} />
         ) : null}
         {images.length ? (
-          <div className={compact ? "px-3.5 pt-2.5" : "px-4 pt-3"}>
+          <div className={thread || compact ? "px-4 pt-3" : "px-5 pt-4"}>
             <PromptImages
               images={images}
               onRemove={
@@ -705,7 +702,7 @@ export function Composer({
           </div>
         ) : null}
         {dragOver ? (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[inherit] bg-panel/80 text-[13px] text-ink">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[inherit] bg-panel/85 text-[13px] text-ink backdrop-blur-sm">
             Drop files
           </div>
         ) : null}
@@ -724,6 +721,7 @@ export function Composer({
           files={mentionFiles}
           projects={mentionProjects}
           compact={compact}
+          thread={thread}
           area={area}
           mirror={mirror}
           placeholder={placeholder}
@@ -745,7 +743,7 @@ export function Composer({
           }}
           onMouseLeave={() => setUsageHover(false)}
         />
-        <div className={`flex items-center gap-0.5 ${thread ? "px-2 pb-2.5" : compact ? "px-1.5 pb-1.5" : "px-2 pb-2"}`}>
+        <div className={`flex items-center gap-0.5 ${thread ? "px-2 pb-2.5" : "px-2 pb-2"}`}>
           {thread ? (
             <>
               <input
@@ -787,7 +785,7 @@ export function Composer({
               aria-label="Add photos"
               title="Add photos"
               onClick={pickImages}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
+              className={`${composerIconClass} text-muted hover:bg-wash hover:text-ink`}
             >
               <Symbol name="plus" className="size-3.5" />
             </button>
@@ -861,7 +859,7 @@ export function Composer({
           {!showProject && workspace && showWorkspaceName ? (
             <span
               title={workspace}
-              className="pointer-events-none max-w-[9rem] select-none truncate px-1.5 text-[11px] text-muted"
+              className="pointer-events-none max-w-[9rem] select-none truncate px-1.5 text-[11px] text-muted/80"
             >
               {isGlobalCaptainHome(workspace)
                 ? "No project"
@@ -898,11 +896,11 @@ export function Composer({
               disabled={transcribing}
               aria-label={recording ? "Stop dictation" : "Dictate"}
               title={recording ? "Stop dictation" : transcribing ? "Transcribing" : "Dictate. Right-click to choose a microphone."}
-              className={`flex shrink-0 cursor-pointer items-center justify-center disabled:opacity-60 ${
+              className={
                 thread
-                  ? "size-8 rounded-[8px] bg-accent text-on-accent hover:bg-accent-hover"
-                  : `size-7 rounded-md hover:bg-wash ${recording ? "text-accent" : "text-muted hover:text-ink"}`
-              }`}
+                  ? "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[8px] bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-60"
+                  : `${composerIconClass} disabled:opacity-60 ${recording ? "bg-accent/15 text-accent" : "text-muted hover:bg-wash hover:text-ink"}`
+              }
             >
               <Symbol name={recording ? "mic.fill" : "mic"} className="size-3.5" />
             </button>
@@ -930,7 +928,7 @@ export function Composer({
               onClick={onStop}
               aria-label="Stop"
               title="Stop"
-              className="ml-0.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-err text-white hover:bg-err/90"
+              className={`${composerIconClass} ml-0.5 bg-err/15 text-err hover:bg-err hover:text-white`}
             >
               <Symbol name="stop.fill" className="size-2.5" />
             </button>
@@ -941,7 +939,7 @@ export function Composer({
             disabled={!canSend}
             aria-label={busy ? "Queue" : "Send"}
             title={busy ? "Queue" : "Send"}
-            className="ml-0.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:cursor-default disabled:bg-wash-strong disabled:text-muted disabled:opacity-70"
+            className={`${composerIconClass} ml-0.5 bg-accent text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_4px_12px_-4px_var(--color-accent)] hover:bg-accent-hover disabled:bg-wash disabled:text-muted/70 disabled:shadow-none`}
           >
             <Symbol name="arrow.up" className="size-3.5" />
           </button>
@@ -953,7 +951,7 @@ export function Composer({
       ) : null}
       </div>
       {!thread && (onOpenWorktree || (showServer && onRunServer)) ? (
-        <div className="mt-1 flex items-center gap-2 px-1">
+        <div className="mt-1 flex items-center gap-2 px-2.5">
           <div className="min-w-0 flex-1">
             {onOpenWorktree ? (
               <WorktreeBar

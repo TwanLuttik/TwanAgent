@@ -69,7 +69,46 @@ function profilesFrom(raw: string): CaptainProfile[] {
   return profiles.length ? profiles : EMPTY;
 }
 
+/** Cache of the profiles stored by the app. Null until that store is connected. */
+let connected: CaptainProfile[] | null = null;
+
+/** Serve this list from now on. Identical lists keep the same array. */
+export function mirrorCaptainProfiles(next: CaptainProfile[]): void {
+  if (connected && JSON.stringify(connected) === JSON.stringify(next)) return;
+  connected = next.length ? next : EMPTY;
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(CAPTAIN_PROFILES_EVENT));
+}
+
+/** Profiles an older version left in this browser profile. */
+export function legacyCaptainProfiles(): CaptainProfile[] {
+  return profilesFrom(storedProfiles());
+}
+
+export function dropLegacyCaptainProfiles(): void {
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    // Importing twice is harmless.
+  }
+}
+
+export function profileFromStored(row: {
+  id: string;
+  name: string;
+  home: string;
+  avatar: string;
+  color: string;
+  seed: number;
+}): CaptainProfile | null {
+  return readProfile({
+    ...row,
+    avatar: AVATARS.has(row.avatar as CaptainAvatarType) ? row.avatar : "wave",
+    project: isGlobalCaptainHome(row.home ?? "") ? "" : row.home,
+  });
+}
+
 export function loadCaptainProfiles(): CaptainProfile[] {
+  if (connected) return connected;
   const raw = storedProfiles();
   if (raw === cachedRaw) return cached;
   cachedRaw = raw;
@@ -91,6 +130,10 @@ export function removeCaptainProfile(id: string): CaptainProfile[] {
 }
 
 function storeProfiles(next: CaptainProfile[]): CaptainProfile[] {
+  if (connected) {
+    mirrorCaptainProfiles(next);
+    return connected;
+  }
   const raw = JSON.stringify(next);
   try {
     localStorage.setItem(KEY, raw);

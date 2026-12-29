@@ -9,7 +9,7 @@ import { installDocumentScrollLock } from "./lib/document-scroll";
 import { installOverlayScroll } from "./lib/overlay-scroll";
 import { applyFileHoverCard, applySpaceCorner, loadFileHoverCard, loadSpaceCorner } from "./lib/prefs";
 import { applyStoredTheme, applyTheme, loadTheme, markAgentsShell, serializeTheme, setTheme, themeForShell, THEME_SETTING_KEY } from "./lib/theme";
-import { getAppSetting, microphoneInfo, setAppSetting } from "./lib/tauri";
+import { customModels, getAppSetting, microphoneInfo, setAppSetting } from "./lib/tauri";
 import { AppProvider } from "./state/app-state";
 
 const bootTheme = themeForShell(
@@ -45,12 +45,17 @@ installDocumentScrollLock();
 const root = document.querySelector("#app");
 if (!root) throw new Error("#app missing");
 
-createRoot(root).render(
-  <StrictMode>
-    <AppProvider>
-      <AppBoundary>
-        <App />
-      </AppBoundary>
-    </AppProvider>
-  </StrictMode>,
-);
+// Provider lookups are synchronous, so custom model routes load before the first render.
+void customModels()
+  .catch(() => undefined)
+  .finally(() => {
+    createRoot(root).render(
+      <StrictMode>
+        <AppProvider>
+          <AppBoundary>
+            <App />
+          </AppBoundary>
+        </AppProvider>
+      </StrictMode>,
+    );
+  });

@@ -2,6 +2,7 @@
 //! Reloading the window, or a React crash that remounts it, leaves the turn running.
 //! The new page asks which turns are still going and keeps painting their events.
 
+pub mod captains;
 mod context;
 mod drive;
 pub mod inspect;
@@ -166,11 +167,18 @@ pub fn local_turns() -> Vec<LocalTurnInfo> {
 pub fn local_turn_stop(conversation_id: String) {
     // Members keep running after the lead's turn ends. Stop still reaches them.
     twanagent_service::captain::stop_members(&conversation_id);
-    let Some(turn) = turns()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&conversation_id).cloned())
-    else {
+    twanagent_service::captain_runtime::user_stopped(&conversation_id);
+    cancel_turn(conversation_id);
+}
+
+/// Live state of background members, so their rounds keep the captain's login.
+fn member_turns() -> &'static Mutex<HashMap<String, Arc<LiveTurn>>> {
+    static MEMBERS: OnceLock<Mutex<HashMap<String, Arc<LiveTurn>>>> = OnceLock::new();
+    MEMBERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cancel_turn(conversation_id: String) {
+    let Some(turn) = live(&conversation_id) else {
         return;
     };
     turn.cancel.store(true, Ordering::Relaxed);
@@ -249,13 +257,17 @@ pub fn local_turn_plan(
 }
 
 fn live(id: &str) -> Option<Arc<LiveTurn>> {
-    turns().lock().ok().and_then(|map| map.get(id).cloned())
+    turns()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(id).cloned())
+        .or_else(|| member_turns().lock().ok()?.get(id).cloned())
 }
 
 /// True while that chat's turn is still in this process. A second start would cancel it.
 pub(crate) fn turn_is_running(id: &str) -> bool {
     let id = id.trim();
-    !id.is_empty() && live(id).is_some()
+    !id.is_empty() && turns().lock().is_ok_and(|map| map.contains_key(id))
 }
 
 /// Start the turn and return. Events arrive on `dev-local-turn` until `idle`.
@@ -278,39 +290,65 @@ pub async fn local_turn_start(
     Ok(())
 }
 
-/// Register the turn, then run it off this thread. Safe to call from a turn that is already running.
-pub(crate) fn spawn_local_turn(
-    app: &AppHandle,
-    data_dir: &Path,
-    workspace: &Path,
-    request: LocalTurnStart,
-) {
-    let id = request.conversation_id.trim().to_string();
-    if id.is_empty() {
-        return;
-    }
-    if let Some(old) = live(&id) {
-        old.cancel.store(true, Ordering::Relaxed);
-    }
-    let live_turn = Arc::new(LiveTurn {
+fn new_live(workspace: &Path, cancel: Arc<AtomicBool>, service_tier: &str, account: &str) -> Arc<LiveTurn> {
+    Arc::new(LiveTurn {
         workspace: workspace.to_path_buf(),
         started_at: epoch_ms(),
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel,
         shell: Mutex::new(Vec::new()),
         plan: Mutex::new(Vec::new()),
         children: Mutex::new(Vec::new()),
         child_streams: Mutex::new(Vec::new()),
         commands: Mutex::new(Vec::new()),
-        service_tier: request.service_tier.trim().to_string(),
-        provider_account: chat_account(&request.provider_account),
+        service_tier: service_tier.trim().to_string(),
+        provider_account: chat_account(account),
         saved_len: AtomicUsize::new(0),
-    });
+    })
+}
+
+/// Register the turn, then run it off this thread. Safe to call from a turn that is already running.
+pub(crate) fn spawn_local_turn(
+    app: &AppHandle,
+    data_dir: &Path,
+    workspace: &Path,
+    mut request: LocalTurnStart,
+) {
+    let id = request.conversation_id.trim().to_string();
+    if id.is_empty() {
+        return;
+    }
+    // The composer's effort, window, speed, and login belong to the model it chose.
+    if let Some(own) = twanagent_service::captain_db::get(data_dir, &id)
+        .ok()
+        .flatten()
+        .map(|owner| owner.settings.model)
+        .filter(|own| !own.is_empty() && own != request.model.trim())
+    {
+        use crate::model_providers::registry::find;
+        if find(&own) != find(request.model.trim()) {
+            request.effort.clear();
+            request.service_tier.clear();
+            request.provider_account.clear();
+        }
+        request.context_window = None;
+        request.model = own;
+    }
+    if let Some(old) = live(&id) {
+        old.cancel.store(true, Ordering::Relaxed);
+    }
+    let live_turn = new_live(
+        workspace,
+        Arc::new(AtomicBool::new(false)),
+        &request.service_tier,
+        &request.provider_account,
+    );
     if let Ok(mut map) = turns().lock() {
         map.insert(id.clone(), live_turn.clone());
     }
     let app_for_turn = app.clone();
     let data_dir = data_dir.to_path_buf();
     let workspace = workspace.to_path_buf();
+    let background = request.messages.is_empty();
     tauri::async_runtime::spawn_blocking(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             service_turn::run(&app_for_turn, &data_dir, &workspace, &request, &live_turn)
@@ -322,6 +360,13 @@ pub(crate) fn spawn_local_turn(
                 .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_string()))
                 .unwrap_or_else(|| "the turn stopped unexpectedly".into());
             emit(&app_for_turn, &id, "error", Some(text), None, None);
+        }
+        // A background turn that failed before it began must not stay marked busy.
+        if background
+            && live(&id).is_some_and(|slot| Arc::ptr_eq(&slot, &live_turn))
+            && twanagent_service::captain_db::get(&data_dir, &id).ok().flatten().is_some_and(|c| c.busy)
+        {
+            let _ = twanagent_service::captain_db::set_busy(&data_dir, &id, false);
         }
         emit(&app_for_turn, &id, "idle", None, None, None);
         if let Ok(mut map) = turns().lock() {
@@ -524,6 +569,24 @@ fn merge_captain_transcript(stored: &[Value], client: &[Value]) -> Vec<Value> {
         return extend_with_stored_prefix(stored, client);
     }
     let mut merged = stored[..common].to_vec();
+    // An automatic turn the window had not seen is kept whole.
+    let unseen_auto = stored[common..].iter().any(|row| {
+        matches!(
+            row.get("author_kind").and_then(Value::as_str),
+            Some("wake" | "routine" | "handoff")
+        )
+    });
+    if unseen_auto {
+        merged.extend_from_slice(&stored[common..]);
+        if let Some(row) = client.last() {
+            if row.get("role").and_then(Value::as_str) == Some("user")
+                && !stored[common..].iter().any(|have| same_transcript_row(have, row))
+            {
+                merged.push(row.clone());
+            }
+        }
+        return merged;
+    }
     for row in &stored[common..] {
         if row.get("author_kind").and_then(Value::as_str) == Some("teammate") {
             merged.push(row.clone());

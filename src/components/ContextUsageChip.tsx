@@ -8,9 +8,9 @@ const TONE_TEXT: Record<UsageTone, string> = {
 };
 
 const TONE_FILL: Record<UsageTone, string> = {
-  ok: "bg-accent",
-  warn: "bg-warn",
-  high: "bg-err",
+  ok: "from-accent/10 to-accent",
+  warn: "from-warn/10 to-warn",
+  high: "from-err/10 to-err",
 };
 
 export function ContextUsageChip({
@@ -23,9 +23,13 @@ export function ContextUsageChip({
   const snap = contextUsageSnapshot(usage, windowSize);
 
   return (
-    <div className="pointer-events-none absolute -inset-px z-10 overflow-hidden rounded-[inherit]" aria-hidden>
+    // The track runs along the straight part of the top edge, clear of the rounded corners.
+    <div className="pointer-events-none absolute inset-x-5 top-0 z-10" aria-hidden>
       {snap.percent > 0 ? (
-        <div className={`h-[2px] ${TONE_FILL[snap.tone]}`} style={{ width: `${snap.percent}%` }} />
+        <div
+          className={`h-[2px] min-w-3 rounded-full bg-linear-to-r ${TONE_FILL[snap.tone]}`}
+          style={{ width: `${snap.percent}%` }}
+        />
       ) : null}
     </div>
   );
@@ -72,7 +76,7 @@ export function ContextUsageReadout({
 
   return (
     <div
-      className={`pointer-events-none absolute top-2 right-8 z-10 transition-opacity duration-150 ${
+      className={`pointer-events-none absolute top-1.5 right-3 z-10 rounded-full bg-panel px-2 py-1 leading-none transition-opacity duration-150 ${
         expanded ? "opacity-100" : "opacity-0"
       }`}
       role="status"

@@ -16,7 +16,7 @@ import * as api from "../../lib/tauri";
 import type { AgentServer } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
 import { Button } from "../ui/button";
-import { fieldClass, menuItemClass, menuSurfaceClass } from "../ui/styles";
+import { chipStateClass, composerChipClass, fieldClass, menuItemClass, menuSurfaceClass } from "../ui/styles";
 import { menuFixedStyle, MODEL_MENU_EASE, readMenuAnchor, sameMenuAnchor, scrollMenuRow, type MenuAnchor } from "./menuEase";
 
 const LOCAL = "local";
@@ -143,13 +143,11 @@ export function ProjectSelect({
             return true;
           });
         }}
-        className={`flex w-full cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[11px] hover:bg-wash ${
-          open ? "bg-wash text-ink" : "text-muted hover:text-ink"
-        }`}
+        className={`${composerChipClass} w-full ${chipStateClass(open)}`}
       >
-        <Symbol name={hereRemote ? "server.rack" : "desktopcomputer"} className="size-3 shrink-0" />
+        <Symbol name={hereRemote ? "server.rack" : "desktopcomputer"} className="size-3 shrink-0 opacity-80" />
         <span className="min-w-0 flex-1 truncate text-left">{label}</span>
-        <Symbol name="chevron.down" className="size-2.5 shrink-0 opacity-70" />
+        <Symbol name="chevron.down" className="size-2.5 shrink-0 opacity-50" />
       </button>
       {open && anchor
         ? createPortal(

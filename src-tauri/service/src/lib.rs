@@ -6,6 +6,9 @@
 
 pub mod capabilities;
 pub mod captain;
+pub mod captain_db;
+pub mod captain_routines;
+pub mod captain_runtime;
 mod codec;
 pub mod compact;
 mod error;
@@ -337,6 +340,7 @@ pub fn serve_once(service: &ProjectService, keys: &KeyFile) -> Result<()> {
 /// The resident server. Stdin frames name the project. Turns publish on the socket this process bound.
 pub fn serve_resident(data_dir: &Path, keys: &KeyFile) -> Result<()> {
     host::start(data_dir);
+    captain_runtime::start_server(data_dir);
     let stdin = std::io::stdin();
     let mut input = std::io::BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
@@ -349,6 +353,7 @@ pub fn serve_resident_fifo(data_dir: &Path, keys: &KeyFile, fifo: &Path) -> Resu
     private_dir(data_dir);
     // Samples land before a client asks, so the card can read history instead of waiting on a probe.
     host::start(data_dir);
+    captain_runtime::start_server(data_dir);
     if !fifo.exists() {
         let made = std::process::Command::new("mkfifo").arg(fifo).status();
         if !made.map(|status| status.success()).unwrap_or(false) {
@@ -409,6 +414,7 @@ mod tests {
             archived: false,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         }
     }
 

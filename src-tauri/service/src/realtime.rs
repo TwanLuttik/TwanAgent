@@ -287,18 +287,19 @@ fn answer_hello(id: u64, value: &serde_json::Value) {
         );
         return;
     }
+    // Queue the answer under the lock, so no push can arrive before it.
     if let Ok(mut hub) = hub().lock() {
+        let _ = sender.send(
+            serde_json::json!({
+                "type": "hello",
+                "version": SOCKET_VERSION,
+            })
+            .to_string(),
+        );
         if let Some(conn) = hub.subs.get_mut(&id) {
             conn.all = true;
         }
     }
-    let _ = sender.send(
-        serde_json::json!({
-            "type": "hello",
-            "version": SOCKET_VERSION,
-        })
-        .to_string(),
-    );
     for (chat, text) in active_resumes(&root) {
         let _ = sender.send(with_conversation_id(&text, &chat));
     }
@@ -621,6 +622,7 @@ mod tests {
                     archived: false,
                     instructions: String::new(),
                     parent_id: None,
+                    provider_account: None,
                 },
             },
         )
@@ -697,7 +699,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            let reply = next_socket_json(&mut socket).await;
+            let reply = next_own_json(&mut socket, |value| value.get("id").is_some()).await;
             assert_eq!(reply["id"], "r1");
             assert_eq!(reply["frame"]["type"], "host_stats");
         });
@@ -735,7 +737,7 @@ mod tests {
             let hello = next_socket_json(&mut socket).await;
             assert_eq!(hello["type"], "hello");
             publish("chat-9", &LiveFrame::Delta { text: "Hi".into() });
-            let push = next_socket_json(&mut socket).await;
+            let push = next_own_json(&mut socket, |value| value["watch"] == "chat-9").await;
             assert_eq!(push["type"], "delta");
             assert_eq!(push["conversation_id"], "chat-9");
             assert_eq!(push["text"], "Hi");
@@ -745,6 +747,21 @@ mod tests {
     fn socket_test_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    /// The hub is shared by the process, so skip pushes from tests running alongside.
+    async fn next_own_json(
+        socket: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        own: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        loop {
+            let value = next_socket_json(socket).await;
+            if own(&value) {
+                return value;
+            }
+        }
     }
 
     async fn next_socket_json(

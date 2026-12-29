@@ -8,6 +8,7 @@ export type CaptainSettingsTarget = {
   avatar: CaptainAvatarType;
   color: string;
   seed: number;
+  tab?: "routines" | "memory";
 };
 
 let open = false;

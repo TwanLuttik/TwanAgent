@@ -36,6 +36,7 @@ pub fn prompt_frame(turn: &HostedTurn) -> Result<ClientFrame> {
     if conversation_id.is_empty() {
         return Err(Error::Other("conversation id is empty".into()));
     }
+    crate::model_providers::custom::check_server_route(&turn.model)?;
     Ok(ClientFrame::SubmitPrompt(TurnRequest {
         conversation_id: conversation_id.to_string(),
         prompt: prompt.to_string(),

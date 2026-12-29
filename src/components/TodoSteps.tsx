@@ -21,11 +21,11 @@ export function TodoSteps({
 
   return (
     <div
-      className={`relative ${compact ? "px-3.5" : "px-4"}`}
+      className={`relative ${compact ? "px-4" : "px-5"}`}
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
     >
-      <div className={`flex items-center gap-2.5 ${compact ? "py-2" : "py-2.5"}`}>
+      <div className={`flex items-center gap-2.5 border-b border-ink/[0.07] ${compact ? "py-2" : "py-2.5"}`}>
         <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" aria-hidden>
           {todos.map((todo) => (
             <TodoBubble key={todo.id} status={todo.status} />
@@ -72,10 +72,10 @@ function TodoBubble({ status }: { status: TodoStatus }) {
         done
           ? "border-accent bg-accent text-on-accent"
           : cancelled
-            ? "border-line/70 bg-wash text-muted"
+            ? "border-transparent bg-wash text-muted"
             : active
               ? "border-accent bg-accent/20 text-accent"
-              : "border-line/80 bg-panel text-transparent"
+              : "border-ink/20 bg-transparent text-transparent"
       }`}
     >
       {done || cancelled ? <Symbol name="checkmark" className="size-2" /> : null}

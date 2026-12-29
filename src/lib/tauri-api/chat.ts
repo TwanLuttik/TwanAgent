@@ -176,9 +176,21 @@ export function onConversationCreated(fn: (ev: ConversationCreated) => void): Pr
   return listen<ConversationCreated>("dev-conversation-created", (ev) => fn(ev.payload));
 }
 
+type ChatPrompted = { id: string; workspace: string; captain?: boolean };
+
 /** Another chat was given a prompt and its turn has started. */
-export function onChatPrompted(fn: (ev: { id: string; workspace: string }) => void): Promise<UnlistenFn> {
-  return listen<{ id: string; workspace: string }>("dev-chat-prompted", (ev) => fn(ev.payload));
+export function onChatPrompted(fn: (ev: ChatPrompted) => void): Promise<UnlistenFn> {
+  return listen<ChatPrompted>("dev-chat-prompted", (ev) => fn(ev.payload));
+}
+
+/** Any captain action. `workspace` is the captain's home; the app routes it to the owning machine. */
+export function captainControl<T>(workspace: string, request: { op: string } & Record<string, unknown>): Promise<T> {
+  return invoke<T>("captain_control", { workspace, request });
+}
+
+/** A captain on this machine changed. */
+export function onCaptainsChanged(fn: (id: string) => void): Promise<UnlistenFn> {
+  return listen<string>("dev-captains", (ev) => fn(ev.payload));
 }
 
 export function webSearch(streamId: string, argumentsJson: string): Promise<string> {

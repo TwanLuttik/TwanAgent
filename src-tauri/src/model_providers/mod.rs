@@ -13,6 +13,7 @@
 pub mod accounts;
 pub mod catalog;
 pub mod cli_update;
+pub mod custom;
 pub mod event;
 pub mod providers;
 pub mod registry;

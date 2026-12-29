@@ -62,7 +62,7 @@ pub async fn list_models(
     rows.extend(super::minimax::catalog_models(data_dir, minimax).await);
     rows.extend(super::openai::openai_models());
     rows.extend(super::deepseek::deepseek_models());
-    rows
+    super::custom::merge(data_dir, rows)
 }
 
 #[cfg(test)]

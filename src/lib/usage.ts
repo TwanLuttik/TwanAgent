@@ -1,5 +1,5 @@
 import { folderName, projectKey } from "./core.ts";
-import { providerFor } from "./provider.ts";
+import { customModel, providerFor } from "./provider.ts";
 
 export type UsageRange = "24h" | 7 | 30 | 90;
 
@@ -289,7 +289,7 @@ const MODEL_NAMES: Record<string, string> = {
 export function formatModelName(model: string): string {
   const id = model.trim();
   if (!id) return "Unknown model";
-  return MODEL_NAMES[id.toLowerCase()] ?? id;
+  return customModel(id)?.name || (MODEL_NAMES[id.toLowerCase()] ?? id);
 }
 
 /** Stable swatch index so the same model keeps the same color across charts. */

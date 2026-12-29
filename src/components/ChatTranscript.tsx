@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { letteredChoice, type LetteredChoice } from "../lib/lettered-choice";
 import { loadDesignV2, subscribePrefs } from "../lib/prefs";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -28,6 +28,7 @@ import { visibleReplyModel } from "../lib/turn-prompt";
 import { formatModelName } from "../lib/usage";
 import { isProviderRetryStatus } from "../lib/turn";
 import { subagentOpenId, type SubagentRecord, type SubagentRun } from "../lib/subagent";
+import { PinnedPromptCard, PinnedPromptSlot } from "./PinnedPrompt";
 import { RunningElapsed } from "./RunningElapsed";
 import { ThinkingTrace } from "./ThinkingTrace";
 
@@ -259,22 +260,52 @@ export function ActivityStatus({ label, startedAt }: { label: string; startedAt?
 
 export function DropImagesHint() {
   return (
-    <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] bg-canvas/80 text-[14px] text-ink">
+    <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] bg-sidebar/80 text-[14px] text-ink">
       Drop files
     </div>
   );
 }
 
-/**
- * Sticks the user message while the rest of the turn scrolls under it.
- * The fade is in flow. Hanging it past the header painted a shadow across the first tool row.
- */
-function StickyTurnHeader({ children }: { children: ReactNode }) {
+type UserMessage = { text: string; images?: ChatImage[]; mentionFiles?: MentionFile[] };
+
+/** The user message stays in flow. Once it scrolls away, a compact copy floats
+ * over the rest of the turn, so its size never moves the transcript. */
+function StickyTurnHeader(message: UserMessage) {
   return (
-    <div className="sticky top-0 z-10 -mx-1">
-      <div className="bg-canvas/95 px-1 pt-1 pb-2 backdrop-blur-[2px]">{children}</div>
-      <div className="pointer-events-none h-3 bg-gradient-to-b from-canvas/95 to-transparent" aria-hidden />
-    </div>
+    <>
+      <div className="pt-1">
+        <UserBubble {...message} />
+      </div>
+      <PinnedPromptSlot>{(shown, leave) => <PinnedPrompt {...message} shown={shown} onJump={leave} />}</PinnedPromptSlot>
+      <div className="h-5" aria-hidden />
+    </>
+  );
+}
+
+function PinnedPrompt({ text, images, mentionFiles, shown, onJump }: UserMessage & { shown: boolean; onJump: () => void }) {
+  const mentionProjects = useMentionProjects();
+  const full = displayProjectMentions(displayFileMentions(text, mentionFiles ?? []), mentionProjects).trim();
+  const count = images?.length ?? 0;
+  if (!full && !count) return null;
+  const parts = imageTextParts(full, images ?? []);
+  const preview = full ? full.slice(0, 240).replace(/\s+/g, " ") : count === 1 ? "Image" : "Images";
+  return (
+    <PinnedPromptCard shown={shown} preview={preview} images={count} onJump={onJump}>
+      <div className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${full ? "" : "hidden"}`}>
+        {parts.map((part, index) =>
+          part.image ? (
+            <ImageToken key={index} token={part.text} images={images} />
+          ) : (
+            <MentionText key={index} text={part.text} projects={mentionProjects} />
+          ),
+        )}
+      </div>
+      {count && images ? (
+        <div className={full ? "pt-2.5 pb-1" : "pb-1"}>
+          <PromptImages images={images} />
+        </div>
+      ) : null}
+    </PinnedPromptCard>
   );
 }
 
@@ -747,9 +778,7 @@ function TranscriptTurn({
   return (
     <div className="mb-4">
       {turn.user ? (
-        <StickyTurnHeader>
-          <UserBubble text={turn.user.content} images={turn.user.images} mentionFiles={mentionFiles} />
-        </StickyTurnHeader>
+        <StickyTurnHeader text={turn.user.content} images={turn.user.images} mentionFiles={mentionFiles} />
       ) : null}
       {turn.rest.map((item, i) => {
         const index = userOffset + i;

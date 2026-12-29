@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { McpDock } from "../../components/McpDock";
+import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { SkillDock } from "../../components/SkillDock";
 import { ConversationDocks } from "../../components/SubagentDock";
 import { ActivityStatus, ChatTranscript, DropImagesHint, PendingUserMessage } from "../../components/ChatTranscript";
@@ -140,7 +141,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         </ConversationDocks>
         {fileDrag === activeId ? <DropImagesHint /> : null}
         {showingTranscript && subagentParent ? (
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-canvas from-65% to-transparent pb-4">
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-30">
             <div className="mx-auto w-full min-w-0 max-w-[720px] px-6 pt-3">
               <SubagentCrumb
                 parentTitle={parentTitle}
@@ -152,7 +153,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         ) : null}
         <div
           ref={scroller}
-          className="chat-scroll no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
+          className={`chat-scroll chat-fade no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none] ${showingTranscript && subagentParent ? "chat-fade-top" : ""}`}
         >
           <motion.div
             key={showingTranscript ? transcriptId : activeId || "empty"}
@@ -253,6 +254,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
             <StreamBottomPad composerPad={composerPad} centeredWithoutStream={centeredWithoutStream} />
           </motion.div>
         </div>
+        <PinnedPromptHost />
         {pendingPlan ? (
           <PlanApproval
             prompt={pendingPlan.prompt}
@@ -282,8 +284,13 @@ function StreamBottomPad({
   centeredWithoutStream: boolean;
 }) {
   const centered = useComposerCentered(centeredWithoutStream);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (ref.current) return fadeChatBehindComposer(ref.current, centered ? 0 : composerPad);
+  }, [centered, composerPad]);
   return (
     <div
+      ref={ref}
       data-chat-pad=""
       data-chat-pad-mode={centered ? "center" : "dock"}
       style={{ paddingBottom: centered ? 24 : composerPad }}
@@ -373,35 +380,30 @@ function StreamComposerDock({
       }}
       className="pointer-events-none absolute inset-x-0 z-10"
     >
-      <ComposerDockChrome fade={!composerCentered}>{children}</ComposerDockChrome>
+      <ComposerDockChrome>{children}</ComposerDockChrome>
     </motion.div>
   );
 }
 
 export const ComposerDockChrome = memo(function ComposerDockChrome({
   children,
-  fade = false,
 }: {
   children: ReactNode;
-  /** Fade the transcript into the canvas so the docked composer keeps an edge. */
-  fade?: boolean;
 }) {
   return (
     <div className="pointer-events-auto relative px-6 pb-3">
-      {fade ? <ConversationBottomFade /> : null}
       <div className="relative mx-auto w-full min-w-0 max-w-[720px]">{children}</div>
     </div>
   );
 });
 
-/** Soft shadow above the docked composer. Text dissolves instead of running into the box. */
-function ConversationBottomFade() {
-  return (
-    <div
-      aria-hidden
-      className="pointer-events-none absolute inset-x-0 -top-20 bottom-0 bg-[linear-gradient(to_top,var(--color-canvas)_0%,var(--color-canvas)_42%,transparent_100%)]"
-    />
-  );
+/** Fade the transcript behind the docked composer. A pad of 0 turns it off. */
+export function fadeChatBehindComposer(inside: HTMLElement, pad: number): (() => void) | undefined {
+  const scroller = inside.closest<HTMLElement>(".chat-fade");
+  if (!scroller || pad <= 0) return undefined;
+  scroller.setAttribute("data-chat-fade", "");
+  scroller.style.setProperty("--chat-pad", `${pad}px`);
+  return () => scroller.removeAttribute("data-chat-fade");
 }
 
 /** True while the composer should sit in the middle. The empty flag is stable across tokens. */

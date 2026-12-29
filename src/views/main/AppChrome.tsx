@@ -3,6 +3,7 @@ import { ChromeTab, ChromeTabGroup, ChromeTabStrip } from "../../components/Chro
 import { AnchoredMenu, MenuItem } from "../../components/ContextMenu";
 import { FileIcon } from "../../components/FileIcon";
 import { Symbol } from "../../components/Symbol";
+import { TabIcon } from "../../components/TabIcon";
 import { browserTabLabel, type BrowserState } from "../../lib/browser";
 import { pullTabLabel, type PullTabsState } from "../../lib/pull-tabs";
 import { editorTabTitle, type EditorState } from "../../lib/editor";
@@ -187,7 +188,7 @@ export function CenterTabs({
           selected={!settings && !pullOn && browserOn && tab.id === browser.activeId}
           label={browserTabLabel(tab)}
           tip={tab.url}
-          icon={<Symbol name="globe" className="size-3.5 shrink-0" />}
+          icon={<TabIcon name="globe" />}
           onClick={() => onBrowser(tab.id)}
           onClose={() => onCloseBrowser(tab.id)}
         />
@@ -198,7 +199,7 @@ export function CenterTabs({
           selected={!settings && pullOn && tab.id === pulls.activeId}
           label={pullTabLabel(tab)}
           tip={`${tab.owner}/${tab.repo} #${tab.number}`}
-          icon={<Symbol name="arrow.triangle.branch" className="size-3.5 shrink-0" />}
+          icon={<TabIcon name="pull" />}
           onClick={() => onPull(tab.id)}
           onClose={() => onClosePull(tab.id)}
         />
@@ -207,7 +208,7 @@ export function CenterTabs({
         <ChromeTab
           selected
           label={settings.label}
-          icon={<Symbol name={settings.icon} className="size-3.5 shrink-0" />}
+          icon={<TabIcon name={settings.icon} />}
           onClick={() => undefined}
           onClose={onCloseSettings}
         />
@@ -264,7 +265,7 @@ function ChatChromeTab({
     <ChromeTab
       selected={selected}
       label={conversationTabLabel(chat?.title)}
-      icon={<Symbol name="bubble.dots" className="size-3.5 shrink-0" />}
+      icon={<TabIcon name="chat" />}
       running={running}
       grouped={grouped}
       marked={marked}

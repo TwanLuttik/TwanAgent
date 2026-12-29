@@ -683,6 +683,15 @@ fn agent_identity(model: &str, child_type: &str) -> String {
 }
 
 fn agent_name_for(model: &str) -> &'static str {
+    use twanagent_service::registry::ProviderId;
+    if let Some(route) = twanagent_service::registry::custom_route(model) {
+        return match route.provider {
+            ProviderId::Anthropic => "Claude",
+            ProviderId::Minimax => "MiniMax",
+            ProviderId::Xai => "Grok",
+            ProviderId::OpenAi | ProviderId::DeepSeek => "",
+        };
+    }
     let id = model.trim().to_ascii_lowercase();
     if id.starts_with("claude") {
         "Claude"

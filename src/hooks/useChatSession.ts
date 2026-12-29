@@ -18,6 +18,9 @@ import {
   saveConversation,
 } from "../lib/prefs";
 import { rememberTurnClock } from "../lib/turn-clock";
+import { activityFromToolCall } from "../lib/tool-text";
+import { movedCaptains } from "../lib/captain-settings";
+import { captainOverview, onCaptainActivity } from "../lib/captain-store";
 import { chatKeptAfterReload, clearUnseenFinished, composerSettingsForChat, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, rememberComposerChipChat, type RunningTurn } from "../lib/turn";
 import * as api from "../lib/tauri";
 
@@ -29,6 +32,11 @@ type LiveChat = {
   streamReasoning: string;
   liveTools: LiveToolRow[];
   activity: ConversationActivity | null;
+};
+
+type Follower = {
+  take: (messages: ChatMessage[]) => void;
+  hear: (kind: string, text: string, call: ChatToolCall | null) => void;
 };
 
 type TurnLibrary = {
@@ -134,6 +142,7 @@ export function useChatSession(input: SessionInput) {
   confirmShellRef.current = turn.confirmShell;
   const screenMessagesRef = useRef(input.messages);
   screenMessagesRef.current = input.messages;
+  const followingRef = useRef(new Map<string, AbortController>());
 
   useEffect(() => {
     let gone = false;
@@ -159,21 +168,147 @@ export function useChatSession(input: SessionInput) {
       if (gone) stop();
       else stops.push(stop);
     });
+    const paintCaptain = (id: string, messages: ChatMessage[]) => {
+      if (!messages.length) return;
+      // Kept like a finished turn's transcript. A live entry would outlive it and hide later reads.
+      liveByChatRef.current.delete(id);
+      libraryRef.current?.shownMessages.current?.set(id, messages);
+      if (activeIdRef.current === id) setMessages(messages);
+    };
+    const rereadCaptain = async (id: string, workspace: string) => {
+      try {
+        const full = await api.getConversation(workspace, id);
+        if (!gone && !turnsRef.current.has(id)) paintCaptain(id, (full.messages as ChatMessage[]) ?? []);
+      } catch {
+        /* opening the chat reads it again */
+      }
+    };
+    const followers = new Map<string, Follower>();
+
+    /** Paint a turn a captain started by itself. Stop reaches it through turnsRef. */
+    const followCaptain = (id: string, workspace: string, tries = 0) => {
+      if (!workspace || gone) return;
+      if (turnsRef.current.has(id)) {
+        // The turn before this one may still be closing in this window.
+        if (tries < 20 && followingRef.current.get(id) !== turnsRef.current.get(id)) {
+          window.setTimeout(() => {
+            void api.localTurns().then((rows) => {
+              if (rows.some((row) => row.conversation_id === id)) followCaptain(id, workspace, tries + 1);
+              else if (!turnsRef.current.has(id)) void rereadCaptain(id, workspace);
+            }).catch(() => undefined);
+          }, 500);
+        }
+        return;
+      }
+      const ac = new AbortController();
+      const mine = () => turnsRef.current.get(id) === ac;
+      const held = libraryRef.current?.shownMessages.current?.get(id) ?? [];
+      let messages = held.length ? held : activeIdRef.current === id ? screenMessagesRef.current : [];
+      let streamText = "";
+      let ended = false;
+      const show = () => {
+        if (!mine()) return;
+        liveByChatRef.current.set(id, { messages, streamText, streamReasoning: "", liveTools: [], activity: null });
+        if (messages.length) libraryRef.current?.shownMessages.current?.set(id, messages);
+        if (activeIdRef.current !== id) return;
+        if (messages.length) setMessages(messages);
+        setLiveStream({ streamText, streamReasoning: "", liveTools: [], runningActivity: null });
+      };
+      const read = async () => {
+        try {
+          const full = await api.getConversation(workspace, id);
+          const rows = (full.messages as ChatMessage[]) ?? [];
+          return rows.length >= messages.length ? rows : messages;
+        } catch {
+          return messages;
+        }
+      };
+      const end = async () => {
+        if (ended) return;
+        ended = true;
+        window.clearInterval(check);
+        const rows = await read();
+        const owned = mine();
+        if (owned) turnsRef.current.delete(id);
+        if (followingRef.current.get(id) === ac) {
+          followingRef.current.delete(id);
+          followers.delete(id);
+        }
+        if (!owned) return;
+        setRunningTurns((prev) => clearRejoinedTurn(prev, id));
+        paintCaptain(id, rows);
+        liveByChatRef.current.delete(id);
+        if (activeIdRef.current === id) clearLiveStream();
+      };
+      const replaced = () => !ended && !mine();
+      ac.signal.addEventListener("abort", () => {
+        // A newer message from the user replaces this turn on its own and leaves members working.
+        queueMicrotask(() => {
+          if (mine()) void api.localTurnStop(id);
+          else if (replaced()) void end();
+        });
+      });
+      // The idle event can land before this follower exists.
+      const check = window.setInterval(() => {
+        void api.localTurns().then((rows) => {
+          if (!rows.some((row) => row.conversation_id === id)) void end();
+        }).catch(() => undefined);
+      }, 10000);
+      turnsRef.current.set(id, ac);
+      followingRef.current.set(id, ac);
+      setRunningTurns((prev) => patchRunningTurn(prev, id, { startedAt: Date.now() }));
+      followers.set(id, {
+        take: (rows) => {
+          messages = rows;
+          show();
+        },
+        hear: (kind, text, call) => {
+          if (ended || !mine()) return;
+          if (kind === "idle") void end();
+          else if (kind === "delta" && text) {
+            streamText += text;
+            show();
+          } else if (kind === "tool" && call) {
+            streamText = "";
+            setRunningTurns((prev) => patchRunningTurn(prev, id, { activity: activityFromToolCall(call) }));
+            show();
+          } else if (kind === "reply") {
+            void read().then((rows) => {
+              if (ended) return;
+              messages = rows;
+              streamText = "";
+              show();
+            });
+          }
+        },
+      });
+      show();
+      void read().then((rows) => {
+        if (ended || rows === messages) return;
+        messages = rows;
+        show();
+      });
+    };
+
+    stops.push(
+      onCaptainActivity((_news, before) => {
+        for (const after of movedCaptains(before, captainOverview())) {
+          if (!gone && after.remote && after.home && !turnsRef.current.has(after.id)) void rereadCaptain(after.id, after.home);
+        }
+      }),
+    );
     void api.onLocalTurn((event) => {
       if (gone) return;
       const id = event.stream_id;
       if (!id) return;
-      if (event.kind === "channel" && event.conversation?.messages && !turnsRef.current.has(id)) {
+      if (event.kind === "channel" && event.conversation?.messages) {
         const messages = event.conversation.messages as ChatMessage[];
-        liveByChatRef.current.set(id, {
-          messages,
-          streamText: "",
-          streamReasoning: "",
-          liveTools: [],
-          activity: null,
-        });
-        if (activeIdRef.current === id) setMessages(messages);
+        const owner = turnsRef.current.get(id);
+        if (!owner) paintCaptain(id, messages);
+        else if (followingRef.current.get(id) === owner) followers.get(id)?.take(messages);
+        return;
       }
+      followers.get(id)?.hear(event.kind, event.text ?? "", event.tool_calls?.[0] ?? null);
       if (event.kind === "shell" && event.text && shouldTakeShell(id)) {
         const command = event.text;
         void confirmShellRef.current(command, id).then((ok) => {
@@ -186,6 +321,10 @@ export function useChatSession(input: SessionInput) {
     });
     void api.onChatPrompted((event) => {
       if (gone || !event.id) return;
+      if (event.captain) {
+        followCaptain(event.id, event.workspace);
+        return;
+      }
       // The other chat is already running in this process. Join it so the sidebar
       // shows that, and Stop reaches the same turn.
       void markLiveLocalTurns([event.id], {

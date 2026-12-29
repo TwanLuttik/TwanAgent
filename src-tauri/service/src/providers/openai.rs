@@ -60,6 +60,10 @@ pub fn context_window_for(id: &str) -> Option<u64> {
 }
 
 pub fn is_openai_model(id: &str) -> bool {
+    has_prefix(id) || super::custom::claimed_by(id, super::ProviderId::OpenAi)
+}
+
+pub(super) fn has_prefix(id: &str) -> bool {
     let Some(rest) = id.trim().strip_prefix("gpt-") else {
         return false;
     };
@@ -147,7 +151,7 @@ pub fn to_responses_body(
         "input": input,
         "tools": reshape_tools(tools),
         "tool_choice": "auto",
-        "max_output_tokens": MAX_OUTPUT_TOKENS,
+        "max_output_tokens": super::custom::output_cap(model, MAX_OUTPUT_TOKENS),
     });
     if !instructions.is_empty() {
         body["instructions"] = Value::String(instructions);

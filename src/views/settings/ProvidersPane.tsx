@@ -7,6 +7,7 @@ import { accountUsageMeter, type AccountUsage } from "../../lib/account-usage";
 import { useAccountUsage, useClaudeAccountUsages } from "../../lib/account-usage-store";
 import { DEFAULT_CLAUDE_ACCOUNT, type ClaudeAccountList } from "../../lib/claude-accounts";
 import * as api from "../../lib/tauri";
+import { CustomModels } from "./CustomModels";
 import { ClaudeAccounts } from "./ClaudeAccounts";
 import { ProviderAccounts } from "./ProviderAccounts";
 import { Page } from "./SettingsChrome";
@@ -264,6 +265,7 @@ export function ProvidersPane({
   onClear,
   onSave,
   onAccountsChange,
+  onModelsChange,
 }: {
   cards: ProviderCard[];
   selectedId: ProviderCardId;
@@ -281,6 +283,7 @@ export function ProvidersPane({
   onClear: (card: ProviderCard) => void;
   onSave: (card: ProviderCard) => void;
   onAccountsChange?: () => void;
+  onModelsChange?: () => void;
 }) {
   const [claudeList, setClaudeList] = useState<ClaudeAccountList | null>(null);
   const [open, setOpen] = useState(false);
@@ -467,6 +470,7 @@ export function ProvidersPane({
               onClaudeAccount={() => refreshClaudeAccounts()}
               onAccountsChange={onAccountsChange}
             />
+            <CustomModels key={selected.id} provider={selected.id} title={selected.title} onChange={onModelsChange} />
           </div>
         </Dialog>
       ) : null}

@@ -48,6 +48,7 @@ pub fn run() {
             let state = AppState::load(data_dir);
             // Resolve saved folder grants before any file command can trip a new prompt.
             access::restore_all(&state.data_dir);
+            model_providers::custom::load(&state.data_dir);
             state.allow_persisted_assets(app);
             let attachments = state.data_dir.join("attachments");
             std::fs::create_dir_all(&attachments)?;
@@ -62,6 +63,7 @@ pub fn run() {
             window::restore_window_size(app, &state.data_dir);
             let data_dir = state.data_dir.clone();
             app.manage(state);
+            workspace::local_turn::captains::start(app.handle(), &data_dir);
             if let Some(window) = app.get_webview_window("main") {
                 let data_dir = data_dir.clone();
                 window.clone().on_window_event(move |event| {
@@ -98,6 +100,9 @@ pub fn run() {
             workspace::keys::provider_accounts,
             workspace::keys::provider_account_save,
             workspace::keys::provider_account_remove,
+            model_providers::custom::custom_models,
+            model_providers::custom::custom_model_add,
+            model_providers::custom::custom_model_remove,
             workspace::keys::minimax_key_status,
             workspace::keys::set_minimax_key,
             workspace::keys::clear_minimax_key,
@@ -216,6 +221,7 @@ pub fn run() {
             workspace::chat::web_search,
             workspace::local_turn::local_turn_start,
             workspace::local_turn::local_turn_stop,
+            workspace::local_turn::captains::captain_control,
             workspace::local_turn::local_turns,
             workspace::local_turn::local_turn_shell,
             workspace::local_turn::local_turn_plan,

@@ -293,7 +293,8 @@ pub async fn catalog_models(
 
 /// A MiniMax text model. The prefix is case-sensitive, matching the API ids.
 pub fn is_minimax_model(id: &str) -> bool {
-    twanagent_service::minimax::is_minimax_model(id)
+    twanagent_service::registry::find_by_prefix(id)
+        == twanagent_service::registry::ProviderId::Minimax
 }
 
 pub fn max_tokens_for(id: &str) -> u32 {

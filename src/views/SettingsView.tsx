@@ -191,6 +191,7 @@ export function SettingsView({
                   .finally(() => setSavingProvider(null));
               }}
               onAccountsChange={() => onKeyChange?.(true)}
+              onModelsChange={() => onKeyChange?.(false)}
               onSave={(card) => {
                 setSavingProvider(card.id);
                 void card

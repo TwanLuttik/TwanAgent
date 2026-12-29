@@ -194,7 +194,9 @@ impl RoundWait {
             },
             cancel.clone(),
             extra_tools,
-            super::live(&conversation_id).and_then(|turn| {
+            super::live(&conversation_id)
+                .or_else(|| super::member_turns().lock().ok()?.get(&conversation_id).cloned())
+                .and_then(|turn| {
                 let tier = turn.service_tier.trim();
                 if tier.is_empty() {
                     None
@@ -202,7 +204,9 @@ impl RoundWait {
                     Some(tier.to_string())
                 }
             }),
-            super::live(&conversation_id).and_then(|turn| {
+            super::live(&conversation_id)
+                .or_else(|| super::member_turns().lock().ok()?.get(&conversation_id).cloned())
+                .and_then(|turn| {
                 let account = turn.provider_account.trim();
                 if account.is_empty() {
                     None

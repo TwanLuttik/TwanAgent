@@ -59,7 +59,7 @@ export function ServerSelect({
         title={picked ? `Run this chat on ${picked.name}` : "Run this chat on this Mac"}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => setOpen((next) => !next)}
-        className={`flex h-6 max-w-[12rem] shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[11px] hover:bg-wash ${
+        className={`flex h-6 max-w-[12rem] shrink-0 items-center gap-1.5 rounded-full px-2 text-[11px] transition-colors duration-150 hover:bg-wash motion-reduce:transition-none ${
           open ? "bg-wash text-ink" : "text-muted hover:text-ink"
         }`}
       >

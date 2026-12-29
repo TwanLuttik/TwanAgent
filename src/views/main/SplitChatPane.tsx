@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { insertCompactionEvent } from "../../lib/compact";
 import type { ChatMessage } from "../../lib/core";
 import { getSecondaryLiveStream, subscribeLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveStream, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
@@ -16,6 +16,7 @@ import { SessionComposer } from "./SessionComposer";
 import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
 import { CaptainChannel } from "../../components/CaptainChannel";
 import { CaptainLive } from "./CaptainConversation";
+import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
 import type { SubagentRecord } from "../../lib/subagent";
 
@@ -390,7 +391,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     <div className="relative flex min-h-0 min-w-0 flex-1">
       {fileDrag === chatId ? <DropImagesHint /> : null}
       {subagentParent ? (
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-canvas from-65% to-transparent pb-4">
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-30">
           <div className="mx-auto w-full min-w-0 max-w-[720px] px-4 pt-3">
             <SubagentCrumb
               parentTitle={parentTitle}
@@ -402,7 +403,9 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       ) : null}
       <div
         ref={scroller}
-        className="chat-scroll no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
+        className={`chat-scroll chat-fade no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none] ${subagentParent ? "chat-fade-top" : ""}`}
+        data-chat-fade={centered ? undefined : ""}
+        style={{ "--chat-pad": `${pad}px` } as CSSProperties}
         onScroll={() => {
           const el = scroller.current;
           if (!el || scrollAdjustRef.current) return;
@@ -547,8 +550,9 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
           />
         </div>
       </div>
+      <PinnedPromptHost />
       <div ref={dockRef} className={`pointer-events-none absolute inset-x-0 z-10 ${centered ? "top-[42%] -translate-y-1/2" : "bottom-0"}`}>
-        <ComposerDockChrome fade={!centered}>
+        <ComposerDockChrome>
           <SessionComposer placement="chat" chatId={chatId} />
         </ComposerDockChrome>
       </div>

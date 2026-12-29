@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { formatTokenCount } from "../lib/context";
-import { providerFor, type ProviderId } from "../lib/provider";
+import { knownProviderFor, type ProviderId } from "../lib/provider";
 import { chartCeiling, smoothCurve, type UsageTrend, type UsageTrendPoint, type UsageTrendRange } from "../lib/usage";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -20,8 +20,7 @@ type SeriesId = ProviderId | "other";
 function seriesId(model: string): SeriesId {
   const id = model.trim();
   if (!id) return "other";
-  if (providerFor(id) === "xai" && !id.toLowerCase().startsWith("grok")) return "other";
-  return providerFor(id);
+  return knownProviderFor(id) ?? "other";
 }
 
 function stackOf(point: UsageTrendPoint): Record<SeriesId, number> {

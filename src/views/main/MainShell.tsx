@@ -1,5 +1,6 @@
 import { OpenLinks, WorkspaceFileLinks } from "../../components/ChatMarkdown";
 import { BrowserHost } from "./BrowserPane";
+import { CaptainWatcher } from "../../components/CaptainWatcher";
 import { CommandPalette } from "../../components/CommandPalette";
 import { DeleteProjectDialog, ProjectContextMenu } from "../../components/AllProjectsList";
 import { Flash } from "../../components/Flash";
@@ -25,6 +26,7 @@ export function MainShell() {
       {showLanding ? <LandingScreen /> : <WorkspaceShell />}
       <NewThreadModal />
       <CreateCaptainDialog />
+      <CaptainWatcher />
     </>
   );
 }

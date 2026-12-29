@@ -39,7 +39,10 @@ fn main() -> ExitCode {
             "--live" => {
                 let data = data.get_or_insert_with(|| expand_home("$HOME/.twanagent".into()));
                 match twanagent_service::ensure_started(data) {
-                    Ok((addr, true)) => eprintln!("twanagent-server live on {addr}"),
+                    Ok((addr, true)) => {
+                        eprintln!("twanagent-server live on {addr}");
+                        twanagent_service::captain_runtime::start_server(data);
+                    }
                     Ok((addr, false)) => {
                         eprintln!("twanagent-server live on {addr}");
                         return ExitCode::SUCCESS;

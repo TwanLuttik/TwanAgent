@@ -55,6 +55,10 @@ pub enum ClientFrame {
     },
     /// Stored CPU, memory, and disk. Not a project call. The resident process writes the rows.
     HostStats,
+    /// Captain profiles, memory, routines, and approvals.
+    Captain {
+        request: serde_json::Value,
+    },
 }
 
 /// Frames the server sends. `status` is display text. The tool already ran on the server.
@@ -103,6 +107,9 @@ pub enum ServerFrame {
     HostStats {
         latest: Option<crate::host::HostSample>,
         history: Vec<crate::host::HostSample>,
+    },
+    Captain {
+        reply: serde_json::Value,
     },
 }
 

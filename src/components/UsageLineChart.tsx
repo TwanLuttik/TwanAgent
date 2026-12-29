@@ -2,7 +2,7 @@ import { useId, useMemo } from "react";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "./ui/chart";
 import { formatTokenCount } from "../lib/context";
-import { providerFor, type ProviderId } from "../lib/provider";
+import { knownProviderFor, type ProviderId } from "../lib/provider";
 import {
   chartCeiling,
   trendBucketSpan,
@@ -26,8 +26,7 @@ type SeriesId = ProviderId | "other";
 function seriesId(model: string): SeriesId {
   const id = model.trim();
   if (!id) return "other";
-  if (providerFor(id) === "xai" && !id.toLowerCase().startsWith("grok")) return "other";
-  return providerFor(id);
+  return knownProviderFor(id) ?? "other";
 }
 
 const chartConfig = {

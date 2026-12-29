@@ -10,6 +10,10 @@ const GLOBAL_HOST: &str = "https://api.minimax.io";
 
 /// A MiniMax text model. The prefix is case-sensitive, matching the API ids.
 pub fn is_minimax_model(id: &str) -> bool {
+    has_prefix(id) || super::custom::claimed_by(id, super::ProviderId::Minimax)
+}
+
+pub(super) fn has_prefix(id: &str) -> bool {
     let id = id.trim();
     let Some(rest) = id.strip_prefix("MiniMax-") else {
         return false;
@@ -56,11 +60,8 @@ pub fn max_output_tokens(id: &str) -> u32 {
     if !is_minimax_model(id) {
         return 4_096;
     }
-    if id == "MiniMax-M4" {
-        131_072
-    } else {
-        128_000
-    }
+    let cap = if id == "MiniMax-M4" { 131_072 } else { 128_000 };
+    super::custom::output_cap(id, cap)
 }
 
 /// The model family. `MiniMax-M3.1-Flash` is `M3`, `MiniMax-M2.7-highspeed` is `M2`.

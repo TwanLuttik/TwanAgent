@@ -28,7 +28,7 @@ fn running_members() -> &'static Mutex<HashMap<String, Vec<RunningMember>>> {
     MEMBERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn remember_member(parent_id: &str, child_id: &str, name: &str, cancel: Arc<AtomicBool>) {
+pub(crate) fn remember_member(parent_id: &str, child_id: &str, name: &str, cancel: Arc<AtomicBool>) {
     let Ok(mut map) = running_members().lock() else {
         return;
     };
@@ -41,13 +41,26 @@ fn remember_member(parent_id: &str, child_id: &str, name: &str, cancel: Arc<Atom
     });
 }
 
-fn forget_member(parent_id: &str, child_id: &str) {
+pub(crate) fn forget_member(parent_id: &str, child_id: &str) {
     let Ok(mut map) = running_members().lock() else {
         return;
     };
     if let Some(rows) = map.get_mut(parent_id) {
         rows.retain(|row| row.child_id != child_id);
     }
+}
+
+/// Members of this captain that are running and have not been told to stop.
+pub(crate) fn active_members(parent_id: &str) -> Vec<String> {
+    let Ok(map) = running_members().lock() else {
+        return Vec::new();
+    };
+    map.get(parent_id)
+        .into_iter()
+        .flatten()
+        .filter(|row| !row.cancel.load(Ordering::Relaxed))
+        .map(|row| row.child_id.clone())
+        .collect()
 }
 
 /// Stop every member still working for this captain. Safe when none are.
@@ -342,7 +355,8 @@ pub fn intercept(
     arguments: &str,
 ) -> Result<Option<Early>> {
     if conversation.kind == "captain" {
-        if captain_tool_allowed(name)
+        // A live turn already checked this call against the wider list.
+        if (crate::captain_runtime::scoped(&conversation.id) || captain_tool_allowed(name))
             && name != "assign"
             && name != "ask_user"
             && name != "stop_member"
@@ -472,7 +486,14 @@ pub fn start_teammate(
     task: &str,
     name: &str,
 ) -> Result<Started> {
-    if running_teammates(service, parent_id)? >= MAX_RUNNING_TEAMMATES {
+    let live_permission = crate::captain_runtime::permission_of(parent_id);
+    // Rows left open by a closed app hold no slot in a live turn.
+    let running = if live_permission.is_some() {
+        active_members(parent_id).len()
+    } else {
+        running_teammates(service, parent_id)?
+    };
+    if running >= MAX_RUNNING_TEAMMATES {
         return Ok(Started::Busy);
     }
     let parent = service.get_conversation(parent_id).ok();
@@ -498,7 +519,7 @@ pub fn start_teammate(
         model: parent.as_ref().and_then(|row| row.model.clone()),
         models_used: Vec::new(),
         context_window: parent.as_ref().and_then(|row| row.context_window),
-        permission: parent.as_ref().and_then(|row| row.permission.clone()),
+        permission: live_permission.or_else(|| parent.as_ref().and_then(|row| row.permission.clone())),
         archived: false,
         instructions: format!("role:{role}"),
         parent_id: Some(parent_id.to_string()),
@@ -565,7 +586,10 @@ fn role_title(role: &str) -> &str {
     }
 }
 
-/// Trim, collapse extra blank lines, and cap at 500 characters.
+/// Enough for a full report. The member's own transcript keeps anything longer.
+const POST_CHARS: usize = 8000;
+
+/// Trim, collapse extra blank lines, and cap very long reports.
 pub fn channel_post(text: &str) -> String {
     let lines: Vec<String> = text
         .replace("\r\n", "\n")
@@ -585,7 +609,13 @@ pub fn channel_post(text: &str) -> String {
             collapsed.push(ch);
         }
     }
-    collapsed.trim().chars().take(500).collect()
+    let text = collapsed.trim();
+    if text.chars().count() <= POST_CHARS {
+        return text.to_string();
+    }
+    let mut short: String = text.chars().take(POST_CHARS).collect();
+    short.push_str("…\n\n(Cut short. Open this member for the full report.)");
+    short
 }
 
 pub fn post_channel(
@@ -610,7 +640,7 @@ pub fn post_channel(
     Ok(())
 }
 
-type Complete<'a> =
+pub(crate) type Complete<'a> =
     dyn FnMut(&[serde_json::Value], &mut dyn FnMut(&str)) -> Result<crate::model::Round> + 'a;
 
 struct MemberDone {
@@ -632,6 +662,21 @@ pub fn drive_teammate_with(
     complete: &mut Complete<'_>,
     ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
     cancel: Option<Arc<AtomicBool>>,
+) -> Result<String> {
+    drive_teammate_extra(service, workspace, child_id, complete, ask, cancel, None)
+}
+
+pub(crate) type ExtraHook =
+    Arc<dyn Fn(&str, &str, &str) -> Option<crate::turn::ExtraOutput> + Send + Sync>;
+
+pub(crate) fn drive_teammate_extra(
+    service: &ProjectService,
+    workspace: &dyn crate::tools::Workspace,
+    child_id: &str,
+    complete: &mut Complete<'_>,
+    ask: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+    cancel: Option<Arc<AtomicBool>>,
+    extra: Option<ExtraHook>,
 ) -> Result<String> {
     let child = service.get_conversation(child_id)?;
     if child.kind != "teammate" {
@@ -688,6 +733,9 @@ pub fn drive_teammate_with(
         );
         allow
     }) as Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+    if let Some(scope) = crate::captain_runtime::active(&id) {
+        scope.hook(wrapped_ask.clone());
+    }
     let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     remember_member(&parent_id, &id, &name, cancel.clone());
     let _forget = MemberDone {
@@ -718,14 +766,30 @@ pub fn drive_teammate_with(
         workspace,
         complete,
         Some(wrapped_ask),
-        None,
-        Some(cancel),
+        extra,
+        Some(cancel.clone()),
         |_| {},
         None,
-    )?;
-    let summary = teammate_summary(&finished);
+    );
+    let summary = match finished {
+        _ if cancel.load(Ordering::Relaxed) => "Stopped.".to_string(),
+        Ok(finished) => teammate_summary(&finished),
+        Err(err) => format!("{}{err}", crate::turn::FAILURE_PREFIX),
+    };
+    // A member without a closing line would hold a team slot forever.
+    close_teammate(service, &id, &summary)?;
     post_channel(service, &parent_id, &name, &id, &summary)?;
     Ok(summary)
+}
+
+/// Give an unfinished member a closing line so it no longer counts as running.
+pub(crate) fn close_teammate(service: &ProjectService, id: &str, text: &str) -> Result<()> {
+    let mut child = service.get_conversation(id)?;
+    if teammate_is_running(&child) {
+        child.messages.push(json!({ "role": "assistant", "content": text }));
+        service.save_conversation(&child)?;
+    }
+    Ok(())
 }
 
 fn teammate_summary(conversation: &Conversation) -> String {
@@ -821,6 +885,7 @@ mod tests {
             archived: false,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         }
     }
 

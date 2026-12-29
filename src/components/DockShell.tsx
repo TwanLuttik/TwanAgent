@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Symbol } from "./Symbol";
-import { cardClass } from "./ui/styles";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const DURATION = 0.42;
@@ -32,7 +31,8 @@ export function DockShell({
     const el = shell.current;
     // Only a settled pill has the width we want to return to. Mid-animation it is wrong.
     if (!el || open || width != null) return;
-    pill.current = Math.round(el.getBoundingClientRect().width);
+    const measured = Math.round(el.getBoundingClientRect().width);
+    if (measured) pill.current = measured;
   });
 
   function toggle() {
@@ -60,6 +60,9 @@ export function DockShell({
   }
 
   const card = open || width != null;
+  const split = summary.indexOf(" · ");
+  const label = split < 0 ? summary : summary.slice(0, split);
+  const detail = split < 0 ? "" : summary.slice(split + 3);
 
   return (
     <motion.div
@@ -67,38 +70,39 @@ export function DockShell({
       initial={false}
       animate={{
         width: width ?? "auto",
-        borderRadius: card ? 16 : 999,
-        scale: 1,
+        borderRadius: card ? 16 : 14,
       }}
-      whileHover={card ? undefined : { scale: 1.03 }}
       transition={{
         width: { duration: DURATION, ease: EASE },
         borderRadius: { duration: 0 },
-        scale: { duration: DURATION, ease: EASE },
       }}
       onAnimationComplete={settleClosed}
       style={{ maxWidth: "100%" }}
-      className={`pointer-events-auto origin-top-right ${
-        card ? cardClass : "overflow-hidden rounded-full border border-line/35 bg-canvas"
-      }`}
+      data-dock-open={card ? "" : undefined}
+      className="chat-dock pointer-events-auto shrink-0 origin-top-right overflow-hidden"
     >
       <button
         type="button"
         onClick={toggle}
         aria-expanded={open}
         aria-label={`${summary} ${meta}`}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1 text-left"
+        className="flex h-7 w-full cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] whitespace-nowrap"
       >
-        <Symbol name={icon} className="size-3 shrink-0 text-muted" />
-        <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink">{summary}</span>
+        <Symbol name={icon} className="size-3 shrink-0 opacity-80" />
+        <span className="min-w-0 flex-1 truncate">
+          {label}
+          {!card && detail ? <span className="ml-1.5 tabular-nums opacity-60">{detail}</span> : null}
+        </span>
         {card ? <span className="shrink-0 text-[11px] text-muted">{meta}</span> : null}
-        <motion.span
-          animate={{ rotate: open ? 180 : 0 }}
-          transition={{ duration: DURATION, ease: EASE }}
-          className="flex size-3 shrink-0 items-center justify-center text-muted"
-        >
-          <Symbol name="chevron.down" className="size-3" />
-        </motion.span>
+        {card ? (
+          <motion.span
+            animate={{ rotate: open ? 180 : 0 }}
+            transition={{ duration: DURATION, ease: EASE }}
+            className="flex size-3 shrink-0 items-center justify-center text-muted"
+          >
+            <Symbol name="chevron.down" className="size-2.5" />
+          </motion.span>
+        ) : null}
       </button>
       <AnimatePresence initial={false}>
         {open ? (
@@ -148,7 +152,7 @@ function DockScroll({
   }, [children, width]);
 
   return (
-    <div className="relative border-t border-line/35">
+    <div className="relative border-t border-ink/8">
       <div
         ref={scroller}
         onScroll={(event: UIEvent<HTMLDivElement>) => read(event.currentTarget)}

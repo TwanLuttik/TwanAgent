@@ -81,6 +81,12 @@ pub(crate) fn handle_frame(
             },
         },
         ClientFrame::HostStats => crate::host::reply(&service.data_dir),
+        ClientFrame::Captain { request } => match crate::captain_runtime::server_control(service, &request) {
+            Ok(reply) => ServerFrame::Captain { reply },
+            Err(err) => ServerFrame::Error {
+                message: err.to_string(),
+            },
+        },
         ClientFrame::UsageSince { since_id } => {
             match crate::store::with_conn(&service.store_dir, |conn| {
                 crate::usage_log::list_since(conn, since_id.max(0))
@@ -293,8 +299,15 @@ pub fn submit_streaming<W: Write>(
                         | TurnEvent::Tool { .. }
                         | TurnEvent::Refresh
                         | TurnEvent::Reply(_)
-                        | TurnEvent::Saved { .. }
-                        | TurnEvent::NeedsUser { .. } => return,
+                        | TurnEvent::Saved { .. } => return,
+                        // The turn is over. The transcript carries the open question.
+                        TurnEvent::NeedsUser { .. } => match service.get_conversation(&chat_id) {
+                            Ok(mut conversation) => {
+                                conversation.messages = crate::turn::public_messages(&conversation);
+                                ServerFrame::Done { conversation }
+                            }
+                            Err(_) => return,
+                        },
                     };
                     if !record_live(&live_dir, &chat_id, turn_epoch, &frame) {
                         return;
@@ -483,6 +496,7 @@ fn answer_turn_frame(frame: &ClientFrame) -> Option<ServerFrame> {
             Some(ServerFrame::Ok)
         }
         ClientFrame::CancelTurn { id } => {
+            crate::captain_runtime::user_stopped(id);
             cancel_turn(id);
             Some(ServerFrame::Ok)
         }
@@ -842,25 +856,26 @@ mod tests {
         let service =
             ProjectService::open(root.path().join("proj"), root.path().join("store")).unwrap();
         let data = service.data_dir.clone();
-        crate::live::begin(&data, "c1").unwrap();
+        let id = "follow-live-frames";
+        crate::live::begin(&data, id).unwrap();
         crate::live::append(
             &data,
-            "c1",
+            id,
             &crate::live::LiveFrame::Delta { text: "Hel".into() },
         )
         .unwrap();
-        let first = follow_live(&service, "c1", 0);
+        let first = follow_live(&service, id, 0);
         let ServerFrame::Live { cursor, frames, .. } = first else {
             panic!("expected a live frame");
         };
         assert_eq!(frames.len(), 1);
         crate::live::append(
             &data,
-            "c1",
+            id,
             &crate::live::LiveFrame::Delta { text: "lo".into() },
         )
         .unwrap();
-        let second = follow_live(&service, "c1", cursor);
+        let second = follow_live(&service, id, cursor);
         let ServerFrame::Live { frames: more, .. } = second else {
             panic!("expected the next live frame");
         };
@@ -1079,6 +1094,7 @@ mod tests {
                 archived: false,
                 instructions: String::new(),
                 parent_id: None,
+                provider_account: None,
             })
             .unwrap();
         let mut output = Vec::new();

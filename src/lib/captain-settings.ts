@@ -1,0 +1,309 @@
+import type { CaptainAvatarType } from "./captain-avatar.ts";
+
+/** Mirrors the control API in `captain_runtime.rs`. Empty rule values follow the chat. */
+export type RuleValue = "" | "allow" | "ask" | "deny";
+export type RuleKey = "shell" | "edits" | "commit" | "mcp" | "routines" | "handoff";
+
+export type CaptainRules = Record<RuleKey, RuleValue> & {
+  allow_commands: string[];
+  ask_commands: string[];
+};
+
+export type CaptainSettings = {
+  job: string;
+  model: string;
+  skills: string[] | null;
+  connectors: string[] | null;
+  rules: CaptainRules;
+  max_followups: number | null;
+  muted: boolean;
+  offset: number | null;
+};
+
+export type StoredCaptain = {
+  id: string;
+  name: string;
+  home: string;
+  avatar: string;
+  color: string;
+  seed: number;
+  settings: CaptainSettings;
+  remote: boolean;
+  created_at: number;
+  busy: boolean;
+  needs_you: boolean;
+  activity: number;
+  seen: number;
+};
+
+export type CaptainMemory = { id: string; text: string; updated_at: number };
+
+export type CaptainRoutine = {
+  id: string;
+  captain_id: string;
+  title: string;
+  prompt: string;
+  trigger: string;
+  offset: number;
+  enabled: boolean;
+  quiet: boolean;
+  next_run: number;
+  last_run: number;
+  last_status: string;
+};
+
+export type CaptainApproval = {
+  id: string;
+  captain_id: string;
+  member_id: string;
+  who: string;
+  action: string;
+  created_at: number;
+};
+
+export type LiveCaptainMember = {
+  id: string;
+  captain_id: string;
+  name: string;
+  role: string;
+  status: string;
+  started_at: number;
+};
+
+export type CaptainNews = {
+  id: number;
+  captain_id: string;
+  name: string;
+  home: string;
+  kind: "update" | "needs_you" | "error" | string;
+  text: string;
+  at: number;
+  notify: boolean;
+};
+
+export type CaptainRecord = StoredCaptain;
+export type CaptainMemberLive = LiveCaptainMember;
+export type CaptainActivity = CaptainNews;
+export type CaptainSettingsPatch = Partial<CaptainSettings>;
+
+export type CaptainOverview = {
+  loaded?: boolean;
+  captains: StoredCaptain[];
+  approvals: CaptainApproval[];
+  members: LiveCaptainMember[];
+};
+
+export type CaptainDetail = {
+  captain: StoredCaptain;
+  memories: CaptainMemory[];
+  routines: CaptainRoutine[];
+};
+
+export const EMPTY_OVERVIEW: CaptainOverview = { loaded: false, captains: [], approvals: [], members: [] };
+
+export type CaptainSetup = {
+  settings?: CaptainSettingsPatch;
+  routine?: NewRoutine | null;
+};
+
+export type NewRoutine = { title: string; prompt: string; trigger: string; quiet: boolean };
+
+export const DEFAULT_FOLLOWUPS = 4;
+
+/** Minutes east of UTC. */
+export function localOffset(at = new Date()): number {
+  return -at.getTimezoneOffset() || 0;
+}
+
+export function emptySettings(): CaptainSettings {
+  return {
+    job: "",
+    model: "",
+    skills: null,
+    connectors: null,
+    rules: { shell: "", edits: "", commit: "", mcp: "", routines: "", handoff: "", allow_commands: [], ask_commands: [] },
+    max_followups: null,
+    muted: false,
+    offset: null,
+  };
+}
+
+export function readSettings(value: Partial<CaptainSettings> | null | undefined): CaptainSettings {
+  const base = emptySettings();
+  const given = value ?? {};
+  return {
+    job: given.job ?? base.job,
+    model: given.model ?? base.model,
+    skills: given.skills ?? null,
+    connectors: given.connectors ?? null,
+    rules: { ...base.rules, ...(given.rules ?? {}) },
+    max_followups: given.max_followups ?? null,
+    muted: Boolean(given.muted),
+    offset: given.offset ?? null,
+  };
+}
+
+/** Only what the user changed, so a job the captain saved meanwhile is kept. */
+export function settingsPatch(before: CaptainSettings, after: CaptainSettings): Partial<CaptainSettings> {
+  const patch: Record<string, unknown> = {};
+  for (const key of Object.keys(after) as (keyof CaptainSettings)[]) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) patch[key] = after[key];
+  }
+  return patch as Partial<CaptainSettings>;
+}
+
+export function commandLines(text: string): string[] {
+  return [...new Set(text.split("\n").map((line) => line.trim()).filter(Boolean))];
+}
+
+export type CaptainBadge = "needs you" | "working" | "unread" | "";
+
+export function captainWorking(view: CaptainOverview, id: string): boolean {
+  return view.captains.some((row) => row.id === id && row.busy) || view.members.some((row) => row.captain_id === id);
+}
+
+export function captainBadge(view: CaptainOverview, id: string, running = false): CaptainBadge {
+  const row = view.captains.find((captain) => captain.id === id);
+  if (row?.needs_you || view.approvals.some((item) => item.captain_id === id)) return "needs you";
+  if (running || captainWorking(view, id)) return "working";
+  if (row && row.activity > row.seen) return "unread";
+  return "";
+}
+
+function shape(view: CaptainOverview, id: string): string {
+  const row = view.captains.find((captain) => captain.id === id);
+  return JSON.stringify([
+    row?.busy ?? false,
+    row?.needs_you ?? false,
+    row?.activity ?? 0,
+    view.approvals.filter((item) => item.captain_id === id).map((item) => item.id),
+    view.members.filter((item) => item.captain_id === id).map((item) => item.id),
+  ]);
+}
+
+/** Captains whose transcript may have moved since the last look. */
+export function movedCaptains(before: CaptainOverview, after: CaptainOverview): StoredCaptain[] {
+  return after.captains.filter((row) => shape(before, row.id) !== shape(after, row.id));
+}
+
+export type TriggerKind = "every" | "daily" | "weekdays" | "weekly" | "ci_failed" | "new_issue" | "new_pr" | "new_commit";
+
+export const TRIGGER_KINDS: { value: TriggerKind; label: string }[] = [
+  { value: "daily", label: "Every day" },
+  { value: "weekdays", label: "Weekdays" },
+  { value: "weekly", label: "Every week" },
+  { value: "every", label: "On an interval" },
+  { value: "ci_failed", label: "When CI fails" },
+  { value: "new_pr", label: "On a new pull request" },
+  { value: "new_issue", label: "On a new issue" },
+  { value: "new_commit", label: "On a new commit" },
+];
+
+export const WEEKDAYS = [
+  { value: "mon", label: "Monday" },
+  { value: "tue", label: "Tuesday" },
+  { value: "wed", label: "Wednesday" },
+  { value: "thu", label: "Thursday" },
+  { value: "fri", label: "Friday" },
+  { value: "sat", label: "Saturday" },
+  { value: "sun", label: "Sunday" },
+];
+
+export type TriggerForm = { kind: TriggerKind; time: string; day: string; count: number; unit: "m" | "h" };
+
+export function isEventTrigger(trigger: string): boolean {
+  return ["ci_failed", "new_issue", "new_pr", "new_commit"].includes(trigger);
+}
+
+export function readTrigger(trigger: string): TriggerForm {
+  const form: TriggerForm = { kind: "daily", time: "09:00", day: "mon", count: 1, unit: "h" };
+  const [head = "", a = "", b = ""] = trigger.trim().split(/\s+/);
+  if (isEventTrigger(head)) return { ...form, kind: head as TriggerKind };
+  if (head === "daily" || head === "weekdays") return { ...form, kind: head, time: a || form.time };
+  if (head === "weekly") return { ...form, kind: "weekly", day: a || form.day, time: b || form.time };
+  const every = /^(\d+)([mh])$/.exec(a);
+  if (head === "every" && every) {
+    return { ...form, kind: "every", count: Number(every[1]), unit: every[2] as "m" | "h" };
+  }
+  return form;
+}
+
+export function writeTrigger(form: TriggerForm): string {
+  if (isEventTrigger(form.kind)) return form.kind;
+  if (form.kind === "every") return `every ${Math.max(1, Math.floor(form.count) || 1)}${form.unit}`;
+  if (form.kind === "weekly") return `weekly ${form.day} ${form.time}`;
+  return `${form.kind} ${form.time}`;
+}
+
+export function triggerLabel(trigger: string): string {
+  const event = isEventTrigger(trigger) ? TRIGGER_KINDS.find((row) => row.value === trigger) : null;
+  if (event) return event.label;
+  const form = readTrigger(trigger);
+  if (form.kind === "every") {
+    const unit = form.unit === "h" ? "hour" : "minute";
+    return form.count === 1 ? `Every ${unit}` : `Every ${form.count} ${unit}s`;
+  }
+  if (form.kind === "weekly") {
+    return `${WEEKDAYS.find((row) => row.value === form.day)?.label ?? form.day}s at ${form.time}`;
+  }
+  return `${form.kind === "weekdays" ? "Weekdays" : "Daily"} at ${form.time}`;
+}
+
+export type CaptainTemplate = {
+  id: string;
+  label: string;
+  name: string;
+  avatar: CaptainAvatarType;
+  job: string;
+  routine: NewRoutine | null;
+};
+
+export const CAPTAIN_TEMPLATES: CaptainTemplate[] = [
+  {
+    id: "lead",
+    label: "Feature lead",
+    name: "Ada",
+    avatar: "wave",
+    job: "You own features from idea to working code. Scout the relevant area first, then have a builder implement it, then have a reviewer check it. Send review findings back to a builder before reporting done.",
+    routine: null,
+  },
+  {
+    id: "ci",
+    label: "CI medic",
+    name: "Linus",
+    avatar: "spark",
+    job: "You keep this project's CI healthy. When a run fails, find the cause, say whether it is flaky or a real break, and propose the smallest fix. Don't change code unless I ask.",
+    routine: {
+      title: "Triage failed CI",
+      prompt: "Look into the failed CI run that triggered this. Report what failed, the likely cause, and the smallest fix.",
+      trigger: "ci_failed",
+      quiet: true,
+    },
+  },
+  {
+    id: "review",
+    label: "PR reviewer",
+    name: "Grace",
+    avatar: "rings",
+    job: "You give a first review of new pull requests. Focus on bugs, missing tests, and risky changes. Report to me here. Never comment on or change the pull request yourself.",
+    routine: {
+      title: "Review new pull requests",
+      prompt: "Review the new pull request that triggered this. Summarize what it does and list concrete problems worth raising.",
+      trigger: "new_pr",
+      quiet: false,
+    },
+  },
+  {
+    id: "brief",
+    label: "Daily briefing",
+    name: "Iris",
+    avatar: "crest",
+    job: "You keep me up to date on this project. Summarize what changed and point out anything that needs my attention. Stay read-only.",
+    routine: {
+      title: "Morning briefing",
+      prompt: "Summarize what changed in this repository since the last working day and call out anything that needs my attention.",
+      trigger: "weekdays 09:00",
+      quiet: true,
+    },
+  },
+];

@@ -1,6 +1,11 @@
 export {
   agentIdentityLine,
   agentNameFor,
+  customModel,
+  customModelsFor,
+  knownProviderFor,
+  parseContextWindow,
+  setCustomModels,
   contextWindowForProvider,
   isClaudeModel,
   isDeepseekModel,
@@ -10,4 +15,4 @@ export {
   providerProfile,
   providerReadyFor,
 } from "./model-providers/index.ts";
-export type { ProviderId, ProviderProfile, ProviderReadyRow } from "./model-providers/index.ts";
+export type { CustomModel, ProviderId, ProviderProfile, ProviderReadyRow } from "./model-providers/index.ts";

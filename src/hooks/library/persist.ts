@@ -5,6 +5,7 @@ import { displayProjectMentions, mentionProjectsNow } from "../../lib/project-me
 import { chatCheckout, forgetChatCheckout, markWorktreeChatSettled, rememberChatCheckout } from "../../lib/worktree";
 import { persistableCompaction, persistableMessages } from "../../lib/image";
 import { loadCaptainProfiles } from "../../lib/captain-profile";
+import { captainRecord, deleteCaptainRecord } from "../../lib/captain-store";
 import { closeTabChat } from "../../lib/split-pane";
 import { canPersistTurn, clearPendingForChat, clearUnseenFinished, composerChipOwnsChat, modelIdForPersist } from "../../lib/turn";
 import { rememberUsedModels, replyModelsUsed } from "../../lib/provider-stack";
@@ -148,6 +149,8 @@ export function bindPersist(scope: LibraryScope) {
       return false;
     }
     if (loadConversation(path) === id) saveConversation(path, "");
+    // Only a real delete drops captain data. Moving projects calls the API directly.
+    if (captainRecord(id)) void deleteCaptainRecord(id, path).catch(() => undefined);
     if (isSameProject(path, workspace)) {
       if (activeId === id || activeIdRef.current === id) {
         // The reload skips a chat that is still the one on screen. Leaving this

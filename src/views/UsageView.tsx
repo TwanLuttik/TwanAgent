@@ -6,7 +6,7 @@ import { UsageRhythm } from "../components/UsageRhythm";
 import { accountFromUsage, forecastAccounts, forecastHeadline } from "../lib/account-forecast";
 import { formatTokenCount } from "../lib/context";
 import { projectKey } from "../lib/core";
-import { providerFor, providerProfile, type ProviderId } from "../lib/provider";
+import { knownProviderFor, providerProfile, type ProviderId } from "../lib/provider";
 import { useAccountUsage, useClaudeAccountUsages } from "../lib/account-usage-store";
 import {
   buildUsageSnapshot,
@@ -498,9 +498,7 @@ type UsageBranch = {
 };
 
 function branchId(model: string): ProviderId | "other" {
-  const provider = providerFor(model);
-  if (provider === "xai" && !model.trim().toLowerCase().startsWith("grok")) return "other";
-  return provider;
+  return knownProviderFor(model) ?? "other";
 }
 
 /** Providers as parents, models as children, largest first. */
@@ -683,8 +681,7 @@ function shareOf(models: UsageModel[], cost: ReturnType<typeof estimateUsageCost
 function providerRows(models: BreakdownRow[]): BreakdownRow[] {
   const groups = new Map<string, BreakdownRow>();
   for (const row of models) {
-    const provider = providerFor(row.model);
-    const id = provider === "xai" && !row.model.trim().toLowerCase().startsWith("grok") ? "other" : provider;
+    const id = branchId(row.model);
     const prev = groups.get(id);
     if (prev) {
       prev.total += row.total;

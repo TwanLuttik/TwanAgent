@@ -117,7 +117,7 @@ export function WorktreeBar({
   if (locked) {
     return (
       <div className="flex min-w-0 items-center">
-        <span title={current.path} className="flex h-6 max-w-full items-center gap-1.5 px-1.5 text-[11px] text-muted">
+        <span title={current.path} className="flex h-6 max-w-full items-center gap-1.5 px-2 text-[11px] text-muted">
           {mark}
           <span className="min-w-0 truncate">{label}</span>
         </span>
@@ -136,7 +136,7 @@ export function WorktreeBar({
           if (open) close();
           else setOpen(true);
         }}
-        className={`flex h-6 max-w-full items-center gap-1.5 rounded-md px-1.5 text-[11px] hover:bg-wash ${
+        className={`flex h-6 max-w-full items-center gap-1.5 rounded-full px-2 text-[11px] transition-colors duration-150 hover:bg-wash motion-reduce:transition-none ${
           open ? "bg-wash text-ink" : "text-muted hover:text-ink"
         }`}
       >

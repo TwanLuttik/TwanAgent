@@ -1,29 +1,33 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
 import { contextWindowLabel } from "../../lib/context";
 import { DEFAULT_CLAUDE_ACCOUNT, defaultAccountLabel, type ClaudeAccountList } from "../../lib/claude-accounts";
 import { accountForProvider, writeAccountForProvider } from "../../lib/provider-account";
 import type { ProviderAccountList } from "../../lib/provider-accounts";
-import { formatTokenPrice, modelPrice, modelPriceLabel } from "../../lib/model-price";
+import { FAVORITES_SECTION, modelSections, rowKey, stepRow } from "../../lib/model-menu";
+import { formatTokenPrice, modelPrice, modelPriceTitle } from "../../lib/model-price";
 import { providerProfile, type ProviderId } from "../../lib/provider";
 import * as api from "../../lib/tauri";
 import type { Model } from "../../lib/tauri";
+import { isMacOS } from "../WindowButtons";
 import { Symbol } from "../Symbol";
-import { menuSurfaceClass } from "../ui/styles";
+import { composerChipClass } from "../ui/styles";
 import { menuFixedStyle, MODEL_MENU_EASE, readMenuAnchor, sameMenuAnchor, scrollMenuRow, type MenuAnchor } from "./menuEase";
 
 const PROVIDER_ORDER: ProviderId[] = ["xai", "anthropic", "minimax", "openai", "deepseek"];
 
-const PROVIDERS: { id: ProviderId; label: string; icon: string }[] = [
-  { id: "xai", label: "Grok", icon: "logo.grok" },
-  { id: "anthropic", label: "Claude", icon: "logo.claude" },
-  { id: "minimax", label: "MiniMax", icon: "logo.minimax" },
-  { id: "openai", label: "OpenAI", icon: "logo.openai" },
-  { id: "deepseek", label: "DeepSeek", icon: "logo.deepseek" },
+const PROVIDERS: { id: ProviderId; label: string; icon: string; tint: string }[] = [
+  { id: "xai", label: "Grok", icon: "logo.grok", tint: "" },
+  { id: "anthropic", label: "Claude", icon: "logo.claude", tint: "text-[#d97757]" },
+  { id: "minimax", label: "MiniMax", icon: "logo.minimax", tint: "" },
+  { id: "openai", label: "OpenAI", icon: "logo.openai", tint: "text-[#10a37f]" },
+  { id: "deepseek", label: "DeepSeek", icon: "logo.deepseek", tint: "text-[#4d6bfe]" },
 ];
 
 const FAVORITES_KEY = "twanagent.model-favorites";
+const MENU_WIDTH = 420;
+const MENU_HEIGHT = 400;
 
 export function orderModels(models: Model[]): Model[] {
   return [...models].sort((a, b) => {
@@ -51,32 +55,19 @@ function modelProvider(model: Model): ProviderId {
   return providerProfile(model.id).id;
 }
 
+function ModelIcon({ model, className }: { model: Model; className?: string }) {
+  const id = modelProvider(model);
+  const provider = PROVIDERS.find((row) => row.id === id) ?? PROVIDERS[0];
+  return <Symbol name={provider.icon} colored={id === "minimax"} className={`${className ?? "size-3.5"} shrink-0 ${provider.tint || "text-current"}`} />;
+}
+
+function modelGroup(model: Model) {
+  const key = modelProvider(model);
+  return { key, label: PROVIDERS.find((row) => row.id === key)?.label ?? "Other" };
+}
+
 function contextSizeLabel(tokens: number): string {
   return contextWindowLabel(tokens).replace(/k$/, "K");
-}
-
-function providerAtListTop(list: HTMLElement): ProviderId | null {
-  const rows = list.querySelectorAll<HTMLElement>("[data-provider]");
-  if (!rows.length) return null;
-  const edge = list.getBoundingClientRect().top + 12;
-  let current: ProviderId | null = null;
-  for (const row of rows) {
-    const provider = row.dataset.provider;
-    if (provider !== "xai" && provider !== "anthropic" && provider !== "minimax" && provider !== "openai" && provider !== "deepseek") continue;
-    if (row.getBoundingClientRect().top <= edge) current = provider;
-    else if (!current) return provider;
-    else break;
-  }
-  return current;
-}
-
-function providerIconClass(id: ProviderId, on: boolean): string {
-  if (!on) return "text-muted hover:bg-wash hover:text-ink";
-  if (id === "anthropic") return "bg-wash-strong text-[#d97757]";
-  if (id === "minimax") return "bg-wash-strong text-ink";
-  if (id === "openai") return "bg-wash-strong text-[#10a37f]";
-  if (id === "deepseek") return "bg-wash-strong text-[#4d6bfe]";
-  return "bg-wash-strong text-ink";
 }
 
 function readFavorites(): string[] {
@@ -91,6 +82,12 @@ function readFavorites(): string[] {
 
 function writeFavorites(ids: string[]) {
   localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
+}
+
+function findRow(list: HTMLElement | null, key: string | null): HTMLElement | null {
+  if (!list || !key) return null;
+  for (const row of list.querySelectorAll<HTMLElement>("[data-row]")) if (row.dataset.row === key) return row;
+  return null;
 }
 
 type AccountChoice = { id: string; label: string };
@@ -140,36 +137,48 @@ export function ModelSelect({
   onAccount?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [previewId, setPreviewId] = useState<string | null>(null);
-  const [activeProvider, setActiveProvider] = useState<ProviderId | null>(null);
+  const [query, setQuery] = useState("");
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [claude, setClaude] = useState<ClaudeAccountList | null>(null);
   const [logins, setLogins] = useState<Partial<Record<ProviderId, ProviderAccountList>>>({});
   const [connectionEmail, setConnectionEmail] = useState<string | null>(null);
-  const [accountOpen, setAccountOpen] = useState(false);
-  const [accountError, setAccountError] = useState("");
+  const [accountOpen, setAccountOpen] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<MenuAnchor | null>(null);
-  const holdScroll = useRef(false);
+  const holdScroll = useRef(0);
+  const anchorRow = useRef<{ key: string; top: number } | null>(null);
   const [menuAbove, setMenuAbove] = useState(true);
   const selected = models.find((row) => row.id === value);
   const shown = orderModels(models);
-  const listToken = shown.map((row) => row.id).join("\n");
-  const preview = shown.find((row) => row.id === previewId) ?? selected ?? shown[0] ?? null;
-  const previewProvider = preview ? modelProvider(preview) : null;
-  const providers = PROVIDERS.filter((row) => shown.some((model) => modelProvider(model) === row.id));
-  const sectionStart = new Set<string>();
-  {
-    let previous: ProviderId | null = null;
-    for (const row of shown) {
-      const provider = modelProvider(row);
-      if (provider === previous) continue;
-      sectionStart.add(row.id);
-      previous = provider;
+  const sections = open ? modelSections(shown, favorites, query, modelGroup) : [];
+  const rows = sections.flatMap((section) => section.models.map((model) => ({ key: rowKey(section.key, model.id), model })));
+  const usable = rows.filter((row) => !modelLocked(row.model, lockedProviders));
+  const hotKey = rows.some((row) => row.key === activeKey) ? activeKey : null;
+  const pinned = sections[0]?.key === FAVORITES_SECTION ? sections[0].models.slice(0, 9) : [];
+  function close() {
+    setOpen(false);
+  }
+
+  function toggle() {
+    if (open) {
+      close();
+      return;
     }
+    const saved = readFavorites();
+    const first = modelSections(shown, saved, "", modelGroup);
+    const home = first.find((section) => section.models.some((row) => row.id === value)) ?? first[0];
+    setFavorites(saved);
+    setQuery("");
+    setAccountOpen(null);
+    setActiveKey(selected && home ? rowKey(home.key, selected.id) : null);
+    setActiveSection((first[0]?.key === FAVORITES_SECTION ? first[0] : home)?.key ?? null);
+    setOpen(true);
   }
 
   useLayoutEffect(() => {
@@ -177,7 +186,7 @@ export function ModelSelect({
     const place = () => {
       const node = button.current;
       if (!node) return;
-      const next = readMenuAnchor(node, 320);
+      const next = readMenuAnchor(node, MENU_HEIGHT);
       setMenuAbove(next.above);
       setAnchor((prev) => (sameMenuAnchor(prev, next.anchor) ? prev : next.anchor));
     };
@@ -190,16 +199,8 @@ export function ModelSelect({
     };
   }, [open]);
 
-  const wasOpen = useRef(false);
   useEffect(() => {
-    const justOpened = open && !wasOpen.current;
-    wasOpen.current = open;
-    if (!justOpened) return;
-    setPreviewId(value);
-    setActiveProvider(selected ? modelProvider(selected) : null);
-    setFavorites(readFavorites());
-    setAccountOpen(false);
-    setAccountError("");
+    if (!open) return;
     let gone = false;
     void api
       .claudeAccounts()
@@ -223,20 +224,39 @@ export function ModelSelect({
         if (!gone) setConnectionEmail(info.logged_in ? info.email : null);
       })
       .catch(() => undefined);
-    const frame = window.requestAnimationFrame(() => {
-      const node = list.current;
-      const row = node?.querySelector<HTMLElement>("[data-current='true']");
-      if (node && row) scrollMenuRow(node, row);
-    });
     return () => {
       gone = true;
-      window.cancelAnimationFrame(frame);
     };
-  }, [open, models, value]);
+  }, [open]);
 
-  useEffect(() => {
-    setAccountOpen(false);
-  }, [previewProvider]);
+  const mounted = open && anchor !== null;
+  useLayoutEffect(() => {
+    const field = search.current;
+    const node = list.current;
+    if (!mounted || !field || !node) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    field.focus({ preventScroll: true });
+    // Favorites lead the list, so the menu opens on them.
+    if (node.querySelector<HTMLElement>("[data-section]")?.dataset.section !== FAVORITES_SECTION) {
+      const row = node.querySelector<HTMLElement>("[data-current='true']");
+      if (row) {
+        const offset = row.getBoundingClientRect().top - node.getBoundingClientRect().top;
+        if (offset + row.offsetHeight > node.clientHeight) {
+          holdScroll.current = Date.now() + 100;
+          node.scrollTop += offset - (node.clientHeight - row.offsetHeight) / 2;
+        }
+      }
+    }
+    return () => {
+      const now = document.activeElement;
+      if (before?.isConnected && (now === field || !now || now === document.body || menuRef.current?.contains(now) || !now.isConnected)) {
+        queueMicrotask(() => {
+          const after = document.activeElement;
+          if (!after || after === document.body) before.focus({ preventScroll: true });
+        });
+      }
+    };
+  }, [mounted]);
 
   useEffect(() => {
     if (!open) return;
@@ -256,53 +276,115 @@ export function ModelSelect({
     };
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
+  // Starring adds a row above. Keep the row under the pointer where it was.
+  useLayoutEffect(() => {
+    const held = anchorRow.current;
+    anchorRow.current = null;
     const node = list.current;
-    if (!node) return;
-    const read = () => {
-      if (holdScroll.current) return;
-      const next = providerAtListTop(node);
-      setActiveProvider((current) => (current === next ? current : next));
-    };
-    read();
-    node.addEventListener("scroll", read, { passive: true });
-    return () => node.removeEventListener("scroll", read);
-  }, [open, listToken]);
+    const row = held && findRow(node, held.key);
+    if (!held || !node || !row || node.scrollTop <= 0) return;
+    holdScroll.current = Date.now() + 100;
+    node.scrollTop += row.getBoundingClientRect().top - held.top;
+  }, [favorites]);
 
-  function jumpProvider(id: ProviderId) {
+  function followScroll() {
     const node = list.current;
-    const target = node?.querySelector<HTMLElement>(`[data-provider-section="${id}"]`);
+    if (!node || Date.now() < holdScroll.current) return;
+    const edge = node.getBoundingClientRect().top + 28;
+    const groups = [...node.querySelectorAll<HTMLElement>("[data-section]")];
+    let current = groups[0]?.dataset.section ?? null;
+    for (const group of groups) {
+      if (group.getBoundingClientRect().top <= edge) current = group.dataset.section ?? current;
+      else break;
+    }
+    if (node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 2) {
+      current = groups[groups.length - 1]?.dataset.section ?? current;
+    }
+    setActiveSection(current);
+  }
+
+  function jumpTo(key: string) {
+    const node = list.current;
+    const groups = node ? [...node.querySelectorAll<HTMLElement>("[data-section]")] : [];
+    const target = groups.find((group) => group.dataset.section === key);
     if (!node || !target) return;
-    holdScroll.current = true;
-    setActiveProvider(id);
-    const first = shown.find((row) => modelProvider(row) === id);
-    if (first) setPreviewId(first.id);
-    const top = node.scrollTop + target.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    const top = target === groups[0] ? 0 : node.scrollTop + target.getBoundingClientRect().top - node.getBoundingClientRect().top - 8;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    holdScroll.current = Date.now() + (reduce ? 100 : 700);
+    setActiveSection(key);
     node.scrollTo({ top: Math.max(0, top), behavior: reduce ? "auto" : "smooth" });
-    window.setTimeout(() => {
-      holdScroll.current = false;
-      const next = providerAtListTop(node);
-      setActiveProvider((current) => (current === next ? current : next));
-    }, reduce ? 0 : 450);
   }
 
-  function toggleFavorite(id: string) {
-    setFavorites((current) => {
-      const next = current.includes(id) ? current.filter((row) => row !== id) : [...current, id];
-      writeFavorites(next);
-      return next;
-    });
+  function toggleFavorite(id: string, key: string | null) {
+    const row = findRow(list.current, key);
+    anchorRow.current = row && key ? { key, top: row.getBoundingClientRect().top } : null;
+    const next = favorites.includes(id) ? favorites.filter((item) => item !== id) : [...favorites, id];
+    writeFavorites(next);
+    setFavorites(next);
   }
 
-  function pickAccount(id: string) {
-    if (!onAccount || !previewProvider) return;
-    const next = writeAccountForProvider(accountId, previewProvider, id);
-    setAccountOpen(false);
+  function pick(model: Model) {
+    if (modelLocked(model, lockedProviders)) return;
+    onChange(model.id);
+    close();
+  }
+
+  function pickAccount(provider: ProviderId, id: string) {
+    if (!onAccount) return;
+    const next = writeAccountForProvider(accountId, provider, id);
+    setAccountOpen(null);
     if (next === (accountId.trim() === "default" ? "" : accountId.trim())) return;
     onAccount(next);
   }
+
+  function searchFor(text: string) {
+    setQuery(text);
+    setAccountOpen(null);
+    const found = modelSections(shown, favorites, text, modelGroup);
+    const hit = text.trim()
+      ? found.flatMap((section) => section.models.map((model) => ({ key: rowKey(section.key, model.id), model }))).find((row) => !modelLocked(row.model, lockedProviders))
+      : null;
+    setActiveKey(hit?.key ?? null);
+    setActiveSection(found[0]?.key ?? null);
+    if (list.current) list.current.scrollTop = 0;
+  }
+
+  function onSearchKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return;
+    const command = isMacOS() ? event.metaKey : event.ctrlKey;
+    if (command && /^[1-9]$/.test(event.key)) {
+      const model = pinned[Number(event.key) - 1];
+      if (!model) return;
+      event.preventDefault();
+      event.stopPropagation();
+      pick(model);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next = stepRow(usable.map((row) => row.key), hotKey, event.key === "ArrowDown" ? 1 : -1);
+      setActiveKey(next);
+      const row = findRow(list.current, next);
+      if (list.current && row) scrollMenuRow(list.current, row);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const row = rows.find((item) => item.key === hotKey);
+      if (row) pick(row.model);
+    } else if (event.key === "Escape" && query) {
+      event.stopPropagation();
+      searchFor("");
+    }
+  }
+
+  const rail = sections.map((section) => {
+    const provider = PROVIDERS.find((row) => row.id === section.key);
+    return { key: section.key, label: section.label, icon: provider?.icon ?? "star.fill", tint: provider ? provider.tint : "text-warn" };
+  });
+  const shortcut = isMacOS() ? "⌘" : "Ctrl ";
+  // Sized for the full list, so the menu holds still while search narrows it.
+  const pinnedCount = shown.filter((row) => favorites.includes(row.id)).length;
+  const fullGroups = new Set(shown.map(modelProvider)).size + (pinnedCount ? 1 : 0);
+  const wanted = Math.max(260, Math.min(MENU_HEIGHT, 90 + (shown.length + pinnedCount) * 33 + fullGroups * 40));
 
   return (
     <div className="relative" ref={ref}>
@@ -312,117 +394,160 @@ export function ModelSelect({
         title="Model"
         aria-expanded={open}
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen((current) => !current)}
-        className={`flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors duration-150 ease-out hover:bg-wash motion-reduce:transition-none ${
-          open ? "bg-wash text-ink" : "text-muted hover:text-ink"
-        }`}
+        onClick={toggle}
+        className={`${composerChipClass} ${open ? "bg-wash text-ink" : "text-ink/80 hover:bg-wash hover:text-ink"}`}
       >
         {selected ? <ModelIcon model={selected} className="size-3" /> : null}
-        <span className="max-w-[132px] truncate">{selected?.name ?? "Model"}</span>
-        <Symbol name="chevron.down" className="size-2.5 opacity-70" />
+        <span className="max-w-[132px] truncate font-medium">{selected?.name ?? "Model"}</span>
+        <Symbol name="chevron.down" className="size-2.5 opacity-50" />
       </button>
       {open && anchor
         ? createPortal(
           <motion.div
             ref={menuRef}
-            role="menu"
-            initial={{ opacity: 0, y: menuAbove ? 6 : -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.16, ease: MODEL_MENU_EASE }}
-            style={menuFixedStyle(anchor, menuAbove, "left")}
-            className={`z-[70] ${menuAbove ? "origin-bottom-left" : "origin-top-left"}`}
+            role="dialog"
+            aria-label="Choose a model"
+            initial={{ opacity: 0, y: menuAbove ? 8 : -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.18, ease: MODEL_MENU_EASE }}
+            style={{
+              ...menuFixedStyle({ ...anchor, left: Math.min(anchor.left, window.innerWidth - MENU_WIDTH - 8) }, menuAbove, "left"),
+              width: MENU_WIDTH,
+              maxWidth: "calc(100vw - 16px)",
+              height: Math.min(wanted, Math.max(240, (menuAbove ? anchor.top : window.innerHeight - anchor.bottom) - 16)),
+              [menuAbove ? "marginBottom" : "marginTop"]: 6,
+            }}
+            onMouseDown={(event) => {
+              if (event.target !== search.current) event.preventDefault();
+            }}
+            className={`model-menu z-[70] flex flex-col overflow-hidden ${menuAbove ? "origin-bottom-left" : "origin-top-left"}`}
           >
-            <div className={`flex w-[400px] ${menuSurfaceClass}`}>
-              <div className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-line/70 py-2" role="group" aria-label="Model providers">
-                {providers.map((row) => {
-                  const on = activeProvider === row.id;
-                  const locked = lockedProviders != null && !lockedProviders.includes(row.id);
+            <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-ink/8 px-4">
+              <Symbol name="magnifyingglass" className="size-3.5 shrink-0 text-muted" />
+              <input
+                ref={search}
+                value={query}
+                onChange={(event) => searchFor(event.target.value)}
+                onKeyDown={onSearchKey}
+                placeholder="Search models"
+                aria-label="Search models"
+                role="combobox"
+                aria-expanded
+                aria-controls="model-menu-list"
+                spellCheck={false}
+                autoComplete="off"
+                autoCorrect="off"
+                className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted"
+              />
+              {query ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => searchFor("")}
+                  className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-wash text-muted hover:text-ink"
+                >
+                  <Symbol name="xmark" className="size-2.5" />
+                </button>
+              ) : null}
+            </div>
+            <div className="flex min-h-0 flex-1">
+              <div className="no-scrollbar flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-ink/8 py-2.5" role="group" aria-label="Model providers">
+                {rail.map((item, index) => {
+                  const on = activeSection === item.key;
+                  const locked = item.key !== FAVORITES_SECTION && lockedProviders != null && !lockedProviders.includes(item.key);
                   return (
-                    <button
-                      key={row.id}
-                      type="button"
-                      aria-pressed={on}
-                      aria-label={row.label}
-                      title={locked ? `${row.label} is not available on this server` : row.label}
-                      onClick={() => jumpProvider(row.id)}
-                      className={`flex size-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 ${
-                        locked && !on ? "text-muted/35 hover:bg-wash" : providerIconClass(row.id, on)
-                      }`}
-                    >
-                      <Symbol name={row.icon} colored={row.id === "minimax"} className="size-4" />
-                    </button>
+                    <div key={item.key} className="contents">
+                      <button
+                        type="button"
+                        aria-pressed={on}
+                        aria-label={item.label}
+                        title={locked ? `${item.label} is not available on this server` : item.label}
+                        onClick={() => jumpTo(item.key)}
+                        className={`flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] transition-colors duration-150 ${
+                          on ? `bg-wash-strong ${item.tint || "text-ink"}` : locked ? "text-muted/35 hover:bg-wash" : "text-muted hover:bg-wash hover:text-ink"
+                        }`}
+                      >
+                        <Symbol name={item.icon} colored={item.key === "minimax"} className="size-4" />
+                      </button>
+                      {item.key === FAVORITES_SECTION && index < rail.length - 1 ? <span className="my-0.5 h-px w-5 shrink-0 bg-ink/10" aria-hidden /> : null}
+                    </div>
                   );
                 })}
               </div>
-              <div className="flex min-w-0 flex-1 flex-col">
-                {preview ? (
-                  <ProviderStrip
-                    provider={modelProvider(preview)}
-                    model={preview}
-                    favorite={favorites.includes(preview.id)}
-                    onFavorite={() => toggleFavorite(preview.id)}
-                    accounts={
-                      onAccount
-                        ? providerAccounts(modelProvider(preview), claude, connectionEmail, logins)
-                        : []
-                    }
-                    activeAccount={
-                      accountForProvider(accountId, modelProvider(preview)) || DEFAULT_CLAUDE_ACCOUNT
-                    }
-                    accountOpen={accountOpen}
-                    accountBusy={false}
-                    accountError={accountError}
-                    onToggleAccount={() => setAccountOpen((current) => !current)}
-                    onAccount={(id) => void pickAccount(id)}
-                  />
-                ) : null}
-              <div ref={list} className="max-h-64 min-h-0 min-w-0 flex-1 overflow-y-auto py-1.5 pr-1.5 pl-2">
-                {shown.length ? (
-                  shown.map((row) => {
-                    const current = row.id === value;
-                    const hot = preview?.id === row.id;
-                    const locked = modelLocked(row, lockedProviders);
-                    const price = modelPrice(row.id, row.name);
-                    const provider = modelProvider(row);
+              <div id="model-menu-list" ref={list} onScroll={followScroll} role="listbox" aria-label="Models" className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-2.5">
+                {sections.length ? (
+                  sections.map((section) => {
+                    const isPinned = section.key === FAVORITES_SECTION;
+                    const provider = section.key as ProviderId;
+                    const accounts = !isPinned && onAccount ? providerAccounts(provider, claude, connectionEmail, logins) : [];
+                    const account = isPinned ? "" : accountForProvider(accountId, provider) || DEFAULT_CLAUDE_ACCOUNT;
+                    const chosen = accounts.find((row) => row.id === account) ?? accounts[0];
+                    const expanded = accountOpen === section.key;
                     return (
-                      <button
-                        key={row.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={current}
-                        data-current={current ? "true" : undefined}
-                        data-provider={provider}
-                        data-provider-section={sectionStart.has(row.id) ? provider : undefined}
-                        disabled={locked}
-                        title={locked ? "This server does not have this provider key" : undefined}
-                        onMouseEnter={() => setPreviewId(row.id)}
-                        onClick={() => {
-                          if (locked) return;
-                          onChange(row.id);
-                          setOpen(false);
-                        }}
-                        className={`flex h-8 w-full items-center gap-2.5 rounded-[7px] pr-2 pl-2.5 text-left text-[13px] ${
-                          locked
-                            ? "cursor-not-allowed text-muted/45"
-                            : `cursor-pointer ${hot ? "bg-select text-ink" : "text-ink hover:bg-wash"}`
-                        }`}
-                      >
-                        <span className="flex size-4 shrink-0 items-center justify-center">
-                          <ModelIcon model={row} className="size-3.5" />
-                        </span>
-                        <span className="min-w-0 flex-1 truncate">{row.name}</span>
-                        {price ? (
-                          <span className="shrink-0 text-[12px] font-normal text-muted tabular-nums">{modelPriceLabel(price)}</span>
+                      <div key={section.key} data-section={section.key} role="group" aria-label={section.label} className="shrink-0">
+                        <div className="flex h-6 items-center gap-1.5 px-2.5 pb-1">
+                          {isPinned ? <Symbol name="star.fill" className="size-3 shrink-0 text-warn" /> : <ModelIcon model={section.models[0]} className="size-3" />}
+                          <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-muted">{section.label}</span>
+                          {accounts.length > 1 && chosen ? (
+                            <button
+                              type="button"
+                              aria-expanded={expanded}
+                              aria-label={`${section.label} account`}
+                              onClick={() => setAccountOpen(expanded ? null : section.key)}
+                              className="flex h-5 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-wash px-2 text-[11px] text-ink/80 hover:bg-wash-strong hover:text-ink"
+                            >
+                              <span className="truncate">{chosen.label}</span>
+                              <Symbol name="chevron.down" className={`size-2.5 shrink-0 opacity-60 transition-transform ${expanded ? "rotate-180" : ""}`} />
+                            </button>
+                          ) : null}
+                        </div>
+                        {expanded && accounts.length > 1 ? (
+                          <div className="mb-1.5 rounded-[10px] bg-wash p-1">
+                            {accounts.map((choice) => (
+                              <button
+                                key={choice.id}
+                                type="button"
+                                onClick={() => pickAccount(provider, choice.id)}
+                                className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[8px] px-2 text-left text-[12px] text-ink hover:bg-wash-strong"
+                              >
+                                <span className="min-w-0 flex-1 truncate">{choice.label}</span>
+                                {choice.id === chosen?.id ? <Symbol name="checkmark" className="size-3 shrink-0 text-accent" /> : null}
+                              </button>
+                            ))}
+                          </div>
                         ) : null}
-                        <Symbol name="checkmark" className={`size-3.5 shrink-0 text-ink ${current ? "opacity-100" : "opacity-0"}`} />
-                      </button>
+                        <div className="flex flex-col gap-px">
+                          {section.models.map((model, index) => {
+                            const key = rowKey(section.key, model.id);
+                            return (
+                              <ModelRow
+                                key={model.id}
+                                rowId={key}
+                                model={model}
+                                showIcon={isPinned}
+                                hint={isPinned && index < 9 ? `${shortcut}${index + 1}` : ""}
+                                current={model.id === value}
+                                hot={key === hotKey}
+                                locked={modelLocked(model, lockedProviders)}
+                                favorite={favorites.includes(model.id)}
+                                onHover={() => setActiveKey(key)}
+                                onPick={() => pick(model)}
+                                onFavorite={() => toggleFavorite(model.id, key)}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
                     );
                   })
                 ) : (
-                  <p className="px-3 py-2 text-[12px] text-muted">No models</p>
+                  <p className="m-auto text-[12px] text-muted">{query ? `No models match “${query}”` : "No models"}</p>
                 )}
               </div>
-              </div>
+            </div>
+            <div className="flex h-8 shrink-0 items-center gap-3 border-t border-ink/8 px-4 text-[11px] text-muted">
+              <span>{favorites.length ? "↑↓ move · ↵ select" : "Star a model to pin it on top"}</span>
+              <span className="ml-auto">In / Out per 1M tokens</span>
             </div>
           </motion.div>,
           document.body,
@@ -432,104 +557,81 @@ export function ModelSelect({
   );
 }
 
-function ProviderStrip({
-  provider,
+function ModelRow({
+  rowId,
   model,
+  showIcon,
+  hint,
+  current,
+  hot,
+  locked,
   favorite,
+  onHover,
+  onPick,
   onFavorite,
-  accounts,
-  activeAccount,
-  accountOpen,
-  accountBusy,
-  accountError,
-  onToggleAccount,
-  onAccount,
 }: {
-  provider: ProviderId;
+  rowId: string;
   model: Model;
+  showIcon: boolean;
+  hint: string;
+  current: boolean;
+  hot: boolean;
+  locked: boolean;
   favorite: boolean;
+  onHover: () => void;
+  onPick: () => void;
   onFavorite: () => void;
-  accounts: AccountChoice[];
-  activeAccount: string;
-  accountOpen: boolean;
-  accountBusy: boolean;
-  accountError: string;
-  onToggleAccount: () => void;
-  onAccount: (id: string) => void;
 }) {
   const price = modelPrice(model.id, model.name);
   const context = contextSizeLabel(model.context_window ?? 0);
-  const label = PROVIDERS.find((row) => row.id === provider)?.label ?? "Model";
-  const current = accounts.find((row) => row.id === activeAccount) ?? accounts[0];
   return (
-    <div className="relative border-b border-line/70 px-2.5 py-2">
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">{label}</span>
-        {accounts.length > 1 && current ? (
-          <button
-            type="button"
-            aria-expanded={accountOpen}
-            aria-label={`${label} account`}
-            disabled={accountBusy}
-            onClick={onToggleAccount}
-            className="flex h-6 max-w-[148px] shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-ink hover:bg-wash disabled:opacity-60"
-          >
-            <span className="truncate">{accountBusy ? "Switching…" : current.label}</span>
-            <Symbol name="chevron.down" className="size-2.5 shrink-0 opacity-70" />
-          </button>
+    <div
+      data-row={rowId}
+      data-current={current ? "true" : undefined}
+      onMouseMove={() => {
+        if (!hot) onHover();
+      }}
+      className={`group/model flex h-8 items-center rounded-[8px] pr-1.5 text-[13px] transition-colors duration-100 ${
+        locked ? "text-muted/45" : hot ? "bg-wash-strong text-ink" : current ? "bg-wash text-ink" : "text-ink/90"
+      }`}
+    >
+      <button
+        type="button"
+        role="option"
+        tabIndex={-1}
+        aria-selected={current}
+        disabled={locked}
+        title={locked ? "This server does not have this provider key" : undefined}
+        onClick={onPick}
+        className={`flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 text-left ${locked ? "cursor-not-allowed" : "cursor-pointer"}`}
+      >
+        {showIcon ? <ModelIcon model={model} className="size-3.5" /> : null}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className={`min-w-0 truncate ${current ? "font-medium" : ""}`}>{model.name}</span>
+          {current ? <Symbol name="checkmark" className="size-3 shrink-0 text-accent" /> : null}
+          {context ? <span className="shrink-0 text-[11px] text-muted/80 tabular-nums">{context}</span> : null}
+        </span>
+        {hint && hot ? (
+          <span className="shrink-0 rounded-[5px] bg-wash-strong px-1.5 text-[11px] leading-[18px] text-muted">{hint}</span>
+        ) : price ? (
+          <span title={modelPriceTitle(price)} className="shrink-0 text-[11px] text-muted tabular-nums">
+            {formatTokenPrice(price.input)} <span className="opacity-50">/</span> {formatTokenPrice(price.output)}
+          </span>
         ) : null}
-        <button
-          type="button"
-          aria-pressed={favorite}
-          title={favorite ? "Remove from favorites" : "Add to favorites"}
-          onClick={onFavorite}
-          className={`flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-wash ${favorite ? "text-ink" : "text-muted"}`}
-        >
-          <Symbol name={favorite ? "star.fill" : "star"} className="size-3.5" />
-        </button>
-      </div>
-      <p className="m-0 mt-0.5 flex items-center gap-2 truncate text-[11px] text-muted">
-        <span className="min-w-0 truncate text-ink/80">{model.name}</span>
-        {context ? <span className="shrink-0 tabular-nums">{context}</span> : null}
-        {price ? <span className="shrink-0 tabular-nums">{formatTokenPrice(price.input)} in</span> : null}
-        {price ? <span className="shrink-0 tabular-nums">{formatTokenPrice(price.output)} out</span> : null}
-      </p>
-      {accountError ? <p className="m-0 mt-1 truncate text-[11px] text-err">{accountError}</p> : null}
-      {accountOpen && accounts.length > 1 ? (
-        <div className="absolute top-full right-2 z-10 mt-1 min-w-[160px] overflow-hidden rounded-lg border border-line/70 bg-canvas py-1 shadow-lg">
-          {accounts.map((account) => {
-            const on = account.id === activeAccount;
-            return (
-              <button
-                key={account.id}
-                type="button"
-                onClick={() => onAccount(account.id)}
-                className="flex h-7 w-full cursor-pointer items-center gap-2 px-2.5 text-left text-[12px] text-ink hover:bg-wash"
-              >
-                <span className="min-w-0 flex-1 truncate">{account.label}</span>
-                <Symbol name="checkmark" className={`size-3 shrink-0 ${on ? "opacity-100" : "opacity-0"}`} />
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+      </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-pressed={favorite}
+        aria-label={favorite ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`}
+        title={favorite ? "Remove from favorites" : "Add to favorites"}
+        onClick={onFavorite}
+        className={`ml-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] transition-opacity hover:bg-wash-strong ${
+          favorite ? "text-warn" : hot ? "text-muted hover:text-ink" : "text-muted opacity-0 group-hover/model:opacity-100"
+        }`}
+      >
+        <Symbol name={favorite ? "star.fill" : "star"} className="size-3.5" />
+      </button>
     </div>
   );
-}
-
-function ModelIcon({ model, className }: { model: Model; className?: string }) {
-  const id = modelProvider(model);
-  const symbol =
-    id === "anthropic"
-      ? "logo.claude"
-      : id === "minimax"
-        ? "logo.minimax"
-        : id === "openai"
-          ? "logo.openai"
-          : id === "deepseek"
-            ? "logo.deepseek"
-            : "logo.grok";
-  const color =
-    id === "anthropic" ? "text-[#d97757]" : id === "openai" ? "text-[#10a37f]" : id === "deepseek" ? "text-[#4d6bfe]" : "text-current";
-  return <Symbol name={symbol} colored={id === "minimax"} className={`${className ?? "size-3.5"} shrink-0 ${color}`} />;
 }

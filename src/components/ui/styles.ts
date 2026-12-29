@@ -56,8 +56,20 @@ export const cardClass =
 /** Chat message. Same radius as a dialog, without the shadow. */
 export const bubbleClass = "rounded-[12px] border border-line/50 bg-panel";
 
-/** Composer box. A field, not a pill. */
-export const composerShellClass = "rounded-[12px]";
+/** Composer box. Frosted glass with soft corners; the surface is drawn in index.css. */
+export const composerShellClass = "composer-shell";
+
+/** Round icon control in the composer toolbar. */
+export const composerIconClass =
+  `flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default ${controlTransition} ${focusRing}`;
+
+/** Chip in the composer toolbar. Hover and state colors are added by each chip. */
+export const composerChipClass =
+  `flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-[11px] ${controlTransition} ${focusRing}`;
+
+export function chipStateClass(open: boolean): string {
+  return open ? "bg-wash text-ink" : "text-muted hover:bg-wash hover:text-ink";
+}
 
 /** Sidebar search. Same 32px height, padding, and radius as a field. */
 export const searchShellClass =

@@ -22,14 +22,15 @@ export function ConversationDocks({
 }) {
   return (
     <div
-      className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex px-4 pt-3 transition-[padding] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+      className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex px-4 pt-2 transition-[padding] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
         align === "end" ? "justify-end" : "justify-center"
       }`}
       style={align === "end" ? { paddingRight: insetEnd ? "2.75rem" : "1rem" } : undefined}
     >
       <div
-        className={`flex flex-col gap-1.5 ${
-          align === "end" ? "max-w-[min(26rem,calc(100%-0.5rem))] items-end" : "w-full max-w-[32rem] items-center"
+        data-conversation-docks={align === "end" ? "" : undefined}
+        className={`flex ${
+          align === "end" ? "chat-docks max-w-[min(26rem,calc(100%-0.5rem))] items-start justify-end gap-1" : "w-full max-w-[32rem] flex-col items-center gap-1.5"
         }`}
       >
         {children}

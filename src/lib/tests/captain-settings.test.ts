@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { channelItems, hideQuietDraft, statusFromPost, withLiveTeam } from "../captain.ts";
+import {
+  CAPTAIN_TEMPLATES,
+  EMPTY_OVERVIEW,
+  captainBadge,
+  captainWorking,
+  commandLines,
+  emptySettings,
+  movedCaptains,
+  readSettings,
+  readTrigger,
+  settingsPatch,
+  triggerLabel,
+  writeTrigger,
+  type StoredCaptain,
+} from "../captain-settings.ts";
+
+const ada: StoredCaptain = {
+  id: "a",
+  name: "Ada",
+  home: "/repo",
+  avatar: "wave",
+  color: "blue",
+  seed: 1,
+  settings: emptySettings(),
+  remote: false,
+  created_at: 0,
+  busy: false,
+  needs_you: false,
+  activity: 0,
+  seen: 0,
+};
+const view = (patch: Partial<StoredCaptain>) => ({ ...EMPTY_OVERVIEW, captains: [{ ...ada, ...patch }] });
+
+describe("captain settings", () => {
+  it("sends only changed settings", () => {
+    const before = readSettings({ job: "Lead", ...({ last_model: "x" } as object) });
+    assert.equal("last_model" in before, false);
+    assert.deepEqual(settingsPatch(before, { ...before, muted: true }), { muted: true });
+    assert.deepEqual(commandLines(" cargo test \n\ncargo test\nls"), ["cargo test", "ls"]);
+  });
+
+  it("round-trips every trigger", () => {
+    for (const trigger of ["every 30m", "every 2h", "daily 09:00", "weekdays 08:15", "weekly fri 17:00", "ci_failed", "new_pr"]) {
+      assert.equal(writeTrigger(readTrigger(trigger)), trigger);
+    }
+    for (const template of CAPTAIN_TEMPLATES) {
+      if (template.routine) assert.equal(writeTrigger(readTrigger(template.routine.trigger)), template.routine.trigger);
+    }
+    assert.equal(triggerLabel("every 1h"), "Every hour");
+    assert.equal(triggerLabel("weekly mon 09:00"), "Mondays at 09:00");
+  });
+
+  it("ranks attention over work over news", () => {
+    assert.equal(captainBadge(view({}), "a"), "");
+    assert.equal(captainBadge(view({ activity: 2, seen: 1 }), "a"), "unread");
+    assert.equal(captainBadge(view({ busy: true, activity: 2 }), "a"), "working");
+    assert.equal(captainBadge(view({ busy: true, needs_you: true }), "a"), "needs you");
+    assert.equal(captainWorking(view({ busy: true }), "a"), true);
+    assert.equal(movedCaptains(view({ seen: 0 }), view({ seen: 3 })).length, 0);
+    assert.equal(movedCaptains(view({}), view({ busy: true })).length, 1);
+  });
+});
+
+describe("automatic captain turns", () => {
+  const wake = { role: "user" as const, content: "[Automatic]\n\nScout has finished.", author_kind: "wake", author_name: "Scout" };
+  const routine = { role: "user" as const, content: "[Scheduled]\n\nRoutine \"Check\": look", author_kind: "routine", author_name: "Check" };
+
+  it("hides instructions and quiet runs", () => {
+    assert.deepEqual(
+      channelItems([
+        wake,
+        { role: "assistant", content: "All good." },
+        routine,
+        { role: "assistant", content: "`NO_UPDATE`" },
+        routine,
+        { role: "assistant", content: "Tests broke." },
+      ]),
+      [
+        { kind: "captain", text: "All good.", options: [] },
+        { kind: "note", name: "Check", text: "Routine: Check" },
+        { kind: "captain", text: "Tests broke.", options: [] },
+      ],
+    );
+  });
+
+  it("shows handoffs and their reports", () => {
+    const items = channelItems([
+      { role: "user", content: "[Handoff]\n\nLook at CI", author_kind: "handoff", author_name: "Bea", author_id: "b" },
+      { ...wake, content: "[Automatic]\n\nScout has finished.\n\nBea finished the work you handled".replace("handled", "handed over: Fixed.") },
+    ]);
+    assert.deepEqual(items, [
+      { kind: "handoff", id: "b", name: "Bea", text: "Look at CI" },
+      { kind: "handoff", id: "", name: "Bea", text: "Fixed." },
+    ]);
+  });
+
+  it("holds back a quiet draft only after automatic prompts", () => {
+    assert.equal(hideQuietDraft([routine], "NO_UP"), true);
+    assert.equal(hideQuietDraft([routine], "Nothing"), false);
+    assert.equal(hideQuietDraft([{ role: "user", content: "hi" }], "NO"), false);
+  });
+
+  it("reads member status from the start of long reports", () => {
+    assert.equal(statusFromPost("Couldn't continue: timeout"), "stopped");
+    assert.equal(statusFromPost(`Done. The server stopped and needs approval. ${"x".repeat(300)}`), "done");
+    const team = withLiveTeam([], [{ id: "m", name: "Bo", role: "builder", status: "Editing", started_at: 0 }], new Set(["m"]));
+    assert.equal(team[0]?.status, "needs you");
+    assert.equal(team[0]?.role, "builder");
+  });
+});

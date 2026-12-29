@@ -105,7 +105,7 @@ fn merge_tools(base: serde_json::Value, extra: &[serde_json::Value]) -> serde_js
             tools.push(tool.clone());
         }
     }
-    super::tool_schema::without_captain_denied(&mut tools);
+    super::tool_schema::without_captain_denied(&mut tools, extra);
     serde_json::Value::Array(tools)
 }
 

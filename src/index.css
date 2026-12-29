@@ -169,18 +169,266 @@ body {
   background: color-mix(in oklab, var(--color-canvas) 55%, transparent);
 }
 
-/* Usage, accounts, docs, and settings. Same surface as the composer, just set off the sidebar. */
-.sidebar-dock {
-  border-radius: calc(10px * var(--ui-radius));
-  background: var(--color-panel);
-  border: 1px solid color-mix(in oklab, var(--color-line) 35%, transparent);
-  box-shadow: none;
+/* Composer. A frosted pane that the transcript scrolls under.
+   The blur sits on ::before, so fixed descendants keep the viewport as their frame
+   and the todo list can still open above the box. No border, so height never shifts. */
+.composer-shell {
+  --composer-radius: calc(20px * var(--ui-radius));
+  --composer-tone: color-mix(in srgb, var(--color-ink) 3.5%, var(--color-panel));
+  --composer-fill: color-mix(in srgb, var(--composer-tone) 72%, transparent);
+  --composer-solid: color-mix(in srgb, var(--composer-tone) 72%, var(--color-canvas));
+  --composer-sheen: color-mix(in srgb, var(--color-ink) 4%, transparent);
+  --composer-edge: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  --composer-glint: color-mix(in srgb, var(--color-ink) 6%, transparent);
+  --composer-lift: 0 12px 32px -14px rgb(0 0 0 / 0.7), 0 1px 3px rgb(0 0 0 / 0.25);
+  isolation: isolate;
+  border-radius: var(--composer-radius);
+}
+:where(html[data-theme-mode="light"]) .composer-shell {
+  --composer-tone: var(--color-panel);
+  --composer-fill: color-mix(in srgb, var(--color-panel) 74%, transparent);
+  --composer-solid: color-mix(in srgb, var(--color-panel) 74%, var(--color-canvas));
+  --composer-sheen: rgb(255 255 255 / 0.5);
+  --composer-edge: color-mix(in srgb, var(--color-ink) 9%, transparent);
+  --composer-glint: rgb(255 255 255 / 0.9);
+  --composer-lift: 0 10px 28px -14px rgb(0 0 0 / 0.22), 0 1px 3px rgb(0 0 0 / 0.05);
+}
+.composer-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-color: var(--composer-fill);
+  background-image: linear-gradient(to bottom, var(--composer-sheen), transparent 64px);
+  box-shadow:
+    inset 0 0 0 1px var(--composer-edge),
+    inset 0 1px 0 0.5px var(--composer-glint),
+    var(--composer-lift);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+  transition: box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
+}
+.composer-shell:hover {
+  --composer-edge: color-mix(in srgb, var(--color-ink) 12%, transparent);
+}
+.composer-shell:has([data-composer-input]:focus) {
+  --composer-edge: color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+.composer-shell[data-drag-over] {
+  --composer-edge: color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+.composer-mention {
+  background: var(--composer-solid, var(--color-panel));
 }
 
-html[data-theme-mode="light"] .sidebar-dock {
-  background: color-mix(in srgb, var(--color-canvas) 42%, var(--color-sidebar));
-  border-color: color-mix(in oklab, var(--color-line) 35%, transparent);
-  box-shadow: 0 6px 14px -12px rgb(0 0 0 / 0.1);
+/* Model picker. The composer's glass, denser so a long list stays readable. */
+.model-menu {
+  --menu-tone: color-mix(in srgb, var(--color-ink) 4%, var(--color-panel));
+  --menu-fill: color-mix(in srgb, var(--menu-tone) 88%, transparent);
+  --menu-edge: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  --menu-glint: color-mix(in srgb, var(--color-ink) 7%, transparent);
+  --menu-lift: 0 24px 56px -16px rgb(0 0 0 / 0.8), 0 4px 12px -4px rgb(0 0 0 / 0.4);
+  isolation: isolate;
+  position: relative;
+  border-radius: calc(18px * var(--ui-radius));
+}
+:where(html[data-theme-mode="light"]) .model-menu {
+  --menu-tone: var(--color-panel);
+  --menu-glint: rgb(255 255 255 / 0.9);
+  --menu-lift: 0 20px 48px -16px rgb(0 0 0 / 0.28), 0 2px 8px rgb(0 0 0 / 0.06);
+}
+.model-menu::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--menu-fill);
+  box-shadow:
+    inset 0 0 0 1px var(--menu-edge),
+    inset 0 1px 0 0.5px var(--menu-glint),
+    var(--menu-lift);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .model-menu {
+    --menu-fill: var(--menu-tone);
+  }
+  .model-menu::before {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* MCP and Skills above the conversation. Quiet until hovered or opened. */
+.chat-dock {
+  color: color-mix(in srgb, var(--color-ink) 55%, transparent);
+  background: color-mix(in srgb, var(--color-sidebar) 55%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  transition: color 150ms ease, background-color 150ms ease;
+}
+.chat-dock:not([data-dock-open]):hover,
+.chat-dock:not([data-dock-open]):has(:focus-visible) {
+  color: var(--color-ink);
+  background: color-mix(in srgb, var(--color-ink) 8%, color-mix(in srgb, var(--color-sidebar) 70%, transparent));
+}
+.chat-dock[data-dock-open] {
+  color: var(--color-ink);
+  background: color-mix(in srgb, color-mix(in srgb, var(--color-ink) 4%, var(--color-panel)) 92%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 9%, transparent),
+    0 16px 40px -16px rgb(0 0 0 / 0.6);
+}
+/* An open card takes the whole row. */
+.chat-docks:has(> [data-dock-open]) > :not([data-dock-open]) {
+  display: none;
+}
+
+/* The conversation sits straight on the window background, so its edges fade
+   through a mask instead of a painted veil. Text stays faintly visible behind the
+   docked composer and clears out under it for the worktree label. */
+.chat-fade[data-chat-fade],
+.chat-fade.chat-fade-top {
+  --chat-composer: calc(var(--chat-pad, 144px) - 24px);
+  --chat-mask: linear-gradient(
+    to bottom,
+    var(--chat-top) var(--chat-top-clear),
+    #000 var(--chat-top-solid),
+    #000 calc(100% - var(--chat-composer) - 32px),
+    var(--chat-ghost-a) calc(100% - var(--chat-composer) + 8px),
+    var(--chat-ghost-b) calc(100% - 52px),
+    rgb(0 0 0 / 0.12) calc(100% - 30px),
+    transparent 100%
+  );
+  -webkit-mask-image: var(--chat-mask);
+  mask-image: var(--chat-mask);
+}
+.chat-fade {
+  --chat-top: #000;
+  --chat-top-clear: 0px;
+  --chat-top-solid: 0px;
+  --chat-ghost-a: rgb(0 0 0 / 0.65);
+  --chat-ghost-b: rgb(0 0 0 / 0.55);
+}
+.chat-fade.chat-fade-top {
+  --chat-top: transparent;
+  --chat-top-clear: 40px;
+  --chat-top-solid: 56px;
+}
+/* While a prompt is pinned, the transcript dissolves beneath that row. */
+.chat-fade.chat-scroll[data-pin-fade] {
+  --chat-top: transparent;
+  --chat-top-clear: var(--pin-clear, 22px);
+  --chat-top-solid: var(--pin-solid, 60px);
+}
+.chat-fade.chat-fade-top:not([data-chat-fade]),
+.chat-fade.chat-scroll[data-pin-fade]:not([data-chat-fade]) {
+  --chat-mask: linear-gradient(to bottom, transparent var(--chat-top-clear), #000 var(--chat-top-solid));
+  -webkit-mask-image: var(--chat-mask);
+  mask-image: var(--chat-mask);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .composer-shell {
+    --composer-fill: var(--composer-tone);
+    --composer-solid: var(--composer-tone);
+  }
+  .composer-shell::before {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .chat-fade {
+    --chat-ghost-a: rgb(0 0 0 / 0.5);
+    --chat-ghost-b: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-shell::before {
+    transition: none;
+  }
+}
+
+/* Usage and account balances. A soft card at the foot of the sidebar, tinted rather
+   than solid so the window's translucency still shows. The glass is on ::before,
+   so a tooltip that opens from the card keeps working. */
+.sidebar-dock {
+  position: relative;
+  isolation: isolate;
+  border-radius: calc(16px * var(--ui-radius));
+}
+.sidebar-dock::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  backdrop-filter: blur(8px) saturate(140%);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--color-ink) 8%, transparent),
+    color-mix(in srgb, var(--color-ink) 5%, transparent)
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--color-ink) 8%, transparent),
+    0 8px 20px -14px rgb(0 0 0 / 0.6);
+}
+
+html[data-theme-mode="light"] .sidebar-dock::before {
+  background: color-mix(in srgb, var(--color-panel) 65%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.8),
+    0 6px 16px -10px rgb(0 0 0 / 0.18),
+    0 0 0 0.5px rgb(0 0 0 / 0.05);
+}
+
+/* The chat list runs on under the floating card and fades out behind it. */
+.sidebar-under-dock {
+  /* Softens just above the card's top edge, then falls away quickly beneath it. */
+  --edge: calc(100% - var(--dock-height));
+  --reach: min(var(--dock-card), 120px);
+  --under-fade: linear-gradient(
+    to bottom,
+    #000 calc(var(--edge) - 16px),
+    rgb(0 0 0 / 0.85) calc(var(--edge) - 6px),
+    rgb(0 0 0 / 0.55) calc(var(--edge) + var(--reach) * 0.05),
+    rgb(0 0 0 / 0.3) calc(var(--edge) + var(--reach) * 0.25),
+    rgb(0 0 0 / 0.1) calc(var(--edge) + var(--reach) * 0.6),
+    transparent calc(var(--edge) + var(--reach) - 6px)
+  );
+  /* At rest the last row ends clear of the fade. */
+  padding-bottom: calc(var(--dock-height) + 8px);
+  scroll-padding-bottom: calc(var(--dock-height) + 8px);
+  -webkit-mask-image: var(--under-fade);
+  mask-image: var(--under-fade);
+}
+.sidebar-dock-float {
+  flex-shrink: 0;
+  margin-top: calc(-1 * var(--dock-height));
+  pointer-events: none;
+}
+.sidebar-dock-float > * {
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar-dock::before {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .sidebar-under-dock {
+    --under-fade: linear-gradient(
+      to bottom,
+      #000 calc(100% - var(--dock-height) - 12px),
+      transparent calc(100% - var(--dock-height))
+    );
+  }
 }
 
 /* Dev UI debug. Defaults match the previous fixed sizes, so a release build looks the same. */

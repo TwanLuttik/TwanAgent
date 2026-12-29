@@ -96,6 +96,10 @@ pub fn claude_model(
 
 /// A chat model id from Anthropic. Dated snapshots (`claude-sonnet-4-5-20250929`) count.
 pub fn is_claude_model(id: &str) -> bool {
+    has_prefix(id) || super::custom::claimed_by(id, super::ProviderId::Anthropic)
+}
+
+pub(super) fn has_prefix(id: &str) -> bool {
     let id = id.trim();
     if claude_model(id).is_some() {
         return true;
@@ -133,6 +137,10 @@ pub fn context_window_for(id: &str) -> Option<u64> {
 
 /// Output cap for the Messages API. Not the context window.
 pub fn max_tokens_for(id: &str) -> u32 {
+    super::custom::output_cap(id, default_max_tokens(id))
+}
+
+fn default_max_tokens(id: &str) -> u32 {
     let id = id.trim();
     if let Some(row) = claude_model(id) {
         return row.3;

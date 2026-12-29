@@ -1,7 +1,9 @@
 import { nowIso } from "../../lib/core";
 import { isSameProject, prependChatInGroups, prependProjectChat, renameConversationInGroups, patchProjectConversations } from "../../lib/all-projects";
 import { rememberTabTitle } from "../../lib/worktree";
-import { captainHome, isGlobalCaptainHome, saveCaptainProfile, type CaptainProfile } from "../../lib/captain-profile";
+import { captainHome, isGlobalCaptainHome, type CaptainProfile } from "../../lib/captain-profile";
+import { captainWorking, type CaptainSetup } from "../../lib/captain-settings";
+import { captainError, captainOverview, saveCaptain, saveCaptainRoutine } from "../../lib/captain-store";
 import { newConversationId } from "../../lib/turn-prompt";
 import { chatHasRunningTurn } from "../../lib/turn";
 import * as api from "../../lib/tauri";
@@ -22,7 +24,7 @@ export function bindCaptains(scope: LibraryScope) {
     openTabsRef,
   } = scope;
 
-  async function createCaptain(input: Pick<CaptainProfile, "name" | "project" | "avatar" | "color" | "seed">) {
+  async function createCaptain(input: Pick<CaptainProfile, "name" | "project" | "avatar" | "color" | "seed"> & CaptainSetup) {
     const title = input.name.trim();
     if (!title) return false;
     const project = input.project.trim();
@@ -44,7 +46,16 @@ export function bindCaptains(scope: LibraryScope) {
       return false;
     }
     const row: ConversationSummary = { ...created, ...saved, title, kind: "captain" };
-    saveCaptainProfile({ id, name: title, project, avatar: input.avatar, color: input.color, seed: input.seed });
+    try {
+      await saveCaptain(
+        { id, name: title, project, avatar: input.avatar, color: input.color, seed: input.seed },
+        { settings: input.settings },
+      );
+      if (input.routine && project) await saveCaptainRoutine(id, { ...input.routine, enabled: true }, home);
+    } catch (e) {
+      // The conversation exists. Creating again would make a second captain.
+      setFlash({ kind: "err", text: `Captain settings were not saved: ${captainError(e)}` });
+    }
     if (project) setAllProjectGroups((prev) => prependChatInGroups(prev, home, row));
     const switching = !isSameProject(home, workspaceRef.current);
     const entering = allProjectGroups.find((group) => isSameProject(group.path, home));
@@ -62,7 +73,7 @@ export function bindCaptains(scope: LibraryScope) {
   }
 
   /** Name, avatar, and project for a captain that already exists. */
-  async function updateCaptain(input: CaptainProfile & { from: string }) {
+  async function updateCaptain(input: CaptainProfile & CaptainSetup & { from: string }) {
     const title = input.name.trim();
     const id = input.id.trim();
     if (!title || !id) return false;
@@ -71,7 +82,7 @@ export function bindCaptains(scope: LibraryScope) {
     const fromHome = captainHome(from);
     const nextHome = captainHome(project);
     const moved = !isSameProject(fromHome, nextHome);
-    if (moved && chatHasRunningTurn(runningTurns, id)) {
+    if (moved && (chatHasRunningTurn(runningTurns, id) || captainWorking(captainOverview(), id))) {
       setFlash({ kind: "err", text: "Wait for this captain to finish before changing its project." });
       return false;
     }
@@ -114,7 +125,13 @@ export function bindCaptains(scope: LibraryScope) {
         // The icon still updates. The transcript can keep its old title until the next save.
       }
     }
-    saveCaptainProfile(profile);
+    try {
+      await saveCaptain(profile, { from, settings: input.settings });
+    } catch (e) {
+      setFlash({ kind: "err", text: captainError(e) });
+      // After a move the conversation is already elsewhere, so the lists still have to follow.
+      if (!moved) return false;
+    }
     rememberTabTitle(id, savedTitle);
     const summary: ConversationSummary = {
       id,

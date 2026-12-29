@@ -1,15 +1,18 @@
-import { anthropicProfile, claudeContextWindow, isClaudeModel } from "./anthropic.ts";
+import { anthropicProfile, claudeContextWindow } from "./anthropic.ts";
+import { customModel, type CustomModel } from "./custom.ts";
 import { deepseekProfile } from "./deepseek.ts";
-import { isMinimaxModel, minimaxProfile } from "./minimax.ts";
+import { minimaxProfile } from "./minimax.ts";
 import { openaiProfile } from "./openai.ts";
 import type { ProviderId, ProviderProfile } from "./types.ts";
 import { xaiProfile } from "./xai.ts";
 
 export type { ProviderId, ProviderProfile } from "./types.ts";
-export { isClaudeModel } from "./anthropic.ts";
-export { isDeepseekModel } from "./deepseek.ts";
-export { isMinimaxModel } from "./minimax.ts";
-export { isOpenAiModel } from "./openai.ts";
+export { customModel, customModelsFor, parseContextWindow, setCustomModels, type CustomModel } from "./custom.ts";
+
+export const isClaudeModel = (modelId: string) => providerFor(modelId) === "anthropic";
+export const isDeepseekModel = (modelId: string) => providerFor(modelId) === "deepseek";
+export const isMinimaxModel = (modelId: string) => providerFor(modelId) === "minimax";
+export const isOpenAiModel = (modelId: string) => providerFor(modelId) === "openai";
 
 /** One provider's sign-in row on the runtime snapshot. */
 export type ProviderReadyRow = {
@@ -27,13 +30,32 @@ const PROFILES: ProviderProfile[] = [
   xaiProfile,
 ];
 
+/** The saved route for a custom id. A known prefix wins, as it does in Rust. */
+function customRoute(id: string, byPrefix: ProviderProfile): CustomModel | undefined {
+  const row = customModel(id);
+  return row && (byPrefix === xaiProfile || byPrefix.id === row.provider) ? row : undefined;
+}
+
+function prefixProfile(id: string): ProviderProfile {
+  return PROFILES.find((profile) => profile.owns(id)) ?? xaiProfile;
+}
+
 export function providerProfile(modelId: string): ProviderProfile {
   const id = modelId.trim();
-  return PROFILES.find((profile) => profile.owns(id)) ?? xaiProfile;
+  const byPrefix = prefixProfile(id);
+  const route = customRoute(id, byPrefix);
+  return (route && PROFILES.find((profile) => profile.id === route.provider)) || byPrefix;
 }
 
 export function providerFor(modelId: string): ProviderId {
   return providerProfile(modelId).id;
+}
+
+/** Like `providerFor`, but null for an unknown id that only falls back to xAI. */
+export function knownProviderFor(modelId: string): ProviderId | null {
+  const id = modelId.trim();
+  const provider = providerFor(id);
+  return provider === "xai" && !customModel(id) && !id.toLowerCase().startsWith("grok") ? null : provider;
 }
 
 /**
@@ -61,6 +83,9 @@ export function providerReadyFor(
 
 export function contextWindowForProvider(modelId: string, windowFromCatalog?: number | null): number | null {
   if (windowFromCatalog && windowFromCatalog > 0) return windowFromCatalog;
+  const id = modelId.trim();
+  const saved = customRoute(id, prefixProfile(id))?.context_window;
+  if (saved && saved > 0) return saved;
   if (isClaudeModel(modelId)) return claudeContextWindow(modelId);
   // M2 is the small MiniMax window. M3 and M4 are 1M, which is the profile fallback.
   if (isMinimaxModel(modelId) && modelId.trim().slice("MiniMax-".length).startsWith("M2")) return 204_800;
@@ -71,9 +96,7 @@ export function contextWindowForProvider(modelId: string, windowFromCatalog?: nu
 export function agentNameFor(modelId: string): string {
   const id = modelId.trim();
   if (!id) return "";
-  const profile = providerProfile(id);
-  if (profile.id === "xai" && !id.toLowerCase().startsWith("grok")) return "";
-  return profile.agentName;
+  return knownProviderFor(id) ? providerProfile(id).agentName : "";
 }
 
 /** One sentence that tells the model who it is for this chat. */

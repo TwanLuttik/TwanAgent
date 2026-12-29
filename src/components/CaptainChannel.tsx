@@ -1,6 +1,8 @@
-import { useRef, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import type { ChatMessage } from "../lib/chat-types.ts";
-import { channelItems, shellOnRow, type ChannelItem, type ChannelStatus } from "../lib/captain.ts";
+import { channelItems, hideQuietDraft, shellOnRow, type ChannelItem, type ChannelStatus } from "../lib/captain.ts";
+import type { CaptainApproval } from "../lib/captain-settings.ts";
+import { answerCaptainApproval, captainOverview, subscribeCaptains } from "../lib/captain-store.ts";
 import { loadCaptainProfiles, subscribeCaptainProfiles, type CaptainAvatarType } from "../lib/captain-profile.ts";
 import { CaptainAvatar } from "./CaptainAvatar";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -37,31 +39,63 @@ export function CaptainChannel({
   const items = channelItems(messages);
   const draft = streamText.trim();
   const last = items[items.length - 1];
-  const showDraft = Boolean(draft) && !(last?.kind === "captain" && last.text === draft);
+  const showDraft =
+    Boolean(draft) &&
+    !hideQuietDraft(messages, draft) &&
+    !(last?.kind === "captain" && last.text === draft);
   const liveAt = useLiveStamp(showDraft);
   const rows: Row[] = showDraft
     ? [...items, { kind: "captain", text: draft, options: [], at: liveAt, live: true }]
     : items;
   const attached = shell ? items.some((item) => shellOnRow(item, shell)) : false;
+  const board = useSyncExternalStore(subscribeCaptains, captainOverview, captainOverview);
+  const waiting = board.approvals.filter((row) => row.captain_id === chatId);
+  const placed = new Map<number, CaptainApproval>();
+  const loose: CaptainApproval[] = [];
+  for (const row of waiting) {
+    let at = -1;
+    for (let i = rows.length - 1; i >= 0 && row.member_id; i--) {
+      const item = rows[i];
+      if (item.kind !== "teammate" || item.id !== row.member_id) continue;
+      if (item.status === "needs you") at = i;
+      break;
+    }
+    if (at >= 0 && !placed.has(at)) placed.set(at, row);
+    else loose.push(row);
+  }
+  const answer = (row: CaptainApproval) => (approved: boolean) => {
+    void answerCaptainApproval(row, approved).catch(() => undefined);
+  };
   return (
     <div className="flex flex-col">
       {rows.length === 0 ? (
         <p className="m-0 text-center text-[13px] text-muted">Give the captain a goal.</p>
       ) : null}
       {rows.map((item, index) => (
-        <ChannelPost
+        item.kind === "note" ? (
+          <p key={index} className="m-0 mt-6 text-center text-[12px] text-muted first:mt-0">
+            {item.text}
+            {item.at ? <Stamp at={item.at} time={formatMessageTime(item.at)} className="ml-2" /> : null}
+          </p>
+        ) : <ChannelPost
           key={index}
           item={item}
           grouped={index > 0 && sameSpeaker(rows[index - 1], item)}
-          shell={shellOnRow(item, shell) ? shell : null}
+          shell={placed.has(index) ? { chatId, command: placed.get(index)!.action } : shellOnRow(item, shell) ? shell : null}
           captainName={captainName}
           avatar={avatar}
           color={color}
           seed={seed}
           onOpenTeammate={onOpenTeammate}
           onAnswer={onAnswer}
-          onShell={onShell}
+          onShell={placed.has(index) ? answer(placed.get(index)!) : onShell}
         />
+      ))}
+      {loose.map((row) => (
+        <div key={row.id} className={`mt-4 ${bubbleClass} px-3 py-2.5 text-[13px] text-ink`}>
+          <span className="font-semibold">{row.who || captainName}</span> <Status status="needs you" />
+          <ShellActions command={row.action} chatId={chatId} onShell={answer(row)} showCommand />
+        </div>
       ))}
       {shell && !attached ? (
         <ShellActions command={shell.command} chatId={shell.chatId} onShell={onShell} showCommand />
@@ -82,7 +116,7 @@ function useLiveStamp(live: boolean): string {
 }
 
 function sameSpeaker(left: Row, right: Row): boolean {
-  if (left.kind !== right.kind) return false;
+  if (left.kind !== right.kind || left.kind === "handoff" || left.kind === "note") return false;
   if (left.kind === "teammate" && right.kind === "teammate") return left.id === right.id && left.name === right.name;
   return true;
 }
@@ -99,7 +133,7 @@ function ChannelPost({
   onAnswer,
   onShell,
 }: {
-  item: Row;
+  item: Exclude<Row, { kind: "note" }>;
   grouped: boolean;
   shell: ShellWait | null;
   captainName: string;
@@ -114,7 +148,7 @@ function ChannelPost({
   const mine = item.kind === "user";
   const name = mine ? "You" : item.kind === "captain" ? captainName : item.name;
   const face = speakerFace(item.kind, name);
-  const status = item.kind === "teammate" && item.status !== "done" ? item.status : "";
+  const status = item.kind === "handoff" ? (item.id ? "handed this over" : "reported back") : item.kind === "teammate" && item.status !== "done" ? item.status : "";
   const at = item.at?.trim() ?? "";
   const time = at ? formatMessageTime(at) : "";
   return (
@@ -158,10 +192,10 @@ function ChannelPost({
         >
           {item.kind === "user" ? (
             <p className="m-0 whitespace-pre-wrap text-[13px] leading-relaxed">{item.text}</p>
-          ) : item.kind === "captain" ? (
-            <ChatMarkdown text={item.text} live={item.live} className="text-[13px] leading-relaxed text-ink" />
+          ) : item.kind === "teammate" ? (
+            <Report text={item.text} />
           ) : (
-            <p className="m-0 whitespace-pre-wrap text-[13px] leading-relaxed">{item.text}</p>
+            <ChatMarkdown text={item.text} live={item.live} className="text-[13px] leading-relaxed text-ink" />
           )}
           {item.kind === "captain" && item.options.length ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
@@ -191,6 +225,31 @@ function ChannelPost({
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** A member's report. Long ones open on request. */
+function Report({ text }: { text: string }) {
+  const [full, setFull] = useState(false);
+  const long = text.length > 900;
+  const shown = long && !full ? `${text.slice(0, 700).trimEnd()}…` : text;
+  return (
+    <>
+      <ChatMarkdown text={shown} className="text-[13px] leading-relaxed text-ink" />
+      {long ? (
+        <button
+          type="button"
+          className="mt-1.5 cursor-pointer text-[12px] font-medium text-muted hover:text-ink"
+          onClick={(event) => {
+            event.stopPropagation();
+            setFull(!full);
+          }}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          {full ? "Show less" : "Show more"}
+        </button>
+      ) : null}
+    </>
   );
 }
 

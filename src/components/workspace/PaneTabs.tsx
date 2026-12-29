@@ -23,6 +23,7 @@ import {
   type PaneTab,
 } from "../../lib/pane";
 import { ChromeTab } from "../ChromeTabs";
+import { TabIcon } from "../TabIcon";
 import { MenuItem } from "../ContextMenu";
 import { Symbol } from "../Symbol";
 import { PopMenu } from "../composer/PopMenu";
@@ -128,7 +129,7 @@ export function PaneTabs({
             const open = kind !== "terminal" && pane.tabs.some((tab) => tab.kind === kind);
             return (
               <MenuItem key={kind} onClick={() => add(kind)}>
-                <Symbol name={meta.icon} className="size-[15px] text-muted" weight="regular" />
+                <TabIcon name={meta.icon} className="size-[15px] text-muted" />
                 <span className="flex-1">{kind === "terminal" ? "New terminal" : meta.label}</span>
                 <span className="text-[11px] text-muted">{PANE_HINT[kind]}</span>
                 {open ? (
@@ -240,7 +241,7 @@ function PaneTabFace({
       label={tab.title}
       tip={tab.title}
       className={`pane-tab${overlay ? " cursor-grabbing" : ""}${className ? ` ${className}` : ""}`}
-      icon={<Symbol name={meta.icon} weight="regular" className="size-3.5 shrink-0" />}
+      icon={<TabIcon name={meta.icon} />}
       onClick={() => onSelect?.()}
       onClose={canClose ? (onClose ?? (() => undefined)) : undefined}
     />

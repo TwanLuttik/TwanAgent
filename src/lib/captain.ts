@@ -20,7 +20,22 @@ const CAPTAIN_TOOLS = new Set([
   "assign",
   "ask_user",
   "stop_member",
+  "load_skill",
+  "git_status",
+  "git_diff",
+  "git_log",
+  "list_chats",
+  "read_chat",
+  "browser_screenshot",
+  "remember",
+  "forget",
+  "set_job",
+  "create_routine",
+  "remove_routine",
+  "handoff",
 ]);
+
+const MEMBER_DENIED = new Set(["assign", "ask_user", "stop_member", "remember", "forget", "set_job", "create_routine", "remove_routine", "handoff"]);
 
 /** Tools a captain must never run, even if a later catalog adds aliases. */
 const CAPTAIN_DENIED = new Set(["write_file", "edit_file", "git_commit", "spawn_subagent"]);
@@ -53,7 +68,7 @@ export function parseAskUserArgs(
 
 export function captainCanUseTool(name: string): boolean {
   if (CAPTAIN_DENIED.has(name)) return false;
-  return CAPTAIN_TOOLS.has(name);
+  return CAPTAIN_TOOLS.has(name) || name.startsWith("mcp__");
 }
 
 /** The captain chat never says it is waiting on a model. */
@@ -83,7 +98,7 @@ export function splitCaptainRows<T extends { kind?: string | null }>(
 }
 
 export function teammateCanUseTool(role: CaptainRole, name: string): boolean {
-  if (name === "assign" || name === "ask_user" || name === "stop_member") return false;
+  if (MEMBER_DENIED.has(name)) return false;
   if (role === "builder") return childCanUseTool("general-purpose", name);
   const type = role === "scout" ? "explore" : "plan";
   if (name === "git_commit") return false;
@@ -96,7 +111,70 @@ export type ChannelStatus = "working" | "needs you" | "done" | "stopped";
 export type ChannelItem =
   | { kind: "user"; text: string; at?: string }
   | { kind: "captain"; text: string; options: string[]; at?: string }
-  | { kind: "teammate"; id: string; name: string; text: string; status: ChannelStatus; at?: string };
+  | { kind: "teammate"; id: string; name: string; text: string; status: ChannelStatus; at?: string }
+  /** Work another captain handed over. */
+  | { kind: "handoff"; id: string; name: string; text: string; at?: string }
+  /** A quiet line between posts, such as a routine starting. */
+  | { kind: "note"; name: string; text: string; at?: string };
+
+const QUIET = "NO_UPDATE";
+
+function quietCore(text: string): string {
+  return text.trim().replace(/^[^\p{L}\p{N}_]+|[^\p{L}\p{N}_]+$/gu, "").toUpperCase();
+}
+
+/** The reply a routine gives when nothing needs attention. */
+export function isQuietReply(text: string): boolean {
+  return quietCore(text) === QUIET;
+}
+
+/** While streaming after an automatic prompt, hold back text that may turn into the quiet reply. */
+export function hideQuietDraft(messages: readonly ChatMessage[], draft: string): boolean {
+  const core = quietCore(draft);
+  if (!core || !QUIET.startsWith(core)) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") return isAutoAuthor(String(messages[i].author_kind ?? "").trim());
+  }
+  return false;
+}
+
+function isAutoAuthor(author: string): boolean {
+  return author === "wake" || author === "routine" || author === "handoff";
+}
+
+/** Automatic prompts open with a bracketed instruction for the model. */
+function autoBody(text: string): string {
+  if (!text.startsWith("[")) return text;
+  const cut = text.indexOf("]\n\n");
+  return cut < 0 ? text : text.slice(cut + 3).trim();
+}
+
+/** Whether this turn ends quietly without anyone posting in between. */
+function quietTurn(messages: readonly ChatMessage[], index: number): boolean {
+  for (let i = index + 1; i < messages.length; i++) {
+    const next = messages[i];
+    if (next.role === "user") return false;
+    if (next.role !== "assistant") continue;
+    if (next.author_kind === "teammate") return false;
+    if (next.tool_calls?.some((call) => call.name === "ask_user")) return false;
+    const text = String(next.content ?? "").trim();
+    if (text && !next.tool_calls?.length) return isQuietReply(text);
+  }
+  return false;
+}
+
+function autoItems(message: ChatMessage, author: string, text: string): ChannelItem[] {
+  const name = String(message.author_name ?? "").trim();
+  const body = autoBody(text);
+  if (author === "routine") return [{ kind: "note", name, text: name ? `Routine: ${name}` : "Routine" }];
+  if (author === "handoff") {
+    return [{ kind: "handoff", id: String(message.author_id ?? "").trim(), name: name || "Another captain", text: body }];
+  }
+  // Members post their own reports. A report from another captain only lives here.
+  const report = /^(.+?) finished the work you handed over: /m.exec(body);
+  if (!report) return [];
+  return [{ kind: "handoff", id: "", name: report[1], text: body.slice(report.index + report[0].length).trim() || "Done." }];
+}
 
 /** The feed for a captain chat. Tool attempts stay out of it. */
 export function channelItems(messages: ChatMessage[]): ChannelItem[] {
@@ -108,6 +186,11 @@ export function channelItems(messages: ChatMessage[]): ChannelItem[] {
     const author = String(message.author_kind ?? "").trim();
     if (message.role === "user") {
       if (!text) continue;
+      if (isAutoAuthor(author)) {
+        if (author === "routine" && quietTurn(messages, i)) continue;
+        for (const item of autoItems(message, author, text)) items.push(withAt(item, messageAt(message)));
+        continue;
+      }
       const prev = items[items.length - 1];
       if (prev?.kind === "user" && prev.text === text) continue;
       items.push(withAt({ kind: "user", text }, messageAt(message)));
@@ -130,6 +213,7 @@ export function channelItems(messages: ChatMessage[]): ChannelItem[] {
       continue;
     }
     if (author !== "captain" && author !== "") continue;
+    if (isQuietReply(text)) continue;
     if (isWorkingNote(messages, i)) continue;
     items.push(withAt({ kind: "captain", text, options: [] }, messageAt(message)));
   }
@@ -163,8 +247,12 @@ function isWorkingNote(messages: ChatMessage[], index: number): boolean {
 export function statusFromPost(text: string): ChannelStatus {
   const line = text.trim();
   if (/^working\b/i.test(line)) return "working";
-  if (/needs approval/i.test(line)) return "needs you";
-  if (/^denied:/i.test(line) || /\bstopped\b/i.test(line)) return "stopped";
+  if (/^approved:/i.test(line)) return "working";
+  // Long reports may use these words anywhere. Only their opening decides.
+  if (/^denied:|^failed:|^couldn't continue:/i.test(line)) return "stopped";
+  if (/^needs approval/i.test(line)) return "needs you";
+  if (line.length <= 120 && /needs approval/i.test(line)) return "needs you";
+  if (line.length <= 200 && /\bstopped\b/i.test(line)) return "stopped";
   return "done";
 }
 
@@ -320,6 +408,47 @@ export function teamMembers(
   }
   members.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name));
   return members;
+}
+
+/** Apply what the runtime knows: live members, their progress, and open approvals. */
+export function withLiveTeam(
+  members: readonly TeamMember[],
+  live: readonly { id: string; name: string; role: string; status: string; started_at: number }[],
+  waiting: ReadonlySet<string>,
+): TeamMember[] {
+  const byId = new Map(live.map((row) => [row.id, row]));
+  const out = members.map((member) => {
+    const now = byId.get(member.id);
+    const waitingNow = waiting.has(member.id);
+    if (!now) {
+      return waitingNow ? { ...member, status: "needs you" as const } : member;
+    }
+    byId.delete(member.id);
+    const role = teammateRole(now.role);
+    return {
+      ...member,
+      role: role.id || member.role,
+      roleLabel: role.id ? role.label : member.roleLabel,
+      preview: now.status || member.preview,
+      status: (waitingNow ? "needs you" : "working") as TeamMemberStatus,
+    };
+  });
+  for (const now of byId.values()) {
+    const role = teammateRole(now.role);
+    const at = now.started_at ? new Date(now.started_at).toISOString() : "";
+    out.push({
+      id: now.id,
+      name: now.name || role.label,
+      role: role.id,
+      roleLabel: role.label,
+      preview: now.status,
+      model: "",
+      createdAt: at,
+      updatedAt: at,
+      status: waiting.has(now.id) ? "needs you" : "working",
+    });
+  }
+  return out;
 }
 
 /** The task the captain handed over, then what the member wrote and which tools they used. */

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ClaudeAccountList } from "../claude-accounts.ts";
+import { setCustomModels, type CustomModel } from "../model-providers/custom.ts";
 import type { ProviderAccountList } from "../provider-accounts.ts";
 
 export type KeyStatus = { saved: boolean; env: boolean };
@@ -270,6 +271,36 @@ export function providerAccountSave(input: {
 
 export function providerAccountRemove(provider: string, id: string): Promise<ProviderAccountList> {
   return invoke("provider_account_remove", { provider, id });
+}
+
+async function rememberCustomModels(call: Promise<CustomModel[]>): Promise<CustomModel[]> {
+  const rows = await call;
+  setCustomModels(rows);
+  return rows;
+}
+
+export function customModels(): Promise<CustomModel[]> {
+  return rememberCustomModels(invoke("custom_models"));
+}
+
+export function customModelAdd(input: {
+  provider: string;
+  id: string;
+  name: string;
+  contextWindow: number | null;
+}): Promise<CustomModel[]> {
+  return rememberCustomModels(
+    invoke("custom_model_add", {
+      provider: input.provider,
+      id: input.id,
+      name: input.name,
+      context_window: input.contextWindow,
+    }),
+  );
+}
+
+export function customModelRemove(id: string): Promise<CustomModel[]> {
+  return rememberCustomModels(invoke("custom_model_remove", { id }));
 }
 
 export function minimaxKeyStatus(): Promise<KeyStatus> {

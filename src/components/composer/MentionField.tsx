@@ -196,6 +196,7 @@ export function MentionField({
   files,
   projects = [],
   compact,
+  thread = false,
   area,
   mirror,
   placeholder,
@@ -216,6 +217,7 @@ export function MentionField({
   files: MentionFile[];
   projects?: MentionProject[];
   compact?: boolean;
+  thread?: boolean;
   area: RefObject<HTMLTextAreaElement | null>;
   mirror: RefObject<HTMLDivElement | null>;
   placeholder: string;
@@ -232,7 +234,7 @@ export function MentionField({
   onMouseEnter: () => void;
   onMouseLeave: () => void;
 }) {
-  const pad = compact ? "px-3.5 pt-3 pb-1.5" : "px-4 pt-3.5 pb-2";
+  const pad = thread ? "px-4 pt-3.5 pb-2" : compact ? "px-4 pt-3 pb-1.5" : "px-5 pt-4 pb-2";
   const type = "m-0 whitespace-pre-wrap break-words border-0 font-sans text-[14px] leading-relaxed";
   const spans = draftHighlightSpans(draft, files, pastes, images, projects);
   const showImageText = spans.some((span) => span.kind === "image");
@@ -256,7 +258,7 @@ export function MentionField({
               ? "bg-accent/15 text-accent"
               : showImageText
                 ? "text-accent"
-                : "bg-panel text-accent"
+                : "composer-mention text-accent"
         }`}
       >
         {draft.slice(span.start, span.end)}
