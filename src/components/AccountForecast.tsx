@@ -111,6 +111,7 @@ function AllowanceMeter({ used, color }: { used: number; color: string }) {
 function rowSummary(row: AccountForecast, nowMs: number): { title: string; detail: string } {
   const kind = allowanceKind(row.account);
   if (kind === "reconnect") return { title: "Reconnect", detail: "Sign in to see the plan" };
+  if (kind === "api") return { title: "API", detail: "No session limit" };
   if (kind === "credits") {
     const balance = formatAccountBalance(row.account.balanceCents, row.account.balanceCurrency ?? "USD");
     if (balance) return { title: "Credits", detail: `${balance} left` };
@@ -139,4 +140,4 @@ function rowSummary(row: AccountForecast, nowMs: number): { title: string; detai
   return { title: `${Math.round(row.usedPercent)}% used`, detail: "Usage plan" };
 }
 
-const GENERIC_DETAIL = new Set(["GPT", "Grok", "Claude", "MiniMax", "OpenAI"]);
+const GENERIC_DETAIL = new Set(["GPT", "Grok", "Claude", "MiniMax", "OpenAI", "DeepSeek"]);

@@ -43,7 +43,7 @@ export type ForecastAccount = {
   balanceCents: number | null;
   balanceCurrency: string | null;
   /** Set when the provider reports credits without a dollar amount. */
-  creditStatus: "available" | "exhausted" | null;
+  creditStatus: "available" | "exhausted" | "api" | null;
   /** Separates two logins of the same provider, such as two Claude accounts. */
   slot: string;
 };
@@ -100,6 +100,7 @@ const ACCOUNT_META: Record<
   minimax: { name: "MiniMax", logo: "logo.minimax", remaining: true },
   openai: { name: "OpenAI", logo: "logo.openai", remaining: false },
   xai: { name: "Grok", logo: "logo.grok", remaining: false },
+  deepseek: { name: "DeepSeek", logo: "logo.deepseek", remaining: false },
 };
 
 /** Claude reports percent used. MiniMax reports percent left. Both become percent used. */
@@ -174,9 +175,10 @@ export function accountFromUsage(id: ForecastAccountId, usage: AccountUsage | nu
 }
 
 /** A plan has a reset window. Credits are a balance with no window. */
-export function allowanceKind(account: ForecastAccount): "reconnect" | "plan" | "credits" | "unknown" {
+export function allowanceKind(account: ForecastAccount): "reconnect" | "plan" | "credits" | "api" | "unknown" {
   if (account.reconnect) return "reconnect";
   if (account.windows.length > 0) return "plan";
+  if (account.creditStatus === "api") return "api";
   if (account.balanceCents != null || account.creditStatus) return "credits";
   return "unknown";
 }
