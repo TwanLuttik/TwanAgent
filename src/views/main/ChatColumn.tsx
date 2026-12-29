@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { McpDock } from "../../components/McpDock";
 import { SkillDock } from "../../components/SkillDock";
 import { ConversationDocks } from "../../components/SubagentDock";
@@ -96,6 +96,14 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     if (current && current !== id) rememberSubagentParent(id, current);
     void openChatRef.current(id);
   }, []);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const chooseChatRef = useRef(transcriptId);
+  chooseChatRef.current = transcriptId;
+  const onChooseOption = useCallback((letter: string) => {
+    const id = chooseChatRef.current;
+    if (id) void sendRef.current(id, letter);
+  }, []);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   useEffect(() => {
@@ -110,6 +118,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const centeredWithoutStream =
     !transcriptPending && showingTranscript && transcriptMessages.length === 0 && !activeRunning && queued.length === 0;
   const dock = useRef({ id: activeId, centered: centeredWithoutStream, sliding: false });
+  const reduceMotion = useReducedMotion();
     return (
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="relative min-h-0 flex-1">
@@ -145,9 +154,12 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
           ref={scroller}
           className="chat-scroll no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none]"
         >
-          <div
+          <motion.div
             key={showingTranscript ? transcriptId : activeId || "empty"}
-            className={`chat-switch relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && subagentParent ? "pt-14" : "pt-5"}`}
+            initial={reduceMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={reduceMotion ? { duration: 0 } : { duration: 0.16, ease: "easeOut" }}
+            className={`relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && subagentParent ? "pt-14" : "pt-5"}`}
           >
             {showingTranscript ? (
               captain ? (
@@ -193,13 +205,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                 pendingPlan={Boolean(pendingPlan)}
                 activity={runningTurns[transcriptId]?.activity}
                 startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}
-                onChooseOption={
-                  transcriptId
-                    ? (letter) => {
-                        void send(transcriptId, letter);
-                      }
-                    : undefined
-                }
+                onChooseOption={transcriptId ? onChooseOption : undefined}
               />
               )
             ) : transcriptPending ? (
@@ -245,7 +251,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
               />
             ))}
             <StreamBottomPad composerPad={composerPad} centeredWithoutStream={centeredWithoutStream} />
-          </div>
+          </motion.div>
         </div>
         {pendingPlan ? (
           <PlanApproval

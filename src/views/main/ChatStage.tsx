@@ -16,7 +16,7 @@ import {
   setEditorMarkdownView,
 } from "../../lib/editor";
 import { splitGroupForChat } from "../../lib/split-pane";
-import { draftForChat, setDraftForChat } from "../../lib/turn";
+import { peekComposerDraft, publishComposerDraft } from "../../lib/composer-draft";
 import { appendSelectionToDraft } from "../../lib/editor-selection";
 import { PANE_DEFAULT, PANE_MAX, PANE_MIN, loadMarkdownOpenMode, loadPaneWidth, saveComposerDraft, savePaneWidth } from "../../lib/prefs";
 import { markPaneResizing, markPaneSliding, requestPaneFit } from "../../lib/terminal-fit";
@@ -326,11 +326,10 @@ export function ChatStage() {
               onSendToChat={(snippet) => {
                 closeOverlays();
                 setEditor((prev: typeof editor) => selectChatTab(prev));
-                setDrafts((prev: Record<string, string>) => {
-                  const next = appendSelectionToDraft(draftForChat(prev, activeId), snippet);
-                  saveComposerDraft(activeId, next);
-                  return setDraftForChat(prev, activeId, next);
-                });
+                const base = peekComposerDraft(activeId) ?? "";
+                const next = appendSelectionToDraft(base, snippet);
+                saveComposerDraft(activeId, next);
+                setDrafts(publishComposerDraft(activeId, next));
               }}
             />
           ) : splitChatIds.length > 1 && editor.focus === "chat" ? (

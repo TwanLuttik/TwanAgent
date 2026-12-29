@@ -20,6 +20,7 @@ import { dictationFilename, insertTranscript } from "../../lib/speech";
 import { todosFromMessages } from "../../lib/todo";
 import { newThreadKind, setNewThreadOpen } from "../../lib/new-thread-open";
 import { chatProviderAccount, pendingChatAccount, subscribePendingChatAccount } from "../../lib/provider-account";
+import { useComposerDraft } from "../../lib/composer-draft";
 import { chatHasRunningTurn, composerSettingsForChat, draftForChat } from "../../lib/turn";
 import { useGroupMembers, useProjectGroups } from "../../lib/project-groups";
 import { useApp } from "../../state/app-state";
@@ -152,7 +153,8 @@ export const SessionComposer = memo(function SessionComposer({
         models,
         { model, effort, contextWindow, permission },
       );
-  const boundDraft = focused ? draft : draftForChat(drafts, boundId);
+  const draftKey = focused ? activeId : boundId;
+  const boundDraft = useComposerDraft(draftKey, focused ? draft : draftForChat(drafts, boundId));
   const boundImages = imagesForChat(draftImages, boundId);
   const writeDraft = focused ? setDraft : (text: string) => setChatDraft(boundId, text);
   const todos = useMemo(

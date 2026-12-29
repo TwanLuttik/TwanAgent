@@ -32,6 +32,11 @@ describe("filterMentionFiles", () => {
     assert.equal(rows[1]?.path, "src/lib/prefs.test.ts");
     assert.equal(filterMentionFiles(files, "missing").length, 0);
   });
+
+  it("matches the middle of a name and keeps the shortest paths for an empty query", () => {
+    assert.equal(filterMentionFiles(files, "view")[0]?.path, "src/views/MainView.tsx");
+    assert.equal(filterMentionFiles(files, "")[0]?.path, "src/lib/prefs.ts");
+  });
 });
 
 describe("expandFileMentions", () => {

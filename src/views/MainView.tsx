@@ -94,6 +94,7 @@ import { collectWorkspaceFiles, type MentionFile } from "../lib/mention";
 import { mentionProjectsFor, publishMentionProjects } from "../lib/project-mention";
 import { useProjectGroups } from "../lib/project-groups";
 import type { PasteBlock } from "../lib/paste";
+import { ensureComposerDrafts, publishComposerDraft } from "../lib/composer-draft";
 import { chatHasRunningTurn, draftForChat, pendingForChat, setDraftForChat, type PendingEdit, type PendingMessage, type RunningTurn } from "../lib/turn";
 import { transcriptOnScreen } from "../lib/transcript-open";
 import { sidebarTodoBadge, todosInLatestTurn } from "../lib/todo";
@@ -367,21 +368,28 @@ export function MainView() {
     });
   }, []);
   const draft = draftForChat(drafts, activeId);
-  const draftsRef = useLiveRef(drafts);
+  // The store keeps characters typed since this state was written. A render
+  // that only adopts `drafts` would put the old text back.
+  const draftsRef = useRef(drafts);
+  draftsRef.current = ensureComposerDrafts(drafts);
   const draftImagesRef = useLiveRef(draftImages);
   const draftPastes = pastesByChat[activeId] ?? [];
   const promptImages = imagesForChat(draftImages, activeId);
   const queued = pendingForChat(pendingByChat, activeId);
 
   const setDraft = useCallback((text: string) => {
+    const stored = setDraftForChat(draftsRef.current, activeId, text);
+    draftsRef.current = stored;
+    publishComposerDraft(activeId, text);
     saveComposerDraft(activeId, text);
-    setDrafts((prev) => setDraftForChat(prev, activeId, text));
   }, [activeId]);
 
   const setChatDraft = useCallback((chatId: string, text: string) => {
     if (!chatId) return;
+    const stored = setDraftForChat(draftsRef.current, chatId, text);
+    draftsRef.current = stored;
+    publishComposerDraft(chatId, text);
     saveComposerDraft(chatId, text);
-    setDrafts((prev) => setDraftForChat(prev, chatId, text));
   }, []);
 
   const setDraftPastes = useCallback((next: PasteBlock[]) => {

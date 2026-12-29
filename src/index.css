@@ -498,25 +498,6 @@ textarea.text-transparent::selection {
   }
 }
 
-.chat-switch {
-  animation: chat-switch 160ms ease-out;
-}
-
-@keyframes chat-switch {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-switch {
-    animation: none;
-  }
-}
-
 @keyframes rail-tip {
   from {
     opacity: 0;

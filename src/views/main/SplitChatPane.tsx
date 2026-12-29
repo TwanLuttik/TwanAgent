@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { insertCompactionEvent } from "../../lib/compact";
 import type { ChatMessage } from "../../lib/core";
 import { getSecondaryLiveStream, subscribeLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveStream, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
@@ -17,6 +17,10 @@ import { channelItems, channelShell, focusCaptainMember } from "../../lib/captai
 import { CaptainChannel } from "../../components/CaptainChannel";
 import { CaptainLive } from "./CaptainConversation";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
+import type { SubagentRecord } from "../../lib/subagent";
+
+const NO_SUBAGENTS: SubagentRecord[] = [];
+const NO_SUBAGENT_RUNS: ReturnType<typeof subagentRunInfo> = {};
 
 export function SplitRow({ ids }: { ids: string[] }) {
   const { activeId, tabItems } = useMain();
@@ -123,13 +127,42 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   const restoredFor = useRef("");
   const [storedMessages, setStoredMessages] = useState<ChatMessage[]>(() => splitPaneCache(chatId)?.messages ?? []);
   const messages = active ? liveMessages : storedMessages;
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const openChatRef = useRef(openChat);
+  openChatRef.current = openChat;
+  const onOpenConversation = useCallback((id: string) => {
+    if (chatId && chatId !== id) rememberSubagentParent(id, chatId);
+    void openChatRef.current(id);
+  }, [chatId]);
+  const onChooseOption = useCallback((letter: string) => {
+    if (chatId) void sendRef.current(chatId, letter);
+  }, [chatId]);
+  const onLoadOlder = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return null;
+    stickRef.current = false;
+    scrollAdjustRef.current = true;
+    // The prepend's resize pin runs in this frame. Follow again only after that paint.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        scrollAdjustRef.current = false;
+        const node = scroller.current;
+        if (!node) return;
+        const near = isNearBottom(node);
+        stickRef.current = near;
+        rememberChatScroll(chatId, node.scrollTop, near);
+      });
+    });
+    return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight };
+  }, [chatId]);
   // Only a pane that has nothing to show yet is loading. Flipping focus must not
   // replace a transcript that is already on screen with Loading….
   const [loading, setLoading] = useState(
     () => (splitPaneCache(chatId)?.messages.length ?? 0) === 0,
   );
   const subagentRuns = useMemo(
-    () => (chatId === activeId ? subagentRunInfo(subagents, runningTurns) : {}),
+    () => (chatId === activeId ? subagentRunInfo(subagents, runningTurns) : NO_SUBAGENT_RUNS),
     [chatId, activeId, subagents, runningTurns],
   );
   const subagentParent = useSubagentParentId(chatId);
@@ -477,30 +510,10 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             transcriptPending={!active && loading && messages.length === 0}
             conversationId={chatId}
             mentionFiles={mentionFiles}
-            subagents={chatId === activeId ? subagents : []}
+            subagents={chatId === activeId ? subagents : NO_SUBAGENTS}
             subagentRuns={subagentRuns}
-            onOpenConversation={(id) => {
-              if (chatId && chatId !== id) rememberSubagentParent(id, chatId);
-              void openChat(id);
-            }}
-            onLoadOlder={() => {
-              const el = scroller.current;
-              if (!el) return null;
-              stickRef.current = false;
-              scrollAdjustRef.current = true;
-              // The prepend's resize pin runs in this frame. Follow again only after that paint.
-              requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                  scrollAdjustRef.current = false;
-                  const node = scroller.current;
-                  if (!node) return;
-                  const near = isNearBottom(node);
-                  stickRef.current = near;
-                  rememberChatScroll(chatId, node.scrollTop, near);
-                });
-              });
-              return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight };
-            }}
+            onOpenConversation={onOpenConversation}
+            onLoadOlder={onLoadOlder}
             scrollerRef={scroller}
             pendingShell={false}
             pendingPlan={false}
@@ -510,13 +523,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             streamReasoning={active ? undefined : stream.streamReasoning}
             liveTools={active ? undefined : stream.liveTools}
             runningActivity={active ? undefined : stream.runningActivity}
-            onChooseOption={
-              chatId
-                ? (letter) => {
-                    void send(chatId, letter);
-                  }
-                : undefined
-            }
+            onChooseOption={chatId ? onChooseOption : undefined}
           />
           )
           }

@@ -18,41 +18,116 @@ export function mentionAtCursor(text: string, cursor: number): MentionQuery | nu
   return { start: at, end: cursor, query: token };
 }
 
-export function filterMentionFiles(files: MentionFile[], query: string, limit = 8): MentionFile[] {
-  const q = query.trim().toLowerCase();
-  const ranked: { file: MentionFile; score: number }[] = [];
+type MentionRow = { file: MentionFile; name: string; path: string };
+
+function shortestMentionFiles(files: readonly MentionFile[], limit: number): MentionFile[] {
+  const ranked: MentionFile[] = [];
   for (const file of files) {
-    const score = mentionScore(file, q);
-    if (score <= 0) continue;
-    const row = { file, score };
     const at = ranked.findIndex(
       (item) =>
-        row.score > item.score ||
-        (row.score === item.score &&
-          (row.file.path.length < item.file.path.length ||
-            (row.file.path.length === item.file.path.length &&
-              row.file.path.localeCompare(item.file.path) < 0))),
+        file.path.length < item.path.length ||
+        (file.path.length === item.path.length && file.path.localeCompare(item.path) < 0),
     );
     if (at === -1) {
-      if (ranked.length < limit) ranked.push(row);
+      if (ranked.length < limit) ranked.push(file);
       continue;
     }
-    ranked.splice(at, 0, row);
+    ranked.splice(at, 0, file);
     if (ranked.length > limit) ranked.pop();
   }
-  return ranked.map((row) => row.file);
+  return ranked;
 }
 
-function mentionScore(file: MentionFile, query: string): number {
+type MentionFileIndex = {
+  rows: MentionRow[];
+  /** Lowercased names, sorted so a prefix is one contiguous range. */
+  byName: MentionRow[];
+};
+
+const mentionIndexes = new WeakMap<readonly MentionFile[], MentionFileIndex>();
+
+/**
+ * One index per file-list identity. The composer keeps that array between keystrokes,
+ * so typing `@` does not lowercase every path again.
+ */
+function mentionIndexOf(files: readonly MentionFile[]): MentionFileIndex {
+  const cached = mentionIndexes.get(files);
+  if (cached) return cached;
+  const rows = files.map((file) => ({
+    file,
+    name: file.name.toLowerCase(),
+    path: file.path.toLowerCase(),
+  }));
+  const byName = rows.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const index = { rows, byName };
+  mentionIndexes.set(files, index);
+  return index;
+}
+
+function namePrefixStart(rows: readonly MentionRow[], query: string): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid]!.name < query) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+type RankedMention = { file: MentionFile; score: number };
+
+function mentionScorePrepared(name: string, path: string, query: string): number {
   if (!query) return 1;
-  const name = file.name.toLowerCase();
-  const path = file.path.toLowerCase();
   if (name === query) return 100;
   if (name.startsWith(query)) return 80;
   if (path.endsWith(`/${query}`)) return 70;
   if (name.includes(query)) return 50;
   if (path.includes(query)) return 30;
   return 0;
+}
+
+function considerMention(ranked: RankedMention[], file: MentionFile, score: number, limit: number) {
+  if (score <= 0) return;
+  const row = { file, score };
+  const at = ranked.findIndex(
+    (item) =>
+      row.score > item.score ||
+      (row.score === item.score &&
+        (row.file.path.length < item.file.path.length ||
+          (row.file.path.length === item.file.path.length && row.file.path.localeCompare(item.file.path) < 0))),
+  );
+  if (at === -1) {
+    if (ranked.length < limit) ranked.push(row);
+    return;
+  }
+  ranked.splice(at, 0, row);
+  if (ranked.length > limit) ranked.pop();
+}
+
+function rankMentionRows(rows: readonly MentionRow[], query: string, limit: number): MentionFile[] {
+  const ranked: RankedMention[] = [];
+  for (const row of rows) considerMention(ranked, row.file, mentionScorePrepared(row.name, row.path, query), limit);
+  return ranked.map((row) => row.file);
+}
+
+export function filterMentionFiles(files: MentionFile[], query: string, limit = 8): MentionFile[] {
+  if (files.length === 0 || limit <= 0) return [];
+  const q = query.trim().toLowerCase();
+  // Just `@` matches every file. Ranking by path length does not need the name index.
+  if (!q) return shortestMentionFiles(files, limit);
+  const index = mentionIndexOf(files);
+  // A filename prefix outranks a path or middle match, so a full prefix range is enough.
+  let prefixCount = 0;
+  const ranked: RankedMention[] = [];
+  for (let i = namePrefixStart(index.byName, q); i < index.byName.length; i++) {
+    const row = index.byName[i]!;
+    if (!row.name.startsWith(q)) break;
+    prefixCount += 1;
+    considerMention(ranked, row.file, mentionScorePrepared(row.name, row.path, q), limit);
+  }
+  if (prefixCount >= limit) return ranked.map((row) => row.file);
+  return rankMentionRows(index.rows, q, limit);
 }
 
 export type MentionSpan = { start: number; end: number; file: MentionFile };

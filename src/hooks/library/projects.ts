@@ -5,6 +5,7 @@ import { closeEditorTab, emptyEditor, requestCloseEditorTab, selectChatTab } fro
 import { isGlobalCaptainHome } from "../../lib/captain-profile";
 import { forgetPaneWorkspace, movePaneWorkspace } from "../../lib/pane-sessions";
 import { shellSessions } from "../../lib/shell-terminal";
+import { resetComposerDrafts } from "../../lib/composer-draft";
 import { liveTurnMessages } from "../../lib/turn";
 import { publishProjectGroups } from "../../lib/project-groups";
 import { publishWorktreeList, worktreeForPath, worktreeListsFor } from "../../lib/worktree";
@@ -160,6 +161,7 @@ export function bindProjectActions(scope: LibraryScope) {
     setDirtyFiles({});
     setPendingClosePath(null);
     if (!runningWsRef.current) scope.hideSubagents();
+    resetComposerDrafts();
     setDrafts({});
     setPastesByChat({});
     setDraftImages({});

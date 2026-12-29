@@ -46,6 +46,7 @@ import {
   setImagesForChat,
   uniqueImageTokenLabel,
 } from "../lib/image";
+import { publishComposerDraft } from "../lib/composer-draft";
 import { expandFileMentions, type MentionFile } from "../lib/mention";
 import { takeNewThreadKind } from "../lib/new-thread-open";
 import { displayProjectMentions, expandProjectMentions, type MentionProject } from "../lib/project-mention";
@@ -840,6 +841,7 @@ function commitImages(chatId: string, images: ChatImage[]) {
 function commitDraft(chatId: string, text: string) {
   const stored = setDraftForChat(draftsRef.current, chatId, text);
   draftsRef.current = stored;
+  publishComposerDraft(chatId, text);
   setDrafts(stored);
   saveComposerDraft(chatId, text);
 }
@@ -1227,7 +1229,10 @@ function removePendingAt(index: number) {
 function clearPrompt(id: string) {
   saveComposerDraft(id, "");
   saveComposerPastes(id, []);
-  setDrafts((prev) => setDraftForChat(prev, id, ""));
+  const next = setDraftForChat(draftsRef.current, id, "");
+  draftsRef.current = next;
+  publishComposerDraft(id, "");
+  setDrafts(next);
   setPastesByChat((prev) => {
     if (!(id in prev)) return prev;
     const next = { ...prev };
@@ -1473,7 +1478,14 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     // The prompt was typed against the unsaved new chat (id ""). Sending gives it a
     // real id. Leave the text on that id so clearPrompt removes it, instead of
     // leaving it under "" for the next new chat.
-    setDrafts((prev) => claimDraftForChat(prev, id, (value) => !value));
+    setDrafts(() => {
+      const next = claimDraftForChat(draftsRef.current, id, (value) => !value);
+      draftsRef.current = next;
+      const moved = next[id];
+      publishComposerDraft(id, typeof moved === "string" ? moved : "");
+      publishComposerDraft("", "");
+      return next;
+    });
     setPastesByChat((prev) => claimDraftForChat(prev, id, (value) => value.length === 0));
     setDraftImages((prev) => claimDraftForChat(prev, id, (value) => value.length === 0));
     releaseUnsavedDraft(id);
