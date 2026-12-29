@@ -21,6 +21,8 @@ export type ConversationSummary = {
   instructions?: string;
   /** Bot that owns this background task. Empty on a normal chat. */
   parent_id?: string | null;
+  /** Claude login this chat sends with. Empty is the default key. */
+  provider_account?: string | null;
   /** Latest user or assistant line, flattened. Empty when the chat has none. */
   preview?: string;
 };

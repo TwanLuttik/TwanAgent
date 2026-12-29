@@ -187,6 +187,7 @@ pub async fn collect_chat_round(
     cancel: Arc<AtomicBool>,
     extra_tools: Vec<serde_json::Value>,
     service_tier: Option<String>,
+    provider_account: Option<String>,
     on_progress: impl Fn(RoundProgress) + Send + 'static,
 ) -> Result<CollectedRound> {
     let stream_id = {
@@ -219,6 +220,7 @@ pub async fn collect_chat_round(
         context_window,
         journey_id,
         service_tier,
+        provider_account,
     )
     .await;
     if let Err(err) = started {
@@ -421,14 +423,16 @@ pub async fn chat_start(
     context_window: Option<u64>,
     journey_id: Option<String>,
     service_tier: Option<String>,
+    provider_account: Option<String>,
 ) -> Result<()> {
     let extra_tools = take_extra_tools(&stream_id);
     let model = model
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| twanagent_service::xai::DEFAULT_MODEL.into());
     let provider = crate::model_providers::registry::find(&model);
+    let stored_account = provider_account.as_deref();
     let auth = if provider == crate::model_providers::registry::ProviderId::Xai {
-        let Some(auth) = grok_cli::resolve_auth(&state.data_dir) else {
+        let Some(auth) = grok_cli::resolve_auth_for_chat(&state.data_dir, stored_account) else {
             return Err(Error::Other(
                 crate::model_providers::registry::sign_in_error(provider).into(),
             ));
@@ -438,7 +442,16 @@ pub async fn chat_start(
         None
     };
     let anthropic_auth = if provider == crate::model_providers::registry::ProviderId::Anthropic {
-        let Some(auth) = crate::anthropic::resolve_claude_auth_fresh().await else {
+        let Some(auth) = crate::anthropic::resolve_claude_for_chat_fresh(
+            &state.data_dir,
+            crate::model_providers::accounts::login_id(
+                stored_account,
+                crate::model_providers::accounts::ANTHROPIC,
+            )
+            .as_deref(),
+        )
+        .await
+        else {
             return Err(Error::Other(
                 crate::model_providers::registry::sign_in_error(provider).into(),
             ));
@@ -448,7 +461,9 @@ pub async fn chat_start(
         None
     };
     let minimax_auth = if provider == crate::model_providers::registry::ProviderId::Minimax {
-        let Some(auth) = crate::minimax::resolve_minimax_auth_fresh().await else {
+        let Some(auth) =
+            crate::minimax::resolve_minimax_auth_for_chat(&state.data_dir, stored_account).await
+        else {
             return Err(Error::Other(
                 crate::model_providers::registry::sign_in_error(provider).into(),
             ));
@@ -458,7 +473,21 @@ pub async fn chat_start(
         None
     };
     let openai_auth = if provider == crate::model_providers::registry::ProviderId::OpenAi {
-        let Some(auth) = crate::openai::resolve_openai_auth(&state.data_dir) else {
+        let Some(auth) =
+            crate::openai::resolve_openai_auth_for_chat(&state.data_dir, stored_account)
+        else {
+            return Err(Error::Other(
+                crate::model_providers::registry::sign_in_error(provider).into(),
+            ));
+        };
+        Some(auth)
+    } else {
+        None
+    };
+    let deepseek_auth = if provider == crate::model_providers::registry::ProviderId::DeepSeek {
+        let Some(auth) =
+            crate::deepseek::resolve_deepseek_auth_for_chat(&state.data_dir, stored_account)
+        else {
             return Err(Error::Other(
                 crate::model_providers::registry::sign_in_error(provider).into(),
             ));
@@ -545,6 +574,28 @@ pub async fn chat_start(
                 &tools,
                 cancel,
                 service_tier.as_deref(),
+            )
+            .await
+        } else if provider == crate::model_providers::registry::ProviderId::DeepSeek {
+            let tools = merge_tools(
+                super::tool_schema::tools_json_for(
+                    include_journey,
+                    crate::model_providers::registry::plan_mode(
+                        crate::model_providers::registry::ProviderId::DeepSeek,
+                    ),
+                ),
+                &extra_tools,
+            );
+            let token = deepseek_auth.expect("deepseek auth");
+            crate::deepseek::stream(
+                &app2,
+                &sid,
+                &token,
+                messages,
+                &model,
+                effort.as_deref(),
+                &tools,
+                cancel,
             )
             .await
         } else {

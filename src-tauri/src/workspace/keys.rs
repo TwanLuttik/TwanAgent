@@ -80,6 +80,7 @@ pub async fn runtime(
         let claude_ready = claude_auth.is_some();
         let minimax_ready = minimax_auth.is_some();
         let openai_ready = crate::openai::resolve_openai_auth(&data_dir).is_some();
+        let deepseek_ready = crate::deepseek::resolve_deepseek_auth(&data_dir).is_some();
         status.providers = vec![
             grok_cli::ProviderStatus {
                 id: "xai".into(),
@@ -111,6 +112,15 @@ pub async fn runtime(
                     "Using OpenAI".into()
                 } else {
                     crate::openai::SIGN_IN_ERROR.into()
+                },
+            },
+            grok_cli::ProviderStatus {
+                id: "deepseek".into(),
+                ready: deepseek_ready,
+                hint: if deepseek_ready {
+                    "Using DeepSeek".into()
+                } else {
+                    crate::deepseek::SIGN_IN_ERROR.into()
                 },
             },
         ];
@@ -349,6 +359,80 @@ pub fn clear_anthropic_key(state: State<'_, AppState>) -> Result<KeyStatus> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn claude_accounts(
+    state: State<'_, AppState>,
+) -> Result<crate::anthropic::accounts::ClaudeAccounts> {
+    crate::anthropic::accounts::list_claude_accounts(&state.data_dir)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn claude_account_save(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    label: String,
+    token: String,
+    use_now: Option<bool>,
+) -> Result<crate::anthropic::accounts::ClaudeAccounts> {
+    crate::anthropic::accounts::save_claude_account(
+        &state.data_dir,
+        id.as_deref(),
+        &label,
+        &token,
+        use_now.unwrap_or(false),
+    )
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn claude_account_use(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::anthropic::accounts::ClaudeAccounts> {
+    crate::anthropic::accounts::use_claude_account(&state.data_dir, &id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn claude_account_remove(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::anthropic::accounts::ClaudeAccounts> {
+    crate::anthropic::accounts::remove_claude_account(&state.data_dir, &id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn provider_accounts(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<crate::model_providers::accounts::ProviderAccountList> {
+    crate::model_providers::accounts::list_provider_accounts(&state.data_dir, &provider)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn provider_account_save(
+    state: State<'_, AppState>,
+    provider: String,
+    id: Option<String>,
+    label: String,
+    token: String,
+) -> Result<crate::model_providers::accounts::ProviderAccountList> {
+    crate::model_providers::accounts::save_provider_account(
+        &state.data_dir,
+        &provider,
+        id.as_deref(),
+        &label,
+        &token,
+    )
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn provider_account_remove(
+    state: State<'_, AppState>,
+    provider: String,
+    id: String,
+) -> Result<crate::model_providers::accounts::ProviderAccountList> {
+    crate::model_providers::accounts::remove_provider_account(&state.data_dir, &provider, &id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn minimax_key_status(state: State<'_, AppState>) -> KeyStatus {
     KeyStatus {
         saved: secrets::get_minimax_key(&state.data_dir).is_some(),
@@ -392,4 +476,27 @@ pub fn set_openai_key(state: State<'_, AppState>, key: String) -> Result<KeyStat
 pub fn clear_openai_key(state: State<'_, AppState>) -> Result<KeyStatus> {
     secrets::delete_openai_key(&state.data_dir)?;
     Ok(openai_key_status(state))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn deepseek_key_status(state: State<'_, AppState>) -> KeyStatus {
+    KeyStatus {
+        saved: secrets::get_deepseek_key(&state.data_dir).is_some(),
+        env: std::env::var("DEEPSEEK_API_KEY")
+            .ok()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_deepseek_key(state: State<'_, AppState>, key: String) -> Result<KeyStatus> {
+    secrets::set_deepseek_key(&state.data_dir, &key)?;
+    Ok(deepseek_key_status(state))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn clear_deepseek_key(state: State<'_, AppState>) -> Result<KeyStatus> {
+    secrets::delete_deepseek_key(&state.data_dir)?;
+    Ok(deepseek_key_status(state))
 }

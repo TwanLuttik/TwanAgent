@@ -16,7 +16,7 @@ pub use types::{
     Conversation, ConversationSummary, Journey, SidebarItem,
 };
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 pub fn db_path(dir: &Path) -> PathBuf {
     dir.join("store.db")
@@ -211,7 +211,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             archived INTEGER NOT NULL DEFAULT 0,
             models_used TEXT,
             instructions TEXT NOT NULL DEFAULT '',
-            parent_id TEXT
+            parent_id TEXT,
+            provider_account TEXT
         );
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -295,6 +296,12 @@ fn init_schema(conn: &Connection) -> Result<()> {
             [],
         );
         let _ = conn.execute("ALTER TABLE conversations ADD COLUMN parent_id TEXT", []);
+    }
+    if version.unwrap_or(0) < 17 {
+        let _ = conn.execute(
+            "ALTER TABLE conversations ADD COLUMN provider_account TEXT",
+            [],
+        );
     }
     if version.unwrap_or(0) < 16 {
         let _ = conn.execute(
@@ -438,6 +445,27 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// `0` leaves the stored login alone. `1` clears it to Default. `2` sets `id`.
+fn account_save(value: &Option<String>) -> (i64, Option<String>) {
+    match value {
+        None => (0, None),
+        Some(text) => {
+            let text = text.trim();
+            if text.is_empty() || text == "default" {
+                (1, None)
+            } else {
+                (2, Some(text.to_string()))
+            }
+        }
+    }
+}
+
+fn stored_account(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty() && text != "default")
+}
+
 fn insert_conversation(conn: &Connection, conv: &Conversation, sort_order: i64) -> Result<()> {
     let usage = conv
         .context_usage
@@ -465,9 +493,13 @@ fn insert_conversation(conn: &Connection, conv: &Conversation, sort_order: i64) 
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     let context_window = conv.context_window.filter(|value| *value > 0);
+    let provider_account = match account_save(&conv.provider_account) {
+        (2, id) => id,
+        _ => None,
+    };
     conn.execute(
-        "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        "INSERT INTO conversations (id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id, provider_account)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             conv.id,
             conv.title,
@@ -490,6 +522,7 @@ fn insert_conversation(conn: &Connection, conv: &Conversation, sort_order: i64) 
             models_used_for_save(conv),
             conv.instructions.trim(),
             conv.parent_id.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+            provider_account,
         ],
     )?;
     replace_messages(conn, &conv.id, &conv.messages)?;
@@ -1038,6 +1071,7 @@ fn row_to_conversation(
     models_used: Option<String>,
     instructions: String,
     parent_id: Option<String>,
+    provider_account: Option<String>,
 ) -> Result<Conversation> {
     Ok(Conversation {
         id,
@@ -1062,6 +1096,7 @@ fn row_to_conversation(
         parent_id: parent_id
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
+        provider_account: stored_account(provider_account),
     })
 }
 

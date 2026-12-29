@@ -206,6 +206,15 @@ pub fn merge_over_catalog(catalog: Vec<DevModel>, live: Vec<DevModel>) -> Vec<De
 }
 
 /// The live row fills in what it knows. The catalog keeps what it does not.
+/// A context window is the larger of the two, so a short list value cannot shrink a known window.
+fn wider_window(live: Option<u64>, catalog: Option<u64>) -> Option<u64> {
+    match (live.filter(|value| *value > 0), catalog.filter(|value| *value > 0)) {
+        (Some(live), Some(catalog)) => Some(live.max(catalog)),
+        (Some(live), None) => Some(live),
+        (None, catalog) => catalog,
+    }
+}
+
 fn overlay(catalog: DevModel, live: &DevModel) -> DevModel {
     DevModel {
         id: catalog.id,
@@ -219,7 +228,7 @@ fn overlay(catalog: DevModel, live: &DevModel) -> DevModel {
         } else {
             live.efforts.clone()
         },
-        context_window: live.context_window.or(catalog.context_window),
+        context_window: wider_window(live.context_window, catalog.context_window),
         context_windows: if live.context_windows.is_empty() {
             catalog.context_windows
         } else {
@@ -328,6 +337,19 @@ mod tests {
         assert_eq!(merged[0].context_window, Some(1_000_000));
         assert_eq!(merged[0].efforts.len(), 1);
         assert_eq!(merged[0].capabilities, vec!["thinking".to_string()]);
+    }
+
+    #[test]
+    fn a_short_live_window_does_not_shrink_the_catalog() {
+        let catalog = vec![model("claude-opus-4-8", "Claude Opus 4.8", Some(1_000_000))];
+        let live = vec![model("claude-opus-4-8", "Claude Opus 4.8", Some(200_000))];
+        let merged = merge_over_catalog(catalog, live);
+        assert_eq!(merged[0].context_window, Some(1_000_000));
+        let raised = merge_over_catalog(
+            vec![model("claude-opus-4-8", "Claude Opus 4.8", Some(1_000_000))],
+            vec![model("claude-opus-4-8", "Claude Opus 4.8", Some(2_000_000))],
+        );
+        assert_eq!(raised[0].context_window, Some(2_000_000));
     }
 
     #[test]

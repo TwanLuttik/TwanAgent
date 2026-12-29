@@ -204,6 +204,10 @@ pub(crate) fn summary_from(c: Conversation) -> ConversationSummary {
         preview: last_line_from_messages(&c.messages),
         instructions: c.instructions,
         parent_id: c.parent_id.filter(|value| !value.trim().is_empty()),
+        provider_account: c.provider_account.filter(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "default"
+        }),
     }
 }
 
@@ -645,6 +649,7 @@ mod tests {
                 archived: false,
                 instructions: String::new(),
                 parent_id: None,
+                provider_account: None,
             }
         }
         let rows = vec![conv("a"), conv("b"), conv("c")];
@@ -684,6 +689,7 @@ mod tests {
             archived: false,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         };
         save_conversations(dir.path(), &ws, &[conv.clone()]).unwrap();
         let loaded = load_conversations(dir.path(), &ws).unwrap();
@@ -755,6 +761,7 @@ mod tests {
             archived: false,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         }
     }
 

@@ -111,6 +111,7 @@ export type MainModel = {
   pickContextWindow: MainFn;
   pickEffort: MainFn;
   pickModel: MainFn;
+  pickProviderAccount: MainFn;
   pickPermission: MainFn;
   pickPlanMode: MainFn;
   planMode: "off" | "pending" | "on";

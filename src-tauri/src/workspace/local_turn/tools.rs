@@ -421,6 +421,7 @@ pub(super) fn create_group_chat(
     context_window: Option<u64>,
     permission: &str,
     service_tier: &str,
+    provider_account: &str,
 ) -> Result<String> {
     let message = str_arg(args, "message");
     let title = str_arg(args, "title");
@@ -467,6 +468,7 @@ pub(super) fn create_group_chat(
             effort,
             context_window,
             permission,
+            provider_account,
         )?
     } else {
         super::super::group_chats::create_project_chat(
@@ -478,6 +480,7 @@ pub(super) fn create_group_chat(
             effort,
             context_window,
             permission,
+            provider_account,
         )?
     };
     let member = PathBuf::from(&created.workspace);
@@ -498,6 +501,7 @@ pub(super) fn create_group_chat(
             journey_id: None,
             allow_spawn: true,
             service_tier: service_tier.to_string(),
+            provider_account: provider_account.to_string(),
         },
     );
     let mut payload = serde_json::json!({
@@ -669,6 +673,7 @@ pub(super) fn send_group_prompt(
         journey_id,
         chat_id,
         workspace_key,
+        chosen_account,
     ) = {
         let summary = &prompted.created.summary;
         (
@@ -679,6 +684,7 @@ pub(super) fn send_group_prompt(
             summary.journey_id.clone(),
             summary.id.clone(),
             prompted.created.workspace.clone(),
+            summary.provider_account.clone().unwrap_or_default(),
         )
     };
     spawn_local_turn(
@@ -697,6 +703,7 @@ pub(super) fn send_group_prompt(
             journey_id,
             allow_spawn: true,
             service_tier: service_tier.to_string(),
+            provider_account: chosen_account,
         },
     );
     let _ = app.emit(
@@ -995,6 +1002,7 @@ mod tests {
             "",
             None,
             "",
+            "",
         )
         .unwrap();
         let here = crate::workspace::paths::path_string(&repo);
@@ -1110,6 +1118,7 @@ mod tests {
             "",
             None,
             "",
+            "",
         )
         .unwrap();
         let other = crate::workspace::group_chats::create_project_chat(
@@ -1120,6 +1129,7 @@ mod tests {
             "",
             "",
             None,
+            "",
             "",
         )
         .unwrap();

@@ -382,7 +382,9 @@ pub(crate) fn captain_tools() -> Vec<serde_json::Value> {
 
 /// A captain round offers assign. Hide the tools a lead must not run.
 pub(crate) fn without_captain_denied(tools: &mut Vec<serde_json::Value>) {
-    let captain = tools.iter().any(|tool| tool_function_name(tool) == "assign");
+    let captain = tools
+        .iter()
+        .any(|tool| tool_function_name(tool) == "assign");
     if !captain {
         return;
     }

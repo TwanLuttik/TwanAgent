@@ -455,7 +455,15 @@ fn run_member(
         Ok(service_round(round))
     };
     let _ = twanagent_service::captain::with_channel_hook(
-        move || emit_channel(&app_hook, &data_hook, &workspace_hook, &key_hook, &parent_hook),
+        move || {
+            emit_channel(
+                &app_hook,
+                &data_hook,
+                &workspace_hook,
+                &key_hook,
+                &parent_hook,
+            )
+        },
         || {
             twanagent_service::captain::drive_teammate_with(
                 &service,

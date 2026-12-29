@@ -10,6 +10,7 @@
 //!
 //! No other file should branch on the provider id. Unknown model ids stay on xAI.
 
+pub mod accounts;
 pub mod catalog;
 pub mod cli_update;
 pub mod event;
@@ -18,6 +19,7 @@ pub mod registry;
 pub mod runner;
 
 pub use providers::anthropic;
+pub use providers::deepseek;
 pub use providers::grok_cli;
 pub use providers::minimax;
 pub use providers::openai;

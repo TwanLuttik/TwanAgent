@@ -97,7 +97,10 @@ fn models_page_keeps_live_claude_ids_and_drops_the_rest() {
         ["vision", "thinking", "pdf", "effort"]
     );
     assert_eq!(rows[1].name, "Claude Sonnet 4.5");
+    // The list said 200k for Opus 4.8. The catalog window is 1M, and that one is kept.
+    assert_eq!(rows[0].context_window, Some(1_000_000));
     assert_eq!(rows[1].context_window, Some(200_000));
+    assert_eq!(rows[2].context_window, Some(200_000));
     // Sonnet 4.5 has no effort. Its levels pick a thinking budget, so there is no max.
     assert!(!rows[1].efforts.iter().any(|row| row.id == "max"));
     assert_eq!(rows[1].efforts.len(), 3);

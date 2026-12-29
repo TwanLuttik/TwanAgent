@@ -12,7 +12,8 @@ mod usage;
 
 pub use auth::{
     forget_mmx_version, minimax_cli_info, mmx_bin, mmx_home, mmx_version,
-    resolve_minimax_auth_fresh, resolve_minimax_auth_fresh_in, MinimaxAuth, MinimaxCliInfo,
+    resolve_minimax_auth_for_chat, resolve_minimax_auth_fresh, resolve_minimax_auth_fresh_in,
+    MinimaxAuth, MinimaxCliInfo,
 };
 pub use usage::{
     __cmd__minimax_account_usage, __cmd__minimax_account_usage_cached,
@@ -198,7 +199,7 @@ fn friendly_name(id: &str) -> String {
 /// small one; the rest carry a million tokens.
 fn family_window(id: &str) -> Option<u64> {
     match twanagent_service::minimax::family(id) {
-        "M2" => Some(200_000),
+        "M2" => Some(204_800),
         "M3" | "M4" => Some(1_000_000),
         _ => None,
     }
@@ -529,7 +530,7 @@ mod tests {
         assert!(names.contains(&"glob"));
         assert!(!names.iter().any(|name| name.contains("plan")));
         assert_eq!(max_tokens_for("MiniMax-M2.7"), 128_000);
-        assert_eq!(context_window_for("MiniMax-M2.7"), Some(200_000));
+        assert_eq!(context_window_for("MiniMax-M2.7"), Some(204_800));
     }
 
     #[test]

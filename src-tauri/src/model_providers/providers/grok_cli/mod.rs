@@ -533,6 +533,17 @@ pub fn resolve_auth(data_dir: &Path) -> Option<GrokAuth> {
     })
 }
 
+/// A named chat login, then the saved key, then the CLI. A missing id keeps that path.
+pub fn resolve_auth_for_chat(data_dir: &Path, stored: Option<&str>) -> Option<GrokAuth> {
+    if let Some(token) = crate::model_providers::accounts::token_for(data_dir, "xai", stored) {
+        return Some(GrokAuth {
+            token,
+            via_cli: false,
+        });
+    }
+    resolve_auth(data_dir)
+}
+
 pub fn cli_info(data_dir: &Path) -> GrokCliInfo {
     // Settings reads this after launch. Reuse the version `runtime` already spawned.
     let status = runtime(data_dir);

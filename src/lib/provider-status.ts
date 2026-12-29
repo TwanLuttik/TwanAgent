@@ -9,6 +9,7 @@ type ProviderStatus = {
   anthropic: KeyStatus | null;
   minimax: KeyStatus | null;
   openai: KeyStatus | null;
+  deepseek: KeyStatus | null;
   grokCli: GrokCliInfo | null;
   claudeCli: ClaudeCliInfo | null;
   minimaxCli: MinimaxCliInfo | null;
@@ -21,6 +22,7 @@ const EMPTY: ProviderStatus = {
   anthropic: null,
   minimax: null,
   openai: null,
+  deepseek: null,
   grokCli: null,
   claudeCli: null,
   minimaxCli: null,
@@ -95,6 +97,7 @@ export function refreshProviderStatus() {
   void api.anthropicKeyStatus().then((anthropic) => patch({ anthropic })).catch(() => undefined);
   void api.minimaxKeyStatus().then((minimax) => patch({ minimax })).catch(() => undefined);
   void api.openAiKeyStatus().then((openai) => patch({ openai })).catch(() => undefined);
+  void api.deepSeekKeyStatus().then((deepseek) => patch({ deepseek })).catch(() => undefined);
   void api.cliInfo().then((grokCli) => patch({ grokCli })).catch(() => undefined);
   void api.claudeCliInfo().then((claudeCli) => patch({ claudeCli })).catch(() => undefined);
   void api.minimaxCliInfo().then((minimaxCli) => patch({ minimaxCli })).catch(() => undefined);
@@ -102,7 +105,10 @@ export function refreshProviderStatus() {
   void api.openedWorkspaces().then((folders) => patch({ folders })).catch(() => undefined);
 }
 
-export function setProviderKeyStatus(provider: "xai" | "anthropic" | "minimax" | "openai", next: KeyStatus) {
+export function setProviderKeyStatus(
+  provider: "xai" | "anthropic" | "minimax" | "openai" | "deepseek",
+  next: KeyStatus,
+) {
   patch({ [provider]: next });
 }
 

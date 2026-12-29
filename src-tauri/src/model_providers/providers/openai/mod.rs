@@ -50,6 +50,19 @@ pub fn resolve_openai_auth(data_dir: &std::path::Path) -> Option<String> {
     crate::secrets::resolve_openai_key_on_disk(data_dir)
 }
 
+/// A named chat login, then the saved key. A missing id keeps the saved key.
+pub fn resolve_openai_auth_for_chat(
+    data_dir: &std::path::Path,
+    stored: Option<&str>,
+) -> Option<String> {
+    if let Some(token) =
+        crate::model_providers::accounts::token_for(data_dir, PROVIDER_OPENAI, stored)
+    {
+        return Some(token);
+    }
+    resolve_openai_auth(data_dir)
+}
+
 fn map_sse(data: &str, state: &mut twanagent_service::openai::SseState) -> Vec<StreamPiece> {
     use twanagent_service::openai::SseEvent;
     twanagent_service::openai::parse_sse_data_with(data, state)
@@ -149,5 +162,36 @@ mod tests {
         assert_eq!(rows[2].efforts[0].id, "none");
         assert_eq!(rows[2].efforts[0].label, "None");
         assert_eq!(rows[3].name, "GPT-6 Luna");
+    }
+
+    #[test]
+    fn named_account_is_used_and_the_saved_key_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::secrets::set_openai_key(dir.path(), "sk-saved-key").unwrap();
+        let list = crate::model_providers::accounts::save_provider_account(
+            dir.path(),
+            PROVIDER_OPENAI,
+            None,
+            "Work",
+            "sk-named-work-token",
+        )
+        .unwrap();
+        let stored = format!(r#"{{"openai":"{}"}}"#, list.accounts[0].id);
+        assert_eq!(
+            resolve_openai_auth_for_chat(dir.path(), Some(&stored)).as_deref(),
+            Some("sk-named-work-token")
+        );
+        assert_eq!(
+            crate::secrets::get_openai_key(dir.path()).as_deref(),
+            Some("sk-saved-key")
+        );
+        assert_eq!(
+            resolve_openai_auth_for_chat(dir.path(), Some("legacy-claude-id")),
+            resolve_openai_auth(dir.path())
+        );
+        assert_eq!(
+            resolve_openai_auth_for_chat(dir.path(), Some(r#"{"openai":"missing-account-id"}"#)),
+            resolve_openai_auth(dir.path())
+        );
     }
 }

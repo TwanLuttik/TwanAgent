@@ -8,6 +8,7 @@ mod model_providers;
 mod remote;
 
 pub use model_providers::anthropic;
+pub use model_providers::deepseek;
 pub use model_providers::grok_cli;
 pub use model_providers::minimax;
 pub use model_providers::openai;
@@ -90,12 +91,22 @@ pub fn run() {
             workspace::keys::anthropic_key_status,
             workspace::keys::set_anthropic_key,
             workspace::keys::clear_anthropic_key,
+            workspace::keys::claude_accounts,
+            workspace::keys::claude_account_save,
+            workspace::keys::claude_account_use,
+            workspace::keys::claude_account_remove,
+            workspace::keys::provider_accounts,
+            workspace::keys::provider_account_save,
+            workspace::keys::provider_account_remove,
             workspace::keys::minimax_key_status,
             workspace::keys::set_minimax_key,
             workspace::keys::clear_minimax_key,
             workspace::keys::openai_key_status,
             workspace::keys::set_openai_key,
             workspace::keys::clear_openai_key,
+            workspace::keys::deepseek_key_status,
+            workspace::keys::set_deepseek_key,
+            workspace::keys::clear_deepseek_key,
             workspace::commands::project_cmds::projects_root,
             workspace::commands::project_cmds::projects_location,
             workspace::commands::project_cmds::list_projects,
@@ -275,6 +286,8 @@ pub fn run() {
             appdb::commands::app_set_setting,
             anthropic::refresh_account_usage,
             anthropic::account_usage_cached,
+            anthropic::claude_accounts_usage,
+            anthropic::claude_accounts_usage_cached,
             minimax::minimax_account_usage,
             minimax::minimax_account_usage_cached,
             grok_cli::xai_account_usage,

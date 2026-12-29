@@ -54,6 +54,9 @@ pub struct LocalTurnStart {
     /// OpenAI speed: standard, flex, fast, or ultrafast. Empty on other providers.
     #[serde(default)]
     pub service_tier: String,
+    /// Claude login for this chat. Empty and `default` use the saved key, then the CLI.
+    #[serde(default)]
+    pub provider_account: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -91,8 +94,20 @@ struct LiveTurn {
     /// Shell processes this chat started. Stop kills them instead of waiting out the command.
     commands: Mutex<Vec<String>>,
     service_tier: String,
+    /// Login copied from the chat. Empty stays on the saved key.
+    provider_account: String,
     /// First transcript index not yet written. A fold sets this back to zero.
     saved_len: AtomicUsize,
+}
+
+/// A named login stays. Empty and `default` mean the saved key, not another account.
+fn chat_account(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() || value == "default" {
+        String::new()
+    } else {
+        value.to_string()
+    }
 }
 
 fn epoch_ms() -> u64 {
@@ -287,6 +302,7 @@ pub(crate) fn spawn_local_turn(
         child_streams: Mutex::new(Vec::new()),
         commands: Mutex::new(Vec::new()),
         service_tier: request.service_tier.trim().to_string(),
+        provider_account: chat_account(&request.provider_account),
         saved_len: AtomicUsize::new(0),
     });
     if let Ok(mut map) = turns().lock() {
@@ -851,6 +867,7 @@ mod tests {
             child_streams: Mutex::new(Vec::new()),
             commands: Mutex::new(Vec::new()),
             service_tier: String::new(),
+            provider_account: String::new(),
             saved_len: AtomicUsize::new(0),
         })
     }
@@ -1049,6 +1066,7 @@ mod tests {
             archived: false,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         };
         let store = crate::workspace::conv::conv_store_dir(dir.path(), ws);
         crate::store::with_conn(&store, |conn| crate::store::save_conversation(conn, &row))
@@ -1073,6 +1091,7 @@ mod tests {
             child_streams: Mutex::new(Vec::new()),
             commands: Mutex::new(Vec::new()),
             service_tier: String::new(),
+            provider_account: String::new(),
             saved_len: AtomicUsize::new(0),
         };
         let (prepared, already) = prepare_transcript(&live, dir.path(), ws, "tail", client);

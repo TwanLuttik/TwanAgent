@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { agentIdentityLine, agentNameFor, contextWindowForProvider, isClaudeModel, isMinimaxModel, isOpenAiModel, providerFor, providerReadyFor } from "../provider.ts";
+import { agentIdentityLine, agentNameFor, contextWindowForProvider, isClaudeModel, isDeepseekModel, isMinimaxModel, isOpenAiModel, providerFor, providerReadyFor } from "../provider.ts";
 
 describe("providerFor", () => {
   it("classifies only the Claude catalog as anthropic", () => {
@@ -31,6 +31,18 @@ describe("providerFor", () => {
     assert.equal(isMinimaxModel(""), false);
   });
 
+  it("classifies deepseek ids and leaves a bare prefix on xai", () => {
+    assert.equal(providerFor("deepseek-flash"), "deepseek");
+    assert.equal(providerFor(" deepseek-v4-pro "), "deepseek");
+    assert.equal(providerFor("deepseek-future-1"), "deepseek");
+    assert.equal(isDeepseekModel("deepseek-flash"), true);
+    assert.equal(providerFor("deepseek-"), "xai");
+    assert.equal(providerFor("DeepSeek-V4"), "xai");
+    assert.equal(isDeepseekModel("deepseek-"), false);
+    assert.equal(agentNameFor("deepseek-flash"), "DeepSeek");
+    assert.equal(contextWindowForProvider("deepseek-v4-pro"), 1_048_576);
+  });
+
   it("classifies gpt ids as openai and leaves gpt- and grok on xai", () => {
     assert.equal(providerFor("gpt-6.1-sol"), "openai");
     assert.equal(providerFor(" gpt-6-astra "), "openai");
@@ -51,6 +63,7 @@ describe("providerReadyFor", () => {
     { id: "anthropic", ready: false, hint: "Claude isn’t signed in." },
     { id: "minimax", ready: true, hint: "Using MiniMax" },
     { id: "openai", ready: false, hint: "OpenAI isn’t signed in." },
+    { id: "deepseek", ready: false, hint: "DeepSeek isn’t signed in." },
   ];
 
   it("lets MiniMax send when only MiniMax is signed in", () => {
@@ -68,6 +81,7 @@ describe("providerReadyFor", () => {
     });
     assert.equal(providerReadyFor("claude-sonnet-4-6", rows).ready, false);
     assert.equal(providerReadyFor("gpt-6.1-sol", rows).ready, false);
+    assert.equal(providerReadyFor("deepseek-flash", rows).ready, false);
   });
 
   it("uses the Grok flag only when provider rows are missing", () => {
@@ -112,9 +126,13 @@ describe("agentNameFor", () => {
 });
 
 describe("contextWindowForProvider", () => {
-  it("uses 200k for Claude when the catalog did not send a window", () => {
-    assert.equal(contextWindowForProvider("claude-sonnet-4-6", null), 200_000);
-    assert.equal(contextWindowForProvider("claude-opus-4-8", 0), 200_000);
+  it("uses the family window when the catalog did not send one", () => {
+    assert.equal(contextWindowForProvider("claude-sonnet-4-6", null), 1_000_000);
+    assert.equal(contextWindowForProvider("claude-opus-4-8", 0), 1_000_000);
+    assert.equal(contextWindowForProvider("claude-opus-4-8-latest", null), 1_000_000);
+    assert.equal(contextWindowForProvider("claude-sonnet-4-5", null), 200_000);
+    assert.equal(contextWindowForProvider("claude-haiku-4-5", null), 200_000);
+    assert.equal(contextWindowForProvider("MiniMax-M2.7", null), 204_800);
   });
 
   it("lets a catalog window win and leaves grok unset", () => {

@@ -249,6 +249,11 @@ export const MODEL_RATES: Record<string, ModelRate> = {
   "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10, longContextFrom: 272_001, longInput: 4, longCachedInput: 0.2, longOutput: 15 },
   "gpt-6.1-terra": { input: 1, cachedInput: 0.05, output: 5, longContextFrom: 272_001, longInput: 2, longCachedInput: 0.1, longOutput: 7.5 },
   "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5, longContextFrom: 272_001, longInput: 0.2, longCachedInput: 0.02, longOutput: 0.75 },
+  // DeepSeek peak list prices, per million tokens. Off-peak is half and is not applied here.
+  // https://api-docs.deepseek.com/quick_start/pricing
+  "deepseek-flash": { input: 0.3, cachedInput: 0.006, output: 1.2 },
+  "deepseek-v4-pro": { input: 1.32, cachedInput: 0.044, output: 3.96 },
+  "deepseek-v4-flash": { input: 0.3, cachedInput: 0.006, output: 1.2 },
 };
 
 const PER_MILLION = 1_000_000;
@@ -275,6 +280,9 @@ const MODEL_NAMES: Record<string, string> = {
   "gpt-6.1-sol": "GPT-6.1 Sol",
   "gpt-6.1-terra": "GPT-6.1 Terra",
   "gpt-6-luna": "GPT-6 Luna",
+  "deepseek-flash": "DeepSeek Flash",
+  "deepseek-v4-pro": "DeepSeek V4 Pro",
+  "deepseek-v4-flash": "DeepSeek Flash",
 };
 
 /** Short name for a usage row. Unknown ids stay as stored, including an empty model. */
@@ -301,6 +309,8 @@ export function modelColorIndex(model: string): number {
   if (id.startsWith("gpt-6.1-terra")) return 6;
   if (id.startsWith("gpt-6-luna")) return 3;
   if (id.startsWith("gpt-")) return 5;
+  if (id.startsWith("deepseek-v4-pro")) return 7;
+  if (id.startsWith("deepseek")) return 2;
   if (id.includes("grok-4.7") || id.includes("grok-4.6")) return 0;
   if (id.startsWith("grok-4.5") || id.startsWith("grok-4.3")) return 1;
   if (id.startsWith("grok-4")) return 2;
@@ -366,6 +376,8 @@ export type UsageCost = {
   minimax: number;
   /** Priced tokens from OpenAI models. */
   openai: number;
+  /** Priced tokens from DeepSeek models. */
+  deepseek: number;
   /** Tokens whose model has no list price, so they are left out of the estimate. */
   unpricedTokens: number;
   /** List-price estimate for one model id. Missing when that model has no rate. */
@@ -389,6 +401,7 @@ export function estimateUsageCost(
   let anthropic = 0;
   let minimax = 0;
   let openai = 0;
+  let deepseek = 0;
   let unpricedTokens = 0;
   const byModel: Record<string, number> = {};
   for (const { ev, atMs, delta } of eachUsageDelta(events, (row, t) => {
@@ -409,9 +422,10 @@ export function estimateUsageCost(
     if (provider === "anthropic") anthropic += cost;
     else if (provider === "minimax") minimax += cost;
     else if (provider === "openai") openai += cost;
+    else if (provider === "deepseek") deepseek += cost;
     else xai += cost;
   }
-  return { usd, xai, anthropic, minimax, openai, unpricedTokens, byModel };
+  return { usd, xai, anthropic, minimax, openai, deepseek, unpricedTokens, byModel };
 }
 
 function eachUsageDelta(

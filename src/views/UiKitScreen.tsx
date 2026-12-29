@@ -13,8 +13,8 @@ import type { PasteBlock } from "../lib/paste";
 import type { Model } from "../lib/tauri";
 import type { RunningTurn } from "../lib/turn";
 import { publishWorktreeList } from "../lib/worktree";
+import { isMacOS, isWindows, WindowButtons } from "../components/WindowButtons";
 import { ThreadList } from "./main/ThreadList";
-import { useDialogMotion } from "../components/ui/dialog-motion";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "../components/ui/chart";
 import {
   Button,
@@ -33,8 +33,6 @@ import {
   SideNavLabel,
   Switch,
   Textarea,
-  dialogOverlayClass,
-  dialogPanelClass,
   menuItemClass,
   menuPanelClass,
 } from "../components/ui";
@@ -43,17 +41,17 @@ import { bubbleClass, cardClass } from "../components/ui/styles";
 import type { ChartConfig } from "../components/ui/chart";
 
 const SECTIONS = [
-  { id: "buttons", label: "Buttons" },
-  { id: "fields", label: "Fields" },
-  { id: "choice", label: "Choice" },
-  { id: "nav", label: "Navigation" },
-  { id: "menu", label: "Right click" },
-  { id: "popup", label: "Pasted text" },
-  { id: "threads", label: "Threads" },
-  { id: "activity", label: "Activity" },
-  { id: "composer", label: "Composer" },
-  { id: "surfaces", label: "Surfaces" },
-  { id: "feedback", label: "Feedback" },
+  { id: "buttons", label: "Buttons", group: "Controls" },
+  { id: "fields", label: "Fields", group: "Controls" },
+  { id: "choice", label: "Choice", group: "Controls" },
+  { id: "nav", label: "Navigation", group: "Chrome" },
+  { id: "surfaces", label: "Surfaces", group: "Chrome" },
+  { id: "menu", label: "Right click", group: "Chrome" },
+  { id: "threads", label: "Threads", group: "Chat" },
+  { id: "activity", label: "Activity", group: "Chat" },
+  { id: "composer", label: "Composer", group: "Chat" },
+  { id: "popup", label: "Pasted text", group: "Chat" },
+  { id: "feedback", label: "Feedback", group: "Status" },
 ] as const;
 
 const PROJECTS = [
@@ -84,9 +82,8 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
   const [nav, setNav] = useState("general");
   const [row, setRow] = useState("one");
   const [dialog, setDialog] = useState(false);
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  useDialogMotion(overlayRef, panelRef);
+  const [active, setActive] = useState<(typeof SECTIONS)[number]["id"]>(SECTIONS[0].id);
+  const scrollerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -98,37 +95,72 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [dialog, onClose]);
 
+  useEffect(() => {
+    const root = scrollerRef.current;
+    if (!root) return;
+    const nodes = SECTIONS.map((section) => document.getElementById(`ui-${section.id}`)).filter(
+      (node): node is HTMLElement => node != null,
+    );
+    const seen = new Map<string, number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          seen.set(entry.target.id, entry.isIntersecting ? entry.intersectionRatio : 0);
+        }
+        let best = "";
+        let score = 0;
+        for (const [id, ratio] of seen) {
+          if (ratio > score) {
+            score = ratio;
+            best = id;
+          }
+        }
+        if (!best.startsWith("ui-")) return;
+        setActive(best.slice(3) as (typeof SECTIONS)[number]["id"]);
+      },
+      { root, rootMargin: "-8% 0px -55% 0px", threshold: [0, 0.2, 0.45, 0.7] },
+    );
+    for (const node of nodes) observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  function showSection(id: (typeof SECTIONS)[number]["id"]) {
+    setActive(id);
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById(`ui-${id}`)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+  }
+
   return createPortal(
-    <div ref={overlayRef} className={`${dialogOverlayClass} z-[70]`} onMouseDown={onClose}>
-      <div
-        ref={panelRef}
-        data-dialog-panel
-        role="dialog"
-        aria-modal="true"
-        aria-label="Components"
-        className={`${dialogPanelClass} flex h-[min(820px,88vh)] w-[min(960px,calc(100%-2rem))] overflow-hidden`}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
+    <div className="ui-kit-screen settings-page fixed inset-0 z-[70] flex flex-col bg-canvas text-ink" role="region" aria-label="Components">
+      <div className="flex h-11 shrink-0 items-center gap-3 border-b border-line/70 pr-3 pl-1" data-tauri-drag-region>
+        {isMacOS() ? <WindowButtons /> : null}
+        <div className="min-w-0 px-3">
+          <h2 className="m-0 truncate text-[15px] font-semibold text-ink">Components</h2>
+        </div>
+        <p className="m-0 hidden min-w-0 flex-1 truncate text-[12px] text-muted sm:block">
+          Hover each control. Background and border should ease, not snap.
+        </p>
+        <div className="min-w-0 flex-1 sm:hidden" data-tauri-drag-region />
+        <IconButton label="Close" onClick={onClose}>
+          <Symbol name="xmark" className="size-3.5" />
+        </IconButton>
+        {isWindows() ? <WindowButtons /> : null}
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1">
         <SideNav label="Components">
-          <SideNavLabel>Kit</SideNavLabel>
-          {SECTIONS.map((section) => (
-            <NavItem
-              key={section.id}
-              on={false}
-              label={section.label}
-              onClick={() => document.getElementById(`ui-${section.id}`)?.scrollIntoView({ block: "start" })}
-            />
-          ))}
+          {SECTIONS.map((section, index) => {
+            const groupStart = index === 0 || SECTIONS[index - 1]?.group !== section.group;
+            return (
+              <div key={section.id}>
+                {groupStart ? <SideNavLabel>{section.group}</SideNavLabel> : null}
+                <NavItem on={active === section.id} label={section.label} onClick={() => showSection(section.id)} />
+              </div>
+            );
+          })}
         </SideNav>
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line/70 px-4">
-            <h2 className="m-0 min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">Components</h2>
-            <IconButton label="Close" onClick={onClose}>
-              <Symbol name="xmark" className="size-3.5" />
-            </IconButton>
-          </div>
-          <div className="no-scrollbar min-h-0 flex-1 overflow-auto px-6 py-5">
-            <div className="mx-auto grid max-w-2xl gap-8">
+          <div ref={scrollerRef} className="no-scrollbar min-h-0 flex-1 overflow-auto px-8 py-8">
+            <div className="mx-auto grid w-full max-w-3xl gap-10">
               <Section id="buttons" title="Buttons">
                 <Row>
                   <Button>Default</Button>
@@ -138,7 +170,7 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                   <Button variant="ghost">Ghost</Button>
                   <Button variant="link">Link</Button>
                   <Button disabled>Disabled</Button>
-                  <Button size="sm">Small</Button>
+                  <Button size="sm">Manage</Button>
                 </Row>
                 <Row>
                   <Button variant="toolbar">Toolbar</Button>
@@ -206,12 +238,22 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                 </div>
               </Section>
 
-              <Section id="menu" title="Right click">
-                <RightClickSample />
+              <Section id="surfaces" title="Surfaces">
+                <div className={`${cardClass} px-3 py-2.5 text-[13px] text-ink`}>Card on the panel step.</div>
+                <div className={`${bubbleClass} px-3 py-2.5 text-[13px] text-ink`}>Message bubble.</div>
+                <div className={`${menuPanelClass} w-48`}>
+                  <button type="button" className={menuItemClass}>
+                    Rename
+                  </button>
+                  <button type="button" className={menuItemClass}>
+                    Duplicate
+                  </button>
+                </div>
+                <Button onClick={() => setDialog(true)}>Open dialog</Button>
               </Section>
 
-              <Section id="popup" title="Pasted text">
-                <PopupSample />
+              <Section id="menu" title="Right click">
+                <RightClickSample />
               </Section>
 
               <Section id="threads" title="Threads">
@@ -247,18 +289,8 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                 <ComposerSample />
               </Section>
 
-              <Section id="surfaces" title="Surfaces">
-                <div className={`${cardClass} px-3 py-2.5 text-[13px] text-ink`}>Card on the panel step.</div>
-                <div className={`${bubbleClass} px-3 py-2.5 text-[13px] text-ink`}>Message bubble.</div>
-                <div className={`${menuPanelClass} w-48`}>
-                  <button type="button" className={menuItemClass}>
-                    Rename
-                  </button>
-                  <button type="button" className={menuItemClass}>
-                    Duplicate
-                  </button>
-                </div>
-                <Button onClick={() => setDialog(true)}>Open dialog</Button>
+              <Section id="popup" title="Pasted text">
+                <PopupSample />
               </Section>
 
               <Section id="feedback" title="Feedback">
@@ -651,7 +683,7 @@ function PopupSample() {
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section id={`ui-${id}`} className="grid gap-3">
+    <section id={`ui-${id}`} className="grid scroll-mt-6 gap-3">
       <h3 className="m-0 text-[12px] font-medium tracking-[0.04em] text-muted uppercase">{title}</h3>
       {children}
     </section>

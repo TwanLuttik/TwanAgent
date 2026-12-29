@@ -202,6 +202,14 @@ impl RoundWait {
                     Some(tier.to_string())
                 }
             }),
+            super::live(&conversation_id).and_then(|turn| {
+                let account = turn.provider_account.trim();
+                if account.is_empty() {
+                    None
+                } else {
+                    Some(account.to_string())
+                }
+            }),
             move |progress| {
                 if quiet || progress.text.is_empty() {
                     return;
@@ -696,6 +704,7 @@ fn run_tool_text(
             context_window,
             permission,
             &live.service_tier,
+            &live.provider_account,
         ),
         "send_prompt" => send_group_prompt(
             app,

@@ -27,7 +27,7 @@ export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "pe
 
 export const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string; icon: string; group: string }[] = [
   { id: "appearance", label: "Appearance", hint: "Theme, display, and screenshots", icon: "paintbrush.fill", group: "General" },
-  { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, and OpenAI", icon: "sparkles.fill", group: "Models" },
+  { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, OpenAI, and DeepSeek", icon: "sparkles.fill", group: "Models" },
   { id: "voice", label: "Voice", hint: "Dictation", icon: "mic.fill", group: "Models" },
   { id: "projects", label: "Projects", hint: "On this Mac and in the cloud", icon: "folder.fill", group: "System" },
   { id: "permissions", label: "Permissions", hint: "Folders and chats", icon: "lock.fill", group: "System" },
@@ -77,6 +77,7 @@ export function SettingsView({
     anthropic: "",
     minimax: "",
     openai: "",
+    deepseek: "",
   });
   const [savingProvider, setSavingProvider] = useState<ProviderCardId | null>(null);
   const [updatingCli, setUpdatingCli] = useState<ProviderCardId | "all" | null>(null);
@@ -107,11 +108,13 @@ export function SettingsView({
   }, [active, onClose, voicePicker]);
 
   function updateProvider(card: ProviderCard) {
-    if (card.id === "openai" || !card.cli) return Promise.resolve();
+    if (!card.cli) return Promise.resolve();
+    const id = card.id;
+    if (id !== "xai" && id !== "anthropic" && id !== "minimax") return Promise.resolve();
     const cli = providerStatus[card.cli];
     if (!cli?.installed || !cli.update || cli.update === cli.version) return Promise.resolve();
-    return api.cliUpdate(card.id).then((info) => {
-      setProviderCli(card.id, info);
+    return api.cliUpdate(id).then((info) => {
+      setProviderCli(id, info);
       const version = info.version || cli.version || "";
       setFlash({
         kind: "ok",
@@ -187,6 +190,7 @@ export function SettingsView({
                   .catch((e) => setFlash({ kind: "err", text: String(e) }))
                   .finally(() => setSavingProvider(null));
               }}
+              onAccountsChange={() => onKeyChange?.(true)}
               onSave={(card) => {
                 setSavingProvider(card.id);
                 void card

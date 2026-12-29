@@ -22,11 +22,13 @@ const PROVIDERS: {
 ];
 
 const EMPTY: AccountUsageSnapshot = { usage: null, loading: true };
+const EMPTY_LOGINS: ClaudeLoginsSnapshot = { usages: [], loading: true };
 const POLL_MS = 60_000;
 
 const snapshots = new Map<ProviderId, AccountUsageSnapshot>(
   PROVIDERS.map((provider) => [provider.id, EMPTY]),
 );
+let claudeLogins: ClaudeLoginsSnapshot = EMPTY_LOGINS;
 const listeners = new Set<() => void>();
 let pollTimer = 0;
 let watchingVisibility = false;
@@ -45,6 +47,41 @@ function publish(id: ProviderId, next: AccountUsageSnapshot) {
   if (previous.usage === next.usage && previous.loading === next.loading) return;
   snapshots.set(id, next);
   emit();
+}
+
+function parseClaudeLogins(raw: unknown): AccountUsage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    const parsed = parseAccountUsage(item);
+    return parsed ? [parsed] : [];
+  });
+}
+
+function reloadClaudeLogins() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  void api
+    .claudeAccountsUsageCached()
+    .then((rows) => {
+      const cached = parseClaudeLogins(rows);
+      if (cached.length === 0 || claudeLogins.usages.length > 0) return;
+      claudeLogins = { usages: cached, loading: false };
+      emit();
+    })
+    .catch(() => undefined);
+  void api
+    .claudeAccountsUsage()
+    .then((rows) => {
+      const usages = parseClaudeLogins(rows);
+      if (usages.length === 0 && claudeLogins.usages.length > 0) return;
+      if (usages === claudeLogins.usages && !claudeLogins.loading) return;
+      claudeLogins = { usages, loading: false };
+      emit();
+    })
+    .catch(() => {
+      if (!claudeLogins.loading) return;
+      claudeLogins = { usages: claudeLogins.usages, loading: false };
+      emit();
+    });
 }
 
 function reload(id: ProviderId, load: () => Promise<api.ApiAccountUsage>) {
@@ -89,14 +126,17 @@ export function startAccountUsage() {
       .catch(() => undefined);
     reload(provider.id, provider.load);
   }
+  reloadClaudeLogins();
   pollTimer = window.setInterval(() => {
     for (const provider of PROVIDERS) reload(provider.id, provider.load);
+    reloadClaudeLogins();
   }, POLL_MS);
   if (watchingVisibility) return;
   watchingVisibility = true;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
     for (const provider of PROVIDERS) reload(provider.id, provider.load);
+    reloadClaudeLogins();
   });
 }
 
@@ -106,6 +146,21 @@ export function refreshAccountUsage(tick: number) {
   if (tick === refreshSeen) return;
   refreshSeen = tick;
   for (const provider of PROVIDERS) reload(provider.id, provider.load);
+  reloadClaudeLogins();
+}
+
+export type ClaudeLoginsSnapshot = {
+  usages: AccountUsage[];
+  loading: boolean;
+};
+
+/** Every Claude login, including a saved Pro account that is not the one in use. */
+export function useClaudeAccountUsages(): ClaudeLoginsSnapshot {
+  return useSyncExternalStore(
+    subscribe,
+    () => claudeLogins,
+    () => EMPTY_LOGINS,
+  );
 }
 
 function subscribe(listener: () => void) {

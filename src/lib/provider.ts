@@ -3,6 +3,7 @@ export {
   agentNameFor,
   contextWindowForProvider,
   isClaudeModel,
+  isDeepseekModel,
   isMinimaxModel,
   isOpenAiModel,
   providerFor,

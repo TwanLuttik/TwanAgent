@@ -19,7 +19,7 @@ import { ServerDetail, ServerRow, type CopyProgress, type InstallView } from "./
 
 type Step = "list" | "detail" | "connect" | "trust" | "install" | "keys";
 
-const NO_LOCAL_KEYS: LocalKeys = { xai: null, anthropic: null, minimax: null, openai: null };
+const NO_LOCAL_KEYS: LocalKeys = { xai: null, anthropic: null, minimax: null, openai: null, deepseek: null };
 
 function providerLabel(id: ProviderId): string {
   return PROVIDERS.find((provider) => provider.id === id)?.label ?? id;
@@ -271,8 +271,14 @@ export function ServersDialog({
 
   useEffect(() => {
     reload();
-    void Promise.all([api.keyStatus(), api.anthropicKeyStatus(), api.minimaxKeyStatus(), api.openAiKeyStatus()])
-      .then(([xai, anthropic, minimax, openai]) => setLocalKeys({ xai, anthropic, minimax, openai }))
+    void Promise.all([
+      api.keyStatus(),
+      api.anthropicKeyStatus(),
+      api.minimaxKeyStatus(),
+      api.openAiKeyStatus(),
+      api.deepSeekKeyStatus(),
+    ])
+      .then(([xai, anthropic, minimax, openai, deepseek]) => setLocalKeys({ xai, anthropic, minimax, openai, deepseek }))
       .catch(() => undefined);
     void api
       .sshDefaults()

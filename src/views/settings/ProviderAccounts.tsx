@@ -1,0 +1,226 @@
+import { useEffect, useState } from "react";
+import { Button } from "../../components/Button";
+import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui/dialog";
+import { Field, Input } from "../../components/ui/field";
+import { accountTail, defaultAccountLabel, defaultAccountNote } from "../../lib/claude-accounts";
+import type { ProviderAccount, ProviderAccountList } from "../../lib/provider-accounts";
+import type { ProviderId } from "../../lib/provider";
+import * as api from "../../lib/tauri";
+import { useApp } from "../../state/app-state";
+import { Group } from "./SettingsChrome";
+
+/** Extra logins for one provider. Default stays the saved key, then the environment or CLI. */
+export function ProviderAccounts({
+  provider,
+  placeholder,
+  savedKey,
+  onChange,
+}: {
+  provider: Exclude<ProviderId, "anthropic">;
+  placeholder: string;
+  savedKey: boolean;
+  onChange?: () => void;
+}) {
+  const { setFlash } = useApp();
+  const [list, setList] = useState<ProviderAccountList | null>(null);
+  const [busy, setBusy] = useState("");
+  const [dialog, setDialog] = useState<AccountDraft | null>(null);
+
+  function apply(next: ProviderAccountList, note: string) {
+    setList(next);
+    setFlash({ kind: "ok", text: note });
+    onChange?.();
+  }
+
+  useEffect(() => {
+    let gone = false;
+    void api
+      .providerAccounts(provider)
+      .then((next) => {
+        if (!gone) setList(next);
+      })
+      .catch((err) => {
+        if (!gone) setFlash({ kind: "err", text: String(err) });
+      });
+    return () => {
+      gone = true;
+    };
+  }, [provider, setFlash]);
+
+  async function run(id: string, work: () => Promise<ProviderAccountList>, note: string) {
+    setBusy(id);
+    try {
+      apply(await work(), note);
+      setDialog(null);
+    } catch (err) {
+      setFlash({ kind: "err", text: String(err) });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <Group
+      title="Accounts"
+      text="Each chat picks an account from the model menu. Default is this key."
+      action={
+        <Button size="sm" variant="primary" onClick={() => setDialog({ nickname: "", token: "" })}>
+          Add
+        </Button>
+      }
+      scroll={(list?.accounts.length ?? 0) > 6}
+    >
+      <AccountLine label={defaultAccountLabel(null, savedKey)} detail={defaultAccountNote(savedKey)} />
+      {list == null ? <p className="m-0 px-3.5 py-2.5 text-[12px] text-muted">Checking accounts…</p> : null}
+      {list?.accounts.map((account) => (
+        <AccountLine
+          key={account.id}
+          label={account.label}
+          detail={accountTail(account.tail)}
+          onEdit={() =>
+            setDialog({
+              id: account.id,
+              nickname: account.label,
+              token: "",
+              account,
+            })
+          }
+        />
+      ))}
+      {dialog ? (
+        <AccountDialog
+          provider={provider}
+          draft={dialog}
+          placeholder={placeholder}
+          busy={busy === "save" || busy === dialog.id}
+          onClose={() => {
+            if (busy === "") setDialog(null);
+          }}
+          onSave={(nickname, token) => {
+            const id = dialog.id;
+            void run(
+              id ?? "save",
+              () => api.providerAccountSave({ provider, id, label: nickname, token }),
+              id ? `Saved ${nickname}.` : `Added ${nickname}.`,
+            );
+          }}
+          onRemove={
+            dialog.id
+              ? () =>
+                  void run(
+                    dialog.id!,
+                    () => api.providerAccountRemove(provider, dialog.id!),
+                    `Removed ${dialog.nickname}.`,
+                  )
+              : undefined
+          }
+        />
+      ) : null}
+    </Group>
+  );
+}
+
+type AccountDraft = {
+  id?: string;
+  nickname: string;
+  token: string;
+  account?: ProviderAccount;
+};
+
+function AccountDialog({
+  provider,
+  draft,
+  placeholder,
+  busy,
+  onClose,
+  onSave,
+  onRemove,
+}: {
+  provider: string;
+  draft: AccountDraft;
+  placeholder: string;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (nickname: string, token: string) => void;
+  onRemove?: () => void;
+}) {
+  const editing = Boolean(draft.id);
+  const [step, setStep] = useState<"form" | "remove">("form");
+  const [nickname, setNickname] = useState(draft.nickname);
+  const [token, setToken] = useState(draft.token);
+  const ready = nickname.trim() !== "" && (editing || token.trim() !== "");
+  return (
+    <Dialog label={editing ? `Edit ${provider} account` : `Add ${provider} account`} onClose={onClose} width="sm">
+      {step === "remove" ? (
+        <>
+          <DialogTitle>Remove {draft.nickname}?</DialogTitle>
+          <DialogDescription>The token is deleted from this app. The saved default key is left as it is.</DialogDescription>
+          <DialogFooter>
+            <Button size="sm" disabled={busy} onClick={() => setStep("form")}>
+              Back
+            </Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={onRemove}>
+              {busy ? "Removing…" : "Remove"}
+            </Button>
+          </DialogFooter>
+        </>
+      ) : (
+        <>
+          <DialogTitle>{editing ? "Edit account" : "Add account"}</DialogTitle>
+          <DialogDescription>
+            {editing
+              ? "The nickname is what the list shows. Leave the token blank to keep the saved one."
+              : "Give this key a nickname. A chat picks it from the model menu."}
+          </DialogDescription>
+          <div className="mt-4 grid gap-3">
+            <Field label="Nickname">
+              <Input
+                value={nickname}
+                autoFocus
+                autoComplete="off"
+                placeholder="Work"
+                aria-label="Nickname"
+                onChange={(event) => setNickname(event.target.value)}
+              />
+            </Field>
+            <Field label={editing ? "New token" : "Token"}>
+              <Input
+                type="password"
+                value={token}
+                autoComplete="off"
+                placeholder={editing ? "Leave blank to keep this token" : placeholder}
+                aria-label="Token"
+                onChange={(event) => setToken(event.target.value)}
+              />
+            </Field>
+          </div>
+          <DialogFooter>
+            {onRemove ? (
+              <Button size="sm" variant="danger" className="mr-auto" disabled={busy} onClick={() => setStep("remove")}>
+                Remove
+              </Button>
+            ) : null}
+            <Button size="sm" disabled={busy} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" disabled={busy || !ready} onClick={() => onSave(nickname.trim(), token)}>
+              {busy ? "Saving…" : editing ? "Save" : "Add"}
+            </Button>
+          </DialogFooter>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+function AccountLine({ label, detail, onEdit }: { label: string; detail: string; onEdit?: () => void }) {
+  return (
+    <div className="flex items-center gap-3 px-3.5 py-2.5">
+      <button type="button" className="min-w-0 flex-1 text-left disabled:cursor-default" disabled={!onEdit} onClick={onEdit}>
+        <p className="m-0 truncate text-[13px] text-ink">{label}</p>
+        <p className="m-0 truncate text-[12px] text-muted">{detail}</p>
+      </button>
+      {onEdit ? null : <span className="text-[12px] text-muted">Default</span>}
+    </div>
+  );
+}

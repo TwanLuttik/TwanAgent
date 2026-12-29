@@ -25,6 +25,7 @@ struct ConvHead {
     models_used: Option<String>,
     instructions: String,
     parent_id: Option<String>,
+    provider_account: Option<String>,
 }
 
 fn map_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConvHead> {
@@ -46,10 +47,11 @@ fn map_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConvHead> {
         models_used: row.get(14)?,
         instructions: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
         parent_id: row.get(16)?,
+        provider_account: row.get(17)?,
     })
 }
 
-const HEAD_SQL: &str = "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id
+const HEAD_SQL: &str = "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, context_usage, compaction, effort, model, context_window, permission, archived, models_used, instructions, parent_id, provider_account
          FROM conversations";
 
 fn summary_from_head(head: ConvHead) -> ConversationSummary {
@@ -80,6 +82,7 @@ fn summary_from_head(head: ConvHead) -> ConversationSummary {
             .parent_id
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
+        provider_account: super::stored_account(head.provider_account),
     }
 }
 
@@ -240,6 +243,7 @@ pub fn list_conversations(conn: &Connection) -> Result<Vec<Conversation>> {
             head.models_used,
             head.instructions,
             head.parent_id,
+            head.provider_account,
         )?);
     }
     Ok(out)
@@ -306,6 +310,7 @@ fn conversation_from_head(
         head.models_used,
         head.instructions,
         head.parent_id,
+        head.provider_account,
     )
 }
 
@@ -430,6 +435,7 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     let context_window = conv.context_window.filter(|value| *value > 0);
+    let (account_mode, provider_account) = super::account_save(&conv.provider_account);
     if existing.is_some() {
         // Journey, order, and archived live on their own commands. A turn save
         // must not put a moved or archived chat back where it started.
@@ -443,8 +449,13 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
              permission = COALESCE(?9, permission),
              models_used = COALESCE(?10, models_used),
              instructions = CASE WHEN ?11 = '' THEN instructions ELSE ?11 END,
-             parent_id = COALESCE(?12, parent_id)
-             WHERE id = ?13",
+             parent_id = COALESCE(?12, parent_id),
+             provider_account = CASE
+                WHEN ?13 = 0 THEN provider_account
+                WHEN ?13 = 1 THEN NULL
+                ELSE ?14
+             END
+             WHERE id = ?15",
             params![
                 conv.title,
                 updated_at,
@@ -461,6 +472,8 @@ fn save_conversation_in_tx(conn: &Connection, conv: &Conversation) -> Result<()>
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty()),
+                account_mode,
+                provider_account,
                 conv.id
             ],
         )?;

@@ -6,6 +6,7 @@
 //! which the desktop uses too.
 
 mod anthropic;
+mod deepseek;
 mod minimax;
 mod openai;
 mod xai;
@@ -235,6 +236,9 @@ pub fn run_round_with(
             cancel,
             on_delta,
         ),
+        ProviderId::DeepSeek => {
+            deepseek::round(&token, model, effort, &messages, tools, cancel, on_delta)
+        }
     }
 }
 
@@ -244,6 +248,7 @@ fn key_for(keys: &ProviderKeys, provider: ProviderId) -> Result<String> {
         ProviderId::Anthropic => keys.anthropic.trim(),
         ProviderId::Minimax => keys.minimax.trim(),
         ProviderId::OpenAi => keys.openai.trim(),
+        ProviderId::DeepSeek => keys.deepseek.trim(),
     };
     if value.is_empty() || value == "local-try" {
         return Err(Error::Other(
@@ -737,6 +742,7 @@ pub(super) fn failed(name: &str, status: reqwest::StatusCode, body: &str) -> Rou
         "xAI" => crate::providers::xai::http_error_message(status.as_u16(), body),
         "MiniMax" => crate::providers::minimax::http_error_message(status.as_u16(), body),
         "OpenAI" => crate::providers::openai::http_error_message(status.as_u16(), body),
+        "DeepSeek" => crate::providers::deepseek::http_error_message(status.as_u16(), body),
         _ => crate::providers::anthropic::http_error_message(status.as_u16(), body),
     };
     Round {
@@ -761,6 +767,7 @@ mod tests {
         assert_eq!(providers::find("claude-sonnet-4-6"), ProviderId::Anthropic);
         assert_eq!(providers::find("MiniMax-M3"), ProviderId::Minimax);
         assert_eq!(providers::find("gpt-6.1-sol"), ProviderId::OpenAi);
+        assert_eq!(providers::find("deepseek-flash"), ProviderId::DeepSeek);
         assert_eq!(providers::find("gpt-"), ProviderId::Xai);
         assert_eq!(providers::find("not-a-model"), ProviderId::Xai);
     }

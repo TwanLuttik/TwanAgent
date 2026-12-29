@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
+import { McpMark } from "../../components/McpMark";
 import { Switch } from "../../components/ui/switch";
 import { McpAddDialog } from "../../components/McpAddDialog";
+import { findMcpTemplate, mcpHost } from "../../lib/mcp";
 import type { McpCatalogRow } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
 import { useApp } from "../../state/app-state";
@@ -63,11 +65,12 @@ export function McpPane() {
         </Button>
       }
     >
-      <Group title="Servers" scroll={rows.length > 6}>
+      <Group title="Servers">
         {rows.length === 0 ? <p className="m-0 px-3.5 py-3 text-[12px] text-muted">No servers yet.</p> : null}
         {rows.map((row) => {
           const pending = confirmRemove === row.name;
           const locked = busy === row.name;
+          const mark = findMcpTemplate(row)?.id ?? (row.transport === "http" ? "http" : "stdio");
           return (
             <div key={row.name} className="flex items-center gap-3 px-3.5 py-2.5">
               <button
@@ -86,9 +89,12 @@ export function McpPane() {
               >
                 <Switch on={row.default_enabled} />
               </button>
+              <McpMark id={mark} className="size-7" />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium text-ink">{row.name}</div>
-                <div className="truncate text-[12px] text-muted">{serverMeta(row)}</div>
+                <div className="truncate text-[12px] text-muted" title={row.url || row.command}>
+                  {serverMeta(row)}
+                </div>
               </div>
               {row.transport === "http" ? (
                 <Button size="sm" disabled={locked} onClick={() => void signIn(row)}>
@@ -128,9 +134,7 @@ export function McpPane() {
 }
 
 function serverMeta(row: McpCatalogRow): string {
-  const parts = [row.transport === "http" ? "HTTP" : "Local"];
-  if (row.template) parts.push(row.template);
-  if (row.url) parts.push(row.url);
-  else if (row.command) parts.push(row.command);
-  return parts.join(" · ");
+  const kind = row.transport === "http" ? "HTTP" : "Local";
+  const detail = row.url ? mcpHost(row.url) : row.command;
+  return detail ? `${kind} · ${detail}` : kind;
 }

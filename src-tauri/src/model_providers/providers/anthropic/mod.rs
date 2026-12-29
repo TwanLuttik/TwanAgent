@@ -7,6 +7,7 @@ use crate::model_providers::event::{
     ThinkingBlock,
 };
 
+pub mod accounts;
 mod auth;
 mod cli;
 mod usage;
@@ -14,14 +15,18 @@ mod usage;
 pub use auth::{
     read_claude_access_token, read_claude_account, read_cli_access_token,
     read_cli_access_token_fresh, refresh_claude_cli_login, resolve_claude_auth,
-    resolve_claude_auth_fresh, resolve_claude_auth_fresh_in, ClaudeAuth, CLAUDE_OAUTH_CLIENT_ID,
+    resolve_claude_auth_fresh, resolve_claude_auth_fresh_in, resolve_claude_for_chat_fresh,
+    ClaudeAuth, CLAUDE_OAUTH_CLIENT_ID,
     CLAUDE_OAUTH_TOKEN_URL, CLAUDE_PROFILE_CLIENT_ID,
 };
 pub use cli::{claude_bin, claude_cli_info, claude_version, forget_claude_version, ClaudeCliInfo};
 pub use usage::{
-    __cmd__account_usage_cached, __cmd__refresh_account_usage,
-    __tauri_command_name_account_usage_cached, __tauri_command_name_refresh_account_usage,
-    account_usage, account_usage_cached, cached_account_usage, parse_account_usage, parse_api_org,
+    __cmd__account_usage_cached, __cmd__claude_accounts_usage, __cmd__claude_accounts_usage_cached,
+    __cmd__refresh_account_usage, __tauri_command_name_account_usage_cached,
+    __tauri_command_name_claude_accounts_usage, __tauri_command_name_claude_accounts_usage_cached,
+    __tauri_command_name_refresh_account_usage, account_usage, account_usage_cached,
+    cached_account_usage, claude_accounts_usage, claude_accounts_usage_cached, parse_account_usage,
+    parse_api_org,
     parse_prepaid_balance, refresh_account_usage, AccountUsage, AccountUsageWindow,
     CLAUDE_ACCOUNT_URL, CLAUDE_USAGE_URL,
 };
@@ -135,6 +140,23 @@ pub fn claude_models() -> Vec<DevModel> {
         .collect()
 }
 
+/// Catalog window for this id, including a dated snapshot of a known family.
+/// An unknown Claude id has none, so a pulled number is kept as-is.
+fn known_context_window(id: &str) -> Option<u64> {
+    let id = id.trim();
+    if let Some(row) = claude_model(id) {
+        return Some(row.2);
+    }
+    let family = id.strip_suffix("-latest").unwrap_or(id);
+    if let Some(row) = claude_model(family) {
+        return Some(row.2);
+    }
+    CLAUDE_MODELS
+        .iter()
+        .find(|(row_id, ..)| id.starts_with(row_id))
+        .map(|row| row.2)
+}
+
 pub fn claude_model(
     id: &str,
 ) -> Option<&'static (
@@ -216,11 +238,17 @@ pub fn parse_models_page(body: &str) -> (Vec<DevModel>, Option<String>, bool) {
                     .map(|row| (*row.1).to_string())
                     .unwrap_or_else(|| id.to_string())
             });
-        let window = row
+        let pulled = row
             .get("max_input_tokens")
             .and_then(|value| value.as_u64())
-            .filter(|value| *value > 0)
-            .or_else(|| known.map(|row| row.2));
+            .filter(|value| *value > 0);
+        // A known family keeps its catalog window when the list reports a smaller one.
+        // Opus and Sonnet 4.6 still answer 200k from some list pages, but the window is 1M.
+        let window = match (pulled, known_context_window(id)) {
+            (Some(live), Some(catalog)) => Some(live.max(catalog)),
+            (Some(live), None) => Some(live),
+            (None, known) => known.or(Some(200_000)),
+        };
         let efforts = effort_levels(
             row.get("capabilities")
                 .and_then(|value| value.get("effort")),

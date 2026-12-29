@@ -1,11 +1,13 @@
-import { anthropicProfile } from "./anthropic.ts";
-import { minimaxProfile } from "./minimax.ts";
+import { anthropicProfile, claudeContextWindow, isClaudeModel } from "./anthropic.ts";
+import { deepseekProfile } from "./deepseek.ts";
+import { isMinimaxModel, minimaxProfile } from "./minimax.ts";
 import { openaiProfile } from "./openai.ts";
 import type { ProviderId, ProviderProfile } from "./types.ts";
 import { xaiProfile } from "./xai.ts";
 
 export type { ProviderId, ProviderProfile } from "./types.ts";
 export { isClaudeModel } from "./anthropic.ts";
+export { isDeepseekModel } from "./deepseek.ts";
 export { isMinimaxModel } from "./minimax.ts";
 export { isOpenAiModel } from "./openai.ts";
 
@@ -17,7 +19,13 @@ export type ProviderReadyRow = {
 };
 
 /** Specific providers first. xAI is the fallback and must stay last. */
-const PROFILES: ProviderProfile[] = [minimaxProfile, anthropicProfile, openaiProfile, xaiProfile];
+const PROFILES: ProviderProfile[] = [
+  minimaxProfile,
+  anthropicProfile,
+  openaiProfile,
+  deepseekProfile,
+  xaiProfile,
+];
 
 export function providerProfile(modelId: string): ProviderProfile {
   const id = modelId.trim();
@@ -30,9 +38,9 @@ export function providerFor(modelId: string): ProviderId {
 
 /**
  * Whether the selected model's provider can send.
- * Grok, Claude, MiniMax, and OpenAI each have their own row. A missing row falls back
+ * Grok, Claude, MiniMax, OpenAI, and DeepSeek each have their own row. A missing row falls back
  * to the Grok flag so an older snapshot still blocks an unsigned Grok chat.
- * MiniMax and OpenAI do not need the Grok CLI or an xAI key.
+ * MiniMax, OpenAI, and DeepSeek do not need the Grok CLI or an xAI key.
  */
 export function providerReadyFor(
   modelId: string,
@@ -53,6 +61,9 @@ export function providerReadyFor(
 
 export function contextWindowForProvider(modelId: string, windowFromCatalog?: number | null): number | null {
   if (windowFromCatalog && windowFromCatalog > 0) return windowFromCatalog;
+  if (isClaudeModel(modelId)) return claudeContextWindow(modelId);
+  // M2 is the small MiniMax window. M3 and M4 are 1M, which is the profile fallback.
+  if (isMinimaxModel(modelId) && modelId.trim().slice("MiniMax-".length).startsWith("M2")) return 204_800;
   return providerProfile(modelId).contextFallback;
 }
 

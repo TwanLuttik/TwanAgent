@@ -10,6 +10,7 @@ pub enum ProviderId {
     Anthropic,
     Minimax,
     OpenAi,
+    DeepSeek,
 }
 
 pub fn find(model_id: &str) -> ProviderId {
@@ -17,6 +18,7 @@ pub fn find(model_id: &str) -> ProviderId {
         twanagent_service::registry::ProviderId::Minimax => ProviderId::Minimax,
         twanagent_service::registry::ProviderId::Anthropic => ProviderId::Anthropic,
         twanagent_service::registry::ProviderId::OpenAi => ProviderId::OpenAi,
+        twanagent_service::registry::ProviderId::DeepSeek => ProviderId::DeepSeek,
         twanagent_service::registry::ProviderId::Xai => ProviderId::Xai,
     }
 }
@@ -26,6 +28,7 @@ pub fn sign_in_error(id: ProviderId) -> &'static str {
         ProviderId::Anthropic => super::anthropic::SIGN_IN_ERROR,
         ProviderId::Minimax => super::minimax::SIGN_IN_ERROR,
         ProviderId::OpenAi => super::openai::SIGN_IN_ERROR,
+        ProviderId::DeepSeek => super::deepseek::SIGN_IN_ERROR,
         ProviderId::Xai => {
             "Grok isn’t signed in. Run grok login, or add an xAI API key in Settings."
         }
@@ -53,10 +56,12 @@ pub async fn list_models(
         row.provider != super::anthropic::PROVIDER_ANTHROPIC
             && row.provider != super::minimax::PROVIDER_MINIMAX
             && row.provider != super::openai::PROVIDER_OPENAI
+            && row.provider != super::deepseek::PROVIDER_DEEPSEEK
     });
     rows.extend(super::anthropic::catalog_models(data_dir, claude).await);
     rows.extend(super::minimax::catalog_models(data_dir, minimax).await);
     rows.extend(super::openai::openai_models());
+    rows.extend(super::deepseek::deepseek_models());
     rows
 }
 
@@ -72,12 +77,17 @@ mod tests {
         assert_eq!(find("MiniMax-M3"), ProviderId::Minimax);
         assert_eq!(find("MiniMax-M2.7"), ProviderId::Minimax);
         assert_eq!(find("gpt-6.1-sol"), ProviderId::OpenAi);
+        assert_eq!(find("deepseek-flash"), ProviderId::DeepSeek);
+        assert_eq!(find("deepseek-v4-pro"), ProviderId::DeepSeek);
+        assert_eq!(find("deepseek-"), ProviderId::Xai);
         assert_eq!(find("gpt-"), ProviderId::Xai);
         assert_eq!(find(""), ProviderId::Xai);
         assert!(plan_mode(ProviderId::Xai));
         assert!(!plan_mode(ProviderId::Anthropic));
         assert!(!plan_mode(ProviderId::Minimax));
         assert!(!plan_mode(ProviderId::OpenAi));
+        assert!(!plan_mode(ProviderId::DeepSeek));
         assert!(sign_in_error(ProviderId::OpenAi).contains("OpenAI"));
+        assert!(sign_in_error(ProviderId::DeepSeek).contains("DeepSeek"));
     }
 }

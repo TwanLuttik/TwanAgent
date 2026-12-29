@@ -106,9 +106,10 @@ describe("contextWindowForModel", () => {
     assert.equal(contextWindowForModel("grok-4.20-non-reasoning-latest"), 1_000_000);
     assert.equal(contextWindowForModel("grok-3-mini"), 131072);
     assert.equal(contextWindowForModel("unknown-model"), 500000);
-    assert.equal(contextWindowForModel("claude-sonnet-4-6"), 200_000);
+    assert.equal(contextWindowForModel("claude-sonnet-4-6"), 1_000_000);
     assert.equal(contextWindowForModel("claude-opus-4-8", 180_000), 180_000);
-    assert.equal(contextWindowForModel("claude-opus-4-8-latest"), 200_000);
+    assert.equal(contextWindowForModel("claude-opus-4-8-latest"), 1_000_000);
+    assert.equal(contextWindowForModel("claude-haiku-4-5"), 200_000);
     assert.equal(contextWindowForModel("MiniMax-M3"), 1_000_000);
     assert.equal(contextWindowForModel("MiniMax-M4"), 1_000_000);
     assert.equal(contextWindowForModel("MiniMax-M2.7", 200_000), 200_000);

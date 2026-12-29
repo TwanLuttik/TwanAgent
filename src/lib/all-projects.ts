@@ -651,6 +651,7 @@ export function sameSidebarConversation(a: ConversationSummary, b: ConversationS
     (a.effort ?? null) === (b.effort ?? null) &&
     (a.context_window ?? null) === (b.context_window ?? null) &&
     (a.permission ?? null) === (b.permission ?? null) &&
+    (a.provider_account || null) === (b.provider_account || null) &&
     (a.archived ?? false) === (b.archived ?? false) &&
     (a.preview ?? "") === (b.preview ?? "") &&
     sameModelList(a.models_used, b.models_used)

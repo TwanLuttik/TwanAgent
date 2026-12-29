@@ -78,6 +78,9 @@ export function Composer({
   onModel,
   /** A cloud project only runs a model when that provider key was copied to the server. */
   lockedProviders,
+  onAccountsChange,
+  accountId,
+  onAccount,
   effort,
   onEffort,
   contextWindow,
@@ -143,6 +146,12 @@ export function Composer({
   onModel: (id: string) => void;
   /** Set on a cloud project. Models outside this list cannot run there. */
   lockedProviders?: string[] | null;
+  /** The signed-in account for a provider changed. The model list should reload. */
+  onAccountsChange?: () => void;
+  /** Claude login for the open chat. Empty is the saved key. */
+  accountId?: string;
+  /** Writes the login onto this chat. Omitted when this chat cannot choose one. */
+  onAccount?: (id: string) => void;
   effort: string;
   onEffort: (id: string) => void;
   contextWindow?: number;
@@ -783,7 +792,15 @@ export function Composer({
               <Symbol name="plus" className="size-3.5" />
             </button>
           )}
-          <ModelSelect models={ordered} value={model} onChange={onModel} lockedProviders={lockedProviders} />
+          <ModelSelect
+            models={ordered}
+            value={model}
+            onChange={onModel}
+            lockedProviders={lockedProviders}
+            onAccountsChange={onAccountsChange}
+            accountId={accountId}
+            onAccount={onAccount}
+          />
           {!thread && isOpenAiModel(model) ? (
             <ChipSelect
               label={openaiSpeedLabel(speed)}

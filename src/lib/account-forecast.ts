@@ -44,6 +44,8 @@ export type ForecastAccount = {
   balanceCurrency: string | null;
   /** Set when the provider reports credits without a dollar amount. */
   creditStatus: "available" | "exhausted" | null;
+  /** Separates two logins of the same provider, such as two Claude accounts. */
+  slot: string;
 };
 
 export type RunOut = {
@@ -167,6 +169,7 @@ export function accountFromUsage(id: ForecastAccountId, usage: AccountUsage | nu
     balanceCents: usage?.balanceCents ?? null,
     balanceCurrency: usage?.balanceCurrency ?? null,
     creditStatus: usage?.creditStatus ?? null,
+    slot: usage?.accountId ? `${id}:${usage.accountId}` : id,
   };
 }
 

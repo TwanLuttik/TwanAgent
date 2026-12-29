@@ -30,11 +30,13 @@ function AccountBalance({ usage }: { usage: AccountUsage }) {
     );
   }
   const text =
-    usage.creditStatus === "available"
-      ? "Credits available"
-      : usage.creditStatus === "exhausted"
-        ? "Credits used up"
-        : "No balance on this login";
+    usage.creditStatus === "api"
+      ? "No session limit"
+      : usage.creditStatus === "available"
+        ? "Credits available"
+        : usage.creditStatus === "exhausted"
+          ? "Credits used up"
+          : "No balance on this login";
   return <p className="m-0 px-0.5 text-[10px] leading-snug text-muted/80">{text}</p>;
 }
 

@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 import {
   detectMcp,
   detectWorkspaceMcp,
+  findMcpTemplate,
   MCP_TEMPLATES,
   mcpAuthNames,
+  mcpHost,
   mcpPillSummary,
   mcpSystemLine,
   nextMcpName,
@@ -268,12 +270,41 @@ describe("mcp catalog helpers", () => {
     assert.deepEqual(
       MCP_TEMPLATES.map((row) => [row.id, row.url]),
       [
-        ["railway", "https://mcp.railway.com/mcp"],
         ["linear", "https://mcp.linear.app/mcp"],
         ["notion", "https://mcp.notion.com/mcp"],
+        ["slack", "https://mcp.slack.com/mcp"],
+        ["asana", "https://mcp.asana.com/v2/mcp"],
+        ["monday", "https://mcp.monday.com/mcp"],
+        ["atlassian", "https://mcp.atlassian.com/v2/mcp"],
+        ["hubspot", "https://mcp.hubspot.com"],
+        ["intercom", "https://mcp.intercom.com/mcp"],
+        ["airtable", "https://mcp.airtable.com/mcp"],
+        ["todoist", "https://ai.todoist.net/mcp"],
         ["github", "https://api.githubcopilot.com/mcp/"],
+        ["gitlab", "https://gitlab.com/api/v4/mcp"],
+        ["railway", "https://mcp.railway.com/mcp"],
+        ["vercel", "https://mcp.vercel.com"],
+        ["cloudflare", "https://mcp.cloudflare.com/mcp"],
+        ["supabase", "https://mcp.supabase.com/mcp"],
+        ["neon", "https://mcp.neon.tech/mcp"],
+        ["prisma", "https://mcp.prisma.io/mcp"],
+        ["sentry", "https://mcp.sentry.dev/mcp"],
+        ["posthog", "https://mcp.posthog.com/mcp"],
+        ["figma", "https://mcp.figma.com/mcp"],
+        ["canva", "https://mcp.canva.com/mcp"],
+        ["wix", "https://mcp.wix.com/mcp"],
+        ["stripe", "https://mcp.stripe.com"],
+        ["paypal", "https://mcp.paypal.com/http"],
+        ["huggingface", "https://huggingface.co/mcp"],
+        ["context7", "https://mcp.context7.com/mcp"],
+        ["zapier", "https://mcp.zapier.com/api/v1/connect"],
       ],
     );
+    assert.equal(findMcpTemplate({ url: "https://mcp.railway.com/mcp" })?.id, "railway");
+    assert.equal(findMcpTemplate({ url: "https://mcp.sentry.dev/mcp/acme" })?.id, "sentry");
+    assert.equal(findMcpTemplate({ name: "linear", url: "https://example.com/mcp" }), undefined);
+    assert.equal(findMcpTemplate({ name: "railway_northern_scientific" })?.id, "railway");
+    assert.equal(mcpHost("https://mcp.linear.app/mcp"), "mcp.linear.app");
     assert.equal(nextMcpName("railway", []), "railway");
     assert.equal(nextMcpName("railway", ["railway"]), "railway_2");
     assert.equal(nextMcpName("railway", ["railway", "railway_2"]), "railway_3");

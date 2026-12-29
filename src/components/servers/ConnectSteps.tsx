@@ -5,13 +5,14 @@ import { Symbol } from "../Symbol";
 import type { DetectedMcpServer } from "../../lib/mcp";
 import type { KeyStatus, LanHost, ServerInstallStatus, ServerProviderKeys } from "../../lib/tauri";
 
-export type ProviderId = "xai" | "anthropic" | "minimax" | "openai";
+export type ProviderId = "xai" | "anthropic" | "minimax" | "openai" | "deepseek";
 
 export const PROVIDERS: { id: ProviderId; label: string; logo: string; mark: string }[] = [
   { id: "xai", label: "Grok", logo: "logo.grok", mark: "bg-[#1a1a1a] text-white" },
   { id: "anthropic", label: "Claude", logo: "logo.claude", mark: "bg-[#d97757] text-[#faf9f5]" },
   { id: "minimax", label: "MiniMax", logo: "logo.minimax", mark: "bg-wash text-ink" },
   { id: "openai", label: "OpenAI", logo: "logo.openai", mark: "bg-[#10a37f] text-white" },
+  { id: "deepseek", label: "DeepSeek", logo: "logo.deepseek", mark: "bg-[#4d6bfe] text-white" },
 ];
 
 export type LocalKeys = Record<ProviderId, KeyStatus | null>;

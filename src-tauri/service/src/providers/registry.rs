@@ -6,6 +6,7 @@ pub enum ProviderId {
     Anthropic,
     Minimax,
     OpenAi,
+    DeepSeek,
 }
 
 /// Window to compact against. A chosen size wins. Otherwise the catalog default.
@@ -23,6 +24,7 @@ pub fn output_reserve(model: &str) -> u64 {
         ProviderId::Anthropic => u64::from(super::anthropic::max_tokens_for(model)),
         ProviderId::Minimax => u64::from(super::minimax::max_output_tokens(model)),
         ProviderId::OpenAi => u64::from(super::openai::MAX_OUTPUT_TOKENS),
+        ProviderId::DeepSeek => u64::from(super::deepseek::MAX_OUTPUT_TOKENS),
         ProviderId::Xai => 0,
     }
 }
@@ -32,6 +34,7 @@ fn catalog_window(model: &str) -> Option<u64> {
         ProviderId::Anthropic => super::anthropic::context_window_for(model),
         ProviderId::Minimax => super::minimax::context_window_for(model),
         ProviderId::OpenAi => super::openai::context_window_for(model),
+        ProviderId::DeepSeek => super::deepseek::context_window_for(model),
         ProviderId::Xai => xai_context_window(model),
     }
 }
@@ -123,6 +126,8 @@ pub fn find(model_id: &str) -> ProviderId {
         ProviderId::Anthropic
     } else if super::openai::is_openai_model(model_id) {
         ProviderId::OpenAi
+    } else if super::deepseek::is_deepseek_model(model_id) {
+        ProviderId::DeepSeek
     } else {
         ProviderId::Xai
     }
@@ -157,6 +162,9 @@ mod tests {
         assert_eq!(find("MiniMax-M2.7"), ProviderId::Minimax);
         assert_eq!(find("gpt-6.1-sol"), ProviderId::OpenAi);
         assert_eq!(find("gpt-future_1"), ProviderId::OpenAi);
+        assert_eq!(find("deepseek-flash"), ProviderId::DeepSeek);
+        assert_eq!(find("deepseek-v4-pro"), ProviderId::DeepSeek);
+        assert_eq!(find("deepseek-"), ProviderId::Xai);
         assert_eq!(find("gpt-"), ProviderId::Xai);
         assert_eq!(find(""), ProviderId::Xai);
     }
@@ -193,6 +201,9 @@ mod tests {
         assert_eq!(output_reserve("MiniMax-M3"), 128_000);
         assert_eq!(output_reserve("claude-sonnet-4-6"), 64_000);
         assert_eq!(output_reserve("gpt-6.1-sol"), 128_000);
+        assert_eq!(budget_window(0, "deepseek-flash"), 1_048_576);
+        assert_eq!(budget_window(0, "deepseek-v4-pro"), 1_048_576);
+        assert_eq!(output_reserve("deepseek-flash"), 131_072);
         assert_eq!(output_reserve("grok-4.6"), 0);
     }
 }

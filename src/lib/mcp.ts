@@ -20,12 +20,83 @@ export const MCP_CONFIG_PATHS = [
 export const HOME_MCP_CONFIG_PATHS = [".grok/config.toml", ".cursor/mcp.json", ".claude.json"] as const;
 
 /** HTTP templates. Sign-in is OAuth. There is no token field. */
+export const MCP_TEMPLATE_GROUPS = ["Work", "Build", "Design", "Commerce", "Tools"] as const;
+
 export const MCP_TEMPLATES = [
-  { id: "railway", label: "Railway", url: "https://mcp.railway.com/mcp" },
-  { id: "linear", label: "Linear", url: "https://mcp.linear.app/mcp" },
-  { id: "notion", label: "Notion", url: "https://mcp.notion.com/mcp" },
-  { id: "github", label: "GitHub", url: "https://api.githubcopilot.com/mcp/" },
+  { id: "linear", label: "Linear", group: "Work", blurb: "Issues, projects, and comments", url: "https://mcp.linear.app/mcp" },
+  { id: "notion", label: "Notion", group: "Work", blurb: "Pages, databases, and docs", url: "https://mcp.notion.com/mcp" },
+  { id: "slack", label: "Slack", group: "Work", blurb: "Channels, messages, and search", url: "https://mcp.slack.com/mcp" },
+  { id: "asana", label: "Asana", group: "Work", blurb: "Tasks and projects", url: "https://mcp.asana.com/v2/mcp" },
+  { id: "monday", label: "Monday", group: "Work", blurb: "Boards and items", url: "https://mcp.monday.com/mcp" },
+  { id: "atlassian", label: "Atlassian", group: "Work", blurb: "Jira and Confluence", url: "https://mcp.atlassian.com/v2/mcp" },
+  { id: "hubspot", label: "HubSpot", group: "Work", blurb: "Contacts, deals, and CRM", url: "https://mcp.hubspot.com" },
+  { id: "intercom", label: "Intercom", group: "Work", blurb: "Conversations and customers", url: "https://mcp.intercom.com/mcp" },
+  { id: "airtable", label: "Airtable", group: "Work", blurb: "Bases and records", url: "https://mcp.airtable.com/mcp" },
+  { id: "todoist", label: "Todoist", group: "Work", blurb: "Tasks and projects", url: "https://ai.todoist.net/mcp" },
+  { id: "github", label: "GitHub", group: "Build", blurb: "Repos, issues, and pull requests", url: "https://api.githubcopilot.com/mcp/" },
+  { id: "gitlab", label: "GitLab", group: "Build", blurb: "Projects, issues, and merge requests", url: "https://gitlab.com/api/v4/mcp" },
+  { id: "railway", label: "Railway", group: "Build", blurb: "Services, deploys, and logs", url: "https://mcp.railway.com/mcp" },
+  { id: "vercel", label: "Vercel", group: "Build", blurb: "Projects, deployments, and logs", url: "https://mcp.vercel.com" },
+  { id: "cloudflare", label: "Cloudflare", group: "Build", blurb: "Workers, DNS, and the account", url: "https://mcp.cloudflare.com/mcp" },
+  { id: "supabase", label: "Supabase", group: "Build", blurb: "Database, auth, and storage", url: "https://mcp.supabase.com/mcp" },
+  { id: "neon", label: "Neon", group: "Build", blurb: "Postgres branches", url: "https://mcp.neon.tech/mcp" },
+  { id: "prisma", label: "Prisma", group: "Build", blurb: "Prisma Postgres", url: "https://mcp.prisma.io/mcp" },
+  { id: "sentry", label: "Sentry", group: "Build", blurb: "Errors and issues", url: "https://mcp.sentry.dev/mcp" },
+  { id: "posthog", label: "PostHog", group: "Build", blurb: "Product analytics and flags", url: "https://mcp.posthog.com/mcp" },
+  { id: "figma", label: "Figma", group: "Design", blurb: "Files, components, and comments", url: "https://mcp.figma.com/mcp" },
+  { id: "canva", label: "Canva", group: "Design", blurb: "Designs and the brand kit", url: "https://mcp.canva.com/mcp" },
+  { id: "wix", label: "Wix", group: "Design", blurb: "Sites and content", url: "https://mcp.wix.com/mcp" },
+  { id: "stripe", label: "Stripe", group: "Commerce", blurb: "Payments, customers, and invoices", url: "https://mcp.stripe.com" },
+  { id: "paypal", label: "PayPal", group: "Commerce", blurb: "Payments and transactions", url: "https://mcp.paypal.com/http" },
+  { id: "huggingface", label: "Hugging Face", group: "Tools", blurb: "Models, datasets, and spaces", url: "https://huggingface.co/mcp" },
+  { id: "context7", label: "Context7", group: "Tools", blurb: "Current docs for libraries", url: "https://mcp.context7.com/mcp" },
+  { id: "zapier", label: "Zapier", group: "Tools", blurb: "Actions across other apps", url: "https://mcp.zapier.com/api/v1/connect" },
 ] as const;
+
+export type McpTemplate = (typeof MCP_TEMPLATES)[number];
+
+export function mcpHost(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).host;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** Match a saved server to a template by id, URL, or `name` / `name_2`. */
+export function findMcpTemplate(input: { template?: string; url?: string; name?: string }): McpTemplate | undefined {
+  const template = input.template?.trim();
+  if (template) {
+    const hit = MCP_TEMPLATES.find((row) => row.id === template);
+    if (hit) return hit;
+  }
+  const url = mcpUrlKey(input.url ?? "");
+  if (url) {
+    const hit = MCP_TEMPLATES.find((row) => {
+      const key = mcpUrlKey(row.url);
+      return url === key || url.startsWith(`${key}/`) || url.startsWith(`${key}?`);
+    });
+    if (hit) return hit;
+  }
+  if (input.url?.trim()) return undefined;
+  const name = input.name?.trim().toLowerCase() ?? "";
+  if (!name) return undefined;
+  return MCP_TEMPLATES.find((row) => name === row.id || name.startsWith(`${row.id}_`));
+}
+
+function mcpUrlKey(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.protocol}//${parsed.host}${path}`.toLowerCase();
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
+}
 
 /** `base`, then `base_2`, `base_3`, … */
 export function nextMcpName(base: string, taken: Iterable<string>): string {

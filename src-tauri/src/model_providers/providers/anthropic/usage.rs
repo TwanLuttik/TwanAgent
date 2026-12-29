@@ -13,6 +13,52 @@ fn account_usage_cache_key() -> &'static str {
     PROVIDER_ANTHROPIC
 }
 
+/// How long a stored allowance is reused before the provider is asked again.
+const USAGE_CACHE_MINUTES: i64 = 15;
+
+fn claude_account_cache_key(account_id: &str) -> String {
+    format!("anthropic:{account_id}")
+}
+
+fn usage_cached_recently(usage: &AccountUsage) -> bool {
+    let Some(stamp) = usage.fetched_at.as_deref() else {
+        return false;
+    };
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(stamp) else {
+        return false;
+    };
+    let age = chrono::Utc::now().signed_duration_since(at);
+    (0..USAGE_CACHE_MINUTES).contains(&age.num_minutes())
+}
+
+fn read_claude_account_usage(data_dir: &Path, account_id: &str) -> Option<AccountUsage> {
+    let conn = crate::appdb::open(data_dir).ok()?;
+    let raw =
+        crate::appdb::get_account_usage(&conn, &claude_account_cache_key(account_id)).ok()??;
+    serde_json::from_str(&raw).ok()
+}
+
+/// A failed read does not replace a login that was connected a moment ago.
+fn store_claude_account_usage(data_dir: &Path, account_id: &str, usage: &AccountUsage) {
+    let Ok(conn) = crate::appdb::open(data_dir) else {
+        return;
+    };
+    let key = claude_account_cache_key(account_id);
+    if !usage.connected {
+        let previous = crate::appdb::get_account_usage(&conn, &key)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<AccountUsage>(&raw).ok());
+        if previous.as_ref().is_some_and(|row| row.connected) {
+            return;
+        }
+    }
+    let Ok(raw) = serde_json::to_string(usage) else {
+        return;
+    };
+    let _ = crate::appdb::set_account_usage(&conn, &key, &raw);
+}
+
 /// The last snapshot written to the app database. Empty when this provider has never loaded.
 pub fn cached_account_usage(data_dir: &std::path::Path) -> Option<AccountUsage> {
     let conn = crate::appdb::open(data_dir).ok()?;
@@ -58,7 +104,8 @@ pub async fn refresh_account_usage(
     Ok(usage)
 }
 
-/// Session usage for the signed-in Claude account. An API key cannot read this.
+/// Session usage for the signed-in Claude account.
+/// An API key is accepted and answered with “not applicable” instead of windows.
 pub const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 pub const CLAUDE_ACCOUNT_URL: &str = "https://api.anthropic.com/api/oauth/account";
 
@@ -84,12 +131,16 @@ pub struct AccountUsage {
     /// Currency for `balance_cents`. Empty when the balance is absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance_currency: Option<String>,
-    /// `available` when a prepaid API org still has credits and no dollar balance was returned.
+    /// `available` or `exhausted` for a prepaid org with no dollar balance.
+    /// `api` when this login is an API organization and has no session windows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credit_status: Option<String>,
     /// When this snapshot was fetched. The sidebar ignores a cache older than a few minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
+    /// `default` for the CLI login, or the id of a saved Claude account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 fn usage_percent(value: &serde_json::Value) -> Option<f64> {
@@ -202,6 +253,7 @@ fn empty_usage(connected: bool, label: impl Into<String>) -> AccountUsage {
         balance_currency: None,
         credit_status: None,
         fetched_at: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        account_id: None,
     }
 }
 
@@ -279,8 +331,15 @@ enum OauthGet {
     Ok(String),
     /// The token was rejected. The caller should refresh and try once more.
     Unauthorized,
+    /// The token is an API-organization key. Session limits do not apply.
+    ApiOrg,
     /// The network failed or the server answered with something other than 401.
     Failed,
+}
+
+/// Anthropic's usage route says this when the key belongs to an API organization.
+fn api_org_usage(body: &str) -> bool {
+    body.contains("not applicable to API")
 }
 
 async fn oauth_get(client: &reqwest::Client, url: &str, token: &str) -> OauthGet {
@@ -302,17 +361,22 @@ async fn oauth_get(client: &reqwest::Client, url: &str, token: &str) -> OauthGet
     if status.as_u16() == 401 || status.as_u16() == 403 {
         return OauthGet::Unauthorized;
     }
+    let body = match response.text().await {
+        Ok(body) => body,
+        Err(_) => return OauthGet::Failed,
+    };
+    if status.as_u16() == 400 && api_org_usage(&body) {
+        return OauthGet::ApiOrg;
+    }
     if !status.is_success() {
         return OauthGet::Failed;
     }
-    match response.text().await {
-        Ok(body) => OauthGet::Ok(body),
-        Err(_) => OauthGet::Failed,
-    }
+    OauthGet::Ok(body)
 }
 
-/// OAuth tokens that can read session usage, newest first. An API key is not one of them.
+/// Tokens that can identify this Claude login, newest first.
 /// The CLI file is listed even when it is inside the refresh window, so a 401 can renew it.
+/// The `/login` API key is last: it has no session window, but it is still this login.
 pub(super) fn claude_usage_tokens(home: &Path) -> Vec<String> {
     let mut tokens = Vec::new();
     let push = |tokens: &mut Vec<String>, token: Option<String>| {
@@ -323,11 +387,16 @@ pub(super) fn claude_usage_tokens(home: &Path) -> Vec<String> {
             tokens.push(token);
         }
     };
+    // Claude Code keeps the Pro session in the keychain and deletes the file.
+    push(&mut tokens, super::auth::keychain_oauth_usage_token());
     push(&mut tokens, read_claude_access_token(home));
     push(
         &mut tokens,
         cli_access_token(home, true).map(|(token, _)| token),
     );
+    // `/login` stores an API key in the keychain and deletes the OAuth file.
+    // That key cannot draw a session window, but it does identify the login.
+    push(&mut tokens, super::auth::managed_cli_usage_token());
     tokens
 }
 
@@ -349,8 +418,14 @@ async fn usage_from_token(
         balance_currency: None,
         credit_status: None,
         fetched_at: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        account_id: None,
     };
     if !usage.windows.is_empty() {
+        return (usage, OauthGet::Ok(String::new()));
+    }
+    // An API organization has no 5-hour or weekly window. The login is still connected.
+    if matches!(usage_body, OauthGet::ApiOrg) {
+        usage.credit_status = Some("api".into());
         return (usage, OauthGet::Ok(String::new()));
     }
     // A 401 on usage is the token. Don't spend another request before refreshing.
@@ -359,6 +434,10 @@ async fn usage_from_token(
     }
     let account = match oauth_get(client, CLAUDE_ACCOUNT_URL, token).await {
         OauthGet::Ok(body) => body,
+        OauthGet::ApiOrg => {
+            usage.credit_status = Some("api".into());
+            return (usage, OauthGet::Ok(String::new()));
+        }
         other => return (usage, other),
     };
     let Some((org, status)) = parse_api_org(&account) else {
@@ -381,7 +460,7 @@ async fn usage_from_token(
         }
         // Pro and Max only. The account payload already said whether credits remain.
         OauthGet::Unauthorized => (usage, OauthGet::Ok(account)),
-        OauthGet::Failed => (usage, OauthGet::Ok(account)),
+        OauthGet::Failed | OauthGet::ApiOrg => (usage, OauthGet::Ok(account)),
     }
 }
 
@@ -389,6 +468,105 @@ async fn usage_from_token(
 /// A prepaid API org with no session windows reports its credit balance instead.
 /// The CLI token is refreshed before the call when it is near expiry, and once more on 401.
 pub async fn account_usage() -> AccountUsage {
+    read_account_usage(true).await
+}
+
+/// The CLI login, then every saved Pro account. A snapshot under 15 minutes old is reused.
+pub async fn all_claude_account_usage() -> Vec<AccountUsage> {
+    let data_dir = crate::state::app_data_dir();
+    let saved = super::accounts::stored_oauth_accounts(&data_dir);
+    let home_tokens = home_dir()
+        .map(|home| claude_usage_tokens(&home))
+        .unwrap_or_default();
+    let mut rows = vec![claude_account_usage_row(&data_dir, "default", None).await];
+    let mut client = None;
+    for account in saved {
+        if home_tokens.iter().any(|token| token == &account.token) {
+            continue;
+        }
+        if client.is_none() {
+            client = Some(oauth_client());
+        }
+        let Some(http) = client.as_ref() else {
+            continue;
+        };
+        rows.push(
+            claude_account_usage_row(
+                &data_dir,
+                &account.id,
+                Some((http, account.token, account.label)),
+            )
+            .await,
+        );
+    }
+    rows
+}
+
+/// Stored allowances for the provider list. This does not call Anthropic.
+pub fn cached_claude_accounts_usage(data_dir: &Path) -> Vec<AccountUsage> {
+    let mut rows = Vec::new();
+    if let Some(row) = read_claude_account_usage(data_dir, "default") {
+        rows.push(row);
+    }
+    for account in super::accounts::stored_oauth_accounts(data_dir) {
+        if let Some(row) = read_claude_account_usage(data_dir, &account.id) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// `fetch` is the token to read when the stored snapshot is missing or old.
+/// `None` reads the CLI login.
+async fn claude_account_usage_row(
+    data_dir: &Path,
+    account_id: &str,
+    fetch: Option<(&reqwest::Client, String, String)>,
+) -> AccountUsage {
+    // A disconnected snapshot is not kept. The next poll should notice a login
+    // that was missing a moment ago, instead of hiding it for the cache window.
+    if let Some(cached) = read_claude_account_usage(data_dir, account_id)
+        .filter(|row| row.connected && usage_cached_recently(row))
+    {
+        return cached;
+    }
+    let mut usage = match fetch {
+        None => read_account_usage(false).await,
+        Some((client, token, label)) => {
+            let (mut usage, status) = usage_from_token(client, &token, label).await;
+            if matches!(status, OauthGet::Unauthorized) {
+                usage.connected = false;
+            }
+            usage
+        }
+    };
+    if !usage.connected {
+        if let Some(previous) = read_claude_account_usage(data_dir, account_id) {
+            if previous.connected {
+                return previous;
+            }
+        }
+    }
+    usage.account_id = Some(account_id.to_string());
+    store_claude_account_usage(data_dir, account_id, &usage);
+    usage
+}
+
+#[tauri::command(rename = "claude_accounts_usage", rename_all = "snake_case")]
+pub async fn claude_accounts_usage() -> Result<Vec<AccountUsage>, String> {
+    Ok(all_claude_account_usage().await)
+}
+
+#[tauri::command(rename = "claude_accounts_usage_cached", rename_all = "snake_case")]
+pub fn claude_accounts_usage_cached(
+    state: tauri::State<'_, crate::state::AppState>,
+) -> Vec<AccountUsage> {
+    cached_claude_accounts_usage(&state.data_dir)
+}
+
+/// `include_active` tries the OAuth account marked in use before the CLI login.
+/// The usage page asks for the CLI on its own, then each saved account.
+async fn read_account_usage(include_active: bool) -> AccountUsage {
     let Some(home) = home_dir() else {
         return empty_usage(false, "Claude");
     };
@@ -397,18 +575,48 @@ pub async fn account_usage() -> AccountUsage {
     let label = email
         .or_else(|| cli_account_email(&home))
         .unwrap_or_else(|| "Claude".into());
+    // The account marked in use is tried first, including an API key.
+    // An API key has no session window; the call reports that instead of a sign-out.
+    let active = if include_active {
+        super::accounts::active_claude_account(&crate::state::app_data_dir())
+    } else {
+        None
+    };
     let mut tokens = claude_usage_tokens(&home);
+    if let Some(account) = &active {
+        if !tokens.iter().any(|token| token == &account.token) {
+            tokens.insert(0, account.token.clone());
+        }
+    }
     if tokens.is_empty() {
         return empty_usage(false, label);
     }
     let client = oauth_client();
     let mut saw_auth_failure = false;
     let mut last_connected: Option<AccountUsage> = None;
+    let mut api_login: Option<AccountUsage> = None;
     for token in tokens.iter() {
-        let (usage, status) = usage_from_token(&client, token, label.clone()).await;
+        let row_label = active
+            .as_ref()
+            .filter(|account| account.token == *token)
+            .map(|account| account.label.clone())
+            .unwrap_or_else(|| label.clone());
+        let (usage, status) = usage_from_token(&client, token, row_label).await;
         match status {
             OauthGet::Unauthorized => saw_auth_failure = true,
             OauthGet::Failed => last_connected = Some(usage),
+            OauthGet::ApiOrg => {
+                let mut usage = usage;
+                usage.credit_status.get_or_insert_with(|| "api".into());
+                api_login.get_or_insert(usage);
+            }
+            // An API key answers as connected with no session window. Keep
+            // looking: the CLI Pro login may be the next token.
+            OauthGet::Ok(_)
+                if usage.windows.is_empty() && usage.credit_status.as_deref() == Some("api") =>
+            {
+                api_login.get_or_insert(usage);
+            }
             OauthGet::Ok(_) => return usage,
         }
     }
@@ -426,6 +634,9 @@ pub async fn account_usage() -> AccountUsage {
     if let Some(usage) = last_connected {
         return usage;
     }
+    if let Some(usage) = api_login {
+        return usage;
+    }
     // Every candidate token was rejected. That is a real sign-out, not a blip.
     if saw_auth_failure {
         return empty_usage(false, label);
@@ -436,6 +647,29 @@ pub async fn account_usage() -> AccountUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_api_organization_is_not_a_failed_login() {
+        assert!(api_org_usage(
+            r#"{"type":"error","error":{"message":"Usage limits are not applicable to API organizations"}}"#
+        ));
+        assert!(!api_org_usage(r#"{"five_hour":{"utilization":1}}"#));
+    }
+
+    #[test]
+    fn a_recent_snapshot_is_reused_and_an_old_one_is_not() {
+        let mut usage = empty_usage(true, "Claude");
+        usage.fetched_at =
+            Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        assert!(usage_cached_recently(&usage));
+        usage.fetched_at = Some(
+            (chrono::Utc::now() - chrono::Duration::minutes(USAGE_CACHE_MINUTES + 1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        );
+        assert!(!usage_cached_recently(&usage));
+        usage.fetched_at = None;
+        assert!(!usage_cached_recently(&usage));
+    }
 
     #[test]
     fn account_usage_reads_session_windows() {

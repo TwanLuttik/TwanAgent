@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { cn } from "../../lib/cn";
-import { focusRing } from "./styles";
+import { controlTransition, focusRing } from "./styles";
 
 type Variant = "default" | "primary" | "danger" | "danger-fill" | "ghost" | "link" | "toolbar" | "toolbar-danger";
 type Size = "md" | "sm";
@@ -9,12 +9,13 @@ type Size = "md" | "sm";
 const edged = "border shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]";
 
 const variants: Record<Variant, string> = {
-  default: `${edged} border-line bg-panel text-ink hover:bg-wash disabled:hover:bg-panel`,
+  /* The rim is a top-to-bottom gradient. Hover only lifts those same stops. */
+  default: "btn-edge text-ink",
   primary:
     "btn-primary border border-black/15 bg-[#f4f4f5] font-medium text-[#1a1a1a] shadow-[inset_0_1px_0_rgb(255_255_255/0.9)] hover:bg-white disabled:hover:bg-[#f4f4f5]",
   danger: `${edged} border-err/50 bg-err/10 text-err hover:bg-err/15 disabled:hover:bg-err/10`,
   "danger-fill": `${edged} border-white/20 bg-err font-medium text-white hover:bg-[#ff5249] disabled:hover:bg-err`,
-  ghost: `${edged} border-line/80 bg-transparent text-ink hover:bg-wash`,
+  ghost: "btn-edge btn-edge-ghost text-ink",
   link: "border-0 bg-transparent p-0 text-ink hover:underline",
   toolbar: "border-0 bg-transparent text-ink hover:bg-wash-strong disabled:hover:bg-transparent",
   "toolbar-danger": "border-0 bg-transparent text-err hover:bg-err/10 disabled:hover:bg-transparent",
@@ -35,12 +36,15 @@ export function Button({
         : size === "sm"
           ? "inline-flex h-7 items-center justify-center gap-1.5 rounded-[8px] px-2 text-[12px]"
           : "inline-flex h-8 items-center justify-center gap-1.5 rounded-[8px] px-2.5 text-[13px]";
+  /* The edge class owns its transition so the gradient stops can ease. */
+  const motion = variant === "default" || variant === "ghost" ? "" : controlTransition;
   return (
     <button
       type={type}
       className={cn(
         shape,
         "cursor-pointer disabled:cursor-default disabled:opacity-40",
+        motion,
         focusRing,
         variants[variant],
         className,
@@ -91,6 +95,7 @@ export function IconButton({
         "inline-flex shrink-0 cursor-pointer items-center justify-center disabled:cursor-default disabled:opacity-40",
         iconSize[size],
         iconTone[tone],
+        controlTransition,
         focusRing,
         className,
       )}

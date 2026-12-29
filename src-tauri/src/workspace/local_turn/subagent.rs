@@ -109,6 +109,7 @@ pub(super) fn spawn_subagent(
         journey_id: journey_id.map(str::to_string),
         allow_spawn: false,
         service_tier: live.service_tier.clone(),
+        provider_account: live.provider_account.clone(),
     };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         drive_subagent(

@@ -403,6 +403,10 @@ fn provider_keys_for(work: &ServerWork, providers: &[String]) -> twanagent_servi
             "openai",
             crate::secrets::resolve_openai_key_on_disk(&work.data_dir),
         ),
+        deepseek: pick(
+            "deepseek",
+            crate::secrets::resolve_deepseek_key_on_disk(&work.data_dir),
+        ),
     }
 }
 
@@ -418,11 +422,13 @@ fn keys_view_with(names: &[String], replaced: &[String]) -> super::ServerProvide
         anthropic: has("anthropic"),
         minimax: has("minimax"),
         openai: has("openai"),
+        deepseek: has("deepseek"),
         replaced: super::ServerKeyReplaced {
             xai: was_replaced("xai"),
             anthropic: was_replaced("anthropic"),
             minimax: was_replaced("minimax"),
             openai: was_replaced("openai"),
+            deepseek: was_replaced("deepseek"),
         },
     }
 }
@@ -434,6 +440,8 @@ pub struct ServerProviderKeys {
     pub minimax: bool,
     #[serde(default)]
     pub openai: bool,
+    #[serde(default)]
+    pub deepseek: bool,
     /// True when this copy replaced a different key already on the server. Absent on older replies.
     #[serde(default)]
     pub replaced: super::ServerKeyReplaced,
@@ -449,6 +457,8 @@ pub struct ServerKeyReplaced {
     pub minimax: bool,
     #[serde(default)]
     pub openai: bool,
+    #[serde(default)]
+    pub deepseek: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

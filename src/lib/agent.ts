@@ -30,6 +30,7 @@ export async function resumeLocalTurn(input: {
   contextWindow?: number;
   permission?: string;
   serviceTier?: string;
+  providerAccount?: string;
   system?: string;
   journeyId?: string;
   allowSpawn?: boolean;
@@ -99,6 +100,7 @@ export async function resumeLocalTurn(input: {
         contextWindow: input.contextWindow,
         permission: input.permission,
         serviceTier: input.serviceTier,
+        providerAccount: input.providerAccount,
         system: input.system,
         journeyId: input.journeyId,
         allowSpawn: input.allowSpawn,

@@ -28,6 +28,7 @@ fn conv(id: &str, title: &str, messages: Vec<Value>) -> Conversation {
         archived: false,
         instructions: String::new(),
         parent_id: None,
+        provider_account: None,
     }
 }
 

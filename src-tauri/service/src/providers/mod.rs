@@ -5,6 +5,7 @@
 //! `registry::find` before the xAI fallback.
 
 pub mod anthropic;
+pub mod deepseek;
 pub mod minimax;
 pub mod openai;
 pub mod registry;

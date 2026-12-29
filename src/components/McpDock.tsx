@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { mcpPillSummary, type DetectedMcpServer } from "../lib/mcp";
+import { findMcpTemplate, mcpPillSummary, type DetectedMcpServer } from "../lib/mcp";
 import { Button } from "./Button";
 import { DockShell } from "./DockShell";
 import { McpAddDialog } from "./McpAddDialog";
+import { McpMark } from "./McpMark";
 
 export function McpDock({
   servers,
@@ -46,6 +47,10 @@ export function McpDock({
                 disabled={busy}
                 label={`Enable ${server.name}`}
                 onClick={() => onToggle(server, !server.enabled)}
+              />
+              <McpMark
+                id={findMcpTemplate({ name: server.name })?.id ?? (server.transport === "http" ? "http" : "stdio")}
+                className="size-7"
               />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] leading-5 font-medium text-ink">{server.name}</div>

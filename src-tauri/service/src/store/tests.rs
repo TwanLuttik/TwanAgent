@@ -22,6 +22,7 @@ fn chat(id: &str, updated_at: &str) -> Conversation {
         archived: false,
         instructions: String::new(),
         parent_id: None,
+        provider_account: None,
     }
 }
 

@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cn } from "../../lib/cn";
-import { focusRing } from "./styles";
+import { controlTransition, focusRing } from "./styles";
 
 export function SideNav({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -42,6 +42,7 @@ export function NavItem({
       onClick={onClick}
       className={cn(
         "flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[13px]",
+        controlTransition,
         focusRing,
         on ? "bg-select text-ink" : "text-muted hover:bg-wash hover:text-ink",
       )}
@@ -76,6 +77,7 @@ export function Segmented<T extends string>({
             onClick={() => onChange(opt.id)}
             className={cn(
               "h-6 rounded-[4px] px-2 text-[12px]",
+              controlTransition,
               focusRing,
               on ? "bg-panel font-medium text-ink shadow-[0_1px_2px_rgb(0_0_0/0.18)]" : "text-muted hover:text-ink",
             )}
@@ -100,6 +102,7 @@ export function ListButton({
       type={type}
       className={cn(
         "block w-full rounded-[6px] px-2 py-1.5 text-left text-[13px] text-ink hover:bg-wash",
+        controlTransition,
         focusRing,
         selected && "bg-select",
         className,

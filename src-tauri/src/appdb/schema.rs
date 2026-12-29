@@ -256,6 +256,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
             models_used TEXT,
             instructions TEXT NOT NULL DEFAULT '',
             parent_id TEXT,
+            provider_account TEXT,
             PRIMARY KEY (project_path, id)
         );
         CREATE TABLE IF NOT EXISTS sidebar_journeys (
@@ -318,6 +319,25 @@ fn ensure_compat(conn: &Connection) -> Result<()> {
     migrate_action_runs(conn)?;
     migrate_account_usage_samples(conn)?;
     migrate_mcp_catalog(conn)?;
+    migrate_provider_accounts(conn)?;
+    Ok(())
+}
+
+fn migrate_provider_accounts(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS provider_accounts (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            label TEXT NOT NULL,
+            token TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS provider_accounts_provider
+            ON provider_accounts (provider, created_at, id);
+        ",
+    )?;
     Ok(())
 }
 
@@ -454,6 +474,12 @@ fn migrate_sidebar_cache(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if !column_exists(conn, "sidebar_conversations", "provider_account")? {
+        conn.execute(
+            "ALTER TABLE sidebar_conversations ADD COLUMN provider_account TEXT",
+            [],
+        )?;
+    }
     if !column_exists(conn, "sidebar_conversations", "preview")? {
         conn.execute(
             "ALTER TABLE sidebar_conversations ADD COLUMN preview TEXT NOT NULL DEFAULT ''",
@@ -523,6 +549,13 @@ fn migrate_remote_tables(conn: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS provider_keys (
             provider TEXT PRIMARY KEY,
             value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS claude_accounts (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            token TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            created_at TEXT NOT NULL
         );
         ",
     )?;

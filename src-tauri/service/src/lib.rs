@@ -24,7 +24,7 @@ pub mod tools;
 mod turn;
 mod usage_log;
 
-pub use providers::{anthropic, minimax, openai, registry, xai};
+pub use providers::{anthropic, deepseek, minimax, openai, registry, xai};
 
 pub use codec::{
     decode_frame, encode_frame, ClientFrame, ServerFrame, PROTOCOL_MARK, PROTOCOL_VERSION,

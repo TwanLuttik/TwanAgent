@@ -4,6 +4,14 @@ use super::projects::{list_projects, project_key};
 use super::schema::now_iso;
 use crate::error::Result;
 
+/// Empty and `default` are the saved key. A named id is the only value worth keeping.
+fn stored_provider_account(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && *text != "default")
+        .map(str::to_string)
+}
+
 /// True once this project's sidebar rows have been copied into the index.
 pub fn sidebar_cached(conn: &Connection, project: &str) -> Result<bool> {
     let found: Option<String> = conn
@@ -39,8 +47,8 @@ pub fn upsert_sidebar_conversation(
         "INSERT INTO sidebar_conversations (
             project_path, id, title, created_at, updated_at, kind, journey_id, sort_order,
             effort, model, context_window, permission, archived, preview, models_used,
-            instructions, parent_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            instructions, parent_id, provider_account
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(project_path, id) DO UPDATE SET
             title = excluded.title,
             created_at = excluded.created_at,
@@ -56,7 +64,8 @@ pub fn upsert_sidebar_conversation(
             preview = excluded.preview,
             models_used = excluded.models_used,
             instructions = excluded.instructions,
-            parent_id = excluded.parent_id",
+            parent_id = excluded.parent_id,
+            provider_account = excluded.provider_account",
         params![
             key,
             row.id,
@@ -82,6 +91,7 @@ pub fn upsert_sidebar_conversation(
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty()),
+            stored_provider_account(row.provider_account.as_deref()),
         ],
     )?;
     Ok(())
@@ -109,8 +119,8 @@ pub fn replace_sidebar_source(
             "INSERT INTO sidebar_conversations (
                 project_path, id, title, created_at, updated_at, kind, journey_id, sort_order,
                 effort, model, context_window, permission, archived, preview, models_used,
-                instructions, parent_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                instructions, parent_id, provider_account
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 key,
                 row.id,
@@ -136,6 +146,7 @@ pub fn replace_sidebar_source(
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty()),
+                stored_provider_account(row.provider_account.as_deref()),
             ],
         )?;
     }
@@ -237,7 +248,7 @@ pub fn save_sidebar_transcript(
 pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::workspace::SidebarProject>> {
     let projects = list_projects(conn)?;
     let mut chats = conn.prepare(
-        "SELECT project_path, id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview, models_used, instructions, parent_id
+        "SELECT project_path, id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview, models_used, instructions, parent_id, provider_account
          FROM sidebar_conversations ORDER BY project_path ASC, sort_order ASC, id ASC",
     )?;
     let chat_rows = chats.query_map([], conversation_summary_row)?;
@@ -319,6 +330,7 @@ fn conversation_summary_row(
                 .get::<_, Option<String>>(16)?
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
+            provider_account: stored_provider_account(row.get::<_, Option<String>>(17)?.as_deref()),
         },
     ))
 }
@@ -347,7 +359,7 @@ pub fn sidebar_for(
 )> {
     let key = project_key(project);
     let mut chats = conn.prepare(
-        "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview, models_used, instructions, parent_id
+        "SELECT id, title, created_at, updated_at, kind, journey_id, sort_order, effort, model, context_window, permission, archived, preview, models_used, instructions, parent_id, provider_account
          FROM sidebar_conversations WHERE project_path = ?1 ORDER BY sort_order ASC, id ASC",
     )?;
     let chat_rows = chats.query_map([&key], |row| {
@@ -372,6 +384,7 @@ pub fn sidebar_for(
                 .get::<_, Option<String>>(15)?
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
+            provider_account: stored_provider_account(row.get::<_, Option<String>>(16)?.as_deref()),
         })
     })?;
     let mut conversations = Vec::new();

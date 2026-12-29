@@ -7,7 +7,7 @@ import { accountFromUsage, forecastAccounts, forecastHeadline } from "../lib/acc
 import { formatTokenCount } from "../lib/context";
 import { projectKey } from "../lib/core";
 import { providerFor, providerProfile, type ProviderId } from "../lib/provider";
-import { useAccountUsage } from "../lib/account-usage-store";
+import { useAccountUsage, useClaudeAccountUsages } from "../lib/account-usage-store";
 import {
   buildUsageSnapshot,
   estimateUsageCost,
@@ -51,6 +51,7 @@ const PROVIDER_COLOR: Record<string, string> = {
   anthropic: "#d97757",
   minimax: "#e21680",
   openai: "#10a37f",
+  deepseek: "#4d6bfe",
   other: "#8d8d92",
 };
 
@@ -253,6 +254,7 @@ function outputShare(mix: ReturnType<typeof usageMix>): string {
 function AccountsPage({ events }: { events: UsageEvent[] }) {
   const grok = useAccountUsage("xai");
   const claude = useAccountUsage("anthropic");
+  const claudeLogins = useClaudeAccountUsages();
   const minimax = useAccountUsage("minimax");
   const openai = useAccountUsage("openai");
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -260,19 +262,20 @@ function AccountsPage({ events }: { events: UsageEvent[] }) {
     const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
     return () => window.clearInterval(id);
   }, []);
+  const claudeSources = claudeLogins.usages.length > 0 ? claudeLogins.usages : claude.usage ? [claude.usage] : [];
   const rows = useMemo(() => {
     const accounts = [
       accountFromUsage("xai", grok.usage, nowMs),
-      accountFromUsage("anthropic", claude.usage, nowMs),
+      ...claudeSources.map((usage) => accountFromUsage("anthropic", usage, nowMs)),
       accountFromUsage("minimax", minimax.usage, nowMs),
       accountFromUsage("openai", openai.usage, nowMs),
     ];
     return accounts.flatMap((account) => forecastAccounts(account, events, nowMs));
-  }, [claude.usage, events, grok.usage, minimax.usage, nowMs, openai.usage]);
+  }, [claudeSources, events, grok.usage, minimax.usage, nowMs, openai.usage]);
   const headline = useMemo(() => forecastHeadline(rows, nowMs), [nowMs, rows]);
   const waiting =
     (grok.loading && !grok.usage) ||
-    (claude.loading && !claude.usage) ||
+    (claudeSources.length === 0 && (claude.loading || claudeLogins.loading)) ||
     (minimax.loading && !minimax.usage) ||
     (openai.loading && !openai.usage);
   if (waiting && rows.every((row) => row.account.reconnect)) {
@@ -639,7 +642,13 @@ function ProviderMark({ model }: { model: string }) {
     );
   }
   const color =
-    profile.id === "anthropic" ? "text-[#d97757]" : profile.id === "openai" ? "text-[#10a37f]" : "usage-mark-xai";
+    profile.id === "anthropic"
+      ? "text-[#d97757]"
+      : profile.id === "openai"
+        ? "text-[#10a37f]"
+        : profile.id === "deepseek"
+          ? "text-[#4d6bfe]"
+          : "usage-mark-xai";
   return (
     <span className={`flex size-4 shrink-0 items-center justify-center ${color}`}>
       <Symbol name={profile.symbol} className="size-3.5" />
@@ -652,6 +661,7 @@ const PROVIDER_NAMES: Record<ProviderId, string> = {
   anthropic: "Claude",
   minimax: "MiniMax",
   openai: "OpenAI",
+  deepseek: "DeepSeek",
 };
 
 function shareOf(models: UsageModel[], cost: ReturnType<typeof estimateUsageCost>): BreakdownRow[] {

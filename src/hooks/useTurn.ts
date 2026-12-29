@@ -98,6 +98,7 @@ import { beginTurnClock, endTurnClock } from "../lib/turn-clock";
 import { isTodoTool } from "../lib/todo";
 import { getLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
 import { rememberSplitPane, splitPaneCache } from "../lib/split-pane";
+import { chatProviderAccount, pendingChatAccount, setPendingChatAccount } from "../lib/provider-account";
 import {
   chatShouldQueue,
   NEW_THREAD_DRAFT,
@@ -535,7 +536,13 @@ function rejectShells(chatId: string) {
 
 function rememberChatSettings(
   chatId: string,
-  patch: { model?: string; effort?: string; contextWindow?: number; permission?: string },
+  patch: {
+    model?: string;
+    effort?: string;
+    contextWindow?: number;
+    permission?: string;
+    providerAccount?: string;
+  },
   freezeModel = "",
 ) {
   if (!chatId || !workspace) return;
@@ -543,6 +550,8 @@ function rememberChatSettings(
   const effortId = patch.effort?.trim() ?? "";
   const permissionId = patch.permission?.trim() ?? "";
   const contextWindow = patch.contextWindow && patch.contextWindow > 0 ? Math.floor(patch.contextWindow) : 0;
+  const accountSet = patch.providerAccount !== undefined;
+  const accountId = accountSet ? chatProviderAccount(patch.providerAccount) : "";
   const rows = conversationsRef.current.map((row) => {
     if (row.id !== chatId) return row;
     // The composer can change now. The sidebar mark stays on the model already
@@ -554,6 +563,7 @@ function rememberChatSettings(
       ...(effortId ? { effort: effortId } : {}),
       ...(contextWindow ? { context_window: contextWindow } : {}),
       ...(permissionId ? { permission: permissionId } : {}),
+      ...(accountSet ? { provider_account: accountId || null } : {}),
     };
   });
   conversationsRef.current = rows;
@@ -573,6 +583,7 @@ function rememberChatSettings(
       ...(effortId ? { effort: current?.effort || effortId } : {}),
       ...(contextWindow ? { context_window: current?.context_window || contextWindow } : {}),
       ...(permissionId ? { permission: current?.permission || permissionId } : {}),
+      ...(accountSet ? { provider_account: accountId } : {}),
     });
   }).catch((e) => {
     setFlash({ kind: "err", text: String(e) });
@@ -650,6 +661,15 @@ function freezeShownModels(chatId: string, previous: string) {
     const pane = stampMissingReplyModels(cached, modelId);
     if (pane !== cached) rememberSplitPane(chatId, { messages: pane });
   }
+}
+
+function pickProviderAccount(id: string, chatId = activeIdRef.current) {
+  const next = chatProviderAccount(id);
+  if (!chatId) {
+    setPendingChatAccount(next);
+    return;
+  }
+  rememberChatSettings(chatId, { providerAccount: next });
 }
 
 function pickModel(id: string, chatId = activeIdRef.current) {
@@ -1428,6 +1448,8 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
       effort: chosenEffort || null,
       context_window: chosenWindow || null,
       permission: permissionRef.current || null,
+      // A server turn uses the key saved on that machine, not a login that exists only here.
+      ...(pendingChatAccount() && !remoteSend ? { provider_account: pendingChatAccount() } : {}),
     };
     // A paired cloud project creates the chat on the server from the prompt.
     // Writing the empty row locally is what shows a second "New chat".
@@ -1883,6 +1905,9 @@ async function runTurn(
           contextWindow: turnSettings.contextWindow || undefined,
           permission: turnSettings.permission,
           serviceTier: openAiServiceTier(turnSettings.model),
+          providerAccount: chatProviderAccount(
+            conversationsRef.current.find((row) => row.id === id)?.provider_account,
+          ),
           system: systemForDetached(ws, id, turnSettings),
           allowSpawn: true,
           signal: ac.signal,
@@ -2077,6 +2102,9 @@ function queueSubagentSave(workspace: string, parentId: string, agent: SubagentR
     effort: existing?.effort ?? null,
     permission: existing?.permission ?? null,
     context_window: existing?.context_window ?? null,
+    provider_account:
+      existing?.provider_account ??
+      (chatProviderAccount(conversationsRef.current.find((row) => row.id === parentId)?.provider_account) || null),
     sort_order: existing?.sort_order ?? nextTopSort(conversationsRef.current.map((item) => item.sort_order)),
     ...(summary ? { preview: summary.slice(0, 240) } : {}),
     ...(series.length ? { models_used: series } : {}),
@@ -2127,6 +2155,7 @@ function noteSubagent(parentId: string, workspace: string, event: SubagentEvent,
     answerPlan,
     pickPlanMode,
     pickModel,
+    pickProviderAccount,
     pickEffort,
     pickContextWindow,
     pickPermission,

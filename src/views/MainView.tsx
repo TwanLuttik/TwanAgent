@@ -487,6 +487,7 @@ export function MainView() {
     answerPlan,
     answerShell,
     pickModel,
+    pickProviderAccount,
     pickEffort,
     pickContextWindow,
     pickPermission,
@@ -2022,6 +2023,7 @@ export function MainView() {
     pickContextWindow,
     pickEffort,
     pickModel,
+    pickProviderAccount,
     pickPermission,
     pickPlanMode,
     planMode: (() => {

@@ -118,6 +118,7 @@ mod tests {
             preview: String::new(),
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         };
         replace_sidebar(&conn, &added.path, &[chat], &[]).unwrap();
         let next = path_string(to.path());
@@ -266,6 +267,7 @@ mod tests {
             preview: String::new(),
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         };
         let journey = crate::workspace::Journey {
             id: "j1".into(),
@@ -307,6 +309,7 @@ mod tests {
             archived: false,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         };
         save_sidebar_transcript(&conn, "/app/alpha", &transcript).unwrap();
         let loaded = sidebar_transcript(&conn, "/app/Alpha/", &chat.id)
@@ -341,6 +344,7 @@ mod tests {
             preview: String::new(),
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         }
     }
 

@@ -15,12 +15,10 @@ fn account_email(value: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// A Claude login leaves credentials on disk, or a `/login` managed API key in
-/// the macOS keychain. The email is optional. The OAuth blob in the keychain is
-/// not read: `security` asks for the keychain password when this app is not
-/// allowed to see it, and the usage screen checks this account every time it
-/// opens. The managed API key is a different item. A cancelled prompt for that
-/// item is remembered for this process so the check does not ask again.
+/// A Claude login leaves credentials on disk, a Claude.ai session in the macOS
+/// keychain, or a `/login` managed API key in a different keychain item. The
+/// email is optional. A cancelled keychain prompt is remembered for this process
+/// so a later check does not ask again.
 pub fn read_claude_account(home: &Path) -> Option<(bool, Option<String>)> {
     read_claude_account_with(home, read_managed_cli_api_key().as_deref())
 }
@@ -84,6 +82,23 @@ fn claude_cli_keychain_account(user: Option<&str>) -> String {
 /// Claude Code keeps two logins apart.
 #[cfg(any(test, target_os = "macos"))]
 fn claude_cli_keychain_service(secure_dir: Option<&str>, config_dir: Option<&str>) -> String {
+    format!(
+        "Claude Code{}",
+        claude_keychain_suffix(secure_dir, config_dir)
+    )
+}
+
+/// Keychain item that holds the Claude.ai OAuth session (`claudeAiOauth`).
+#[cfg(any(test, target_os = "macos"))]
+fn claude_oauth_keychain_service(secure_dir: Option<&str>, config_dir: Option<&str>) -> String {
+    format!(
+        "Claude Code-credentials{}",
+        claude_keychain_suffix(secure_dir, config_dir)
+    )
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn claude_keychain_suffix(secure_dir: Option<&str>, config_dir: Option<&str>) -> String {
     let secure = secure_dir.map(str::trim);
     let config = config_dir.map(str::trim).filter(|value| !value.is_empty());
     let material = match secure {
@@ -91,15 +106,14 @@ fn claude_cli_keychain_service(secure_dir: Option<&str>, config_dir: Option<&str
         Some(value) => Some(value),
         None => config,
     };
-    let suffix = match material {
+    match material {
         Some(value) => {
             use sha2::Digest;
             let digest = sha2::Sha256::digest(value.as_bytes());
             format!("-{}", hex::encode(&digest[..4]))
         }
         None => String::new(),
-    };
-    format!("Claude Code{suffix}")
+    }
 }
 
 /// The API key `claude /login` stored. `None` in tests, so a developer login
@@ -128,11 +142,48 @@ fn read_managed_cli_api_key() -> Option<String> {
     None
 }
 
-/// One successful read is kept for this process. A cancelled prompt is kept too,
-/// so settings and usage do not ask on every refresh. `errSecInteractionNotAllowed`
-/// is not cached: the window may not have been able to show the dialog yet.
+/// The `/login` managed API key, when usage should try it. An API organization
+/// has no session windows; the usage call is what reports that.
+pub(super) fn managed_cli_usage_token() -> Option<String> {
+    read_managed_cli_api_key()
+}
+
+/// The Claude.ai session stored in the keychain. Claude Code no longer writes
+/// this token to `~/.claude/.credentials.json`. Chat does not use it.
+pub(super) fn keychain_oauth_usage_token() -> Option<String> {
+    read_keychain_oauth_token()
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn read_keychain_oauth_token() -> Option<String> {
+    let user = std::env::var("USER")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("LOGNAME").ok())
+        .or_else(|| std::env::var("USERNAME").ok());
+    let account = claude_cli_keychain_account(user.as_deref());
+    let service = claude_oauth_keychain_service(
+        std::env::var("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+            .ok()
+            .as_deref(),
+        std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref(),
+    );
+    let raw = read_claude_keychain(&service, &account)?;
+    oauth_access_token(&raw)
+}
+
+#[cfg(not(all(target_os = "macos", not(test))))]
+fn read_keychain_oauth_token() -> Option<String> {
+    None
+}
+
+/// One successful read is kept for this process, per keychain item. A cancelled
+/// prompt is kept too, so settings and usage do not ask on every refresh.
+/// `errSecInteractionNotAllowed` is not cached: the window may not have been
+/// able to show the dialog yet. A missing item is not cached either.
 #[cfg(all(target_os = "macos", not(test)))]
 fn read_claude_keychain(service: &str, account: &str) -> Option<String> {
+    use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
     #[derive(Clone)]
@@ -141,11 +192,12 @@ fn read_claude_keychain(service: &str, account: &str) -> Option<String> {
         Denied,
     }
 
-    static CACHE: OnceLock<Mutex<Option<Cached>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), Cached>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     // Hold the lock across the read so two startup probes share one keychain prompt.
     let mut guard = cache.lock().unwrap_or_else(|err| err.into_inner());
-    match guard.as_ref() {
+    let key = (service.to_string(), account.to_string());
+    match guard.get(&key) {
         Some(Cached::Value(value)) => return Some(value.clone()),
         Some(Cached::Denied) => return None,
         None => {}
@@ -153,14 +205,14 @@ fn read_claude_keychain(service: &str, account: &str) -> Option<String> {
     match security_framework::passwords::get_generic_password(service, account) {
         Ok(bytes) => {
             let text = String::from_utf8(bytes).ok()?;
-            *guard = Some(Cached::Value(text.clone()));
+            guard.insert(key, Cached::Value(text.clone()));
             Some(text)
         }
         // errSecItemNotFound. A missing item does not show the password dialog.
         Err(err) if err.code() == -25300 => None,
         // User cancelled, or the prompt was refused.
         Err(err) if matches!(err.code(), -128 | -25293) => {
-            *guard = Some(Cached::Denied);
+            guard.insert(key, Cached::Denied);
             None
         }
         Err(_) => None,
@@ -213,6 +265,21 @@ pub async fn resolve_claude_auth_fresh_in(data_dir: &std::path::Path) -> Option<
     resolve_claude_auth_in(data_dir)
 }
 
+/// The login for this chat. Empty and `default` stay on the saved key and the CLI.
+pub async fn resolve_claude_for_chat_fresh(
+    data_dir: &std::path::Path,
+    account_id: Option<&str>,
+) -> Option<ClaudeAuth> {
+    let _ = refresh_claude_cli_login().await;
+    resolve_claude_for_chat(
+        data_dir,
+        account_id,
+        false,
+        home_dir().as_deref(),
+        read_managed_cli_api_key(),
+    )
+}
+
 fn resolve_claude_auth_in(data_dir: &std::path::Path) -> Option<ClaudeAuth> {
     resolve_claude_auth_with(data_dir, false)
 }
@@ -240,7 +307,49 @@ fn resolve_claude_auth_with(
 /// The managed key is an `sk-ant-` API key, so it uses `x-api-key`, not a bearer token.
 /// Claude Code's subscription login (`~/.claude/.credentials.json`) is not used for
 /// model calls: that token is for Claude Code itself, not for other apps.
+/// Login for one chat. A named id uses that account. Empty and `default` use the
+/// saved key, then the environment, then the CLI, and do not follow the account
+/// currently marked in use. A deleted id falls back the same way so an old chat
+/// still sends.
+pub fn resolve_claude_for_chat(
+    data_dir: &std::path::Path,
+    account_id: Option<&str>,
+    allow_expired_cli: bool,
+    home: Option<&Path>,
+    managed: Option<String>,
+) -> Option<ClaudeAuth> {
+    let id = account_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != super::accounts::DEFAULT_ID);
+    if let Some(id) = id {
+        if let Some(account) = super::accounts::claude_account_by_id(data_dir, id) {
+            return Some(ClaudeAuth {
+                token: account.token,
+                via_cli: account.via_cli,
+            });
+        }
+    }
+    default_claude_sources(data_dir, allow_expired_cli, home, managed)
+}
+
 fn resolve_claude_sources(
+    data_dir: &std::path::Path,
+    allow_expired_cli: bool,
+    home: Option<&Path>,
+    managed: Option<String>,
+) -> Option<ClaudeAuth> {
+    // Settings and a new chat follow the account marked in use. A conversation
+    // that already exists asks for its own id through `resolve_claude_for_chat`.
+    if let Some(account) = super::accounts::active_claude_account(data_dir) {
+        return Some(ClaudeAuth {
+            token: account.token,
+            via_cli: account.via_cli,
+        });
+    }
+    default_claude_sources(data_dir, allow_expired_cli, home, managed)
+}
+
+fn default_claude_sources(
     data_dir: &std::path::Path,
     allow_expired_cli: bool,
     home: Option<&Path>,
@@ -277,7 +386,7 @@ fn resolve_claude_sources(
 
 /// The login the settings screen counts as signed in.
 /// `~/.claude/.credentials.json` first, then the Claude CLI credentials file.
-/// The OAuth keychain item is not read, so opening usage never asks for its password.
+/// The keychain OAuth session is read separately for usage, not for chat.
 /// The `/login` managed API key is resolved separately and sent as `x-api-key`.
 pub fn read_claude_access_token(home: &Path) -> Option<String> {
     if let Some(raw) = fs::read_to_string(home.join(".claude").join(".credentials.json")).ok() {
@@ -728,6 +837,37 @@ mod tests {
     }
 
     #[test]
+    fn an_active_account_is_used_without_replacing_the_saved_key() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::secrets::set_anthropic_key(dir.path(), "sk-ant-saved").unwrap();
+        let saved = resolve_claude_sources(dir.path(), false, None, None).expect("saved key");
+        assert_eq!(saved.token, "sk-ant-saved");
+
+        let list = super::super::accounts::save_claude_account(
+            dir.path(),
+            None,
+            "Work",
+            "sk-ant-work-token",
+            true,
+        )
+        .unwrap();
+        let auth = resolve_claude_sources(dir.path(), false, None, Some("sk-ant-from-cli".into()))
+            .expect("named account");
+        assert_eq!(auth.token, "sk-ant-work-token");
+        assert!(!auth.via_cli);
+        assert_eq!(
+            crate::secrets::get_anthropic_key(dir.path()).as_deref(),
+            Some("sk-ant-saved")
+        );
+
+        super::super::accounts::use_claude_account(dir.path(), "default").unwrap();
+        let back = resolve_claude_sources(dir.path(), false, None, None).expect("default again");
+        assert_eq!(back.token, "sk-ant-saved");
+        assert!(!back.via_cli);
+        assert_eq!(list.accounts.len(), 1);
+    }
+
+    #[test]
     fn a_claude_code_subscription_login_is_not_used_for_chat() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
@@ -787,6 +927,14 @@ mod tests {
         );
         assert_eq!(claude_cli_keychain_account(Some("")), "claude-code-user");
         assert_eq!(claude_cli_keychain_account(None), "claude-code-user");
+        assert_eq!(
+            claude_oauth_keychain_service(None, None),
+            "Claude Code-credentials"
+        );
+        assert_eq!(
+            claude_oauth_keychain_service(None, Some("/tmp/claude-home")),
+            "Claude Code-credentials-ee668b60"
+        );
     }
 
     #[test]

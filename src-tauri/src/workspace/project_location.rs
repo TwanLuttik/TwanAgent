@@ -745,6 +745,7 @@ mod tests {
             preview: String::new(),
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         };
         crate::appdb::replace_sidebar(&conn, &path, &[chat.clone()], &[]).unwrap();
         // The sidebar reads a second copy stored under the lowercased path, with no project row.

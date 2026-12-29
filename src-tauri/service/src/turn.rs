@@ -1637,6 +1637,7 @@ fn new_conversation(id: &str, prompt: &str, request: &TurnRequest) -> Conversati
         archived: false,
         instructions: String::new(),
         parent_id: None,
+        provider_account: None,
     }
 }
 

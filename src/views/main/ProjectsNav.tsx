@@ -809,7 +809,7 @@ export function ProjectsNav({
             showUsage ? "bg-wash-strong text-ink" : "text-ink/90 hover:bg-wash"
           }`}
         >
-          <Symbol name="chart.xyaxis.line" className="size-4 shrink-0 text-muted" />
+          <Symbol name="chart.xyaxis.line" className="size-5 shrink-0" />
           <span>Usage</span>
           <UsageTeaser refresh={usageTick} hover={usageHover} />
         </button>
@@ -924,11 +924,11 @@ function DockIcon({
       type="button"
       onClick={onClick}
       aria-label={label}
-      className={`group/dock relative flex size-7 items-center justify-center rounded-md ${
-        active ? "text-ink" : "text-muted/75 hover:bg-wash hover:text-ink"
+      className={`group/dock relative flex size-8 items-center justify-center rounded-md ${
+        active ? "text-ink" : "text-ink/70 hover:bg-wash hover:text-ink"
       }`}
     >
-      <Symbol name={symbol} weight="light" className="size-[17px]" />
+      <Symbol name={symbol} className="size-5" />
       <span
         role="tooltip"
         className="model-tip pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/dock:opacity-100 group-focus-visible/dock:opacity-100"

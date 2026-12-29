@@ -393,6 +393,29 @@ describe("estimated cost", () => {
     assert.equal(cost.usd, 0.001);
   });
 
+  it("prices DeepSeek at the peak list rate and keeps it off the Grok total", () => {
+    assert.equal(modelRate("deepseek-flash")?.input, 0.3);
+    assert.equal(modelRate("deepseek-flash")?.cachedInput, 0.006);
+    assert.equal(modelRate("deepseek-v4-pro")?.output, 3.96);
+    assert.equal(formatModelName("deepseek-flash"), "DeepSeek Flash");
+    assert.equal(formatModelName("deepseek-v4-pro"), "DeepSeek V4 Pro");
+    const events = [
+      ev({
+        id: 1,
+        recorded_at: new Date(now).toISOString(),
+        workspace_path: "/a",
+        model: "deepseek-flash",
+        prompt_tokens: 1_000_000,
+        completion_tokens: 0,
+        total_tokens: 1_000_000,
+      }),
+    ];
+    const cost = estimateUsageCost(events, { range: 7, nowMs: now });
+    assert.equal(cost.deepseek, 0.3);
+    assert.equal(cost.xai, 0);
+    assert.equal(cost.usd, 0.3);
+  });
+
   it("splits cached, fresh, and output, and counts only the cache discount as savings", () => {
     const events = [
       ev({

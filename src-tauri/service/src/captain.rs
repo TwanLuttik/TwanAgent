@@ -502,6 +502,7 @@ pub fn start_teammate(
         archived: false,
         instructions: format!("role:{role}"),
         parent_id: Some(parent_id.to_string()),
+        provider_account: parent.as_ref().and_then(|row| row.provider_account.clone()),
     };
     service.save_conversation(&conversation)?;
     Ok(Started::Conversation(conversation))

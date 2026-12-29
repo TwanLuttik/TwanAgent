@@ -174,3 +174,31 @@ fn proxy_headers_include_client_version() {
     assert_eq!(headers.client_identifier, "twanagent");
     assert_eq!(headers.user_agent, "twanagent/1.0.31");
 }
+
+#[test]
+fn named_xai_account_beats_the_saved_key() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::secrets::set_xai_key(dir.path(), "xai-saved-key").unwrap();
+    let list = crate::model_providers::accounts::save_provider_account(
+        dir.path(),
+        "xai",
+        None,
+        "Work",
+        "xai-named-work-token",
+    )
+    .unwrap();
+    let stored = format!(r#"{{"xai":"{}"}}"#, list.accounts[0].id);
+    let auth = resolve_auth_for_chat(dir.path(), Some(&stored)).unwrap();
+    assert_eq!(auth.token, "xai-named-work-token");
+    assert!(!auth.via_cli);
+    assert_eq!(
+        crate::secrets::get_xai_key(dir.path()).as_deref(),
+        Some("xai-saved-key"),
+    );
+    assert_eq!(
+        resolve_auth_for_chat(dir.path(), Some("legacy-claude-id"))
+            .unwrap()
+            .token,
+        resolve_auth(dir.path()).unwrap().token,
+    );
+}

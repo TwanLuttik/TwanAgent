@@ -6,7 +6,7 @@ describe("provider access", () => {
   it("names CLI and token for every provider", () => {
     assert.deepEqual(
       PROVIDER_ACCESS.map((access) => access.id),
-      ["xai", "anthropic", "minimax", "openai"],
+      ["xai", "anthropic", "minimax", "openai", "deepseek"],
     );
     for (const access of PROVIDER_ACCESS) {
       assert.deepEqual(
@@ -24,6 +24,7 @@ describe("provider access", () => {
     }
     assert.equal(PROVIDER_ACCESS.find((access) => access.id === "anthropic")?.methods[0]?.state, "no");
     assert.equal(PROVIDER_ACCESS.find((access) => access.id === "openai")?.methods[0]?.state, "no");
+    assert.equal(PROVIDER_ACCESS.find((access) => access.id === "deepseek")?.methods[0]?.state, "no");
     assert.match(providerAccessLine(PROVIDER_ACCESS[1]), /CLI No · Token Yes/);
   });
 });

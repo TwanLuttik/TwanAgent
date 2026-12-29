@@ -1,4 +1,4 @@
-export type ProviderId = "xai" | "anthropic" | "minimax" | "openai";
+export type ProviderId = "xai" | "anthropic" | "minimax" | "openai" | "deepseek";
 
 /** What the UI branches on. The chat request does not. */
 export type ProviderProfile = {

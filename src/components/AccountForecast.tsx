@@ -34,7 +34,7 @@ export function AccountForecastView({
       </header>
       <div className="grid gap-0.5">
         {rows.map((row) => (
-          <ForecastRow key={`${row.account.id}:${row.window?.id ?? "none"}`} row={row} nowMs={nowMs} />
+          <ForecastRow key={`${row.account.slot}:${row.window?.id ?? "none"}`} row={row} nowMs={nowMs} />
         ))}
       </div>
     </section>

@@ -112,6 +112,8 @@ export function localTurnStart(input: {
   contextWindow?: number;
   permission?: string;
   serviceTier?: string;
+  /** Claude login for this chat. Empty uses the saved key. */
+  providerAccount?: string;
   system?: string;
   journeyId?: string;
   allowSpawn?: boolean;
@@ -127,6 +129,7 @@ export function localTurnStart(input: {
       context_window: tokens,
       permission: input.permission ?? "ask",
       service_tier: input.serviceTier ?? "",
+      provider_account: input.providerAccount ?? "",
       system: input.system ?? "",
       journey_id: input.journeyId ?? null,
       allow_spawn: input.allowSpawn !== false,

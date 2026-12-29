@@ -18,6 +18,7 @@ const XAI_ACCOUNT: &str = "xai";
 const ANTHROPIC_ACCOUNT: &str = "anthropic";
 const MINIMAX_ACCOUNT: &str = "minimax";
 const OPENAI_ACCOUNT: &str = "openai";
+const DEEPSEEK_ACCOUNT: &str = "deepseek";
 
 /// Provider ids stored in `provider_keys`. The keychain accounts used the same names.
 const PROVIDERS: &[&str] = &[
@@ -25,6 +26,7 @@ const PROVIDERS: &[&str] = &[
     ANTHROPIC_ACCOUNT,
     MINIMAX_ACCOUNT,
     OPENAI_ACCOUNT,
+    DEEPSEEK_ACCOUNT,
 ];
 
 pub fn set_ssh_secret(account: &str, value: &str) -> Result<()> {
@@ -869,6 +871,30 @@ pub fn resolve_openai_key_on_disk(data_dir: &Path) -> Option<String> {
     )
 }
 
+/// DeepSeek key. Stored in SQLite, never in `secrets.json`.
+pub fn set_deepseek_key(data_dir: &Path, key: &str) -> Result<()> {
+    write_provider_key(data_dir, DEEPSEEK_ACCOUNT, key)
+}
+
+pub fn get_deepseek_key(data_dir: &Path) -> Option<String> {
+    stored_provider_key(data_dir, DEEPSEEK_ACCOUNT)
+}
+
+pub fn delete_deepseek_key(data_dir: &Path) -> Result<()> {
+    write_provider_key(data_dir, DEEPSEEK_ACCOUNT, "")
+}
+
+pub fn resolve_deepseek_key(saved: Option<String>, env: Option<String>) -> Option<String> {
+    resolve_xai_key(saved, env)
+}
+
+pub fn resolve_deepseek_key_on_disk(data_dir: &Path) -> Option<String> {
+    resolve_deepseek_key(
+        get_deepseek_key(data_dir),
+        std::env::var("DEEPSEEK_API_KEY").ok(),
+    )
+}
+
 #[cfg(test)]
 mod xai_key_tests {
     use super::*;
@@ -1096,6 +1122,27 @@ mod xai_key_tests {
         assert!(!raw.contains("openai-secret"), "{raw}");
         delete_openai_key(dir.path()).unwrap();
         assert_eq!(get_openai_key(dir.path()), None);
+    }
+
+    #[test]
+    fn deepseek_key_does_not_read_the_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        set_openai_key(dir.path(), "openai-secret").unwrap();
+        assert_eq!(get_deepseek_key(dir.path()), None);
+        set_deepseek_key(dir.path(), "deepseek-secret").unwrap();
+        assert_eq!(
+            get_deepseek_key(dir.path()).as_deref(),
+            Some("deepseek-secret")
+        );
+        assert_eq!(get_openai_key(dir.path()).as_deref(), Some("openai-secret"));
+        assert_eq!(
+            resolve_deepseek_key(None, Some(" env-key ".into())).as_deref(),
+            Some("env-key")
+        );
+        let raw = std::fs::read_to_string(dir.path().join("secrets.json")).unwrap_or_default();
+        assert!(!raw.contains("deepseek-secret"), "{raw}");
+        delete_deepseek_key(dir.path()).unwrap();
+        assert_eq!(get_deepseek_key(dir.path()), None);
     }
 
     #[test]

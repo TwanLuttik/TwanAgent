@@ -6,6 +6,7 @@
 //! `model_providers::registry` before the xAI fallback.
 
 pub mod anthropic;
+pub mod deepseek;
 pub mod grok_cli;
 pub mod minimax;
 pub mod openai;

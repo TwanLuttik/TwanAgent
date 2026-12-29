@@ -230,6 +230,7 @@ pub fn create_member_chat(
     effort: &str,
     context_window: Option<u64>,
     permission: &str,
+    provider_account: &str,
 ) -> Result<CreatedChat> {
     let member = require_member(layout, alias)?;
     let key = path_string(&member.path);
@@ -243,6 +244,7 @@ pub fn create_member_chat(
         effort,
         context_window,
         permission,
+        provider_account,
     )
 }
 
@@ -360,6 +362,7 @@ pub fn create_project_chat(
     effort: &str,
     context_window: Option<u64>,
     permission: &str,
+    provider_account: &str,
 ) -> Result<CreatedChat> {
     let workspace = workspace.trim();
     if workspace.is_empty() {
@@ -375,6 +378,7 @@ pub fn create_project_chat(
         effort,
         context_window,
         permission,
+        provider_account,
     )
 }
 
@@ -388,6 +392,7 @@ fn save_new_chat(
     effort: &str,
     context_window: Option<u64>,
     permission: &str,
+    provider_account: &str,
 ) -> Result<CreatedChat> {
     let message = message.trim();
     if message.is_empty() {
@@ -415,6 +420,7 @@ fn save_new_chat(
         archived: false,
         instructions: String::new(),
         parent_id: None,
+        provider_account: named_provider_account(provider_account),
     };
     super::conv::with_store(data_dir, workspace, |conn| {
         crate::store::save_conversation(conn, &conversation)
@@ -485,6 +491,15 @@ fn load_project_chat(data_dir: &Path, workspace: &str, id: &str) -> Result<Conve
         Ok(conversation) => Ok(conversation),
         Err(Error::NotFound(_)) => Err(Error::Other(format!("no chat {id} in this project"))),
         Err(err) => Err(err),
+    }
+}
+
+fn named_provider_account(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value == "default" {
+        None
+    } else {
+        Some(value.to_string())
     }
 }
 
@@ -721,6 +736,7 @@ mod tests {
             archived,
             instructions: String::new(),
             parent_id: None,
+            provider_account: None,
         }
     }
 
@@ -851,6 +867,7 @@ mod tests {
             "high",
             Some(512_000),
             "approve-all",
+            "",
         )
         .unwrap();
         assert_eq!(created.alias, "web");
@@ -873,11 +890,12 @@ mod tests {
             "",
             "",
             None,
-            ""
+            "",
+            "",
         )
         .is_err());
         assert!(
-            create_member_chat(data.path(), &layout, "api", "Nope", "  ", "", "", None, "")
+            create_member_chat(data.path(), &layout, "api", "Nope", "  ", "", "", None, "", "")
                 .is_err()
         );
         assert!(read_member_chat(data.path(), &layout, "missing", "shared").is_err());
@@ -990,6 +1008,7 @@ mod tests {
             "high",
             Some(512_000),
             "approve-all",
+            "",
         )
         .unwrap();
         assert!(created.alias.is_empty());
@@ -1003,7 +1022,7 @@ mod tests {
         );
         let note = read_project_chat(data.path(), &key, &created.summary.id).unwrap();
         assert!(note.contains("Look at the login page."), "{note}");
-        assert!(create_project_chat(data.path(), &key, "Nope", "  ", "", "", None, "").is_err());
+        assert!(create_project_chat(data.path(), &key, "Nope", "  ", "", "", None, "", "").is_err());
     }
 
     #[test]

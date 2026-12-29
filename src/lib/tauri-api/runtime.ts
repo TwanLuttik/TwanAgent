@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ClaudeAccountList } from "../claude-accounts.ts";
+import type { ProviderAccountList } from "../provider-accounts.ts";
 
 export type KeyStatus = { saved: boolean; env: boolean };
 export type Effort = { id: string; label: string; detail?: string };
@@ -119,6 +121,16 @@ export function accountUsageCached(): Promise<ApiAccountUsage | null> {
   return invoke("account_usage_cached");
 }
 
+/** The CLI login plus every saved Claude Pro account. Each row is one login. */
+export function claudeAccountsUsage(): Promise<unknown[]> {
+  return invoke("claude_accounts_usage");
+}
+
+/** Stored Claude allowances. This does not call Anthropic. */
+export function claudeAccountsUsageCached(): Promise<unknown[]> {
+  return invoke("claude_accounts_usage_cached");
+}
+
 /** Token-plan quota, or a pay-as-you-go balance, for the signed-in MiniMax account. */
 export function minimaxAccountUsage(): Promise<ApiAccountUsage> {
   return invoke("minimax_account_usage");
@@ -212,6 +224,54 @@ export function clearAnthropicKey(): Promise<KeyStatus> {
   return invoke("clear_anthropic_key");
 }
 
+export function claudeAccounts(): Promise<ClaudeAccountList> {
+  return invoke("claude_accounts");
+}
+
+export function claudeAccountSave(input: {
+  id?: string;
+  label: string;
+  token: string;
+  useNow?: boolean;
+}): Promise<ClaudeAccountList> {
+  return invoke("claude_account_save", {
+    id: input.id ?? null,
+    label: input.label,
+    token: input.token,
+    use_now: input.useNow ?? false,
+  });
+}
+
+export function claudeAccountUse(id: string): Promise<ClaudeAccountList> {
+  return invoke("claude_account_use", { id });
+}
+
+export function claudeAccountRemove(id: string): Promise<ClaudeAccountList> {
+  return invoke("claude_account_remove", { id });
+}
+
+export function providerAccounts(provider: string): Promise<ProviderAccountList> {
+  return invoke("provider_accounts", { provider });
+}
+
+export function providerAccountSave(input: {
+  provider: string;
+  id?: string;
+  label: string;
+  token: string;
+}): Promise<ProviderAccountList> {
+  return invoke("provider_account_save", {
+    provider: input.provider,
+    id: input.id ?? null,
+    label: input.label,
+    token: input.token,
+  });
+}
+
+export function providerAccountRemove(provider: string, id: string): Promise<ProviderAccountList> {
+  return invoke("provider_account_remove", { provider, id });
+}
+
 export function minimaxKeyStatus(): Promise<KeyStatus> {
   return invoke("minimax_key_status");
 }
@@ -234,4 +294,16 @@ export function setOpenAiKey(key: string): Promise<KeyStatus> {
 
 export function clearOpenAiKey(): Promise<KeyStatus> {
   return invoke("clear_openai_key");
+}
+
+export function deepSeekKeyStatus(): Promise<KeyStatus> {
+  return invoke("deepseek_key_status");
+}
+
+export function setDeepSeekKey(key: string): Promise<KeyStatus> {
+  return invoke("set_deepseek_key", { key });
+}
+
+export function clearDeepSeekKey(): Promise<KeyStatus> {
+  return invoke("clear_deepseek_key");
 }

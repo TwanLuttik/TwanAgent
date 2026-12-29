@@ -271,21 +271,41 @@ fn api_base(region: &str, base_url: Option<&str>, resource_url: Option<&str>) ->
         .unwrap_or_else(|| REGIONS[0].1.to_string())
 }
 
+fn saved_key_base() -> String {
+    mmx_home()
+        .and_then(|home| read_config(&home))
+        .map(|config| api_base(&config.region, config.base_url.as_deref(), None))
+        .unwrap_or_else(|| REGIONS[0].1.to_string())
+}
+
 /// Saved key, then `MINIMAX_API_KEY`, then the `mmx` OAuth login.
 /// An OAuth token near expiry is refreshed and written back, matching the CLI.
 pub async fn resolve_minimax_auth_fresh() -> Option<MinimaxAuth> {
     resolve_minimax_auth_fresh_in(&crate::state::app_data_dir()).await
 }
 
+/// A named chat login, then the saved key, then the `mmx` login. A missing id keeps that path.
+pub async fn resolve_minimax_auth_for_chat(
+    data_dir: &Path,
+    stored: Option<&str>,
+) -> Option<MinimaxAuth> {
+    if let Some(token) =
+        crate::model_providers::accounts::token_for(data_dir, super::PROVIDER_MINIMAX, stored)
+    {
+        return Some(MinimaxAuth {
+            token,
+            base_url: saved_key_base(),
+            via_key: true,
+        });
+    }
+    resolve_minimax_auth_fresh_in(data_dir).await
+}
+
 pub async fn resolve_minimax_auth_fresh_in(data_dir: &Path) -> Option<MinimaxAuth> {
     if let Some(key) = crate::secrets::resolve_minimax_key_on_disk(data_dir) {
-        let base = mmx_home()
-            .and_then(|home| read_config(&home))
-            .map(|config| api_base(&config.region, config.base_url.as_deref(), None))
-            .unwrap_or_else(|| REGIONS[0].1.to_string());
         return Some(MinimaxAuth {
             token: key,
-            base_url: base,
+            base_url: saved_key_base(),
             via_key: true,
         });
     }
@@ -523,6 +543,42 @@ mod tests {
         let found = which_in("twanagent-mmx-probe.cmd", &merged).expect("where finds the probe");
         // `where` prints the short 8.3 path. The temp directory is the long name.
         assert!(same_windows_path(&found, &bin), "{found:?} vs {bin:?}");
+    }
+
+    #[test]
+    fn named_minimax_account_is_an_api_key() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::secrets::set_minimax_key(dir.path(), "mm-saved-key").unwrap();
+        let list = crate::model_providers::accounts::save_provider_account(
+            dir.path(),
+            "minimax",
+            None,
+            "Work",
+            "mm-named-work-token",
+        )
+        .unwrap();
+        let stored = format!(r#"{{"minimax":"{}"}}"#, list.accounts[0].id);
+        let auth = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(resolve_minimax_auth_for_chat(dir.path(), Some(&stored)))
+            .unwrap();
+        assert_eq!(auth.token, "mm-named-work-token");
+        assert!(auth.via_key);
+        assert!(auth.base_url.starts_with("https://"));
+        assert_eq!(
+            crate::secrets::get_minimax_key(dir.path()).as_deref(),
+            Some("mm-saved-key"),
+        );
+        let fallback = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(resolve_minimax_auth_for_chat(
+                dir.path(),
+                Some("legacy-claude-id"),
+            ))
+            .unwrap();
+        assert_eq!(fallback.token, "mm-saved-key");
     }
 
     #[test]

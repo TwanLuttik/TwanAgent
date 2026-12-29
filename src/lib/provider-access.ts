@@ -99,6 +99,25 @@ export const PROVIDER_ACCESS: readonly ProviderAccess[] = [
       },
     ],
   },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    summary: "An API token is the only sign-in. DeepSeek's own chat app is not an API login.",
+    methods: [
+      {
+        id: "cli",
+        label: "CLI",
+        state: "no",
+        detail: "No CLI for this app.",
+      },
+      {
+        id: "token",
+        label: "Token",
+        state: "yes",
+        detail: "DeepSeek API key.",
+      },
+    ],
+  },
 ];
 
 const STATE_LABEL: Record<ProviderAccessState, string> = {

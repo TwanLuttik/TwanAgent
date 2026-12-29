@@ -1,0 +1,15 @@
+<svg viewBox="0 0 256 263" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="supabase-a" x1="21%" y1="21%" x2="63%" y2="44%">
+      <stop stop-color="#249361" offset="0%" />
+      <stop stop-color="#3ECF8E" offset="100%" />
+    </linearGradient>
+    <linearGradient id="supabase-b" x1="2%" y1="-13%" x2="21%" y2="35%">
+      <stop stop-color="#000" offset="0%" />
+      <stop stop-color="#000" stop-opacity="0" offset="100%" />
+    </linearGradient>
+  </defs>
+  <path fill="url(#supabase-a)" d="M149.6 258.6c-6.7 8.5-20.3 3.8-20.5-6.9l-2.4-158h106.2c19.2 0 30 22.2 18 37.3L149.6 258.6z" />
+  <path fill="url(#supabase-b)" fill-opacity=".2" d="M149.6 258.6c-6.7 8.5-20.3 3.8-20.5-6.9l-2.4-158h106.2c19.2 0 30 22.2 18 37.3L149.6 258.6z" />
+  <path fill="#3ECF8E" d="M106.4 4.4c6.7-8.5 20.3-3.8 20.5 6.9l1 158H23C3.8 169.3-6.9 147.1 5 132L106.4 4.4z" />
+</svg>

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { accountFromUsage, forecastAccounts } from "../account-forecast.ts";
 import {
   accountUsageIsFresh,
+  accountUsageMeter,
   accountUsageMiniSummary,
   formatAccountBalance,
   formatAccountReset,
@@ -42,6 +43,16 @@ describe("parseAccountUsage", () => {
     assert.equal(parsed?.balanceCents, 1250);
     assert.equal(parsed?.balanceCurrency, "USD");
     assert.equal(parsed?.creditStatus, "available");
+    const apiOrg = parseAccountUsage({
+      provider: "anthropic",
+      connected: true,
+      label: "ada@example.com",
+      windows: [],
+      credit_status: "api",
+    });
+    assert.equal(apiOrg?.creditStatus, "api");
+    assert.deepEqual(accountUsageMeter(apiOrg, false), { used: null, label: "No cap" });
+    assert.equal(accountUsageMiniSummary(apiOrg!, false), "No cap");
     assert.equal(
       formatAccountBalance(1250, "USD"),
       (12.5).toLocaleString(undefined, { style: "currency", currency: "USD" }),
@@ -98,6 +109,50 @@ describe("parseAccountUsage", () => {
   });
 });
 
+describe("accountUsageMeter", () => {
+  it("uses the tightest window, or the last credit reading", () => {
+    const plan = parseAccountUsage({
+      provider: "anthropic",
+      connected: true,
+      label: "Claude",
+      account_id: "default",
+      windows: [
+        { id: "five_hour", label: "5h", used_percent: 20, resets_at: null },
+        { id: "seven_day", label: "7d", used_percent: 80, resets_at: null },
+      ],
+    });
+    assert.deepEqual(accountUsageMeter(plan, false), { used: 80, label: "7d 80%" });
+    const left = parseAccountUsage({
+      provider: "minimax",
+      connected: true,
+      label: "MiniMax",
+      windows: [{ id: "week", label: "Week", used_percent: 40, resets_at: null }],
+    });
+    assert.deepEqual(accountUsageMeter(left, true), { used: 60, label: "60%" });
+    const credits = parseAccountUsage({
+      provider: "openai",
+      connected: true,
+      label: "OpenAI",
+      windows: [],
+      balance_cents: 1250,
+      balance_currency: "USD",
+    });
+    assert.equal(accountUsageMeter(credits, false)?.used, null);
+    assert.match(accountUsageMeter(credits, false)?.label ?? "", /left/);
+    assert.equal(accountUsageMeter(null, false), null);
+    const apiOrg = parseAccountUsage({
+      provider: "anthropic",
+      connected: true,
+      label: "ada@example.com",
+      windows: [],
+      credit_status: "api",
+    });
+    assert.equal(apiOrg?.creditStatus, "api");
+    assert.deepEqual(accountUsageMeter(apiOrg, false), { used: null, label: "No cap" });
+    assert.equal(accountUsageMiniSummary(apiOrg!, false), "No cap");
+  });
+});
+
 describe("forecastAccounts", () => {
   it("keeps MiniMax 5-hour and weekly allowances as separate rows", () => {
     const now = Date.parse("2026-07-20T12:00:00Z");
@@ -123,6 +178,39 @@ describe("forecastAccounts", () => {
     assert.equal(rows[1]?.window?.label, "Week");
     assert.equal(rows[0]?.usedPercent, 38);
     assert.equal(rows[1]?.usedPercent, 59);
+  });
+
+  it("lists a saved Claude login beside the signed-in one", () => {
+    const now = Date.parse("2026-07-20T12:00:00Z");
+    const work = accountFromUsage(
+      "anthropic",
+      parseAccountUsage({
+        provider: "anthropic",
+        connected: false,
+        label: "admin@coatcheck.app",
+        account_id: "default",
+        windows: [],
+      }),
+      now,
+    );
+    const personal = accountFromUsage(
+      "anthropic",
+      parseAccountUsage({
+        provider: "anthropic",
+        connected: true,
+        label: "Personal",
+        account_id: "personal",
+        windows: [{ id: "five_hour", label: "5h", used_percent: 12, resets_at: "2026-07-20T16:00:00Z" }],
+      }),
+      now,
+    );
+    assert.equal(work.slot, "anthropic:default");
+    assert.equal(work.reconnect, true);
+    assert.equal(personal.slot, "anthropic:personal");
+    assert.equal(personal.detail, "Personal");
+    const rows = [...forecastAccounts(work, [], now), ...forecastAccounts(personal, [], now)];
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1]?.usedPercent, 12);
   });
 
   it("keeps Grok on one weekly row", () => {

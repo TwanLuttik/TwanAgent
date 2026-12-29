@@ -16,11 +16,19 @@ pub struct ProviderKeys {
     pub minimax: String,
     #[serde(default)]
     pub openai: String,
+    #[serde(default)]
+    pub deepseek: String,
 }
 
 impl ProviderKeys {
     pub fn any(&self) -> bool {
-        [&self.xai, &self.anthropic, &self.minimax, &self.openai]
+        [
+            &self.xai,
+            &self.anthropic,
+            &self.minimax,
+            &self.openai,
+            &self.deepseek,
+        ]
             .iter()
             .any(|value| !value.trim().is_empty())
     }
@@ -31,6 +39,7 @@ impl ProviderKeys {
             anthropic: self.anthropic.trim().to_string(),
             minimax: self.minimax.trim().to_string(),
             openai: self.openai.trim().to_string(),
+            deepseek: self.deepseek.trim().to_string(),
         }
     }
 }
@@ -135,6 +144,7 @@ pub fn provider_keys_from_env(file: &ProviderKeys) -> ProviderKeys {
         anthropic: pick(&file.anthropic, "ANTHROPIC_API_KEY"),
         minimax: pick(&file.minimax, "MINIMAX_API_KEY"),
         openai: pick(&file.openai, "OPENAI_API_KEY"),
+        deepseek: pick(&file.deepseek, "DEEPSEEK_API_KEY"),
     }
 }
 
@@ -177,6 +187,7 @@ mod tests {
             anthropic: "  ".into(),
             minimax: "mini-secret".into(),
             openai: "  ".into(),
+            deepseek: "  ".into(),
         })
         .unwrap();
         let loaded = file.load().unwrap();

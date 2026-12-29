@@ -5,13 +5,17 @@
 
 export const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-accent/30";
 
+/** Background, border, and label ease together. Reduced motion keeps the change instant. */
+export const controlTransition =
+  "transition-[background-color,border-color,color,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
+
 export const fieldChrome =
-  "h-8 w-full rounded-[8px] border border-line/80 bg-inset text-[13px] text-ink outline-none placeholder:text-muted transition-colors focus:border-accent/70 focus:ring-2 focus:ring-accent/20 disabled:opacity-40";
+  `h-8 w-full rounded-[8px] border border-line/80 bg-inset text-[13px] text-ink outline-none placeholder:text-muted focus:border-accent/70 focus:ring-2 focus:ring-accent/20 disabled:opacity-40 ${controlTransition}`;
 
 export const fieldClass = `${fieldChrome} px-2.5`;
 
 export const textareaClass =
-  "min-h-16 w-full resize-y rounded-[8px] border border-line/80 bg-inset px-2.5 py-1.5 text-[13px] text-ink outline-none placeholder:text-muted transition-colors focus:border-accent/70 focus:ring-2 focus:ring-accent/20 disabled:opacity-40";
+  `min-h-16 w-full resize-y rounded-[8px] border border-line/80 bg-inset px-2.5 py-1.5 text-[13px] text-ink outline-none placeholder:text-muted focus:border-accent/70 focus:ring-2 focus:ring-accent/20 disabled:opacity-40 ${controlTransition}`;
 
 export const searchFieldClass = `${fieldChrome} pr-2.5 pl-8`;
 
@@ -31,16 +35,16 @@ export const menuSurfaceClass =
 export const menuPanelClass = `${menuSurfaceClass} p-1`;
 
 export const menuItemClass =
-  "flex w-full items-center gap-2 rounded-[5px] px-2 py-1 text-left text-[13px] hover:bg-wash disabled:cursor-default disabled:opacity-40";
+  `flex w-full items-center gap-2 rounded-[5px] px-2 py-1 text-left text-[13px] hover:bg-wash disabled:cursor-default disabled:opacity-40 ${controlTransition}`;
 
-export const optionRowClass = "flex w-full items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[13px]";
+export const optionRowClass = `flex w-full items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[13px] ${controlTransition}`;
 
-export const optionOnClass = "bg-select text-ink";
+export const optionOnClass = `bg-select text-ink ${controlTransition}`;
 
-export const optionOffClass = "text-ink/85 hover:bg-wash";
+export const optionOffClass = `text-ink/85 hover:bg-wash ${controlTransition}`;
 
 export const iconButtonClass =
-  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted hover:bg-wash hover:text-ink disabled:cursor-default disabled:opacity-40";
+  `inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted hover:bg-wash hover:text-ink disabled:cursor-default disabled:opacity-40 ${controlTransition}`;
 
 export const popoverClass =
   "rounded-[10px] border border-line/70 bg-canvas shadow-[0_12px_32px_-12px_rgb(0_0_0/0.22)]";

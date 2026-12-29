@@ -23,6 +23,8 @@ const RULES: PriceRule[] = [
   { test: /gpt-6\.1-sol|6\.1 sol/i, price: { input: 2, output: 10 } },
   { test: /gpt-6\.1-terra|6\.1 terra/i, price: { input: 1, output: 5 } },
   { test: /gpt-6-luna|6 luna/i, price: { input: 0.1, output: 0.5 } },
+  { test: /deepseek[- ]?v4[- ]?pro/i, price: { input: 1.32, output: 3.96 } },
+  { test: /deepseek/i, price: { input: 0.3, output: 1.2 } },
   { test: /grok[- ]?4\.[567]\b/i, price: { input: 2, output: 6 } },
   { test: /grok[- ]?4\.3\b/i, price: { input: 1.25, output: 2.5 } },
 ];

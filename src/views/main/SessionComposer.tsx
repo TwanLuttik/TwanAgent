@@ -19,6 +19,7 @@ import { folderName, projectKey, type ChatImage } from "../../lib/core";
 import { dictationFilename, insertTranscript } from "../../lib/speech";
 import { todosFromMessages } from "../../lib/todo";
 import { newThreadKind, setNewThreadOpen } from "../../lib/new-thread-open";
+import { chatProviderAccount, pendingChatAccount, subscribePendingChatAccount } from "../../lib/provider-account";
 import { chatHasRunningTurn, composerSettingsForChat, draftForChat } from "../../lib/turn";
 import { useGroupMembers, useProjectGroups } from "../../lib/project-groups";
 import { useApp } from "../../state/app-state";
@@ -55,9 +56,11 @@ export const SessionComposer = memo(function SessionComposer({
     pickContextWindow,
     pickEffort,
     pickModel,
+    pickProviderAccount,
     pickPermission,
     pickPlanMode,
     planMode,
+    reloadRuntime,
     remoteWorkspace,
     runtime,
     runningTurns,
@@ -130,6 +133,13 @@ export const SessionComposer = memo(function SessionComposer({
   }
   const focused = placement !== "thread" && (!boundId || boundId === activeId);
   const row = conversations.find((item: { id: string }) => item.id === boundId);
+  const pendingAccount = useSyncExternalStore(
+    subscribePendingChatAccount,
+    pendingChatAccount,
+    pendingChatAccount,
+  );
+  const drafting = placement === "thread" || !boundId;
+  const accountId = drafting ? pendingAccount : chatProviderAccount(row?.provider_account);
   const settings = focused
     ? { model, effort, contextWindow, permission }
     : composerSettingsForChat(
@@ -237,8 +247,15 @@ export const SessionComposer = memo(function SessionComposer({
       suggestedWorktree={suggestedWorktree}
       onOpenFolder={openFolder}
       models={models}
+      onAccountsChange={() => reloadRuntime(true)}
       model={settings.model}
       onModel={(id) => pickModel(id, thread ? "" : boundId)}
+      accountId={accountId}
+      onAccount={
+        remoteWorkspace
+          ? undefined
+          : (id) => pickProviderAccount(id, thread || !boundId ? "" : boundId)
+      }
       lockedProviders={remoteWorkspace ? remoteWorkspace.providers ?? [] : null}
       effort={settings.effort}
       onEffort={(id) => pickEffort(id, boundId)}

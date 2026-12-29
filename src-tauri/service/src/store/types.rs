@@ -97,6 +97,10 @@ pub struct Conversation {
     /// Bot that owns this background task. Empty on a normal chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// Provider login this chat sends with. Empty is the default key, which is
+    /// what every chat used before named accounts existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +137,9 @@ pub struct ConversationSummary {
     /// Bot that owns this background task. Empty on a normal chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// Provider login this chat sends with. Empty is the default key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_account: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
