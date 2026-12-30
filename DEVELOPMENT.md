@@ -131,7 +131,7 @@ A signed build checks GitHub releases when the sidebar opens. If a newer prerele
 
 The desktop version and the server version are two numbers.
 
-- Desktop: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the root `version` in `package-lock.json`. This is the GitHub tag, such as `v1.0.0-beta.52`.
+- Desktop: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the root `version` in `package-lock.json`. This is the GitHub tag, such as `v1.0.0-beta.53`.
 - Server: `src-tauri/service/Cargo.toml`. `twanagent-server --version` prints this. Bump it whenever the server binary changes, even when the desktop version stays put.
 
 One release publishes both. Bump the desktop version and push to `main`. Do not push a tag yourself. `.github/workflows/release.yml` sees the new version, creates the `v*` tag, and publishes the release in a single run. A push to `main` that keeps the same version runs the same compiles without publishing. Either kind of run saves the Rust cache for the next one. To retry a release or publish by hand, run the workflow manually on `main`. The macOS job creates the GitHub release and attaches the universal app and the macOS server binaries. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The asset names carry the service crate version:
