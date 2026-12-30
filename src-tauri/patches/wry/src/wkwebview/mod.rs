@@ -156,6 +156,9 @@ pub(crate) struct InnerWebView {
   #[cfg(target_os = "macos")]
   // We need this to update the traffic light inset
   parent_view: Option<Retained<WryWebViewParent>>,
+  // The real x position of a hidden child that is parked outside its parent.
+  #[cfg(target_os = "macos")]
+  parked_x: std::cell::Cell<Option<f64>>,
 }
 
 impl InnerWebView {
@@ -633,6 +636,8 @@ impl InnerWebView {
         is_child,
         #[cfg(target_os = "macos")]
         parent_view: None,
+        #[cfg(target_os = "macos")]
+        parked_x: std::cell::Cell::new(None),
       };
 
       // Initialize scripts
@@ -997,7 +1002,12 @@ r#"Object.defineProperty(window, 'ipc', {
     unsafe {
       let parent = self.webview.superview().unwrap();
       let parent_frame = parent.frame();
-      let webview_frame = self.webview.frame();
+      #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+      let mut webview_frame = self.webview.frame();
+      #[cfg(target_os = "macos")]
+      if let Some(x) = self.parked_x.get() {
+        webview_frame.origin.x = x;
+      }
 
       Ok(Rect {
         position: LogicalPosition::new(
@@ -1020,10 +1030,14 @@ r#"Object.defineProperty(window, 'ipc', {
 
       unsafe {
         let parent_view = self.webview.superview().unwrap();
-        let frame = CGRect {
+        let mut frame = CGRect {
           origin: window_position(&parent_view, x, y, height),
           size: CGSize::new(width, height),
         };
+        if self.parked_x.get().is_some() {
+          self.parked_x.set(Some(frame.origin.x));
+          frame.origin.x = parked_x(&frame);
+        }
         self.webview.setFrame(frame);
       }
     }
@@ -1032,6 +1046,27 @@ r#"Object.defineProperty(window, 'ipc', {
   }
 
   pub fn set_visible(&self, visible: bool) -> Result<()> {
+    // WKWebView keeps taking drops over its frame while hidden, and unregistering
+    // its dragged types does not stop that. A hidden child is parked outside its
+    // parent so drops reach the webview below. Its size and y stay as they are.
+    #[cfg(target_os = "macos")]
+    if self.is_child {
+      let mut frame = self.webview.frame();
+      match (visible, self.parked_x.get()) {
+        (false, None) => {
+          self.webview.setHidden(true);
+          self.parked_x.set(Some(frame.origin.x));
+          frame.origin.x = parked_x(&frame);
+          self.webview.setFrame(frame);
+        }
+        (true, Some(x)) => {
+          self.parked_x.set(None);
+          frame.origin.x = x;
+          self.webview.setFrame(frame);
+        }
+        _ => {}
+      }
+    }
     self.webview.setHidden(!visible);
     Ok(())
   }
@@ -1417,6 +1452,12 @@ impl Drop for InnerWebView {
       self.manager.retain();
     }
   }
+}
+
+/// Left of the parent's origin, where no drop can land.
+#[cfg(target_os = "macos")]
+fn parked_x(frame: &CGRect) -> f64 {
+  -frame.size.width - 1000.0
 }
 
 /// Converts from wry screen-coordinates to macOS screen-coordinates.
