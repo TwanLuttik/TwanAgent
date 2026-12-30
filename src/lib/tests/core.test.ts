@@ -288,6 +288,7 @@ describe("tool helpers", () => {
     assert.equal(toolSummary("list_chats", { alias: "api" }), "Chats in api");
     assert.equal(toolSummary("read_chat", { alias: "api", id: "c1" }), "Chat api c1");
     assert.equal(toolSummary("create_chat", { alias: "api" }), "Create chat api");
+    assert.equal(toolSummary("create_chat", { project: "billing" }), "Create chat billing");
     assert.equal(toolSummary("send_prompt", { id: "c1" }), "Prompt c1");
     assert.equal(toolSummary("send_prompt", { alias: "api", id: "c1" }), "Prompt api c1");
     assert.equal(toolSummary("send_prompt", {}), "Prompt");

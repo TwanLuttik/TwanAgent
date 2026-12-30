@@ -8,6 +8,7 @@ pub mod conv;
 mod files;
 mod git;
 pub(crate) mod group;
+mod chat_projects;
 mod group_chats;
 mod group_git;
 pub mod keys;

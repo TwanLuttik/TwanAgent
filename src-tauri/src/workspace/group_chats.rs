@@ -1,7 +1,8 @@
 //! Read and create chats stored for a project.
 //!
 //! A normal project names chats by id. A group names the member alias too, because a chat id
-//! is only unique inside one project. The tools never take a filesystem path.
+//! is only unique inside one project. `create_chat` can also name any other saved project
+//! (see `chat_projects`). The other tools never take a filesystem path.
 
 use std::path::Path;
 
@@ -17,9 +18,9 @@ const TRANSCRIPT_CAP: usize = 24_000;
 const TRANSCRIPT_HEAD: usize = 20_000;
 const TRANSCRIPT_TAIL: usize = 2_000;
 
-pub const PROMPT_LINE: &str = "Member projects keep their own chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. message is that chat's first prompt. Use send_prompt to send a prompt into a chat that already exists. Pass the alias and the id from list_chats. The current chat does not move and does not wait for the reply.";
+pub const PROMPT_LINE: &str = "Member projects keep their own chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. message is that chat's first prompt. To start it outside this group, pass that project's name as alias. Use send_prompt to send a prompt into a chat that already exists. Pass the alias and the id from list_chats. The current chat does not move and does not wait for the reply.";
 
-pub const PROJECT_PROMPT_LINE: &str = "This project has other chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. Pass worktree to start that chat on a new branch in the current checkout's worktree folder. Omit worktree to stay in the current checkout. The current chat does not move. Use send_prompt to send a prompt into a chat that already exists, including a chat stored on a linked worktree. Pass the id from list_chats. Pass worktree only when that id is on more than one checkout. The current chat does not move and does not wait for the reply.";
+pub const PROJECT_PROMPT_LINE: &str = "This project has other chats. Call list_chats or read_chat only when another chat is relevant to the request. Do not call them at the start of a conversation. Use create_chat only when the user asked for another chat, or when the request is a separate task that belongs in its own chat. Pass project with the name of another project to start that chat there, with no project group needed. Pass worktree to start that chat on a new branch in that project's worktree folder. Omit worktree to stay in the current checkout. The current chat does not move. Use send_prompt to send a prompt into a chat that already exists, including a chat stored on a linked worktree. Pass the id from list_chats. Pass worktree only when that id is on more than one checkout. The current chat does not move and does not wait for the reply.";
 
 const CREATE_WHEN: &str = "Only call this when the user asked for another chat, or when their request is a separate task that belongs in its own chat. Do not use it for the work already happening in this chat.";
 
@@ -43,7 +44,7 @@ pub fn tool_defs() -> Vec<Value> {
         "Read one chat that belongs to a project in this group. Read-only. alias is the project name from list_chats, and id is that chat's id. {READ_WHEN}"
     );
     let create_description = format!(
-        "Create a new chat in one project in this group and start it. {CREATE_WHEN} It appears in that project's chat list while it runs. message is the first prompt."
+        "Create a new chat in one project and start it. The project can be in this group or be any other saved project. {CREATE_WHEN} It appears in that project's chat list while it runs. message is the first prompt."
     );
     let send_description = "Send a prompt to an existing chat in one project in this group. Starts that chat. Do not use this for the current chat, and do not use create_chat when the chat already exists. The current chat does not move and does not wait for the reply. The reply stays in the other chat.".to_string();
     json!([
@@ -84,7 +85,7 @@ pub fn tool_defs() -> Vec<Value> {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "alias": { "type": "string", "description": "Project alias, such as api." },
+                        "alias": { "type": "string", "description": "Project alias, such as api. The name of a saved project outside this group also works." },
                         "title": { "type": "string", "description": "Sidebar title. Omit to use the first line of message." },
                         "message": { "type": "string", "description": "Opening note stored in the new chat." }
                     },
@@ -121,7 +122,7 @@ pub fn project_tool_defs() -> Vec<Value> {
     let read_description =
         format!("Read one chat in this project, including a chat stored on a linked worktree. Read-only. id comes from list_chats. Pass worktree, the branch name, when that id is on more than one checkout. {READ_WHEN}");
     let create_description = format!(
-        "Create a new chat in this project and start it. {CREATE_WHEN} message is the first prompt. Pass worktree to start that chat on a new branch. That name is both the branch and the folder. Omit worktree to stay in the current checkout. The current chat does not move."
+        "Create a new chat in this project, or in another project, and start it. {CREATE_WHEN} message is the first prompt. Pass project to start the chat in a different project. No project group is needed. Write message so it stands alone there. Pass worktree to start that chat on a new branch. That name is both the branch and the folder. Omit worktree to stay in the current checkout, or in the main checkout of the other project. The current chat does not move."
     );
     let send_description =
         format!("Send a prompt to an existing chat in this project. {SEND_WHEN}");
@@ -163,6 +164,7 @@ pub fn project_tool_defs() -> Vec<Value> {
                     "properties": {
                         "title": { "type": "string", "description": "Sidebar title. Omit to use the first line of message." },
                         "message": { "type": "string", "description": "Opening note stored in the new chat." },
+                        "project": { "type": "string", "description": "Optional name of another local TwanAgent project, such as billing, or its folder path. Omit to stay in this project. An unknown name returns the list of available projects." },
                         "worktree": { "type": "string", "description": "Optional branch. The folder uses the same name. Omit to stay in the current checkout." }
                     },
                     "required": ["message"]
@@ -589,6 +591,10 @@ fn member_rows(
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(rows)
+}
+
+pub fn has_member(layout: &GroupLayout, alias: &str) -> bool {
+    require_member(layout, alias).is_ok()
 }
 
 fn require_member<'a>(
@@ -1225,5 +1231,16 @@ mod tests {
         assert!(!required.contains(&"worktree"), "{required:?}");
         assert!(PROJECT_PROMPT_LINE.contains("worktree"));
         assert!(PROJECT_PROMPT_LINE.contains("current checkout"));
+    }
+
+    #[test]
+    fn create_chat_can_name_another_project() {
+        let tools = project_tool_defs();
+        let create = tool_named(&tools, "create_chat");
+        assert!(create
+            .pointer("/function/parameters/properties/project")
+            .is_some());
+        assert!(!required_names(create).contains(&"project"));
+        assert!(PROJECT_PROMPT_LINE.contains("Pass project"));
     }
 }

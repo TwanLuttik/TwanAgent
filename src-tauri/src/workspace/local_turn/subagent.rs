@@ -801,7 +801,10 @@ fn tool_activity_label(call: &DevToolCall) -> String {
             }
         }
         "create_chat" => {
-            let alias = str_arg(&args, "alias").trim();
+            let mut alias = str_arg(&args, "alias").trim();
+            if alias.is_empty() {
+                alias = str_arg(&args, "project").trim();
+            }
             if alias.is_empty() {
                 "Create chat".into()
             } else {

@@ -410,6 +410,55 @@ pub(super) struct NewChatPlace {
     pub main_name: String,
 }
 
+/// The project a new chat moves to. `None` keeps the usual place: this project, or the
+/// group member named by `alias`.
+fn other_project(
+    data_dir: &Path,
+    workspace: &Path,
+    args: &serde_json::Map<String, Value>,
+) -> Result<Option<super::super::chat_projects::SavedProject>> {
+    let mut wanted = str_arg(args, "project").trim();
+    if wanted.is_empty() {
+        wanted = str_arg(args, "alias").trim();
+    }
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let layout = super::super::group::layout(workspace);
+    if layout
+        .as_ref()
+        .is_some_and(|layout| super::super::group_chats::has_member(layout, wanted))
+    {
+        return Ok(None);
+    }
+    let found = match super::super::chat_projects::find_project(data_dir, wanted) {
+        Ok(found) => found,
+        Err(err) => {
+            // An unsaved checkout can still name itself.
+            let own = super::super::paths::path_string(workspace);
+            if layout.is_none()
+                && (folder_name(&own).eq_ignore_ascii_case(wanted)
+                    || crate::paths::same_dir(Path::new(wanted), workspace))
+            {
+                return Ok(None);
+            }
+            return Err(match layout {
+                Some(layout) => {
+                    let members: Vec<_> = layout.members.iter().map(|m| m.alias.as_str()).collect();
+                    Error::Other(format!("{err}. In this group: {}", members.join(", ")))
+                }
+                None => err,
+            });
+        }
+    };
+    if layout.is_none()
+        && super::super::chat_projects::same_folder(Path::new(&found.path), workspace)
+    {
+        return Ok(None);
+    }
+    Ok(Some(found))
+}
+
 pub(super) fn create_group_chat(
     app: &AppHandle,
     data_dir: &Path,
@@ -431,9 +480,23 @@ pub(super) fn create_group_chat(
             "a group cannot start a worktree chat. Create it in one project.".into(),
         ));
     }
+    let target = other_project(data_dir, workspace, args)?;
+    let base = match &target {
+        Some(project) => {
+            if message.trim().is_empty() {
+                return Err(Error::Other("message is empty".into()));
+            }
+            let state = app.state::<crate::state::AppState>();
+            match state.require_workspace(&project.path) {
+                Ok(root) => root,
+                Err(_) => state.register_workspace(app, Path::new(&project.path))?,
+            }
+        }
+        None => workspace.to_path_buf(),
+    };
     let place = if worktree_name.is_empty() {
         NewChatPlace {
-            workspace: workspace.to_path_buf(),
+            workspace: base,
             worktrees: Vec::new(),
             branched: false,
             branch: String::new(),
@@ -445,23 +508,29 @@ pub(super) fn create_group_chat(
             state.projects_root.clone(),
             state.legacy_projects_root.clone(),
         ];
-        let placed = place_for_new_chat(workspace, data_dir, &roots, worktree_name)?;
+        let placed = place_for_new_chat(&base, data_dir, &roots, worktree_name)?;
         let canon = state.register_workspace(app, &placed.workspace)?;
         NewChatPlace {
             workspace: canon,
             ..placed
         }
     };
-    let chat_key = if place.branched {
+    let chat_key = if place.branched || target.is_some() {
         super::super::paths::path_string(&place.workspace)
     } else {
         store_key(workspace, workspace_key)
     };
-    let created = if let Some(layout) = super::super::group::layout(workspace) {
+    let group = super::super::group::layout(workspace).filter(|_| target.is_none());
+    let mut created = if let Some(layout) = group {
+        let project = str_arg(args, "project").trim();
         super::super::group_chats::create_member_chat(
             data_dir,
             &layout,
-            str_arg(args, "alias"),
+            if project.is_empty() {
+                str_arg(args, "alias")
+            } else {
+                project
+            },
             title,
             message,
             model,
@@ -483,6 +552,9 @@ pub(super) fn create_group_chat(
             provider_account,
         )?
     };
+    if let Some(project) = target {
+        created.alias = project.name;
+    }
     let member = PathBuf::from(&created.workspace);
     let system = worktree_system(&place);
     spawn_local_turn(
@@ -1151,6 +1223,47 @@ mod tests {
         let text = read_group_chat(data.path(), project.path(), &key, &read_args).unwrap();
         assert!(text.contains("token check"), "{text}");
         assert!(!text.starts_with("api "), "{text}");
+    }
+
+    #[test]
+    fn a_new_chat_can_go_to_another_project() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let conn = crate::appdb::open(data.path()).unwrap();
+        let add = |name: &str| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            PathBuf::from(crate::appdb::add_project(&conn, &dir).unwrap().path)
+        };
+        let (here, api, web) = (add("here"), add("api"), add("web"));
+        let pick = |from: &Path, value: Value| {
+            other_project(data.path(), from, value.as_object().unwrap())
+                .map(|found| found.map(|project| PathBuf::from(project.path)))
+        };
+
+        assert_eq!(pick(&here, json!({})).unwrap(), None);
+        assert_eq!(pick(&here, json!({ "project": "Here" })).unwrap(), None);
+        let unsaved = root.path().join("unsaved");
+        std::fs::create_dir_all(&unsaved).unwrap();
+        let own = pick(&unsaved, json!({ "project": "unsaved" })).unwrap();
+        assert_eq!(own, None);
+        for named in [json!({ "project": "api" }), json!({ "alias": "api" })] {
+            assert_eq!(pick(&here, named).unwrap(), Some(api.clone()));
+        }
+        assert!(pick(&here, json!({ "project": "nope" })).is_err());
+
+        let group = crate::workspace::group::create_group(
+            data.path(),
+            &root.path().join("groups"),
+            "apps",
+            &[api.clone(), web],
+        )
+        .unwrap();
+        let group = PathBuf::from(group.path);
+        assert_eq!(pick(&group, json!({ "alias": "api" })).unwrap(), None);
+        assert_eq!(pick(&group, json!({})).unwrap(), None);
+        let outside = pick(&group, json!({ "alias": "here" })).unwrap();
+        assert_eq!(outside, Some(here));
     }
 
     #[test]

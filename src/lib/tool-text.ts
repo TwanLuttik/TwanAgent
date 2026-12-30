@@ -141,7 +141,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
     return alias ? `Chat ${alias}` : "Chat";
   }
   if (name === "create_chat") {
-    const alias = String(args.alias ?? "").trim();
+    const alias = String(args.alias || args.project || "").trim();
     return alias ? `Create chat ${alias}` : "Create chat";
   }
   if (name === "send_prompt") {
