@@ -283,10 +283,10 @@ fn process_group_alive(pid: u32) -> bool {
 
 /// Children that moved to another process group still share the session.
 fn live_sessions() -> HashSet<u32> {
-    let mut seen = HashSet::new();
     #[cfg(unix)]
     {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut seen = HashSet::new();
         let mut system = System::new();
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -299,8 +299,12 @@ fn live_sessions() -> HashSet<u32> {
                 seen.insert(sid);
             }
         }
+        seen
     }
-    seen
+    #[cfg(not(unix))]
+    {
+        HashSet::new()
+    }
 }
 
 /// Drop a detached job once nothing is left in its session.
