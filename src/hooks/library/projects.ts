@@ -524,6 +524,7 @@ export function bindProjectActions(scope: LibraryScope) {
   expandProjectRef.current = expandProject;
   scope.expandProject = expandProject;
   scope.applyWorkspace = applyWorkspace;
+  scope.assignDraftProject = assignDraftProject;
   scope.projectConversations = projectConversations;
   scope.applyProjectData = applyProjectData;
   scope.showSubagents = showSubagents;

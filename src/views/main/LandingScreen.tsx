@@ -1,8 +1,8 @@
 import { DropImagesHint } from "../../components/ChatTranscript";
+import { DitherBackground } from "../../components/DitherBackground";
 import { Flash } from "../../components/Flash";
 import { FolderDialog } from "../../components/FolderDialog";
 import { ServersDialog } from "../../components/ServersDialog";
-import { SpaceCorner } from "../../components/SpaceCorner";
 import { Symbol } from "../../components/Symbol";
 import { headerBarClass, isMacOS, isWindows, WindowButtons } from "../../components/WindowButtons";
 import { providerReadyFor } from "../../lib/provider";
@@ -31,7 +31,7 @@ export function LandingScreen() {
   return (
     <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-canvas">
       <Flash />
-      <SpaceCorner />
+      <DitherBackground show={!showServers} />
       <div className={`relative z-10 flex shrink-0 items-stretch ${headerBarClass()}`} data-tauri-drag-region>
         {isWindows() ? null : <WindowButtons />}
         <div className="min-w-0 flex-1" data-tauri-drag-region />

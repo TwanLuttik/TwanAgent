@@ -77,15 +77,3 @@ export function finalizeImage(path: string): Promise<PreparedImage> {
 export function imageDataUrl(path: string): Promise<string> {
   return invoke("image_data_url", { path });
 }
-
-export function setSpaceCornerImage(path: string): Promise<PreparedImage> {
-  return invoke("set_space_corner_image", { path });
-}
-
-export function spaceCornerImage(): Promise<PreparedImage | null> {
-  return invoke("space_corner_image");
-}
-
-export function clearSpaceCornerImage(): Promise<void> {
-  return invoke("clear_space_corner_image");
-}

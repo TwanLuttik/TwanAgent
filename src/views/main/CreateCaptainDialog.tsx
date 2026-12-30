@@ -1,283 +1,325 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
-import { BehaviorPanel, Failure, JobField, MemoryPanel, RoutinesPanel, RulesPanel, Toggle, useCaptainDetail, type RuleLists } from "../../components/CaptainSettingsPanels";
+import { Failure, MemoryPanel, RoutinesPanel, Toggle, useCaptainDetail } from "../../components/CaptainSettingsPanels";
 import { Symbol } from "../../components/Symbol";
-import { Button, Dialog, DialogDescription, DialogFooter, DialogTitle, Field, Input, OptionSelect, Segmented } from "../../components/ui";
-import { CAPTAIN_AVATAR_COLORS, CAPTAIN_AVATAR_TYPES, captainAvatarSwatch, type CaptainAvatarType } from "../../lib/captain-avatar";
+import {
+  Button,
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+  Field,
+  IconButton,
+  Input,
+  OptionSelect,
+  ScreenDialogBody,
+  SideTabs,
+  Textarea,
+  useDialogPresence,
+  type ScreenDialogMotion,
+} from "../../components/ui";
+import type { CaptainAvatarType } from "../../lib/captain-avatar";
 import { CAPTAIN_TEMPLATES, commandLines, emptySettings, readSettings, settingsPatch, triggerLabel, type CaptainSettings } from "../../lib/captain-settings";
-import { captainSettingsTarget, createCaptainOpen, setCaptainDeleteTarget, setCreateCaptainOpen, subscribeCreateCaptain } from "../../lib/create-captain";
+import { folderName } from "../../lib/core";
+import { captainSettingsTarget, createCaptainOpen, setCaptainDeleteTarget, setCreateCaptainOpen, subscribeCreateCaptain, type CaptainSettingsTarget } from "../../lib/create-captain";
+import { FlatChromeProvider } from "../settings/SettingsChrome";
+import { AvatarPicker, RulesPage, type CaptainLook, BehaviorPage, ProfilePage, ToolsPage, type RuleLists } from "./CaptainSettingsPages";
 import { useMain } from "./context";
 
-const TYPE_LABEL: Record<CaptainAvatarType, string> = {
-  wave: "Wave",
-  rings: "Rings",
-  crest: "Crest",
-  spark: "Spark",
-};
-
-type Tab = "general" | "behavior" | "rules" | "routines" | "memory";
-const TABS: { id: Tab; label: string }[] = [
-  { id: "general", label: "General" },
-  { id: "behavior", label: "Behavior" },
-  { id: "rules", label: "Approvals" },
-  { id: "routines", label: "Routines" },
-  { id: "memory", label: "Memory" },
+type Tab = "general" | "behavior" | "tools" | "rules" | "routines" | "memory";
+const TABS: { id: Tab; label: string; icon: string; group: string }[] = [
+  { id: "general", label: "Profile", icon: "person", group: "Captain" },
+  { id: "behavior", label: "Behavior", icon: "slider.horizontal.3", group: "Captain" },
+  { id: "tools", label: "Tools", icon: "wrench", group: "Access" },
+  { id: "rules", label: "Approvals", icon: "lock", group: "Access" },
+  { id: "routines", label: "Routines", icon: "clock", group: "Work" },
+  { id: "memory", label: "Memory", icon: "brain", group: "Work" },
 ];
 const NO_LISTS: RuleLists = { allow: "", ask: "" };
+
+function listsOf(settings: CaptainSettings): RuleLists {
+  return { allow: settings.rules.allow_commands.join("\n"), ask: settings.rules.ask_commands.join("\n") };
+}
+
+function close() {
+  setCreateCaptainOpen(false);
+}
 
 /** Name, project, and avatar for a new captain, and everything about an existing one. */
 export function CreateCaptainDialog() {
   const open = useSyncExternalStore(subscribeCreateCaptain, createCaptainOpen, () => false);
   const editing = useSyncExternalStore(subscribeCreateCaptain, captainSettingsTarget, () => null);
+  // Keep showing the same captain while the dialog animates out.
+  const [held, setHeld] = useState<CaptainSettingsTarget | null>(editing);
+  if (open && held !== editing) setHeld(editing);
+  const { mounted, motion } = useDialogPresence(open);
+  if (!mounted) return null;
+  const target = open ? editing : held;
+  return target?.project ? <CaptainSettingsDialog key={target.id} editing={target} motion={motion} /> : <CaptainFormDialog key={target?.id ?? "new"} editing={target} motion={motion} />;
+}
+
+function useCaptainForm(editing: CaptainSettingsTarget | null) {
   const { allProjectGroups, createCaptain, updateCaptain, models, workspace } = useMain();
-  const fromProject = useRef("");
-  const [name, setName] = useState("");
-  const [project, setProject] = useState("");
-  const [avatar, setAvatar] = useState<CaptainAvatarType>("wave");
-  const [color, setColor] = useState("blue");
-  const [seed, setSeed] = useState(1);
+  const [name, setName] = useState(editing?.name ?? "");
+  const [project, setProject] = useState(editing?.project ?? "");
+  const [avatar, setAvatar] = useState<CaptainAvatarType>(editing?.avatar ?? "wave");
+  const [color, setColor] = useState(editing?.color ?? "blue");
+  const [seed, setSeed] = useState(editing ? editing.seed : 1);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<Tab>("general");
-  const [templateId, setTemplateId] = useState("");
-  const [withRoutine, setWithRoutine] = useState(true);
   const [settings, setSettings] = useState<CaptainSettings>(emptySettings);
   const [base, setBase] = useState<CaptainSettings | null>(null);
   const [lists, setLists] = useState<RuleLists>(NO_LISTS);
-  const { detail, error } = useCaptainDetail(open && editing?.project ? editing.id : "", editing?.project ?? "", editing?.name ?? "");
-
-  useEffect(() => {
-    if (!open) return;
-    fromProject.current = editing?.project ?? "";
-    setName(editing?.name ?? "");
-    setProject(editing?.project ?? "");
-    setAvatar(editing?.avatar ?? "wave");
-    setColor(editing?.color ?? "blue");
-    setSeed(editing ? editing.seed : 1);
-    setBusy(false);
-    setTab(editing?.tab ?? "general");
-    setTemplateId("");
-    setWithRoutine(true);
-    setSettings(emptySettings());
-    setBase(null);
-    setLists(NO_LISTS);
-  }, [open, editing]);
-
-  // Take the stored settings once, so later refreshes don't undo edits.
-  useEffect(() => {
-    if (!detail || base) return;
-    const loaded = readSettings(detail.captain.settings);
-    setBase(loaded);
-    setSettings(loaded);
-    setLists({ allow: loaded.rules.allow_commands.join("\n"), ask: loaded.rules.ask_commands.join("\n") });
-  }, [detail, base]);
-
-  if (!open) return null;
 
   const projects = allProjectGroups.filter((row) => row.path && row.name);
-  const ready = name.trim().length > 0 && !busy;
-  const template = CAPTAIN_TEMPLATES.find((row) => row.id === templateId);
-  const routine = withRoutine && project ? (template?.routine ?? null) : null;
-  const update = (patch: Partial<CaptainSettings>) => setSettings((now) => ({ ...now, ...patch }));
+  const known = projects.find((row) => row.path === project);
+  const projectOptions = [
+    { value: "", label: "No project" },
+    ...projects.map((row) => ({ value: row.path, label: row.name })),
+    ...(project && !known ? [{ value: project, label: folderName(project) }] : []),
+  ];
+  const edited: CaptainSettings = {
+    ...settings,
+    job: settings.job.trim(),
+    rules: { ...settings.rules, allow_commands: commandLines(lists.allow), ask_commands: commandLines(lists.ask) },
+  };
+  const patch = base ? settingsPatch({ ...base, job: base.job.trim() }, edited) : {};
+  const dirty = Boolean(
+    editing &&
+      (name.trim() !== editing.name.trim() ||
+        project !== editing.project ||
+        avatar !== editing.avatar ||
+        color !== editing.color ||
+        seed !== editing.seed ||
+        Object.keys(patch).length > 0),
+  );
 
-  function pickTemplate(id: string) {
-    const next = CAPTAIN_TEMPLATES.find((row) => row.id === id);
-    if (!name.trim() || name === template?.name) setName(next?.name ?? "");
-    if (next) {
-      setAvatar(next.avatar);
-      const guess = projects.find((row) => row.path === workspace) ?? projects[0];
-      if (!project && guess) setProject(guess.path);
-    }
-    update({ job: next?.job ?? "" });
-    setTemplateId(id);
-    setWithRoutine(true);
+  function load(next: CaptainSettings) {
+    setBase(next);
+    setSettings(next);
+    setLists(listsOf(next));
+  }
+  function discard() {
+    if (!editing) return;
+    setName(editing.name);
+    setProject(editing.project);
+    setAvatar(editing.avatar);
+    setColor(editing.color);
+    setSeed(editing.seed);
+    if (base) load(base);
   }
 
-  async function save() {
+  async function save(routine: (typeof CAPTAIN_TEMPLATES)[number]["routine"] = null) {
     const title = name.trim();
     if (!title || busy) return;
     setBusy(true);
     try {
-      const edited: CaptainSettings = {
-        ...settings,
-        job: settings.job.trim(),
-        rules: { ...settings.rules, allow_commands: commandLines(lists.allow), ask_commands: commandLines(lists.ask) },
-      };
+      const look = { name: title, project, avatar, color, seed };
       const saved = editing
-        ? await updateCaptain({
-            id: editing.id,
-            name: title,
-            project,
-            avatar,
-            color,
-            seed,
-            from: fromProject.current,
-            settings: base ? settingsPatch({ ...base, job: base.job.trim() }, edited) : undefined,
-          })
-        : await createCaptain({ name: title, project, avatar, color, seed, settings: project ? settingsPatch(emptySettings(), edited) : undefined, routine });
-      if (saved) setCreateCaptainOpen(false);
+        ? await updateCaptain({ id: editing.id, ...look, from: editing.project, settings: base ? patch : undefined })
+        : await createCaptain({ ...look, settings: project ? settingsPatch(emptySettings(), edited) : undefined, routine });
+      if (saved) close();
     } finally {
       setBusy(false);
     }
   }
 
-  const heading = editing ? "Captain settings" : "Create captain";
-  const full = Boolean(editing?.project);
-  const shown: Tab = full ? tab : "general";
+  return {
+    name, setName, project, setProject, avatar, setAvatar, color, seed,
+    look: { avatar, color, seed },
+    setLook: (look: CaptainLook) => {
+      setAvatar(look.avatar);
+      setColor(look.color);
+      setSeed(look.seed);
+    },
+    settings,
+    update: (next: Partial<CaptainSettings>) => setSettings((now) => ({ ...now, ...next })),
+    loaded: Boolean(base),
+    load, discard, save, lists, setLists, dirty,
+    ready: name.trim().length > 0 && !busy,
+    projects, projectOptions, models: models ?? [], workspace,
+    projectName: known?.name ?? (project ? folderName(project) : ""),
+  };
+}
+
+
+function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTarget; motion: ScreenDialogMotion }) {
+  const form = useCaptainForm(editing);
+  const [tab, setTab] = useState<Tab>(editing.tab ?? "general");
+  const { detail, error } = useCaptainDetail(editing.id, editing.project, editing.name);
+  // Take the stored settings once, so later refreshes don't undo edits.
+  useEffect(() => {
+    if (!detail || form.loaded) return;
+    form.load(readSettings(detail.captain.settings));
+  }, [detail, form.loaded]);
+
+  const counts: Partial<Record<Tab, number>> = { routines: detail?.routines.length, memory: detail?.memories.length };
+  const instant = tab === "routines" || tab === "memory";
+  const pending = error ? <Failure text={error} /> : <p className="m-0 text-[13px] text-muted">Loading…</p>;
 
   return (
-    <Dialog label={heading} onClose={() => setCreateCaptainOpen(false)} width={full ? "lg" : "md"} zClass="z-[60]">
-      <DialogTitle>{heading}</DialogTitle>
-      {full ? (
-        <div className="mt-3 flex">
-          <Segmented label="Captain settings" value={tab} options={TABS} onChange={setTab} />
+    <Dialog
+      label="Captain settings"
+      {...motion}
+      onClose={close}
+      width="wide"
+      zClass="z-[60]"
+      flush
+      className="flex h-[min(680px,calc(100%-2rem))] max-w-[860px]"
+    >
+      <div className="flex w-48 shrink-0 flex-col bg-ink/[0.025]">
+        <div className="flex shrink-0 items-center gap-2.5 px-5 pt-5 pb-3">
+          <CaptainAvatar type={form.avatar} color={form.color} seed={form.seed} className="size-9 shrink-0 rounded-full [image-rendering:pixelated]" />
+          <div className="min-w-0">
+            <p className="m-0 truncate text-[13px] font-semibold text-ink">{form.name.trim() || editing.name}</p>
+            <p className="m-0 truncate text-[12px] text-muted">{form.projectName || "No project"}</p>
+          </div>
         </div>
-      ) : (
-        <DialogDescription>
-          {editing ? "Give this captain a project to add a job, routines, and memory." : "A teammate that remembers its job and can work on its own."}
-        </DialogDescription>
-      )}
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3">
+          <SideTabs
+            label="Captain settings sections"
+            value={tab}
+            onChange={setTab}
+            options={TABS.map((row) => ({ ...row, badge: counts[row.id], icon: <Symbol name={row.icon} className="size-4 shrink-0" /> }))}
+          />
+        </div>
+        <div className="flex shrink-0 p-3">
+          <Button variant="toolbar" className="w-full justify-start! gap-2.5! text-muted! hover:text-err!" onClick={() => setCaptainDeleteTarget(editing)}>
+            <Symbol name="trash" className="size-4" />
+            Delete captain
+          </Button>
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-3 pr-4 pl-[22px]">
+          <DialogTitle>{TABS.find((row) => row.id === tab)?.label}</DialogTitle>
+          {instant ? <span className="text-[12px] text-muted/80">Changes apply right away</span> : null}
+          <IconButton tone="flat" label="Close captain settings" title="Close" className="ml-auto" onClick={close}>
+            <Symbol name="xmark" className="size-3.5" />
+          </IconButton>
+        </header>
+        <ScreenDialogBody key={tab}>
+          <FlatChromeProvider>
+            {tab === "general" ? (
+              <ProfilePage
+                name={form.name}
+                onName={form.setName}
+                onSubmit={() => form.dirty && void form.save()}
+                project={form.project}
+                movedFrom={form.project !== editing.project}
+                projects={form.projectOptions}
+                onProject={form.setProject}
+                look={form.look}
+                onLook={form.setLook}
+              />
+            ) : !detail || !form.loaded ? (
+              pending
+            ) : tab === "behavior" ? (
+              <BehaviorPage settings={form.settings} models={form.models} onChange={form.update} />
+            ) : tab === "tools" ? (
+              <ToolsPage home={editing.project} settings={form.settings} onChange={form.update} />
+            ) : tab === "rules" ? (
+              <RulesPage rules={form.settings.rules} lists={form.lists} onChange={(rules) => form.update({ rules })} onLists={form.setLists} />
+            ) : tab === "routines" ? (
+              <RoutinesPanel id={editing.id} routines={detail.routines} remote={detail.captain.remote} />
+            ) : (
+              <MemoryPanel id={editing.id} memories={detail.memories} />
+            )}
+          </FlatChromeProvider>
+        </ScreenDialogBody>
+        {form.dirty || !instant ? (
+          <footer className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-ink/[0.07] pr-4 pl-[22px]">
+            <span className={`mr-auto text-[12px] ${form.name.trim() ? "text-muted" : "text-err"}`} aria-live="polite">
+              {!form.name.trim() ? "Give this captain a name" : form.dirty ? "Unsaved changes" : "No changes"}
+            </span>
+            {form.dirty ? (
+              <Button variant="ghost" onClick={form.discard}>
+                Discard
+              </Button>
+            ) : null}
+            <Button variant="primary" disabled={!form.ready || !form.dirty} onClick={() => void form.save()}>
+              Save
+            </Button>
+          </footer>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
+/** A new captain, or one without a project. */
+function CaptainFormDialog({ editing, motion }: { editing: CaptainSettingsTarget | null; motion: ScreenDialogMotion }) {
+  const form = useCaptainForm(editing);
+  const [templateId, setTemplateId] = useState("");
+  const [withRoutine, setWithRoutine] = useState(true);
+  const template = CAPTAIN_TEMPLATES.find((row) => row.id === templateId);
+  const routine = withRoutine && form.project ? (template?.routine ?? null) : null;
+  const heading = editing ? "Captain settings" : "Create captain";
+
+  function pickTemplate(id: string) {
+    const next = CAPTAIN_TEMPLATES.find((row) => row.id === id);
+    if (!form.name.trim() || form.name === template?.name) form.setName(next?.name ?? "");
+    if (next) {
+      form.setAvatar(next.avatar);
+      const guess = form.projects.find((row) => row.path === form.workspace) ?? form.projects[0];
+      if (!form.project && guess) form.setProject(guess.path);
+    }
+    form.update({ job: next?.job ?? "" });
+    setTemplateId(id);
+    setWithRoutine(true);
+  }
+
+  return (
+    <Dialog label={heading} {...motion} onClose={close} width="md" zClass="z-[60]">
+      <DialogTitle>{heading}</DialogTitle>
+      <DialogDescription>
+        {editing ? "Give this captain a project to add a job, routines, and memory." : "A teammate that remembers its job and can work on its own."}
+      </DialogDescription>
       <form
         className="mt-4 grid gap-3"
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          void save();
-        }}
-        onKeyDown={(event) => {
-          if (shown !== "general" && event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+          void form.save(routine);
         }}
       >
-        <div className={`-mx-1 grid content-start gap-3 overflow-x-hidden overflow-y-auto px-1 py-0.5 ${full ? "h-[min(460px,calc(100vh-220px))]" : "max-h-[calc(100vh-200px)]"}`}>
-          {shown !== "general" && editing ? (
-            error ? (
-              <Failure text={error} />
-            ) : !detail || !base ? (
-              <p className="m-0 text-[13px] text-muted">Loading…</p>
-            ) : shown === "behavior" ? (
-              <BehaviorPanel home={editing.project} settings={settings} models={models ?? []} onChange={update} />
-            ) : shown === "rules" ? (
-              <RulesPanel rules={settings.rules} lists={lists} onChange={(rules) => update({ rules })} onLists={setLists} />
-            ) : shown === "routines" ? (
-              <RoutinesPanel id={editing.id} routines={detail.routines} remote={detail.captain.remote} />
-            ) : (
-              <MemoryPanel id={editing.id} memories={detail.memories} />
-            )
-          ) : (
-            <>
-              {editing ? null : (
-                <Field label="Start from">
-                  <OptionSelect
-                    label="Start from"
-                    value={templateId}
-                    onValueChange={pickTemplate}
-                    options={[{ value: "", label: "Blank captain" }, ...CAPTAIN_TEMPLATES.map((row) => ({ value: row.id, label: row.label }))]}
-                  />
-                </Field>
-              )}
-              <Field label="Name">
-                <Input
-                  autoFocus
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="Ada"
-                  maxLength={48}
-                />
-              </Field>
-              <Field label="Project">
-                <OptionSelect
-                  label="Project"
-                  value={project}
-                  placeholder="No project"
-                  onValueChange={setProject}
-                  options={[
-                    { value: "", label: "No project" },
-                    ...projects.map((row) => ({ value: row.path, label: row.name })),
-                  ]}
-                />
-              </Field>
-              {!editing && project ? <JobField value={settings.job} onChange={(job) => update({ job })} /> : null}
-              {!editing && project && template?.routine ? (
-                <Toggle on={withRoutine} onChange={setWithRoutine} label={`Routine: ${template.routine.title}`} hint={triggerLabel(template.routine.trigger)} />
-              ) : null}
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-muted">Avatar</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSeed((current) => current + 1 + (Date.now() % 97))}
-                  >
-                    <Symbol name="arrow.clockwise" className="size-3.5" />
-                    Regenerate
-                  </Button>
-                </div>
-                <div className="flex gap-2">
-                  {CAPTAIN_AVATAR_TYPES.map((type) => {
-                    const selected = type === avatar;
-                    return (
-                      <button
-                        key={type}
-                        type="button"
-                        aria-label={TYPE_LABEL[type]}
-                        aria-pressed={selected}
-                        onClick={() => setAvatar(type)}
-                        className={`flex cursor-pointer flex-col items-center gap-1 rounded-[10px] px-2 py-1.5 ${
-                          selected ? "bg-select" : "hover:bg-wash"
-                        }`}
-                      >
-                        <CaptainAvatar
-                          still
-                          type={type}
-                          color={color}
-                          seed={seed}
-                          className="size-9 rounded-full [image-rendering:pixelated]"
-                        />
-                        <span className="text-[10px] text-muted">{TYPE_LABEL[type]}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5" role="listbox" aria-label="Avatar color">
-                  {CAPTAIN_AVATAR_COLORS.map((swatch) => {
-                    const selected = swatch.id === color;
-                    return (
-                      <button
-                        key={swatch.id}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        aria-label={swatch.name}
-                        title={swatch.name}
-                        onClick={() => setColor(swatch.id)}
-                        className={`size-5 cursor-pointer rounded-full ${selected ? "ring-2 ring-ink ring-offset-2 ring-offset-canvas" : "hover:ring-2 hover:ring-line"}`}
-                        style={{ background: captainAvatarSwatch(swatch) }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            </>
+        <div className="-mx-1 grid max-h-[calc(100vh-220px)] content-start gap-3.5 overflow-x-hidden overflow-y-auto px-1 py-0.5">
+          {editing ? null : (
+            <Field label="Start from">
+              <OptionSelect
+                label="Start from"
+                value={templateId}
+                onValueChange={pickTemplate}
+                options={[{ value: "", label: "Blank captain" }, ...CAPTAIN_TEMPLATES.map((row) => ({ value: row.id, label: row.label }))]}
+              />
+            </Field>
           )}
+          <Field label="Name">
+            <Input autoFocus value={form.name} onChange={(event) => form.setName(event.target.value)} placeholder="Ada" maxLength={48} />
+          </Field>
+          <Field label="Project">
+            <OptionSelect label="Project" value={form.project} placeholder="No project" onValueChange={form.setProject} options={form.projectOptions} />
+          </Field>
+          {!editing && form.project ? (
+            <Field label="Job" hint="Standing instructions this captain follows in every conversation.">
+              <Textarea rows={4} maxLength={6000} value={form.settings.job} placeholder="What is this captain responsible for?" onChange={(event) => form.update({ job: event.target.value })} />
+            </Field>
+          ) : null}
+          {!editing && form.project && template?.routine ? (
+            <Toggle on={withRoutine} onChange={setWithRoutine} label={`Routine: ${template.routine.title}`} hint={triggerLabel(template.routine.trigger)} />
+          ) : null}
+          <div className="grid gap-1.5">
+            <span className="text-[12px] font-medium text-muted">Avatar</span>
+            <AvatarPicker look={form.look} onChange={form.setLook} />
+          </div>
         </div>
-        {shown === "routines" || shown === "memory" ? (
-          <p className="m-0 text-[12px] text-muted">Changes on this tab apply right away.</p>
-        ) : null}
         <DialogFooter>
           {editing ? (
-            <Button
-              type="button"
-              variant="danger"
-              className="mr-auto"
-              onClick={() => setCaptainDeleteTarget(editing)}
-            >
+            <Button variant="danger" className="mr-auto" onClick={() => setCaptainDeleteTarget(editing)}>
               Delete
             </Button>
           ) : null}
-          <Button type="button" onClick={() => setCreateCaptainOpen(false)}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={!ready}>
+          <Button onClick={close}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={!form.ready}>
             {editing ? "Save" : "Create"}
           </Button>
         </DialogFooter>

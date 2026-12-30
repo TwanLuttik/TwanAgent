@@ -7,7 +7,6 @@ import { Flash } from "../../components/Flash";
 import { FolderDialog } from "../../components/FolderDialog";
 import { isAppProject } from "../../lib/all-projects";
 import { isMacOS, WindowButtons } from "../../components/WindowButtons";
-import { SpaceCorner } from "../../components/SpaceCorner";
 import { AppSidebar } from "./AppSidebar";
 import { ChatStage } from "./ChatStage";
 import { useMain } from "./context";
@@ -61,7 +60,6 @@ function WorkspaceShell() {
     <OpenLinks open={openBrowserLink}>
     <WorkspaceFileLinks workspace={workspace || null} onOpenFile={openWorkspaceFile}>
       <div className="relative isolate flex h-full min-w-0 overflow-hidden bg-sidebar">
-        <SpaceCorner />
         {sidebarCollapsed && isMacOS() ? (
           <div className="pointer-events-none absolute top-0 left-0 z-40 flex h-11 items-center">
             <div className="pointer-events-auto">
@@ -90,7 +88,7 @@ function WorkspaceShell() {
             name={projectMenu.name}
             path={projectMenu.path}
             onNewChat={() => {
-              void startNewChat();
+              void startNewChat("chat", projectMenu.path);
               setProjectMenu(null);
             }}
             onCaptain={() => {

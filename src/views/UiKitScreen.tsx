@@ -627,7 +627,7 @@ function RunningActivitySample() {
   return (
     <div className="max-w-md rounded-[12px] bg-sidebar px-3 py-3">
       <ToolTrail labels={labels} live designV2 conversationId={conversationId} />
-      <ActivityStatus label="Waiting for the model" startedAt={startedAt} />
+      <ActivityStatus label="Waiting for the model" startedAt={startedAt} stepAt={startedAt + 170_000} />
     </div>
   );
 }

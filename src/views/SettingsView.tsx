@@ -26,13 +26,13 @@ import { ProjectsPane } from "./settings/ProjectsPane";
 export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp" | "projects";
 
 export const SETTINGS_TABS: { id: SettingsTab; label: string; icon: string; group: string }[] = [
-  { id: "appearance", label: "Appearance", icon: "paintbrush.fill", group: "General" },
-  { id: "providers", label: "Providers", icon: "sparkles.fill", group: "Models" },
-  { id: "voice", label: "Voice", icon: "mic.fill", group: "Models" },
-  { id: "projects", label: "Projects", icon: "folder.fill", group: "System" },
-  { id: "permissions", label: "Permissions", icon: "lock.fill", group: "System" },
-  { id: "mcp", label: "MCP", icon: "cable.connector.fill", group: "System" },
-  { id: "storage", label: "Storage", icon: "externaldrive.fill", group: "System" },
+  { id: "appearance", label: "Appearance", icon: "settings.appearance", group: "General" },
+  { id: "providers", label: "Providers", icon: "settings.providers", group: "Models" },
+  { id: "voice", label: "Voice", icon: "settings.voice", group: "Models" },
+  { id: "projects", label: "Projects", icon: "settings.projects", group: "System" },
+  { id: "permissions", label: "Permissions", icon: "settings.permissions", group: "System" },
+  { id: "mcp", label: "MCP", icon: "settings.mcp", group: "System" },
+  { id: "storage", label: "Storage", icon: "settings.storage", group: "System" },
 ];
 
 export function SettingsView({

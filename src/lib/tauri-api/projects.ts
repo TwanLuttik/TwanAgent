@@ -98,11 +98,18 @@ export type ProjectRemoval = {
   app_managed: boolean;
   /** One size per linked checkout. Missing on a result saved before sizes were split. */
   worktree_sizes?: WorktreeSize[];
+  /** Everything the project and its worktrees take. Only `projectStorage` fills this. */
+  breakdown?: { repo: number; chats: number; attachments: number };
 };
 
 /** Bytes the project folder, its worktrees, and their app data would free. */
 export function projectRemoval(path: string): Promise<ProjectRemoval> {
   return invoke("project_removal", { path });
+}
+
+/** The same sizes, plus the split between repo files and TwanAgent's own data. */
+export function projectStorage(path: string): Promise<ProjectRemoval> {
+  return invoke("project_removal", { path, breakdown: true });
 }
 
 /** Delete every linked worktree. The main checkout stays. Returns the folders that were removed. */

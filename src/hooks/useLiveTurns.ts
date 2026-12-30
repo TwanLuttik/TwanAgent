@@ -5,6 +5,7 @@ import {
   liveUsage,
   sidebarTurns,
   turnActivityNow,
+  turnStepNow,
   updateLiveTurns,
   usageTick,
   type TurnMap,
@@ -28,6 +29,13 @@ export function useRunningTurns(): [TurnMap, Dispatch<SetStateAction<TurnMap>>] 
 
 export function useTurnActivity(map: Readonly<TurnMap> | undefined, id: string, sidebar = false) {
   const read = () => turnActivityNow(map, id, sidebar);
+  const source = sidebar ? sidebarTurns : liveTurns;
+  return useSyncExternalStore(map?.[id] && liveTurns.owns(map) ? source.subscribe : quiet, read, read);
+}
+
+/** When the current step of one turn began. Changes with its activity. */
+export function useTurnStepAt(map: Readonly<TurnMap> | undefined, id: string, sidebar = false): number {
+  const read = () => turnStepNow(map, id);
   const source = sidebar ? sidebarTurns : liveTurns;
   return useSyncExternalStore(map?.[id] && liveTurns.owns(map) ? source.subscribe : quiet, read, read);
 }

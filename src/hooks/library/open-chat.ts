@@ -6,17 +6,21 @@ import { isSameProject, patchSidebarConversations } from "../../lib/all-projects
 import { parseChatUsage, putChatUsage } from "../../lib/context";
 import { selectChatTab } from "../../lib/editor";
 import { insertCompactionEvent } from "../../lib/compact";
-import { setNewThreadOpen } from "../../lib/new-thread-open";
+import { newThreadOpen, setNewThreadOpen } from "../../lib/new-thread-open";
 import { setCreateCaptainOpen } from "../../lib/create-captain";
-import { getLiveStream, setLiveStream, setSecondaryLiveStream } from "../../lib/live-stream";
+import { isGlobalCaptainHome } from "../../lib/captain-profile";
+import { clearLiveStream, clearSecondaryLiveStream, getLiveStream, setLiveStream, setSecondaryLiveStream } from "../../lib/live-stream";
 import { focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
 import { rejoinLocalTurn } from "../useChatSession";
-import { chatHasRunningTurn, clearUnseenFinished, mergeHostedTranscript, patchRunningTurn, transcriptKeepingLiveTurn, type RunningTurn } from "../../lib/turn";
+import { NEW_THREAD_DRAFT, chatHasRunningTurn, clearUnseenFinished, rememberComposerChipChat, mergeHostedTranscript, patchRunningTurn, transcriptKeepingLiveTurn, type RunningTurn } from "../../lib/turn";
 import { emptyGrokPlan, grokPlanFromPayload, planModeEngaged } from "../../lib/plan";
 import { providerProfile } from "../../lib/provider";
 import { saveConversation } from "../../lib/prefs";
 import * as api from "../../lib/tauri";
 import type { LibraryScope } from "./scope";
+
+/** "dialog" floats the composer over the open chat instead of leaving it. */
+export type NewChatKind = "chat" | "captain" | "dialog";
 
 export function bindOpenChat(scope: LibraryScope) {
   const {
@@ -77,14 +81,56 @@ export function bindOpenChat(scope: LibraryScope) {
     }
   }
 
-  async function startNewChat(kind: "chat" | "captain" = "chat") {
+  /** Leave the open chat for the empty composer screen. Its tab stays open. */
+  async function startNewChat(kind: NewChatKind = "chat", path = "") {
     blurBrowserRef.current?.();
     closeOverlays();
     if (kind === "captain") {
       setCreateCaptainOpen(true);
       return;
     }
-    setNewThreadOpen(true, kind);
+    if (kind === "dialog") {
+      if (!newThreadOpen()) {
+        planByChatRef.current.delete(NEW_THREAD_DRAFT);
+        onPlanChange?.();
+      }
+      setNewThreadOpen(true);
+      return;
+    }
+    setNewThreadOpen(false);
+    // The hidden folder of a global captain is no place to start a chat.
+    const home = path || (isGlobalCaptainHome(workspace) ? scope.allProjectGroups[0]?.path || "" : "");
+    const fromId = activeIdRef.current;
+    if (fromId) {
+      // Drop a load still in flight, and stop the chat we left from painting here.
+      openGeneration.current += 1;
+      cancelDeferredTranscript();
+      clearTranscriptPreview(openingChatRef.current || fromId);
+      openingChatRef.current = "";
+      activeIdRef.current = "";
+      rememberComposerChipChat("");
+      setActiveId("");
+      setOpeningId("");
+      // A fresh list, or the column keeps holding the transcript of the chat we left.
+      setMessages([]);
+      clearLiveStream();
+      clearSecondaryLiveStream();
+      setTurnStartedAt(0);
+      scope.hideSubagents();
+      scope.retargetForegroundTurn("");
+      planByChatRef.current.delete("");
+      onPlanChange?.();
+    }
+    // A later reload must not bring back the conversation last saved for this project.
+    if (workspace) scope.keepDraftProjectRef.current = true;
+    if (home) scope.assignDraftProject(home);
+    setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+    // The column may be coming back from a file tab or a split.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!activeIdRef.current) document.querySelector<HTMLTextAreaElement>("[data-composer-input]")?.focus();
+      }),
+    );
   }
 
   async function openSidebarChat(path: string, id: string) {

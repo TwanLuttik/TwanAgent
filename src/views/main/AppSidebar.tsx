@@ -1,22 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, memo } from "react";
-import { createPortal } from "react-dom";
-import { PortsPill } from "../../components/PortsPill";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, memo } from "react";
 import { Symbol } from "../../components/Symbol";
-import { PopChoice, PopMenu } from "../../components/composer/PopMenu";
 import { headerBarClass, isWindows, WindowButtons } from "../../components/WindowButtons";
-import { isSameProject, nestGroupedProjects, toggleProjectFavorite, type SidebarChatOrder } from "../../lib/all-projects";
-import { projectKey } from "../../lib/core";
-import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
-import { ProjectMark } from "../../components/ProjectMark";
+import { toggleProjectFavorite, type SidebarChatOrder } from "../../lib/all-projects";
+import { tip } from "../../lib/tooltip";
 import type { ProjectGit } from "../../lib/project-git";
-import { useProjectGroups } from "../../lib/project-groups";
 import type { GitWorktree } from "../../lib/tauri.ts";
 import type { TodoBadge } from "../../lib/todo";
-import { PROJECT_PATHS_EVENT, SIDEBAR_DEFAULT, loadProjectFavorites, loadSidebarChatOrder, loadSidebarFocus, saveProjectFavorites, saveSidebarChatOrder, saveSidebarFocus, saveSidebarWidth } from "../../lib/prefs";
+import { PROJECT_PATHS_EVENT, SIDEBAR_DEFAULT, loadProjectFavorites, loadSidebarChatOrder, saveProjectFavorites, saveSidebarChatOrder, saveSidebarWidth } from "../../lib/prefs";
 import type { ConversationSummary } from "../../lib/tauri";
-import { ProjectFocusButton } from "./ProjectFocusButton";
-import { useMainSlice, useSidebar } from "./context";
+import { useMainSlice } from "./context";
 import { ProjectsNav } from "./ProjectsNav";
+import { RAIL_WIDTH } from "./SidebarRail";
 
 export const AppSidebar = memo(function AppSidebar() {
   const {
@@ -33,9 +27,8 @@ export const AppSidebar = memo(function AppSidebar() {
     sidebarWidth,
     sidebarCollapsed,
     setSidebarCollapsed,
-    workspace,
   } = useMainSlice(
-    ["showServers", "sidebarDragging", "sidebarWidth", "sidebarCollapsed", "workspace"],
+    ["showServers", "sidebarDragging", "sidebarWidth", "sidebarCollapsed"],
     ["closeServers", "onSidebarResizeStart", "openFolder", "openServers", "setSidebarWidth", "openSettings", "openUsage", "openDocs", "setSidebarCollapsed"],
   );
   const [usageHover, setUsageHover] = useState(false);
@@ -44,12 +37,6 @@ export const AppSidebar = memo(function AppSidebar() {
     setChatOrder(next);
     saveSidebarChatOrder(next);
   }, []);
-  const [focusPath, setFocusPath] = useState(loadSidebarFocus);
-  const chooseFocus = useCallback((path: string) => {
-    setFocusPath(path);
-    saveSidebarFocus(path);
-  }, []);
-  const focusedWorkspace = useRef(workspace);
   const sidebarRef = useRef<HTMLElement>(null);
   // Rows are clicked, not tabbed. A focused control is what WKWebView paints as a selection bar.
   useLayoutEffect(() => {
@@ -74,23 +61,10 @@ export const AppSidebar = memo(function AppSidebar() {
     observer.observe(root, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, []);
-  // A tab from another project opens that project. The sidebar filter has to
-  // follow, or the highlight stays on the project that was focused before.
-  useEffect(() => {
-    if (isSameProject(focusedWorkspace.current, workspace)) return;
-    focusedWorkspace.current = workspace;
-    if (!workspace) return;
-    setFocusPath((current) => {
-      if (!current || isSameProject(current, workspace)) return current;
-      saveSidebarFocus(workspace);
-      return workspace;
-    });
-  }, [workspace]);
   const [favoritePaths, setFavoritePaths] = useState(loadProjectFavorites);
   useEffect(() => {
     const refresh = () => {
       setFavoritePaths(loadProjectFavorites());
-      setFocusPath(loadSidebarFocus());
     };
     window.addEventListener(PROJECT_PATHS_EVENT, refresh);
     return () => window.removeEventListener(PROJECT_PATHS_EVENT, refresh);
@@ -109,14 +83,15 @@ export const AppSidebar = memo(function AppSidebar() {
   const [todoByChat, setTodoByChat] = useState<Record<string, TodoBadge>>({});
 
   const collapsed = sidebarCollapsed;
+  const [railHost, setRailHost] = useState<HTMLDivElement | null>(null);
 
   return (
     <aside
       ref={sidebarRef}
       className={`relative flex shrink-0 flex-col overflow-hidden bg-transparent ${collapsed ? "z-10" : "z-0"} ${sidebarDragging ? "" : "transition-[width] duration-200 ease-out"}`}
-      style={{ width: collapsed ? 44 : sidebarWidth }}
+      style={{ width: collapsed ? RAIL_WIDTH : sidebarWidth }}
     >
-      {collapsed ? <CollapsedRail /> : null}
+      {collapsed ? <div ref={setRailHost} className="absolute inset-0 z-30" /> : null}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -138,44 +113,12 @@ export const AppSidebar = memo(function AppSidebar() {
         />
       </div>
       <div className={collapsed ? "hidden" : "contents"}>
-      <div className={`relative z-30 flex shrink-0 items-center ${headerBarClass()}`} data-tauri-drag-region>
+      <div data-tip-group="bottom" className={`relative z-30 flex shrink-0 items-center gap-0.5 pr-2 ${headerBarClass()}`} data-tauri-drag-region>
         {isWindows() ? null : <WindowButtons />}
-        <SidebarOrderButton order={chatOrder} onChange={chooseChatOrder} />
-        <div className="min-w-0 flex-1" data-tauri-drag-region />
-        <ProjectFocusButton
-          focusPath={focusPath}
-          onFocus={chooseFocus}
-          hidden={collapsed}
-          favoritePaths={favoritePaths}
-          onToggleFavorite={toggleFavorite}
-        />
-        <PanelToggle
-          label="Hide sidebar"
-          icon="sidebar.left"
-          pressed
-          onClick={() => setSidebarCollapsed(true)}
-        />
-        <button
-          type="button"
-          aria-label="Servers"
-          aria-pressed={showServers}
-          title="Servers"
-          onClick={showServers ? closeServers : openServers}
-          className={`flex size-7 items-center justify-center rounded-[6px] hover:bg-wash ${
-            showServers ? "bg-wash-strong text-ink" : "text-ink"
-          }`}
-        >
-          <Symbol name="server.rack" className="size-3.5" />
-        </button>
-        <button
-          type="button"
-          aria-label="Open project"
-          title="Open project"
-          onClick={openFolder}
-          className="mr-2 flex size-7 items-center justify-center rounded-[6px] text-ink hover:bg-wash"
-        >
-          <Symbol name="plus" className="size-3.5" />
-        </button>
+        <HeaderButton label="Hide sidebar" icon="sidebar.left" onClick={() => setSidebarCollapsed(true)} className={isWindows() ? "ml-2" : ""} />
+        <div className="h-full min-w-0 flex-1" data-tauri-drag-region />
+        <HeaderButton label="Servers" icon="server.rack" on={showServers} onClick={showServers ? closeServers : openServers} />
+        <HeaderButton label="Add project" icon="folder.badge.plus" onClick={openFolder} />
       </div>
       <div className="relative z-10 flex min-h-0 flex-1 flex-col">
         <ProjectsNav
@@ -194,10 +137,12 @@ export const AppSidebar = memo(function AppSidebar() {
           openSettings={openSettings}
           openUsage={openUsage}
           openDocs={openDocs}
-          focusPath={focusPath}
           chatOrder={chatOrder}
+          onChatOrder={chooseChatOrder}
           favoritePaths={favoritePaths}
           onToggleFavorite={toggleFavorite}
+          railHost={collapsed ? railHost : null}
+          onExpand={() => setSidebarCollapsed(false)}
         />
       </div>
       </div>
@@ -205,135 +150,31 @@ export const AppSidebar = memo(function AppSidebar() {
   );
 });
 
-function CollapsedRail() {
-  const { allProjectGroups, openProjectFromSidebar, workspace } = useSidebar();
-  const projectGroups = useProjectGroups();
-  const railGroups = nestGroupedProjects(allProjectGroups, projectGroups).top;
-  const logoRefresh = useSyncExternalStore(subscribeFileRefresh, fileRefreshRevision, fileRefreshRevision);
-  const [tip, setTip] = useState<{ name: string; top: number; left: number } | null>(null);
-  return (
-    <div className="absolute inset-0 z-30 flex flex-col">
-      <div className="h-11 shrink-0" />
-      <div className="no-scrollbar flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-auto px-1 pb-2">
-        {railGroups.map((group) => {
-          const current = isSameProject(group.path, workspace);
-          return (
-            <button
-              key={projectKey(group.path)}
-              type="button"
-              aria-label={group.name}
-              aria-current={current ? "true" : undefined}
-              onClick={() => openProjectFromSidebar(group.path)}
-              onMouseEnter={(event) => {
-                const box = event.currentTarget.getBoundingClientRect();
-                setTip({ name: group.name, top: box.top + box.height / 2, left: box.right + 10 });
-              }}
-              onMouseLeave={() => setTip((current) => (current?.name === group.name ? null : current))}
-              className={`flex size-8 items-center justify-center rounded-[8px] ${
-                current ? "bg-wash-strong text-accent" : "text-muted hover:bg-wash hover:text-ink"
-              }`}
-            >
-              <ProjectMark
-                path={group.path}
-                remote={Boolean(group.remote)}
-                refresh={logoRefresh}
-                active={current}
-                className="size-4"
-              />
-            </button>
-          );
-        })}
-      </div>
-      <div className="flex shrink-0 justify-center pb-2">
-        <PortsPill variant="rail" />
-      </div>
-      {tip
-        ? createPortal(
-            <span
-              role="tooltip"
-              className="rail-tip pointer-events-none fixed z-50 -translate-y-1/2 rounded-md border border-line/25 bg-canvas px-2 py-1 text-[12px] whitespace-nowrap text-ink shadow-card"
-              style={{ top: tip.top, left: tip.left }}
-            >
-              {tip.name}
-            </span>,
-            document.body,
-          )
-        : null}
-    </div>
-  );
-}
-
-function SidebarOrderButton({
-  order,
-  onChange,
-}: {
-  order: SidebarChatOrder;
-  onChange: (next: SidebarChatOrder) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const finished = order === "finished";
-  return (
-    <>
-      <button
-        ref={buttonRef}
-        type="button"
-        aria-label="Chat order"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title="Chat order"
-        onClick={() => setOpen((value) => !value)}
-        className={`flex size-7 items-center justify-center rounded-[6px] hover:bg-wash ${
-          finished ? "text-accent" : "text-ink"
-        }`}
-      >
-        <Symbol name="ellipsis" className="size-3.5" />
-      </button>
-      <PopMenu open={open} anchor={buttonRef} label="Chat order" width={200} onClose={() => setOpen(false)}>
-        {(
-          [
-            ["manual", "Manual order"],
-            ["finished", "Newest finished"],
-          ] as const
-        ).map(([value, label]) => (
-          <PopChoice
-            key={value}
-            label={label}
-            selected={order === value}
-            onPick={() => {
-              onChange(value);
-              setOpen(false);
-            }}
-          />
-        ))}
-      </PopMenu>
-    </>
-  );
-}
-
-function PanelToggle({
+function HeaderButton({
   label,
   icon,
-  pressed = false,
+  on,
   onClick,
+  className = "",
 }: {
   label: string;
-  icon: "sidebar.left" | "sidebar.right";
-  pressed?: boolean;
+  icon: string;
+  on?: boolean;
   onClick: () => void;
+  className?: string;
 }) {
   return (
     <button
       type="button"
       aria-label={label}
-      aria-pressed={pressed}
-      title={label}
+      aria-pressed={on}
+      {...tip(label)}
       onClick={onClick}
-      className={`flex size-7 items-center justify-center rounded-[6px] hover:bg-wash ${
-        pressed ? "text-ink" : "text-muted hover:text-ink"
-      }`}
+      className={`flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] transition-colors duration-150 ${
+        on ? "bg-wash-strong text-ink" : "text-muted hover:bg-wash hover:text-ink"
+      } ${className}`}
     >
-      <Symbol name={icon} className="size-3.5" />
+      <Symbol name={icon} className="size-4" />
     </button>
   );
 }

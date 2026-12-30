@@ -72,6 +72,26 @@ export function captainAvatarInk(
   return [...base, 255];
 }
 
+/** WCAG relative luminance. */
+export function relativeLuminance(color: RGB): number {
+  const [r, g, b] = color.map((part) => {
+    const c = part / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** The fill behind your messages to this captain. Light colors deepen until white text reads on them. */
+export function captainBubbleFill(color: CaptainAvatarColor): [number, number, number] {
+  const base = mix(color.from, color.to, 0.3);
+  let fill = base;
+  // 0.183 keeps white text at 4.5:1.
+  for (let step = 1; step <= 50 && relativeLuminance(fill) > 0.183; step++) {
+    fill = mix(base, [0, 0, 0], step * 0.02);
+  }
+  return [fill[0], fill[1], fill[2]];
+}
+
 function rgb(color: RGB): string {
   return `rgb(${color[0]} ${color[1]} ${color[2]})`;
 }

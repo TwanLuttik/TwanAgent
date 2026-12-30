@@ -90,8 +90,8 @@ export function Composer({
   onPlanMode,
   autoFocus,
   compact,
+  inline = false,
   tall = false,
-  thread = false,
   usage,
   usageWindow,
   images = [],
@@ -162,16 +162,16 @@ export function Composer({
   onPlanMode?: (mode: "off" | "pending" | "on") => void;
   autoFocus?: boolean;
   compact?: boolean;
+  /** A single messaging row. Model and permission chips open from a button. */
+  inline?: boolean;
   /** Taller empty field. Only the new-chat composer uses this. */
   tall?: boolean;
-  /** The new-thread modal. The card is the frame, so the field stays open and quiet. */
-  thread?: boolean;
   usage?: ChatUsage | null;
   usageWindow?: number;
   images?: ChatImage[];
   onImages?: (images: ChatImage[]) => void;
   onAddImages?: (files: File[]) => void;
-  /** Opens the system image picker. The hidden file input is only a fallback. */
+  /** Opens the system image picker. */
   onPickImages?: () => void;
   mentionFiles?: MentionFile[];
   pastes?: PasteBlock[];
@@ -191,7 +191,6 @@ export function Composer({
   const permissionMode = parsePermissionMode(permission);
   const box = useRef<HTMLFormElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
-  const files = useRef<HTMLInputElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const micRef = useRef<HTMLButtonElement>(null);
   const [usageHover, setUsageHover] = useState(false);
@@ -451,8 +450,7 @@ export function Composer({
   }
 
   function pickImages() {
-    if (onPickImages) onPickImages();
-    else files.current?.click();
+    onPickImages?.();
   }
 
   function acceptsFileDrag(ev: DragEvent<HTMLDivElement>): boolean {
@@ -492,6 +490,8 @@ export function Composer({
   }
 
   const draftLenRef = useRef(draft.length);
+  const laidInline = useRef(inline);
+  const [chipsOpen, setChipsOpen] = useState(false);
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
@@ -514,14 +514,16 @@ export function Composer({
         scrollHeight: node.scrollHeight,
         lineHeight: line,
         paddingY,
-        max: thread ? Math.round(line * 8 + paddingY) : tall ? Math.max(max, Math.round(line * 3 + paddingY)) : max,
-        min: thread ? Math.round(line * 6 + paddingY) : tall ? Math.round(line * 3 + paddingY) : 0,
+        max: tall ? Math.max(max, Math.round(line * 3 + paddingY)) : max,
+        min: tall ? Math.round(line * 3 + paddingY) : 0,
       });
       const height = `${next}px`;
       if (node.style.height !== height) node.style.height = height;
     }
 
-    fit(shouldRemeasureComposer(prevLen, draft.length, false));
+    const relaid = laidInline.current !== inline;
+    laidInline.current = inline;
+    fit(shouldRemeasureComposer(prevLen, draft.length, false) || relaid);
     const host = box.current;
     if (!host || typeof ResizeObserver === "undefined") return;
     let width = host.getBoundingClientRect().width;
@@ -533,7 +535,7 @@ export function Composer({
     });
     ro.observe(host);
     return () => ro.disconnect();
-  }, [draft, compact, tall, thread]);
+  }, [draft, compact, inline, tall]);
 
   function placeMentionCursor(cursor: number) {
     setCursor(cursor);
@@ -637,16 +639,98 @@ export function Composer({
     }
   }
 
+  const empty = inline && !canSend && !draft.trim();
+  const micLeads = empty && ready && !busy && Boolean(onDictate);
+  const idleStop = empty && busy && Boolean(onStop);
+  // Keep the chips in view while they explain something, such as a missing sign-in.
+  const pinnedChips = chipsOpen || !ready || (Boolean(onPlanMode) && (planMode ?? "off") !== "off");
+  const addButton = (
+    <button
+      type="button"
+      aria-label="Add photos"
+      title="Add photos"
+      onClick={pickImages}
+      className={`${composerIconClass} ${
+        inline ? "bg-wash-strong text-ink/80 hover:bg-ink/15 hover:text-ink" : "text-muted hover:bg-wash hover:text-ink"
+      }`}
+    >
+      <Symbol name="plus" className="size-3.5" />
+    </button>
+  );
+  const chips = (
+    <>
+      <ModelSelect
+        models={ordered}
+        value={model}
+        onChange={onModel}
+        lockedProviders={lockedProviders}
+        onAccountsChange={onAccountsChange}
+        accountId={accountId}
+        onAccount={onAccount}
+      />
+      {isOpenAiModel(model) ? (
+        <ChipSelect
+          label={openaiSpeedLabel(speed)}
+          title="Speed"
+          items={openaiSpeedsFor(model)}
+          value={speed}
+          onChange={(id) => {
+            const next = openaiSpeedChoice(model, id);
+            setSpeed(next);
+            saveOpenAiSpeed(next);
+          }}
+        />
+      ) : null}
+      {windows.length > 1 && onContextWindow ? (
+        <ChipSelect
+          label={windowLabel || "Context"}
+          title="Context size"
+          items={windows.map((tokens) => ({
+            id: String(tokens),
+            label: contextWindowLabel(tokens),
+          }))}
+          value={String(contextWindow ?? "")}
+          onChange={(id) => {
+            const tokens = Number(id);
+            if (tokens > 0) onContextWindow(tokens);
+          }}
+        />
+      ) : null}
+      {efforts.length > 0 && (
+        <ChipSelect
+          label={effortLabel}
+          title="Thinking"
+          items={efforts}
+          value={effort}
+          onChange={onEffort}
+        />
+      )}
+      <ChipSelect
+        label={permissionLabel(permissionMode)}
+        title="Permissions"
+        items={[...PERMISSION_MODES]}
+        value={permissionMode}
+        onChange={onPermission}
+      />
+      {onPlanMode ? (
+        <PlanToggle
+          mode={planMode ?? "off"}
+          busy={busy}
+          onToggle={() => {
+            if ((planMode ?? "off") === "off") onPlanMode(busy ? "on" : "pending");
+            else onPlanMode("off");
+          }}
+        />
+      ) : null}
+    </>
+  );
+
   return (
     <form ref={box} onSubmit={submit} className="relative w-full">
       <CommandDock chatId={commandChatId ?? ""} />
       <div className="relative">
       <div
-        className={`relative box-border outline-none ${
-          thread
-            ? "border-0 bg-transparent shadow-none"
-            : `border-0 ${composerShellClass}`
-        }`}
+        className={`relative box-border outline-none border-0 ${composerShellClass}`}
         data-drag-over={dragOver ? "" : undefined}
         onDragEnter={onDragEnter}
         onDragOver={onDragOver}
@@ -679,7 +763,7 @@ export function Composer({
           <ContextUsageChip usage={usage} windowSize={usageWindow} />
         ) : null}
         {images.length ? (
-          <div className={thread || compact ? "px-4 pt-3" : "px-5 pt-4"}>
+          <div className={compact ? "px-4 pt-3" : "px-5 pt-4"}>
             <PromptImages
               images={images}
               onRemove={
@@ -709,12 +793,14 @@ export function Composer({
           onIndex={setMentionIndex}
           onPick={pickMenuRow}
         />
+        <div className={inline ? "flex items-end gap-1 p-1.5" : "contents"}>
+        {inline ? addButton : null}
         <MentionField
           draft={draft}
           files={mentionFiles}
           projects={mentionProjects}
           compact={compact}
-          thread={thread}
+          inline={inline}
           area={area}
           mirror={mirror}
           placeholder={placeholder}
@@ -736,120 +822,26 @@ export function Composer({
           }}
           onMouseLeave={() => setUsageHover(false)}
         />
-        <div className={`flex items-center gap-0.5 ${thread ? "px-2 pb-2.5" : "px-2 pb-2"}`}>
-          {thread ? (
-            <>
-              <input
-                ref={files}
-                type="file"
-                accept="image/*"
-                multiple
-                className="hidden"
-                onChange={(event) => {
-                  const picked = Array.from(event.target.files ?? []);
-                  event.target.value = "";
-                  if (picked.length) takeImageFiles(picked);
-                }}
-              />
-              <button
-                type="button"
-                aria-label="Add photos"
-                title="Add photos"
-                onClick={pickImages}
-                className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
-              >
-                <Symbol name="plus" className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Add context"
-                title="Add context"
-                onClick={() => onDraft(`${draft}${draft && !draft.endsWith(" ") ? " " : ""}@`)}
-                className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink"
-              >
-                <Symbol name="at" className="size-3.5" />
-              </button>
-              {onRunServer ? <ServerSelect value={runServer} onChange={onRunServer} /> : null}
-              <div className="min-w-0 flex-1" />
-            </>
-          ) : (
+        <div className={inline ? "flex shrink-0 items-center gap-0.5" : "flex items-center gap-0.5 px-2 pb-2"}>
+          {inline ? (
             <button
               type="button"
-              aria-label="Add photos"
-              title="Add photos"
-              onClick={pickImages}
-              className={`${composerIconClass} text-muted hover:bg-wash hover:text-ink`}
+              aria-label="Model and permissions"
+              aria-expanded={pinnedChips}
+              title={`${selected?.name?.trim() || model || "Model"} · ${permissionLabel(permissionMode)}`}
+              onClick={() => setChipsOpen((open) => !open)}
+              className={`${composerIconClass} ${pinnedChips ? "bg-wash text-ink" : "text-muted hover:bg-wash hover:text-ink"}`}
             >
-              <Symbol name="plus" className="size-3.5" />
+              <Symbol name="slider.horizontal.3" className="size-3.5" />
             </button>
+          ) : (
+            <>
+              {addButton}
+              {chips}
+            </>
           )}
-          <ModelSelect
-            models={ordered}
-            value={model}
-            onChange={onModel}
-            lockedProviders={lockedProviders}
-            onAccountsChange={onAccountsChange}
-            accountId={accountId}
-            onAccount={onAccount}
-          />
-          {!thread && isOpenAiModel(model) ? (
-            <ChipSelect
-              label={openaiSpeedLabel(speed)}
-              title="Speed"
-              items={openaiSpeedsFor(model)}
-              value={speed}
-              onChange={(id) => {
-                const next = openaiSpeedChoice(model, id);
-                setSpeed(next);
-                saveOpenAiSpeed(next);
-              }}
-            />
-          ) : null}
-          {!thread && windows.length > 1 && onContextWindow ? (
-            <ChipSelect
-              label={windowLabel || "Context"}
-              title="Context size"
-              items={windows.map((tokens) => ({
-                id: String(tokens),
-                label: contextWindowLabel(tokens),
-              }))}
-              value={String(contextWindow ?? "")}
-              onChange={(id) => {
-                const tokens = Number(id);
-                if (tokens > 0) onContextWindow(tokens);
-              }}
-            />
-          ) : null}
-          {!thread && efforts.length > 0 && (
-            <ChipSelect
-              label={effortLabel}
-              title="Thinking"
-              items={efforts}
-              value={effort}
-              onChange={onEffort}
-            />
-          )}
-          {!thread ? (
-          <ChipSelect
-            label={permissionLabel(permissionMode)}
-            title="Permissions"
-            items={[...PERMISSION_MODES]}
-            value={permissionMode}
-            onChange={onPermission}
-          />
-          ) : null}
-          {!thread && onPlanMode ? (
-            <PlanToggle
-              mode={planMode ?? "off"}
-              busy={busy}
-              onToggle={() => {
-                if ((planMode ?? "off") === "off") onPlanMode(busy ? "on" : "pending");
-                else onPlanMode("off");
-              }}
-            />
-          ) : null}
-          {thread ? null : <div className="min-w-0 flex-1" />}
-          {!showProject && workspace && showWorkspaceName ? (
+          {inline ? null : <div className="min-w-0 flex-1" />}
+          {!inline && !showProject && workspace && showWorkspaceName ? (
             <span
               title={workspace}
               className="pointer-events-none max-w-[9rem] select-none truncate px-1.5 text-[11px] text-muted/80"
@@ -889,11 +881,13 @@ export function Composer({
               disabled={transcribing}
               aria-label={recording ? "Stop dictation" : "Dictate"}
               title={recording ? "Stop dictation" : transcribing ? "Transcribing" : "Dictate. Right-click to choose a microphone."}
-              className={
-                thread
-                  ? "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[8px] bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-60"
-                  : `${composerIconClass} disabled:opacity-60 ${recording ? "bg-accent/15 text-accent" : "text-muted hover:bg-wash hover:text-ink"}`
-              }
+              className={`${composerIconClass} disabled:opacity-60 ${
+                recording
+                  ? "bg-accent/15 text-accent"
+                  : micLeads
+                    ? "ml-0.5 bg-ink text-canvas hover:opacity-85"
+                    : "text-muted hover:bg-wash hover:text-ink"
+              }`}
             >
               <Symbol name={recording ? "mic.fill" : "mic"} className="size-3.5" />
             </button>
@@ -906,7 +900,7 @@ export function Composer({
             onPick={pickMic}
             onClose={() => setMicMenu(false)}
           />
-          {!thread && showProject ? (
+          {showProject ? (
             <ProjectSelect
               workspace={workspace}
               projects={projects}
@@ -926,24 +920,30 @@ export function Composer({
               <Symbol name="stop.fill" className="size-2.5" />
             </button>
           ) : null}
-          {thread ? null : (
+          {micLeads || idleStop ? null : (
           <button
             type="submit"
             disabled={!canSend}
             aria-label={busy ? "Queue" : "Send"}
             title={busy ? "Queue" : "Send"}
-            className={`${composerIconClass} ml-0.5 bg-accent text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_4px_12px_-4px_var(--color-accent)] hover:bg-accent-hover disabled:bg-wash disabled:text-muted/70 disabled:shadow-none`}
+            className={`${composerIconClass} ml-0.5 ${
+              inline
+                ? "bg-ink text-canvas hover:opacity-85"
+                : "bg-accent text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_4px_12px_-4px_var(--color-accent)] hover:bg-accent-hover"
+            } disabled:bg-wash disabled:text-muted/70 disabled:shadow-none disabled:hover:opacity-100`}
           >
             <Symbol name="arrow.up" className="size-3.5" />
           </button>
           )}
         </div>
+        </div>
+        {inline && pinnedChips ? <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">{chips}</div> : null}
       </div>
       {usage && usageWindow && !todosAreOpen(todos) ? (
         <ContextUsageReadout usage={usage} windowSize={usageWindow} expanded={usageHover} />
       ) : null}
       </div>
-      {!thread && (onOpenWorktree || (showServer && onRunServer)) ? (
+      {(onOpenWorktree || (showServer && onRunServer)) ? (
         <div className="mt-1 flex items-center gap-2 px-2.5">
           <div className="min-w-0 flex-1">
             {onOpenWorktree ? (

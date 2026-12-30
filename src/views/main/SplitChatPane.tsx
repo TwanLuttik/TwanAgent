@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
+import { DitherBackground } from "../../components/DitherBackground";
 import { insertCompactionEvent } from "../../lib/compact";
 import type { ChatMessage } from "../../lib/core";
 import { getSecondaryLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveText, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
@@ -14,7 +15,7 @@ import { rememberSplitPane, splitGroupForChat, splitPaneCache, subscribeSplitPan
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
 import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
-import { CaptainChannel } from "../../components/CaptainChannel";
+import { CaptainChannel, CaptainHeader } from "../../components/CaptainChannel";
 import { CaptainLive } from "./CaptainConversation";
 import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
@@ -112,6 +113,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     savePendingEdit,
     send,
     stickToBottom,
+    tabHomes,
     tabItems,
     workspace,
   } = useMain();
@@ -160,7 +162,9 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   const streamEmpty = useSecondaryLiveStreamEmpty();
   const activeRunning = chatHasRunningTurn(runningTurns, chatId);
   const queued = pendingForChat(pendingByChat, chatId);
-  const centered = !loading && messages.length === 0 && !activeRunning && queued.length === 0 && streamEmpty;
+  const captainRow = conversations.find((row: { id: string; title?: string; kind?: string | null }) => row.id === chatId);
+  const captain = captainRow?.kind === "captain";
+  const centered = !captain && !loading && messages.length === 0 && !activeRunning && queued.length === 0 && streamEmpty;
   const paneModel = active
     ? model
     : conversations.find((row: { id: string; model?: string | null }) => row.id === chatId)?.model?.trim() || model;
@@ -236,6 +240,22 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
+      <DitherBackground
+        show={
+          centered &&
+          !subagentParent &&
+          conversations.find((row: { id: string; kind?: string | null }) => row.id === chatId)?.kind !== "captain"
+        }
+      />
+      {captain ? (
+        <CaptainHeader
+          chatId={chatId}
+          title={captainRow?.title ?? ""}
+          home={tabHomes?.[chatId] || workspace || ""}
+          running={activeRunning}
+          tight
+        />
+      ) : null}
       {fileDrag === chatId ? <DropImagesHint /> : null}
       {subagentParent ? (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-30">
@@ -250,18 +270,19 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       ) : null}
       <div
         ref={scroller}
-        className={`chat-scroll chat-fade no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none] ${subagentParent ? "chat-fade-top" : ""}`}
+        className={`chat-scroll chat-fade no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none] ${captain || subagentParent ? "chat-fade-top" : ""}`}
         data-chat-fade={centered ? undefined : ""}
         style={{ "--chat-pad": `${pad}px` } as CSSProperties}
         onMouseDown={() => {
           if (group) focusSplitPane(group.id, pane as 0 | 1);
         }}
       >
-        <div className={`relative mx-auto w-full min-w-0 max-w-[720px] px-4 ${subagentParent ? "pt-14" : "pt-5"}`}>
-          {conversations.find((row: { id: string; kind?: string | null }) => row.id === chatId)?.kind === "captain" ? (
+        <div className={`relative mx-auto w-full min-w-0 max-w-[720px] px-4 ${captain || subagentParent ? "pt-14" : "pt-5"}`}>
+          {captain ? (
             active ? (
               <CaptainLive
                 chatId={chatId}
+                title={captainRow?.title ?? ""}
                 messages={messages}
                 shell={channelShell(
                   channelItems(messages),
@@ -282,6 +303,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             ) : (
               <SideCaptainChannel
                 chatId={chatId}
+                title={captainRow?.title ?? ""}
                 messages={messages}
                 shell={channelShell(
                   channelItems(messages),

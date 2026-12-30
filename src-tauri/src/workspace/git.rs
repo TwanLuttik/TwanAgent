@@ -37,7 +37,8 @@ pub use pull_request::{
 };
 pub use worktree::{
     external_worktree_root, git_worktree_add, git_worktree_remove, git_worktree_rename,
-    git_worktrees, project_removal, relocate_nested_worktrees, remove_project_worktrees,
+    git_worktrees, project_removal, project_storage, relocate_nested_worktrees,
+    remove_project_worktrees,
     GitWorktreeAdd, ProjectRemoval,
 };
 #[cfg(test)]
@@ -1887,6 +1888,63 @@ bare
         let after = project_removal(&target, &data, &[&projects]);
         assert_eq!(after.worktree_count, 0);
         assert_eq!(after.worktrees, 0);
+    }
+
+    #[test]
+    fn project_storage_splits_repo_data_from_app_data() {
+        let dir = temp_ws();
+        let (repo, target) = owned_repo(&dir);
+        let other = target.root.join("nested/.git");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(repo.join(".git/big.pack"), vec![1u8; 128 * 1024]).unwrap();
+        fs::write(other.join("big.pack"), vec![1u8; 128 * 1024]).unwrap();
+        let linked = git_worktree_add(&target, "feat", true).unwrap().opened;
+        let data = dir.path().join("app-data");
+        let projects = dir.path().join("projects");
+        fs::create_dir_all(&data).unwrap();
+        let saved = target.root.to_string_lossy().into_owned();
+
+        let plain = project_removal(&target, &data, &[&projects]);
+        assert!(plain.breakdown.is_none());
+        let empty = project_storage(&saved, &target, &data, &[&projects]);
+        assert_eq!(empty.project, plain.project);
+        let split = empty.breakdown.unwrap();
+        assert!(
+            split.repo >= empty.project + empty.worktrees + 256 * 1024,
+            "git history is missing from {}",
+            split.repo
+        );
+        assert_eq!((split.chats, split.attachments), (0, 0));
+        assert!(!data.join("dev").exists());
+
+        for (folder, id) in [(&saved, "chat-main"), (&linked, "chat-linked")] {
+            let store = crate::workspace::conv::conv_dir(&data, folder);
+            crate::store::with_conn(&store, |conn| {
+                conn.execute(
+                    "INSERT INTO conversations (id, title, created_at, updated_at, kind, sort_order)
+                     VALUES (?1, 't', 't', 't', 'chat', 0)",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let chats = project_storage(&saved, &target, &data, &[&projects])
+            .breakdown
+            .unwrap()
+            .chats;
+        assert!(chats > 0);
+        for (id, kb) in [("chat-main", 64), ("chat-linked", 64), ("elsewhere", 512)] {
+            let folder = crate::image::attachments_dir(&data).join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("a.png"), vec![1u8; kb * 1024]).unwrap();
+        }
+        let full = project_storage(&saved, &target, &data, &[&projects])
+            .breakdown
+            .unwrap()
+            .attachments;
+        assert!(full >= 128 * 1024, "attachments missing: {full}");
+        assert!(full < 512 * 1024, "foreign attachment counted: {full}");
     }
 
     #[test]

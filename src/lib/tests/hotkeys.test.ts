@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isCloseTabHotkey, isCommandPaletteHotkey, isNewChatHotkey, isSettingsHotkey } from "../hotkeys.ts";
+import { isCloseTabHotkey, isCommandPaletteHotkey, isNewChatDialogHotkey, isNewChatHotkey, isSettingsHotkey } from "../hotkeys.ts";
 
 function key(
   partial: Partial<{
@@ -38,6 +38,20 @@ describe("isNewChatHotkey", () => {
     assert.equal(isNewChatHotkey(key({ metaKey: true, repeat: true }), true), false);
     assert.equal(isNewChatHotkey(key({ metaKey: true, key: "t" }), true), false);
     assert.equal(isNewChatHotkey(key({}), true), false);
+  });
+});
+
+describe("isNewChatDialogHotkey", () => {
+  it("matches ⇧⌘N on macOS and Ctrl+Shift+N elsewhere", () => {
+    assert.equal(isNewChatDialogHotkey(key({ key: "N", metaKey: true, shiftKey: true }), true), true);
+    assert.equal(isNewChatDialogHotkey(key({ key: "N", ctrlKey: true, shiftKey: true }), false), true);
+  });
+
+  it("needs Shift and ignores extras and repeats", () => {
+    assert.equal(isNewChatDialogHotkey(key({ metaKey: true }), true), false);
+    assert.equal(isNewChatDialogHotkey(key({ ctrlKey: true, shiftKey: true }), true), false);
+    assert.equal(isNewChatDialogHotkey(key({ metaKey: true, shiftKey: true, altKey: true }), true), false);
+    assert.equal(isNewChatDialogHotkey(key({ metaKey: true, shiftKey: true, repeat: true }), true), false);
   });
 });
 

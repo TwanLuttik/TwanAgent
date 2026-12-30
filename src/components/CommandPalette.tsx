@@ -11,7 +11,7 @@ import {
   type PaletteMode,
 } from "../lib/command-palette";
 import { fileStructureFiles, fileStructureSignature, publishFileStructure } from "../lib/file-structure";
-import { isCommandPaletteHotkey } from "../lib/hotkeys";
+import { isCommandPaletteHotkey, OPEN_COMMAND_PALETTE_EVENT } from "../lib/hotkeys";
 import { folderName } from "../lib/project-rows";
 import { formatRelativeAge } from "../lib/relative-time";
 import { isSameProject } from "../lib/all-projects";
@@ -77,6 +77,9 @@ export function CommandPalette() {
         setOpen(false);
         return;
       }
+      show();
+    }
+    function show() {
       setQuery("");
       setMode("browse");
       setActive(0);
@@ -84,7 +87,11 @@ export function CommandPalette() {
       setOpen(true);
     }
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, show);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, show);
+    };
   }, []);
 
   useEffect(() => {

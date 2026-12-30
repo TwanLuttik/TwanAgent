@@ -744,10 +744,10 @@ function rememberPlan(chatId: string, plan: GrokPlan) {
 }
 
 function pickPlanMode(mode: "off" | "pending" | "on", chatId = activeIdRef.current) {
-  const modelId = chatId === activeIdRef.current
+  const modelId = !chatId || chatId === NEW_THREAD_DRAFT || chatId === activeIdRef.current
     ? modelRef.current
     : conversationsRef.current.find((row) => row.id === chatId)?.model || modelRef.current;
-  if (!chatId || !workspace || !providerProfile(modelId).planMode) return;
+  if (!workspace || !providerProfile(modelId).planMode) return;
   const running = chatShouldQueue(turnsRef.current, chatId);
   const state: PlanModeState =
     mode === "on"
@@ -758,6 +758,14 @@ function pickPlanMode(mode: "off" | "pending" | "on", chatId = activeIdRef.curre
           ? "ExitPending"
           : "Inactive";
   const current = planForChat(chatId);
+  if (!chatId || chatId === NEW_THREAD_DRAFT) {
+    // There is no conversation to store this on yet. Sending moves it to the new one.
+    if (mode === "off") {
+      planByChatRef.current.delete(chatId);
+      onPlanChange?.();
+    } else rememberPlan(chatId, { ...current, found: true, state: "Pending", awaitingApproval: false });
+    return;
+  }
   rememberPlan(chatId, { ...current, found: true, state, awaitingApproval: false });
   void api.grokPlanSet(workspace, chatId, state, false).then((row) => {
     rememberPlan(chatId, grokPlanFromPayload(row));
@@ -768,6 +776,12 @@ function pickPlanMode(mode: "off" | "pending" | "on", chatId = activeIdRef.curre
 
 function pickPermission(id: string, chatId = activeIdRef.current) {
   const next = parsePermissionMode(id);
+  if (chatId === NEW_THREAD_DRAFT) {
+    // A choice for the next chat leaves approvals waiting in other chats alone.
+    setPermission(next);
+    savePermission(next);
+    return;
+  }
   if (!chatId || chatId === activeIdRef.current) {
     setPermission(next);
     savePermission(next);
@@ -1466,6 +1480,12 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
         setFlash({ kind: "err", text: e instanceof Error ? e.message : String(e) });
         return;
       }
+    }
+    const pendingPlanKey = imageKey === NEW_THREAD_DRAFT ? NEW_THREAD_DRAFT : "";
+    const pendingPlan = planByChatRef.current.get(pendingPlanKey);
+    if (pendingPlan) {
+      planByChatRef.current.delete(pendingPlanKey);
+      if (providerProfile(chosenModel).planMode) rememberPlan(id, pendingPlan);
     }
     const carried = hostedCopy ? [] : conversationsRef.current;
     conversationsRef.current = [created, ...carried.filter((row) => row.id !== id)];

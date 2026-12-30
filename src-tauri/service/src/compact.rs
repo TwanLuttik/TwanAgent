@@ -217,8 +217,13 @@ pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
 }
 
 /// Claude checks that earlier turns come back byte for byte, so its history is never shortened.
+/// Grok's is not shortened either. It copied every shortened form: the placeholder, the
+/// `omitted` flag, and calls with only a path. Path-only calls were followed by malformed
+/// writes and rounds that ran to the output cap without a reply. Whole calls also keep
+/// the cached prefix stable. Compaction still bounds the prompt.
 pub fn history_is_append_only(model: &str) -> bool {
     crate::providers::anthropic::is_claude_model(model)
+        || crate::providers::find(model) == crate::providers::ProviderId::Xai
 }
 
 const LATEST_REQUEST: &str = "This is a new request. Answer it. Do not continue an earlier task, and do not call tools for an earlier task, unless this message asks you to.";
@@ -1041,6 +1046,8 @@ mod tests {
         assert!(!shortened.contains("fn a()"), "{shortened}");
         assert!(!shortened.contains("omitted"), "{shortened}");
         assert!(history_is_append_only("claude-opus-5-5"));
-        assert!(!history_is_append_only("grok-4.6"));
+        assert!(history_is_append_only("grok-4.6"));
+        assert!(history_is_append_only("grok-4.8"));
+        assert!(!history_is_append_only("gpt-6.1-sol"));
     }
 }

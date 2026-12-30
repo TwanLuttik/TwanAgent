@@ -146,27 +146,178 @@ body {
   background: var(--color-sidebar);
 }
 
+/* Captain conversation. Soft fills without borders. The feed sits on the window
+   background, so the fills are tints rather than solid surfaces. */
+.channel-mark + * {
+  margin-top: 0;
+}
+.channel-feed {
+  --bubble-fill: color-mix(in srgb, var(--color-ink) 11%, transparent);
+  --bubble-hover: color-mix(in srgb, var(--color-ink) 15%, transparent);
+  --bubble-well: color-mix(in srgb, var(--color-canvas) 60%, transparent);
+  --bubble-edge: color-mix(in srgb, var(--color-ink) 12%, transparent);
+}
+html[data-theme-mode="light"] .channel-feed {
+  --bubble-fill: color-mix(in srgb, var(--color-ink) 7%, transparent);
+  --bubble-hover: color-mix(in srgb, var(--color-ink) 11%, transparent);
+  --bubble-well: color-mix(in srgb, var(--color-panel) 80%, transparent);
+}
+.channel-bubble {
+  --r: calc(18px * var(--ui-radius));
+  --r-join: calc(6px * var(--ui-radius));
+  width: fit-content;
+  max-width: 100%;
+  padding: 8px 13px;
+  border-radius: var(--r);
+  background: var(--bubble-fill);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+/* The gutter holds the hover actions. */
+.channel-post > .channel-bubble {
+  max-width: calc(100% - 6rem);
+  flex-shrink: 0;
+}
+/* Stacked bubbles meet with tighter corners on the speaker's side. */
+.channel-bubble[data-prev] { border-top-left-radius: var(--r-join); }
+.channel-bubble[data-next] { border-bottom-left-radius: var(--r-join); }
+.channel-bubble[data-mine] {
+  background: var(--bubble-mine, var(--color-accent));
+  color: #fff;
+}
+.channel-bubble[data-mine] a {
+  color: inherit;
+  text-decoration-color: rgb(255 255 255 / 0.6);
+}
+.channel-bubble[data-mine][data-prev] { border-top-left-radius: var(--r); border-top-right-radius: var(--r-join); }
+.channel-bubble[data-mine][data-next] { border-bottom-left-radius: var(--r); border-bottom-right-radius: var(--r-join); }
+.channel-bubble[data-mine] ::selection {
+  background: rgb(255 255 255 / 0.3);
+}
+.channel-bubble[role="button"] {
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+.channel-bubble[role="button"]:hover {
+  background: var(--bubble-hover);
+}
+/* Questions, approvals, and teammate work read as cards. */
+.channel-card {
+  padding: 12px 14px;
+  min-width: min(70%, 16rem);
+  --r: calc(16px * var(--ui-radius));
+  background: color-mix(in srgb, var(--color-ink) 5%, transparent);
+  box-shadow: inset 0 0 0 1px var(--bubble-edge);
+}
+html[data-theme-mode="light"] .channel-card {
+  background: color-mix(in srgb, var(--color-panel) 85%, transparent);
+  box-shadow: inset 0 0 0 1px var(--bubble-edge), 0 2px 8px -4px rgb(0 0 0 / 0.12);
+}
+.channel-card[role="button"]:hover {
+  background: color-mix(in srgb, var(--color-ink) 9%, transparent);
+}
+html[data-theme-mode="light"] .channel-card[role="button"]:hover {
+  background: color-mix(in srgb, var(--color-ink) 4%, var(--color-panel));
+}
+.channel-pill {
+  min-height: 28px;
+  padding: 4px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-weight: 500;
+  text-align: left;
+  background: var(--bubble-fill, var(--color-wash-strong));
+  color: var(--color-ink);
+  transition: background-color 150ms ease, opacity 150ms ease, color 150ms ease;
+}
+.channel-pill:hover {
+  background: var(--bubble-hover, var(--color-wash-strong));
+}
+.channel-pill[data-solid] {
+  background: var(--color-ink);
+  color: var(--color-canvas);
+}
+.channel-pill[data-solid]:hover {
+  opacity: 0.85;
+}
 /* Inline code sits on the channel bubble, so it cannot reuse that same fill. */
 .channel-bubble :not(pre) > code {
   background: var(--color-wash-strong);
 }
 .channel-bubble pre {
-  background: var(--color-canvas);
-  border-radius: 14px;
+  background: var(--bubble-well);
+  border-radius: calc(10px * var(--ui-radius));
 }
-.channel-bubble p {
-  margin-block: 0.8rem;
+.channel-bubble blockquote,
+.channel-bubble hr,
+.channel-bubble tr {
+  border-color: var(--bubble-edge);
 }
-.channel-bubble p:first-child {
-  margin-top: 0;
+.channel-bubble thead {
+  background: transparent;
 }
-.channel-bubble p:last-child {
-  margin-bottom: 0;
+.channel-bubble img {
+  border-radius: calc(12px * var(--ui-radius));
 }
 .channel-bubble .overflow-x-auto {
   border-color: transparent;
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--color-canvas) 55%, transparent);
+  border-radius: calc(10px * var(--ui-radius));
+  background: var(--bubble-well);
+}
+
+/* The captain's name floats over the feed. */
+.channel-header {
+  background: color-mix(in srgb, color-mix(in srgb, var(--color-ink) 7%, var(--color-canvas)) 82%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 9%, transparent),
+    0 6px 18px -8px rgb(0 0 0 / 0.5);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
+}
+.channel-header:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+.channel-header:hover {
+  background: color-mix(in srgb, var(--color-ink) 12%, var(--color-canvas));
+}
+html[data-theme-mode="light"] .channel-header {
+  background: color-mix(in srgb, var(--color-panel) 85%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 8%, transparent),
+    0 4px 14px -6px rgb(0 0 0 / 0.18);
+}
+html[data-theme-mode="light"] .channel-header:hover {
+  background: color-mix(in srgb, var(--color-ink) 5%, var(--color-panel));
+}
+/* An open MCP or Skills card takes the row. */
+:has(> div > .chat-docks > [data-dock-open]) > .channel-header-row {
+  visibility: hidden;
+}
+.channel-working {
+  background: linear-gradient(90deg, var(--color-muted) 35%, var(--color-ink) 50%, var(--color-muted) 65%) 100% 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: channel-working 2.4s linear infinite;
+}
+@keyframes channel-working {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+.channel-enter {
+  animation: channel-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes channel-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .channel-enter { animation: none; }
+  .channel-working {
+    animation: none;
+    background: none;
+    color: var(--color-muted);
+  }
 }
 
 /* Composer. A frosted pane that the transcript scrolls under.
@@ -219,6 +370,25 @@ body {
 .composer-shell[data-drag-over] {
   --composer-edge: color-mix(in srgb, var(--color-accent) 60%, transparent);
 }
+/* The floating composer sits over chat text, so it is opaque and casts further. */
+.new-thread-dialog .composer-shell {
+  --composer-fill: var(--composer-solid);
+}
+.new-thread-dialog .composer-shell::before {
+  box-shadow:
+    inset 0 0 0 1px var(--composer-edge),
+    inset 0 1px 0 0.5px var(--composer-glint),
+    0 24px 70px -20px rgb(0 0 0 / 0.55),
+    0 1px 3px rgb(0 0 0 / 0.18);
+}
+html[data-theme-mode="light"] .new-thread-dialog .composer-shell::before {
+  box-shadow:
+    inset 0 0 0 1px var(--composer-edge),
+    inset 0 1px 0 0.5px var(--composer-glint),
+    0 20px 60px -20px rgb(0 0 0 / 0.28),
+    0 1px 3px rgb(0 0 0 / 0.06);
+}
+
 .composer-mention {
   background: var(--composer-solid, var(--color-panel));
 }
@@ -727,40 +897,57 @@ textarea.text-transparent::selection {
   cursor: pointer;
 }
 
-.rail-tip {
-  animation: rail-tip 150ms ease-out;
+/* Collapsed sidebar. A project shows its logo, or its initials without one. */
+.rail-raised {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
-
-.focus-menu {
-  animation: focus-menu 120ms ease-out;
+.rail-item {
+  transition: transform 140ms ease-out;
 }
-
-@keyframes focus-menu {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+.rail-item:active {
+  transform: scale(0.95);
 }
-
-@keyframes rail-tip {
-  from {
-    opacity: 0;
-    transform: translate(4px, -50%);
-  }
-  to {
-    opacity: 1;
-    transform: translate(0, -50%);
-  }
+.rail-tile {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(10px * var(--ui-radius));
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  user-select: none;
+  color: color-mix(in srgb, var(--color-ink) 68%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 7%, transparent);
+  transition: background-color 140ms ease-out, color 140ms ease-out;
 }
-
+.rail-item:hover .rail-tile,
+.rail-item-on .rail-tile {
+  color: var(--color-ink);
+  background: color-mix(in srgb, var(--color-ink) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 14%, transparent);
+}
+.rail-tile-logo {
+  overflow: hidden;
+}
+.rail-scroll {
+  --rail-fade: linear-gradient(to bottom, transparent, #000 6px, #000 calc(100% - 16px), transparent);
+  -webkit-mask-image: var(--rail-fade);
+  mask-image: var(--rail-fade);
+}
+.rail-card[data-glide] {
+  transition: translate 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.rail-card[data-glide] .rail-card-surface {
+  transition: height 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 @media (prefers-reduced-motion: reduce) {
-  .rail-tip,
-  .focus-menu {
-    animation: none;
+  .rail-card[data-glide],
+  .rail-card[data-glide] .rail-card-surface,
+  .app-tip {
+    transition: none;
   }
 }
 
@@ -770,83 +957,6 @@ textarea.text-transparent::selection {
   [data-pane-sliding] {
     transition: none !important;
   }
-}
-
-.sidebar-space {
-  pointer-events: none;
-  position: absolute;
-  top: 0;
-  left: 0;
-  /* Behind the sidebar. A positive layer painted over the window buttons and faded them. */
-  z-index: -1;
-  width: 500px;
-  height: 26rem;
-  overflow: hidden;
-}
-
-html[data-space-corner="off"] .sidebar-space {
-  display: none;
-}
-
-.sidebar-space-art,
-.sidebar-space-dots {
-  position: absolute;
-  top: 0;
-  left: 0;
-}
-
-.sidebar-space-art {
-  width: 360px;
-  height: 26rem;
-  background-position: top left;
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
-  opacity: 0.3;
-}
-
-.sidebar-space-scene {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 600px;
-  max-width: none;
-  height: auto;
-  aspect-ratio: auto;
-  opacity: 0.42;
-}
-
-.sidebar-space-dots {
-  inset: 0;
-}
-
-.sidebar-space-dots {
-  background-image:
-    radial-gradient(circle, rgb(255 255 255 / 0.5) 0.55px, transparent 0.7px),
-    radial-gradient(circle, rgb(255 255 255 / 0.18) 0.8px, transparent 0.95px);
-  background-position: 0 0, 1.75px 1.75px;
-  background-size: 3.25px 3.25px, 7px 7px;
-  opacity: 0.38;
-}
-
-html[data-theme-mode="dark"] .sidebar-space-art {
-  mix-blend-mode: screen;
-  opacity: 0.32;
-}
-
-html[data-theme-mode="light"] .sidebar-space-art {
-  mix-blend-mode: multiply;
-  opacity: 0.12;
-}
-
-html[data-theme-mode="light"] .sidebar-space-scene {
-  opacity: 0.26;
-}
-
-html[data-theme-mode="light"] .sidebar-space-dots {
-  background-image:
-    radial-gradient(circle, rgb(40 28 70 / 0.45) 0.55px, transparent 0.7px),
-    radial-gradient(circle, rgb(40 28 70 / 0.16) 0.8px, transparent 0.95px);
-  opacity: 0.28;
 }
 
 .usage-cell {
@@ -1015,16 +1125,61 @@ html[data-theme-mode="light"] .model-mark-xai:hover {
   display: block;
 }
 
-.model-tip {
-  background: #c8c8ce;
-  color: #1c1c1e;
-  border-color: rgb(0 0 0 / 0.08);
+/* Shared tooltip. Matches the menus instead of inverting the theme. */
+.app-tip-glide {
+  transition: translate 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-
-html[data-theme-mode="light"] .model-tip {
-  background: #5c5c62;
-  color: #f5f5f7;
-  border-color: rgb(0 0 0 / 0.16);
+.app-tip-body {
+  --tip-fill: color-mix(in srgb, var(--color-ink) 10%, var(--color-panel));
+  display: flex;
+  width: max-content;
+  max-width: 280px;
+  min-height: 28px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: calc(9px * var(--ui-radius));
+  background: var(--tip-fill);
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--color-ink) 8%, transparent),
+    0 8px 24px -8px rgb(0 0 0 / 0.7),
+    0 2px 6px -2px rgb(0 0 0 / 0.4);
+}
+.app-tip-body:has(> span:last-child > .app-tip-key) {
+  padding-right: 5px;
+}
+html[data-theme-mode="light"] .app-tip-body {
+  --tip-fill: var(--color-panel);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 12%, transparent),
+    0 8px 20px -8px rgb(0 0 0 / 0.22),
+    0 1px 4px rgb(0 0 0 / 0.06);
+}
+.app-tip-detail {
+  margin-left: -2px;
+  font-weight: 400;
+  color: var(--color-muted);
+}
+.app-tip-key {
+  display: flex;
+  height: 18px;
+  min-width: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: calc(5px * var(--ui-radius));
+  background: color-mix(in srgb, var(--color-ink) 9%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--color-ink) 8%, transparent);
+  color: color-mix(in srgb, var(--color-ink) 70%, transparent);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 /* Running caption. Darker edge than the model tip, with a notch that sits

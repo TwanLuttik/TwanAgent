@@ -487,6 +487,21 @@ export function projectMenuRows<T extends { path: string; name: string }>(
   return out;
 }
 
+/** Splits menu rows into favorites and the rest. Members of a group stay under it. */
+export function projectMenuSections<T extends { row: { path: string }; depth: number }>(
+  rows: T[],
+  favorites: readonly string[],
+): { pinned: T[]; rest: T[] } {
+  const pinned: T[] = [];
+  const rest: T[] = [];
+  let into = rest;
+  for (const item of rows) {
+    if (item.depth === 0) into = isProjectFavorite(favorites, item.row.path) ? pinned : rest;
+    into.push(item);
+  }
+  return { pinned, rest };
+}
+
 /** Cmd/Ctrl toggles a project into the set. A plain click clears it. */
 export function toggleProjectSelection(current: string[], path: string, cmdKey: boolean): string[] {
   if (!cmdKey) return [];

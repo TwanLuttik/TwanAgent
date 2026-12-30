@@ -55,11 +55,6 @@ pub fn run() {
             let _ = app
                 .asset_protocol_scope()
                 .allow_directory(&attachments, true);
-            let space_corner = state.data_dir.join(image::SPACE_CORNER_DIR);
-            std::fs::create_dir_all(&space_corner)?;
-            let _ = app
-                .asset_protocol_scope()
-                .allow_directory(&space_corner, true);
             window::restore_window_size(app, &state.data_dir);
             let data_dir = state.data_dir.clone();
             app.manage(state);
@@ -316,9 +311,6 @@ pub fn run() {
             image::stage_drop_path,
             image::finalize_image,
             image::chat_image_data_url,
-            image::set_space_corner_image,
-            image::load_space_corner_image,
-            image::remove_space_corner_image,
             speech::microphone_info,
             speech::microphone_ready,
             speech::speech_models,

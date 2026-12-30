@@ -36,9 +36,7 @@ import {
   loadPerfOverlay,
   loadScreenshotSize,
   loadSidebarAccountUsage,
-  loadSpaceCorner,
-  loadSpaceCornerImage,
-  loadSpaceCornerScene,
+  loadDitherBackground,
   loadGitChangesView,
   loadMarkdownOpenMode,
   loadOpenFileTree,
@@ -74,9 +72,7 @@ import {
   setPerfOverlay,
   saveSidebarAccountUsage,
   setScreenshotSize,
-  setSpaceCorner,
-  setSpaceCornerImage,
-  setSpaceCornerScene,
+  setDitherBackground,
 } from "../prefs.ts";
 
 function mockStorage() {
@@ -94,7 +90,7 @@ function mockStorage() {
   Object.defineProperty(globalThis, "localStorage", { value: localStorage, configurable: true });
 }
 
-describe("space corner", () => {
+describe("dither background", () => {
   beforeEach(() => {
     mockStorage();
     Object.defineProperty(globalThis, "document", {
@@ -107,47 +103,12 @@ describe("space corner", () => {
     });
   });
 
-  it("defaults the picture on and the scene off", () => {
-    assert.equal(loadSpaceCorner(), true);
-    assert.equal(loadSpaceCornerScene(), "");
-    assert.equal(loadSpaceCornerImage(), null);
-  });
-
-  it("saves the picture toggle and the selected scene", () => {
-    setSpaceCorner(false);
-    assert.equal(loadSpaceCorner(), false);
-    setSpaceCornerScene("aurora-fjord");
-    assert.equal(loadSpaceCornerScene(), "aurora-fjord");
-    setSpaceCornerScene("");
-    assert.equal(loadSpaceCornerScene(), "");
-  });
-
-  it("saves the copied corner image and clears it", () => {
-    setSpaceCornerImage({
-      path: "/data/space-corner/image.png",
-      name: "corner.png",
-      width: 1600,
-      height: 900,
-    });
-    assert.deepEqual(loadSpaceCornerImage(), {
-      path: "/data/space-corner/image.png",
-      name: "corner.png",
-      width: 1600,
-      height: 900,
-    });
-    setSpaceCornerImage(null);
-    assert.equal(loadSpaceCornerImage(), null);
-  });
-
-  it("keeps an older saved image that has no size yet", () => {
-    localStorage.setItem("twanagent.spaceCornerImage", "/data/space-corner/image.png");
-    localStorage.setItem("twanagent.spaceCornerImageName", "corner.png");
-    assert.deepEqual(loadSpaceCornerImage(), {
-      path: "/data/space-corner/image.png",
-      name: "corner.png",
-      width: 0,
-      height: 0,
-    });
+  it("is on until it is turned off", () => {
+    assert.equal(loadDitherBackground(), true);
+    setDitherBackground(false);
+    assert.equal(loadDitherBackground(), false);
+    setDitherBackground(true);
+    assert.equal(loadDitherBackground(), true);
   });
 });
 

@@ -147,7 +147,7 @@ export function SideTabs<T extends string>({
 }: {
   label: string;
   value: T;
-  options: readonly { id: T; label: string; group?: string; icon?: ReactNode }[];
+  options: readonly { id: T; label: string; group?: string; icon?: ReactNode; badge?: ReactNode }[];
   onChange: (id: T) => void;
 }) {
   const [ref, box] = useSlidingHighlight(value, options.map((opt) => opt.id).join("|"));
@@ -187,6 +187,7 @@ export function SideTabs<T extends string>({
             >
               {opt.icon}
               <span className="min-w-0 truncate">{opt.label}</span>
+              {opt.badge ? <span className="ml-auto shrink-0 text-[11px] font-normal text-muted tabular-nums">{opt.badge}</span> : null}
             </button>
           </Fragment>
         );

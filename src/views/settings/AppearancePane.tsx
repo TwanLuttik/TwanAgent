@@ -1,10 +1,8 @@
 import { useState } from "react";
-import { Button } from "../../components/Button";
 import { ThemePicker } from "../../components/ThemePicker";
-import { OptionSelect } from "../../components/ui/option-select";
-import { DEFAULT_SCENE, isSceneId, SCENES, type SceneId } from "../../lib/ascii/scenes";
 import {
   loadDesignV2,
+  loadDitherBackground,
   loadExpandEdits,
   loadFileHoverCard,
   loadLiveSocketDebug,
@@ -14,44 +12,28 @@ import {
   clampSidebarRecentDays,
   loadSidebarAccountUsage,
   loadSidebarRecentDays,
-  loadSpaceCorner,
-  loadSpaceCornerImage,
-  loadSpaceCornerScene,
   loadWrapLines,
   saveMarkdownOpenMode,
   saveSidebarAccountUsage,
   saveSidebarRecentDays,
   setDesignV2,
+  setDitherBackground,
   setExpandEdits,
   setFileHoverCard,
   setLiveSocketDebug,
   setPerfOverlay,
   setScreenshotSize,
-  setSpaceCorner,
-  setSpaceCornerImage,
-  setSpaceCornerScene,
   setWrapLines,
   type MarkdownOpenMode,
   type ScreenshotSize,
   type SidebarAccountUsageMode,
-  type SpaceCornerImage,
 } from "../../lib/prefs";
 import { loadTheme, type ThemeSelection } from "../../lib/theme";
-import * as api from "../../lib/tauri";
-import { useApp } from "../../state/app-state";
 import { Block, Choice, flatFieldClass, Group, Page, Row, Toggle } from "./SettingsChrome";
 
 export function AppearancePane() {
-  const { setFlash } = useApp();
   const [theme, setThemeSel] = useState<ThemeSelection>(() => loadTheme());
-  const [spaceArt, setSpaceArt] = useState(() => loadSpaceCorner());
-  const [spaceScene, setSpaceScene] = useState<SceneId>(() => {
-    const stored = loadSpaceCornerScene();
-    return isSceneId(stored) ? stored : DEFAULT_SCENE;
-  });
-  const [spaceVideo, setSpaceVideo] = useState(() => isSceneId(loadSpaceCornerScene()));
-  const [spaceImage, setSpaceImage] = useState<SpaceCornerImage | null>(() => loadSpaceCornerImage());
-  const [pickingImage, setPickingImage] = useState(false);
+  const [dither, setDitherOn] = useState(() => loadDitherBackground());
   const [designV2, setDesignV2On] = useState(() => loadDesignV2());
   const [fileHoverCard, setFileHoverCardOn] = useState(() => loadFileHoverCard());
   const [perfOverlay, setPerfOverlayOn] = useState(() => loadPerfOverlay());
@@ -110,108 +92,18 @@ export function AppearancePane() {
             saveSidebarAccountUsage(next);
           }}
         />
-        <Toggle
-          title="Space corner"
-          text="Show a faded picture in the top-left."
-          checked={spaceArt}
-          onChange={(next) => {
-            setSpaceArt(next);
-            setSpaceCorner(next);
-          }}
-        />
-        <Row
-          title="Picture"
-          text={
-            spaceImage
-              ? `${spaceImage.name} is saved with the app, so it stays if you delete the original.`
-              : "Uses the built-in picture. A chosen image is copied into the app folder."
-          }
-        >
-          <Button
-            size="sm"
-            disabled={pickingImage}
-            onClick={() => {
-              setPickingImage(true);
-              void api
-                .pickImage()
-                .then(async (path) => {
-                  if (!path) return;
-                  const saved = await api.setSpaceCornerImage(path);
-                  const next = {
-                    path: saved.path,
-                    name: saved.name,
-                    width: saved.width,
-                    height: saved.height,
-                  };
-                  setSpaceImage(next);
-                  setSpaceCornerImage(next);
-                  if (!spaceArt) {
-                    setSpaceArt(true);
-                    setSpaceCorner(true);
-                  }
-                  if (spaceVideo) {
-                    setSpaceVideo(false);
-                    setSpaceCornerScene("");
-                  }
-                  setFlash({ kind: "ok", text: `Using ${saved.name} in the corner.` });
-                })
-                .catch((e) => setFlash({ kind: "err", text: String(e) }))
-                .finally(() => setPickingImage(false));
-            }}
-          >
-            {pickingImage ? "Choosing…" : spaceImage ? "Change" : "Choose"}
-          </Button>
-          {spaceImage ? (
-            <Button
-              size="sm"
-              onClick={() => {
-                void api
-                  .clearSpaceCornerImage()
-                  .then(() => {
-                    setSpaceImage(null);
-                    setSpaceCornerImage(null);
-                    setFlash({ kind: "ok", text: "Using the built-in picture." });
-                  })
-                  .catch((e) => setFlash({ kind: "err", text: String(e) }));
-              }}
-            >
-              Default
-            </Button>
-          ) : null}
-        </Row>
-        <Toggle
-          title="Video"
-          text="Play an animated ascii scene instead of the picture."
-          checked={spaceVideo}
-          onChange={(next) => {
-            setSpaceVideo(next);
-            setSpaceCornerScene(next ? spaceScene : "");
-            if (next && !spaceArt) {
-              setSpaceArt(true);
-              setSpaceCorner(true);
-            }
-          }}
-        />
-        {spaceVideo ? (
-          <Row title="Scene">
-            <div className="w-40">
-              <OptionSelect
-                flat
-                label="Scene"
-                value={spaceScene}
-                options={SCENES.map((scene) => ({ value: scene.id, label: scene.name }))}
-                onValueChange={(next) => {
-                  if (!isSceneId(next)) return;
-                  setSpaceScene(next);
-                  setSpaceCornerScene(next);
-                }}
-              />
-            </div>
-          </Row>
-        ) : null}
       </Group>
 
       <Group title="Chat">
+        <Toggle
+          title="Dithered background"
+          text="Slowly moving dithered gradient behind a new chat."
+          checked={dither}
+          onChange={(next) => {
+            setDitherOn(next);
+            setDitherBackground(next);
+          }}
+        />
         <Choice
           title="Screenshots"
           text="How big a page shot is in the chat. Click one to open it full size."

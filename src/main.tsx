@@ -2,13 +2,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { AppBoundary } from "./components/AppBoundary";
+import { TooltipLayer } from "./components/Tooltip";
 import "./index.css";
 import "./window-drag";
 import { startAccountUsage } from "./lib/account-usage-store";
 import { startCommandFeed } from "./lib/command-feed";
 import { installDocumentScrollLock } from "./lib/document-scroll";
 import { installOverlayScroll } from "./lib/overlay-scroll";
-import { applyFileHoverCard, applySpaceCorner, loadFileHoverCard, loadSpaceCorner } from "./lib/prefs";
+import { applyFileHoverCard, loadFileHoverCard } from "./lib/prefs";
 import { applyStoredTheme, applyTheme, loadTheme, markAgentsShell, serializeTheme, setTheme, themeForShell, THEME_SETTING_KEY } from "./lib/theme";
 import { customModels, getAppSetting, microphoneInfo, setAppSetting } from "./lib/tauri";
 import { AppProvider } from "./state/app-state";
@@ -39,7 +40,6 @@ void getAppSetting(THEME_SETTING_KEY)
     else void setAppSetting(THEME_SETTING_KEY, serializeTheme(loadTheme()));
   })
   .catch(() => undefined);
-applySpaceCorner(loadSpaceCorner());
 applyFileHoverCard(loadFileHoverCard());
 installOverlayScroll();
 installDocumentScrollLock();
@@ -56,6 +56,7 @@ void customModels()
         <AppProvider>
           <AppBoundary>
             <App />
+            <TooltipLayer />
           </AppBoundary>
         </AppProvider>
       </StrictMode>,

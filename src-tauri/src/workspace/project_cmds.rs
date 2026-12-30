@@ -8,7 +8,8 @@ use tauri::{AppHandle, Manager, State};
 use crate::error::Result;
 use crate::state::AppState;
 use crate::workspace::git::{
-    project_removal as inner_project_removal, remove_project_worktrees, GitTarget, ProjectRemoval,
+    project_removal as inner_project_removal, project_storage, remove_project_worktrees, GitTarget,
+    ProjectRemoval,
 };
 use crate::workspace::off_main;
 use crate::workspace::paths::{expand_folder_path, path_string};
@@ -188,7 +189,11 @@ pub async fn clone_repo(app: AppHandle, url: String, name: Option<String>) -> Re
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn project_removal(state: State<'_, AppState>, path: String) -> Result<ProjectRemoval> {
+pub async fn project_removal(
+    state: State<'_, AppState>,
+    path: String,
+    breakdown: Option<bool>,
+) -> Result<ProjectRemoval> {
     let data_dir = state.data_dir.clone();
     let roots = [
         state.projects_root.clone(),
@@ -197,11 +202,12 @@ pub async fn project_removal(state: State<'_, AppState>, path: String) -> Result
     off_main(move || {
         let root = expand_folder_path(&path)?;
         let target = GitTarget::local_in(&root, &[roots[0].clone(), roots[1].clone()], &data_dir)?;
-        Ok(inner_project_removal(
-            &target,
-            &data_dir,
-            &[&roots[0], &roots[1]],
-        ))
+        let app_roots = [roots[0].as_path(), roots[1].as_path()];
+        Ok(if breakdown == Some(true) {
+            project_storage(&path, &target, &data_dir, &app_roots)
+        } else {
+            inner_project_removal(&target, &data_dir, &app_roots)
+        })
     })
     .await
 }

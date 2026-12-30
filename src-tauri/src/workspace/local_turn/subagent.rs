@@ -403,7 +403,14 @@ fn drive_subagent(
         }
         overflow_retries = 0;
         outage_tries = 0;
-        if round_is_empty(&round) && model_tries < 1 && !stopped_flag(cancel) && !stopped(parent) {
+        let spent = round.usage.as_ref().map(|usage| usage.completion_tokens).unwrap_or(0);
+        let unanswered = if round.tool_calls.is_empty() && round.text.trim().is_empty() {
+            twanagent_service::unanswered_round(&model, spent, true)
+        } else {
+            None
+        };
+        let empty = round_is_empty(&round) || unanswered.is_some();
+        if empty && model_tries < 1 && !stopped_flag(cancel) && !stopped(parent) {
             model_tries = 1;
             continue;
         }
@@ -427,8 +434,9 @@ fn drive_subagent(
             );
         }
         if round.tool_calls.is_empty() {
-            if round_is_empty(&round) {
-                return finish_failed(app, parent_id, child_id, &mut transcript, EMPTY_REPLY);
+            if empty {
+                let problem = unanswered.unwrap_or(EMPTY_REPLY);
+                return finish_failed(app, parent_id, child_id, &mut transcript, problem);
             }
             transcript.push(with_content_blocks(
                 assistant_value(

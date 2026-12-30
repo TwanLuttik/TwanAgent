@@ -442,6 +442,20 @@ pub struct ProjectRemoval {
     /// One size per linked checkout, in the same order `git worktree list` returns them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktree_sizes: Vec<WorktreeSize>,
+    /// Filled only by `project_storage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<StorageBreakdown>,
+}
+
+/// Everything on disk for one project and its worktrees, split by who it belongs to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorageBreakdown {
+    /// The project's files, its worktrees, and the git history the removal sizes leave out.
+    pub repo: u64,
+    /// The chat stores TwanAgent keeps.
+    pub chats: u64,
+    /// Files attached to those chats.
+    pub attachments: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -490,9 +504,11 @@ fn mtime_secs(path: &Path) -> Option<u64> {
 }
 
 /// Directory mtimes under `path`. A nested path in `skip` is left out, matching the size walk.
-fn dir_stamps(path: &Path, skip: &[&str]) -> Vec<(String, u64)> {
-    fn walk(path: &Path, skip: &[&str], out: &mut Vec<(String, u64)>) {
+/// The `.git` folders it passes over are listed in `git`.
+fn dir_stamps(path: &Path, skip: &[&str], git: &mut Vec<PathBuf>) -> Vec<(String, u64)> {
+    fn walk(path: &Path, skip: &[&str], out: &mut Vec<(String, u64)>, git: &mut Vec<PathBuf>) {
         if path.file_name().is_some_and(|name| name == ".git") {
+            git.push(path.to_path_buf());
             return;
         }
         let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -517,13 +533,13 @@ fn dir_stamps(path: &Path, skip: &[&str]) -> Vec<(String, u64)> {
                 .ok()
                 .is_some_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
             {
-                walk(&child, skip, out);
+                walk(&child, skip, out, git);
             }
         }
     }
     let mut out = Vec::new();
     if path.is_dir() {
-        walk(path, skip, &mut out);
+        walk(path, skip, &mut out, git);
     }
     out
 }
@@ -537,9 +553,10 @@ fn stamps_match(saved: &[(String, u64)], fresh: &[(String, u64)]) -> bool {
 }
 
 /// The cached size when every directory mtime still matches. Otherwise walk once and remember it.
-fn cached_dir_size(data_dir: &Path, path: &Path, skip: &[&str]) -> u64 {
+/// The `.git` folders under `path` are added to `git`.
+fn cached_dir_size(data_dir: &Path, path: &Path, skip: &[&str], git: &mut Vec<PathBuf>) -> u64 {
     let key = path.to_string_lossy().into_owned();
-    let fresh = dir_stamps(path, skip);
+    let fresh = dir_stamps(path, skip, git);
     if let Some(saved) = read_size_cache(data_dir, &key) {
         if stamps_match(&saved.stamps, &fresh) {
             return saved.bytes;
@@ -561,6 +578,27 @@ fn cached_dir_size(data_dir: &Path, path: &Path, skip: &[&str]) -> u64 {
 /// A folder that is not a git repo reports no worktrees.
 /// Sizes are remembered until a directory inside the folder changes.
 pub fn project_removal(target: &GitTarget, data_dir: &Path, app_roots: &[&Path]) -> ProjectRemoval {
+    measure_project(target, None, data_dir, app_roots)
+}
+
+/// `project_removal` with the split the storage page shows. `saved` is the path the
+/// project is listed under. It keys the chats, even when it runs through a symlink.
+pub fn project_storage(
+    saved: &str,
+    target: &GitTarget,
+    data_dir: &Path,
+    app_roots: &[&Path],
+) -> ProjectRemoval {
+    measure_project(target, Some(saved), data_dir, app_roots)
+}
+
+fn measure_project(
+    target: &GitTarget,
+    saved: Option<&str>,
+    data_dir: &Path,
+    app_roots: &[&Path],
+) -> ProjectRemoval {
+    let mut git = Vec::new();
     let here = fs::canonicalize(&target.root).unwrap_or_else(|_| target.root.clone());
     let app_managed = app_roots.iter().any(|root| {
         let root_real = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -581,14 +619,13 @@ pub fn project_removal(target: &GitTarget, data_dir: &Path, app_roots: &[&Path])
         })
         .collect::<Vec<_>>();
     let skip_refs = skip.iter().map(String::as_str).collect::<Vec<_>>();
-    let project = main
-        .map(|row| cached_dir_size(data_dir, Path::new(&row.path), &skip_refs))
-        .unwrap_or_else(|| cached_dir_size(data_dir, &target.root, &skip_refs));
+    let checkout = main.map_or(target.root.as_path(), |row| Path::new(&row.path));
+    let project = cached_dir_size(data_dir, checkout, &skip_refs, &mut git);
     let mut worktrees = 0u64;
     let mut worktree_sizes = Vec::with_capacity(linked.len());
     let mut app = app_data_size(data_dir, &target.root);
     for row in &linked {
-        let bytes = cached_dir_size(data_dir, Path::new(&row.path), &[]);
+        let bytes = cached_dir_size(data_dir, Path::new(&row.path), &[], &mut git);
         worktrees += bytes;
         worktree_sizes.push(WorktreeSize {
             path: row.path.clone(),
@@ -602,8 +639,19 @@ pub fn project_removal(target: &GitTarget, data_dir: &Path, app_roots: &[&Path])
         let home = external_worktree_root(data_dir, &target.root);
         if home.is_dir() {
             worktrees += dir_size(&home);
+            if saved.is_some() {
+                dir_stamps(&home, &[], &mut git);
+            }
         }
     }
+    let breakdown = saved.map(|saved| {
+        let history = git
+            .iter()
+            .fold(0u64, |sum, dir| sum.saturating_add(git_dir_size(dir)));
+        let mut split = storage_breakdown(data_dir, &target.root, saved, &linked);
+        split.repo = project.saturating_add(worktrees).saturating_add(history);
+        split
+    });
     ProjectRemoval {
         project,
         worktrees,
@@ -611,7 +659,64 @@ pub fn project_removal(target: &GitTarget, data_dir: &Path, app_roots: &[&Path])
         worktree_count: linked.len() as u32,
         app_managed,
         worktree_sizes,
+        breakdown,
     }
+}
+
+fn chat_ids(store: &Path) -> rusqlite::Result<Vec<String>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        store.join("store.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))?;
+    let mut stmt = conn.prepare("SELECT id FROM conversations")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// Bytes in the chat stores of these folders and in the attachments of their chats.
+/// `saved` is the path the frontend asks with, which can differ from its real path.
+fn storage_breakdown(
+    data_dir: &Path,
+    root: &Path,
+    saved: &str,
+    linked: &[&GitWorktree],
+) -> StorageBreakdown {
+    let mut stores = Vec::new();
+    let root = root.to_string_lossy();
+    let folders = [saved, root.as_ref()]
+        .into_iter()
+        .chain(linked.iter().map(|row| row.path.as_str()));
+    for folder in folders {
+        let native = crate::paths::native_source(folder);
+        let alias = (native != folder).then_some(native.as_str());
+        for key in std::iter::once(folder).chain(alias) {
+            let dir = crate::workspace::project_location::resolve_conv_dir(data_dir, key);
+            if dir.is_dir() && !stores.contains(&dir) {
+                stores.push(dir);
+            }
+        }
+    }
+    let attachments = crate::image::attachments_dir(data_dir);
+    // These folders hold attachments that belong to no single chat.
+    let mut counted = HashSet::from(["inbox".to_string(), "new-thread".to_string()]);
+    let mut split = StorageBreakdown {
+        repo: 0,
+        chats: 0,
+        attachments: 0,
+    };
+    for store in &stores {
+        split.chats = split.chats.saturating_add(dir_size(store));
+        for id in chat_ids(store).unwrap_or_default() {
+            let name = crate::image::folder_name(Some(&id));
+            if counted.insert(name.clone()) {
+                split.attachments = split
+                    .attachments
+                    .saturating_add(dir_size(&attachments.join(name)));
+            }
+        }
+    }
+    split
 }
 
 /// Remove every linked worktree and the app data stored for those folders.
@@ -656,7 +761,16 @@ fn dir_size(path: &Path) -> u64 {
 /// Like `dir_size`, but a nested path in `skip` is left out. Linked worktrees live inside the
 /// main checkout, and their space belongs to the worktree choice, not the project choice.
 fn dir_size_except(path: &Path, skip: &[&str]) -> u64 {
-    fn walk(path: &Path, skip: &[&str], seen: &mut HashSet<u64>, total: &mut u64) {
+    tree_size(path, skip, false)
+}
+
+/// Disk space one `.git` folder occupies.
+fn git_dir_size(path: &Path) -> u64 {
+    tree_size(path, &[], true)
+}
+
+fn tree_size(path: &Path, skip: &[&str], with_git: bool) -> u64 {
+    fn walk(path: &Path, skip: &[&str], with_git: bool, seen: &mut HashSet<u64>, total: &mut u64) {
         let Ok(meta) = fs::symlink_metadata(path) else {
             return;
         };
@@ -664,7 +778,7 @@ fn dir_size_except(path: &Path, skip: &[&str]) -> u64 {
             return;
         }
         if meta.is_dir() {
-            if path.file_name().is_some_and(|name| name == ".git") {
+            if !with_git && path.file_name().is_some_and(|name| name == ".git") {
                 return;
             }
             let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -691,11 +805,11 @@ fn dir_size_except(path: &Path, skip: &[&str]) -> u64 {
             return;
         };
         for entry in entries.flatten() {
-            walk(&entry.path(), skip, seen, total);
+            walk(&entry.path(), skip, with_git, seen, total);
         }
     }
     let mut total = 0u64;
-    walk(path, skip, &mut HashSet::new(), &mut total);
+    walk(path, skip, with_git, &mut HashSet::new(), &mut total);
     total
 }
 

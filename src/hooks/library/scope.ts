@@ -178,7 +178,7 @@ export type LibraryRefs = {
   shownList: RefObject<ChatMessage[]>;
   openingChatRef: RefObject<string>;
   expandProjectRef: RefObject<(path: string) => void>;
-  startNewChatRef: RefObject<(kind?: "chat" | "captain") => void>;
+  startNewChatRef: RefObject<(kind?: "chat" | "captain" | "dialog") => void>;
   revealListedChatRef: RefObject<((id: string) => boolean) | null>;
   blurBrowserRef: RefObject<(() => void) | null>;
   openSettingsRef: RefObject<() => void>;
@@ -191,6 +191,7 @@ export type LibraryActions = {
   applyProjectData: (path: string, nextConversations: ConversationSummary[]) => void;
   showSubagents: (id: string) => void;
   hideSubagents: () => void;
+  assignDraftProject: (path: string) => void;
   showChatSettings: (row: ChatSettingsRow | null | undefined, chatId?: string) => void;
   showOpenedChatSettings: (
     id: string,
@@ -228,6 +229,7 @@ export function createLibraryScope(deps: LibraryDeps, refs: LibraryRefs): Librar
     ...refs,
     expandProject: () => unset("expandProject"),
     applyWorkspace: () => unset("applyWorkspace"),
+    assignDraftProject: () => unset("assignDraftProject"),
     projectConversations: () => unset("projectConversations"),
     applyProjectData: () => unset("applyProjectData"),
     showSubagents: () => unset("showSubagents"),

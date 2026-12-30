@@ -126,7 +126,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Create or overwrite a UTF-8 text file in the workspace. Creates parent folders. Send the full contents. Do not copy an earlier write_file call; history keeps only the path.",
+                "description": "Create or overwrite a UTF-8 text file in the workspace. Creates parent folders. Send the full contents.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -141,7 +141,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Replace one unique occurrence of old_string with new_string in a file. Send the exact text. Do not copy an earlier edit_file call; history keeps only the path.",
+                "description": "Replace one unique occurrence of old_string with new_string in a file. Send the exact text.",
                 "parameters": {
                     "type": "object",
                     "properties": {

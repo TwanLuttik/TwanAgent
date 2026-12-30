@@ -45,7 +45,7 @@ export function PortsPill({ variant = "row" }: { variant?: "row" | "rail" }) {
 
   const buttonClass =
     variant === "rail"
-      ? "flex size-8 items-center justify-center rounded-[8px] text-muted hover:bg-wash hover:text-ink"
+      ? "relative flex size-9 cursor-pointer items-center justify-center rounded-[11px] text-muted hover:bg-wash hover:text-ink"
       : "flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[13px] text-ink/90 hover:bg-wash hover:text-ink";
 
   return (
@@ -58,9 +58,12 @@ export function PortsPill({ variant = "row" }: { variant?: "row" | "rail" }) {
         onClick={toggle}
         className={buttonClass}
       >
-        <span className="size-1.5 shrink-0 rounded-full bg-ok" aria-hidden />
+        <span
+          className={`size-1.5 shrink-0 rounded-full bg-ok ${variant === "rail" ? "absolute top-2 right-1.5 ring-2 ring-sidebar" : ""}`}
+          aria-hidden
+        />
         {variant === "rail" ? (
-          <Symbol name="terminal" className="size-3.5" />
+          <Symbol name="terminal" className="size-[17px]" />
         ) : (
           <span className="min-w-0 flex-1 truncate">{count}</span>
         )}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { STORAGE_MAX_AGE_MS, createStorageCache, expireStoredSize, measuredLabel, type StorageSource } from "../storage-cache.ts";
+import { STORAGE_MAX_AGE_MS, createStorageCache, expireStoredSize, measuredLabel, splitTotal, sumSplits, type StorageSource } from "../storage-cache.ts";
 
 function setup() {
   const data = new Map<string, string>();
@@ -21,7 +21,7 @@ function setup() {
     gitWorktrees: async () => [{ path: "/work/a-feat", branch: "feat", bare: false, detached: false, main: false }],
     loadCloud: async () => [{ id: "c", name: "c", path: "/srv/c", host: "dev@example", chats: 1 }],
   };
-  return { store, world, data, open: () => createStorageCache(source, store, () => world.now) };
+  return { store, world, data, source, open: () => createStorageCache(source, store, () => world.now) };
 }
 
 describe("storage cache", () => {
@@ -82,6 +82,32 @@ describe("storage cache", () => {
     const empty = t.open();
     await empty.sync();
     assert.deepEqual(empty.get().local, []);
+  });
+
+  it("splits repo data from TwanAgent data", async () => {
+    const t = setup();
+    const plain = t.source.projectRemoval;
+    t.source.projectRemoval = async (path) => ({ ...(await plain(path)), breakdown: { repo: 150, chats: 20, attachments: 5 } });
+    const cache = t.open();
+    await cache.sync();
+    const rows = cache.get().local ?? [];
+    assert.equal(rows[0].bytes, 175);
+    assert.deepEqual(splitTotal(sumSplits(rows)!), { repo: 300, app: 50, total: 350 });
+    assert.equal(sumSplits([]), null);
+  });
+
+  it("measures again rows saved before the split", async () => {
+    const t = setup();
+    t.store.setItem(
+      "twanagent.storageCache.v1",
+      JSON.stringify({ local: [{ name: "a", path: "/work/a", bytes: 7, chats: 1, worktrees: [], at: t.world.now }] }),
+    );
+    t.world.projects = ["/work/a"];
+    const cache = t.open();
+    assert.equal(cache.get().local?.[0].bytes, 7);
+    await cache.sync();
+    assert.deepEqual(t.world.measured, ["/work/a"]);
+    assert.equal(cache.get().local?.[0].split?.repo, 100);
   });
 
   it("labels the age", () => {

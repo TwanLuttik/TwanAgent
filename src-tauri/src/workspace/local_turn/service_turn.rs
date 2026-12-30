@@ -257,14 +257,34 @@ pub(super) fn run(
             summary,
             tools,
         );
+        if summary {
+            emit(&app_model, &id_model, "status", Some(COMPACTING_STATUS.into()), None, None);
+        }
+        let mut phase = String::new();
         let round = await_round_reporting(wait, |kind, text| {
             if text.is_empty() {
                 return;
+            }
+            // The service loop paints deltas at once, so this status stays in order.
+            if let Some(label) = next_phase(&mut phase, kind, text) {
+                emit(&app_model, &id_model, "status", Some(label), None, None);
             }
             if kind == "reasoning" {
                 on_delta(&format!("{}{text}", twanagent_service::REASONING_MARK));
             } else if kind == "delta" {
                 on_delta(text);
+            }
+        })
+        .inspect(|_| {
+            if summary {
+                emit(
+                    &app_model,
+                    &id_model,
+                    "status",
+                    Some(super::super::chat::WAITING_STATUS.into()),
+                    None,
+                    None,
+                );
             }
         })
         .map_err(|err| twanagent_service::Error::Other(err.to_string()))?;
@@ -627,6 +647,25 @@ fn user_prompt(messages: &[Value]) -> String {
     super::last_user_text(messages)
 }
 
+const COMPACTING_STATUS: &str = "Compacting the conversation";
+
+/// The status to paint when a round moves to another phase.
+fn next_phase(phase: &mut String, kind: &str, text: &str) -> Option<String> {
+    let label = match kind {
+        "status" => text,
+        _ => drive::round_phase_label(kind)?,
+    };
+    if phase == label {
+        return None;
+    }
+    // Reasoning that trails a reply or a tool call does not start a new phase.
+    if kind == "reasoning" && matches!(phase.as_str(), "Writing a reply" | "Preparing a tool call") {
+        return None;
+    }
+    *phase = label.to_string();
+    Some(label.to_string())
+}
+
 fn summary_request(messages: &[Value]) -> bool {
     messages
         .first()
@@ -881,6 +920,23 @@ mod tests {
         );
         assert_eq!(saved.kind, "saved");
         assert_eq!(saved.saved.unwrap()["from_index"], 2);
+    }
+
+    #[test]
+    fn each_round_phase_is_painted_once() {
+        let mut phase = String::new();
+        let mut next = |kind: &str, text: &str| next_phase(&mut phase, kind, text);
+        let queued = super::super::super::chat::QUEUED_STATUS;
+        assert_eq!(next("status", queued).as_deref(), Some(queued));
+        assert_eq!(
+            next("status", "Waiting for the model").as_deref(),
+            Some("Waiting for the model")
+        );
+        assert_eq!(next("reasoning", "hm").as_deref(), Some("Thinking"));
+        assert_eq!(next("reasoning", "more"), None);
+        assert_eq!(next("delta", "Hi").as_deref(), Some("Writing a reply"));
+        assert_eq!(next("delta", " there"), None);
+        assert_eq!(next("reasoning", "late"), None);
     }
 
     #[test]

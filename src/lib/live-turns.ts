@@ -1,5 +1,6 @@
 import type { ChatUsage } from "./context.ts";
 import type { RunningTurn } from "./turn.ts";
+import { createStepClocks } from "./turn-step.ts";
 
 export type TurnMap = Record<string, RunningTurn>;
 export type UsageMap = Record<string, ChatUsage>;
@@ -62,11 +63,19 @@ export function sameTurnShape(a: Readonly<TurnMap>, b: Readonly<TurnMap>): boole
   return true;
 }
 
+const stepClocks = createStepClocks();
+
+/** When the current step of a live turn began. 0 when that turn is not tracked here. */
+export function turnStepNow(map: Readonly<TurnMap> | undefined, id: string): number {
+  return map?.[id] && liveTurns.owns(map) ? stepClocks.get(id) : 0;
+}
+
 /** Apply an update. Returns the new map when it changed in more than activity. */
 export function updateLiveTurns(update: Update<TurnMap>): TurnMap | null {
   const before = liveTurns.get();
   liveTurns.set(update);
   const after = liveTurns.get();
+  if (before !== after) stepClocks.note(after, Date.now());
   const changed = !sameTurnShape(before, after);
   if (before !== after) paceSidebar(changed);
   return changed ? after : null;

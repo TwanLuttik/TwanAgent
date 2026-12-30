@@ -52,6 +52,7 @@ pub use store::{ChatUsage, Compaction, Conversation, ConversationSummary, Journe
 pub use turn::{
     bare_status_error, budget_fit, budget_recover, fold_steps, provider_retry_pause,
     provider_retry_status, run_live_turn_driven, run_live_turn_with, transient_provider_error,
+    unanswered_round,
     ExtraOutput, Fit, FoldStep, ModelStep, ScriptedModel, TurnGate, TurnRequest,
 };
 

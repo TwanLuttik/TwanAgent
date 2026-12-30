@@ -1,5 +1,6 @@
 import type { ChatMessage } from "./core.ts";
 import { messagesShowStream } from "./turn.ts";
+import { isModelPhase } from "./turn-step.ts";
 
 /** What the GUI is allowed to send for a hosted turn. Tools are not included. */
 export type HostedPrompt = {
@@ -180,7 +181,7 @@ export function hostedTurnStopped(text: string | null | undefined): boolean {
 export function hostedStatusIsTool(text: string): boolean {
   const label = text.trim();
   if (!label) return false;
-  if (label === "Waiting for the model" || label === "Thinking") return false;
+  if (isModelPhase(label)) return false;
   if (label.startsWith("The model is unavailable")) return false;
   return true;
 }

@@ -4,10 +4,45 @@ import type { FolderSuggestion, GitWorktree, ProjectRemoval } from "./tauri.ts";
 export type StorageProject = {
   name: string;
   path: string;
+  /** Everything the project takes: repo data plus TwanAgent data. */
   bytes: number | null;
+  /** How `bytes` splits. Absent on a result saved before the split existed. */
+  split?: StorageSplit;
   chats: number | null;
   worktrees: { path: string; branch: string; bytes: number | null }[];
 };
+
+export type StorageSplit = {
+  /** Project files, worktrees, and git history. */
+  repo: number;
+  chatData: number;
+  attachments: number;
+};
+
+export function splitTotal(split: StorageSplit): { repo: number; app: number; total: number } {
+  const app = split.chatData + split.attachments;
+  return { repo: split.repo, app, total: split.repo + app };
+}
+
+/** The sum over every project that has a split. Null when none has. */
+export function sumSplits(rows: readonly StorageProject[]): StorageSplit | null {
+  let sum: StorageSplit | null = null;
+  for (const { split } of rows) {
+    if (!split) continue;
+    sum ??= { repo: 0, chatData: 0, attachments: 0 };
+    sum.repo += split.repo;
+    sum.chatData += split.chatData;
+    sum.attachments += split.attachments;
+  }
+  return sum;
+}
+
+function splitOf(size: ProjectRemoval): StorageSplit {
+  const { breakdown } = size;
+  return breakdown
+    ? { repo: breakdown.repo, chatData: breakdown.chats, attachments: breakdown.attachments }
+    : { repo: size.project + size.worktrees, chatData: size.app, attachments: 0 };
+}
 
 export type StorageCloud = {
   id: string;
@@ -151,10 +186,12 @@ export function createStorageCache(source: StorageSource, store: KeyStore | null
     const branchFor = new Map(
       listed.map((row) => [projectKey(row.path), row.detached ? "detached" : row.branch?.trim() || folderName(row.path)]),
     );
+    const split = splitOf(size);
     return {
       name,
       path: project.path,
-      bytes: size.project,
+      bytes: splitTotal(split).total,
+      split,
       chats: chats ?? prev?.chats ?? null,
       worktrees: sizes.map((row) => ({
         path: row.path,
@@ -179,7 +216,8 @@ export function createStorageCache(source: StorageSource, store: KeyStore | null
     const rows: (Measured | undefined)[] = projects.map((project, index) => {
       const prev = known.get(projectKey(project.path));
       const name = project.name || folderName(project.path);
-      const age = prev?.at ? now() - prev.at : Infinity;
+      const outdated = prev != null && prev.bytes != null && !prev.split;
+      const age = prev?.at && !outdated ? now() - prev.at : Infinity;
       if (force || age < 0 || age >= STORAGE_MAX_AGE_MS) due.push({ index, project, name, prev });
       return prev && { ...prev, name, path: project.path };
     });

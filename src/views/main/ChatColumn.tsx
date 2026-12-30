@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { motion, useReducedMotion } from "motion/react";
+import { DitherBackground } from "../../components/DitherBackground";
 import { McpDock } from "../../components/McpDock";
 import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { SkillDock } from "../../components/SkillDock";
@@ -10,7 +11,7 @@ import { conversationActivityLabel } from "../../lib/core";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo, type SubagentRecord } from "../../lib/subagent";
 import { holdTranscript } from "../../lib/chat-window";
-import { useTurnActivity } from "../../hooks/useLiveTurns";
+import { useTurnActivity, useTurnStepAt } from "../../hooks/useLiveTurns";
 import { useChatScroller } from "../../hooks/useChatScroller";
 import { clearTranscriptPreview, useTranscriptPreview } from "../../lib/transcript-open";
 import { composerDockPlace } from "../../lib/composer-dock";
@@ -21,6 +22,7 @@ import { channelItems, channelShell, focusCaptainMember } from "../../lib/captai
 import { shellApprovalLabel } from "../../lib/permission";
 import { PlanApproval } from "../../components/PlanApproval";
 import { LIVE_CHANNEL, SECONDARY_LIVE_CHANNEL, useLiveLayout, useLiveStreamEmpty } from "../../lib/live-stream";
+import { CaptainHeader } from "../../components/CaptainChannel";
 import { CaptainLive } from "./CaptainConversation";
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
@@ -65,6 +67,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     bumpFiles,
     toggleMcpServer,
     toggleSkill,
+    tabHomes,
     turnStartedAt,
     workspace,
   } = useMain();
@@ -120,12 +123,14 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const transcriptPending =
     Boolean(openingId) && openingId === activeId && previewMessages === null && (!showingTranscript || messages.length === 0);
   const centeredWithoutStream =
-    !transcriptPending && showingTranscript && transcriptMessages.length === 0 && !activeRunning && queued.length === 0;
+    // A captain is an ongoing conversation, so its composer always stays docked.
+    !captain && !transcriptPending && showingTranscript && transcriptMessages.length === 0 && !activeRunning && queued.length === 0;
   const dock = useRef({ id: activeId, centered: centeredWithoutStream, sliding: false });
   const reduceMotion = useReducedMotion();
     return (
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="relative min-h-0 flex-1">
+        <StreamBackground blank={centeredWithoutStream && !captain && !subagentParent && !pendingShell && !pendingPlan} />
         <ConversationDocks align="end" insetEnd={paneClosed}>
           <McpDock
             servers={mcpServers}
@@ -142,6 +147,14 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
             onEdit={(skill) => void editSkill(skill)}
           />
         </ConversationDocks>
+        {captain ? (
+          <CaptainHeader
+            chatId={activeId}
+            title={openRow?.title ?? ""}
+            home={tabHomes?.[activeId] || workspace || ""}
+            running={activeRunning}
+          />
+        ) : null}
         {fileDrag === activeId ? <DropImagesHint /> : null}
         {showingTranscript && subagentParent ? (
           <div className="pointer-events-none absolute inset-x-0 top-0 z-30">
@@ -156,20 +169,21 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         ) : null}
         <div
           ref={scroller}
-          className={`chat-scroll chat-fade no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none] ${showingTranscript && subagentParent ? "chat-fade-top" : ""}`}
+          className={`chat-scroll chat-fade no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none] ${captain || (showingTranscript && subagentParent) ? "chat-fade-top" : ""}`}
         >
           <motion.div
             key={showingTranscript ? transcriptId : activeId || "empty"}
             initial={reduceMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={reduceMotion ? { duration: 0 } : { duration: 0.16, ease: "easeOut" }}
-            className={`relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${showingTranscript && subagentParent ? "pt-14" : "pt-5"}`}
+            className={`relative mx-auto w-full min-w-0 max-w-[720px] px-6 ${captain || (showingTranscript && subagentParent) ? "pt-14" : "pt-5"}`}
           >
             {showingTranscript ? (
               captain ? (
                 <CaptainLive
                   key={transcriptId}
                   chatId={transcriptId}
+                  title={openRow?.title ?? ""}
                   messages={transcriptMessages}
                   shell={channelShell(
                     channelItems(transcriptMessages),
@@ -275,6 +289,11 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         </div>
       </div>
     );
+}
+
+/** The backdrop leaves with the first message, on the same signal that docks the composer. */
+function StreamBackground({ blank }: { blank: boolean }) {
+  return <DitherBackground show={useComposerCentered(blank)} />;
 }
 
 /** Bottom padding flips with stream emptiness, not with each token. */
@@ -515,5 +534,8 @@ function TurnStatus({
   startedAt: number;
 }) {
   const activity = useTurnActivity(turns, id, true);
-  return <ActivityStatus label={conversationActivityLabel(activity ?? fallback)} startedAt={startedAt} />;
+  const stepAt = useTurnStepAt(turns, id, true);
+  return (
+    <ActivityStatus label={conversationActivityLabel(activity ?? fallback)} startedAt={startedAt} stepAt={stepAt} />
+  );
 }

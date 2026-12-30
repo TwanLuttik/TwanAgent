@@ -10,6 +10,15 @@ export const flatFieldClass = cn(
   controlTransition,
 );
 
+export const flatAreaClass = cn(
+  "block min-h-16 w-full resize-y rounded-[10px] bg-ink/[0.05] px-3 py-2.5 text-[13px] leading-relaxed text-ink outline-none placeholder:text-muted hover:bg-ink/[0.07] focus:bg-ink/[0.07] focus-visible:ring-2 focus-visible:ring-accent/30",
+  controlTransition,
+);
+
+/** A label and the line under it. Tight leading keeps the two reading as one item. */
+export const labelClass = "text-[13px] leading-[1.3] text-ink";
+export const detailClass = "mt-px text-[12px] leading-[1.4] text-muted";
+
 const FlatChrome = createContext(false);
 
 /** Pages inside take the open look of the usage dialog. Outside, as in Docs, rows stay in a card. */
@@ -75,12 +84,18 @@ export function Group({
   if (useContext(FlatChrome)) {
     return (
       <section className="min-w-0">
-        <header className="flex min-h-8 items-center justify-between gap-3">
-          <h3 className="m-0 shrink-0 text-[13px] font-medium text-ink">{title}</h3>
+        <header className={cn("flex min-h-8 items-center justify-between gap-3", text && "py-1")}>
+          {text ? (
+            <div className="min-w-0">
+              <h3 className={cn("m-0 font-medium", labelClass)}>{title}</h3>
+              <p className={cn("mb-0", detailClass)}>{text}</p>
+            </div>
+          ) : (
+            <h3 className="m-0 shrink-0 text-[13px] font-medium text-ink">{title}</h3>
+          )}
           {action ? <div className="shrink-0">{action}</div> : null}
           {note && !action ? <div className="min-w-0 truncate text-[12px] text-muted tabular-nums">{note}</div> : null}
         </header>
-        {text ? <p className="m-0 text-[12px] leading-relaxed text-muted">{text}</p> : null}
         {/* Rows keep their inset, so labels line up with the title and hover reaches past it. */}
         <div className={`-mx-3.5 mt-1.5 ${scroll ? "max-h-80 overflow-y-auto" : ""}`}>{children}</div>
       </section>
@@ -90,8 +105,8 @@ export function Group({
     <section className="grid gap-1.5">
       <div className="flex items-end justify-between gap-3 px-0.5">
         <div className="min-w-0">
-          <h3 className="m-0 text-[13px] font-medium text-ink">{title}</h3>
-          {text ? <p className="mt-0.5 mb-0 text-[12px] leading-relaxed text-muted">{text}</p> : null}
+          <h3 className={cn("m-0 font-medium", labelClass)}>{title}</h3>
+          {text ? <p className={cn("mb-0", detailClass)}>{text}</p> : null}
         </div>
         {action ? <div className="shrink-0">{action}</div> : null}
       </div>
@@ -110,14 +125,31 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="m-0 px-3.5 py-2 text-[12px] leading-relaxed text-muted">{children}</p>;
 }
 
+/** A setting's name over the line that explains it. Spans, so it can sit inside a button. */
+function RowLabel({
+  title,
+  text,
+  strong = false,
+  className = "",
+}: {
+  title: string;
+  text?: string;
+  strong?: boolean;
+  className?: string;
+}) {
+  return (
+    <span className={cn("block flex-1", className)}>
+      <span className={cn("block", labelClass, strong && "font-medium")}>{title}</span>
+      {text ? <span className={cn("block", detailClass)}>{text}</span> : null}
+    </span>
+  );
+}
+
 /** One labeled setting with its control on the right. */
 export function Row({ title, text, children }: { title: string; text?: string; children: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5">
-      <div className="min-w-36 flex-1">
-        <div className="text-[13px] text-ink">{title}</div>
-        {text ? <div className="mt-0.5 text-[12px] leading-snug text-muted">{text}</div> : null}
-      </div>
+      <RowLabel title={title} text={text} className="min-w-36" />
       <div className="flex shrink-0 items-center gap-2">{children}</div>
     </div>
   );
@@ -182,10 +214,7 @@ export function Toggle({
         controlTransition,
       )}
     >
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13px] text-ink">{title}</span>
-        {text ? <span className="mt-0.5 block text-[12px] leading-snug text-muted">{text}</span> : null}
-      </span>
+      <RowLabel title={title} text={text} className="min-w-0" />
       <Switch on={checked} />
     </button>
   );
@@ -213,10 +242,7 @@ export function Choice<T extends string>({
   }
   return (
     <div className="flex items-center gap-4 px-3 py-2">
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-ink">{title}</div>
-        {text ? <div className="mt-0.5 text-[12px] leading-snug text-muted">{text}</div> : null}
-      </div>
+      <RowLabel title={title} text={text} strong className="min-w-0" />
       <Segmented label={title} value={value} options={options} onChange={onChange} />
     </div>
   );

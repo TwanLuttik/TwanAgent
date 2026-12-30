@@ -4,7 +4,7 @@ import { useMain } from "../main/context";
 import { UpdateCheckButton, UpdateNotice } from "../main/UpdateRow";
 import { SettingsView, SETTINGS_TABS } from "../SettingsView";
 
-const SECTIONS = SETTINGS_TABS.map((tab) => ({ ...tab, icon: <Symbol name={tab.icon} className="size-4" /> }));
+const SECTIONS = SETTINGS_TABS.map((tab) => ({ ...tab, icon: <Symbol name={tab.icon} className="size-[17px]" /> }));
 
 export function SettingsDialog() {
   const { closeSettings, folderOpen, showSettings } = useMain();

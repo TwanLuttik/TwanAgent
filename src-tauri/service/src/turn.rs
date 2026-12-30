@@ -660,6 +660,7 @@ pub fn run_live_turn_driven(
     let mut compaction = stored_compaction(&conversation.compaction);
     let mut overflow_retries = 0u8;
     let mut outage_tries = 0u32;
+    let mut empty_tries = 0u8;
     remember_compaction(&mut conversation, &compaction);
     crate::files::set_command_cancel(cancel.clone());
     let host = PermissionHost {
@@ -850,6 +851,27 @@ pub fn run_live_turn_driven(
             conversation.context_usage = Some(usage_value(usage));
         }
         overflow_retries = 0;
+        let unanswered =
+            round.tool_calls.is_empty() && round.text.trim().is_empty() && !saw_delta;
+        let automatic = matches!(conversation.kind.as_str(), "captain" | "teammate");
+        let spent = round.usage.map(|usage| usage.completion_tokens).unwrap_or(0);
+        if let Some(problem) = unanswered
+            .then(|| unanswered_round(&model_name, spent, automatic))
+            .flatten()
+        {
+            if empty_tries < 1 {
+                empty_tries += 1;
+                continue;
+            }
+            return stop_with_message(
+                service,
+                &mut conversation,
+                &mut saved_len,
+                &mut on_event,
+                problem,
+            );
+        }
+        empty_tries = 0;
         if !saw_reasoning && !round.reasoning.trim().is_empty() {
             on_event(TurnEvent::Reasoning(round.reasoning.trim().to_string()));
         }
@@ -1344,6 +1366,21 @@ fn hold_transient_provider(
     }
     on_event(TurnEvent::Status(String::new()));
     ProviderHold::Retry
+}
+
+/// Why a round with no reply and no tool call is a failure. The turn tries once more
+/// first. Other providers, and captains that may stay silent, keep ending on "Done."
+pub fn unanswered_round(model: &str, completion_tokens: u64, may_stay_silent: bool) -> Option<&'static str> {
+    if crate::providers::find(model) != crate::providers::ProviderId::Xai {
+        return None;
+    }
+    if crate::providers::xai::hit_output_cap(completion_tokens) {
+        return Some("Grok used its whole output allowance twice without a reply or a tool call. Send the message again to retry.");
+    }
+    if may_stay_silent {
+        return None;
+    }
+    Some("Grok returned an empty reply twice. Send the message again to retry.")
 }
 
 fn context_failure_text(message: &str) -> String {
@@ -2265,6 +2302,80 @@ mod tests {
                 provider_account: None,
             })
             .unwrap();
+    }
+
+    fn run_rounds(model: &str, spent: u64, answer_on: u8) -> (Conversation, u8) {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let service = ProjectService::open(&project, root.path().join("store")).unwrap();
+        let mut calls = 0u8;
+        let saved = run_live_turn_with(
+            &service,
+            &TurnRequest {
+                conversation_id: "c1".into(),
+                prompt: "write the page".into(),
+                model: model.into(),
+                effort: String::new(),
+                permission: "approve-all".into(),
+                project: String::new(),
+                context_window: None,
+                service_tier: String::new(),
+                models_used: Vec::new(),
+                already_prompted: false,
+            },
+            &LocalWorkspace { root: project },
+            &mut |_messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
+                calls += 1;
+                if calls == answer_on {
+                    return Ok(text_round("Written."));
+                }
+                on_delta(&format!("{}retry", crate::REASONING_MARK));
+                let mut round = text_round("");
+                round.reasoning = "retry".into();
+                round.usage = Some(crate::model::RoundUsage {
+                    prompt_tokens: 1000,
+                    completion_tokens: spent,
+                    cache_read_tokens: 0,
+                });
+                Ok(round)
+            },
+            None,
+            None,
+            None,
+            |_| {},
+            None,
+        )
+        .unwrap();
+        (saved, calls)
+    }
+
+    #[test]
+    fn an_unanswered_grok_round_is_retried_once() {
+        let (saved, calls) = run_rounds("grok-4.7", 127_997, 2);
+        assert_eq!(calls, 2);
+        assert_eq!(message_text(saved.messages.last().unwrap()), "Written.");
+    }
+
+    #[test]
+    fn a_runaway_grok_round_is_an_error_and_not_done() {
+        let (saved, calls) = run_rounds("grok-4.7", 127_997, 0);
+        assert_eq!(calls, 2);
+        let last = saved.messages.last().unwrap();
+        assert_eq!(last["error"], true);
+        assert!(message_text(last).contains("output allowance"), "{last}");
+        let (saved, _) = run_rounds("grok-4.7", 50, 0);
+        let last = saved.messages.last().unwrap();
+        assert!(message_text(last).contains("empty reply"), "{last}");
+    }
+
+    #[test]
+    fn other_providers_and_silent_captains_still_end_empty() {
+        let (saved, calls) = run_rounds("claude-sonnet-4-6", 50, 0);
+        assert_eq!(calls, 1);
+        assert_eq!(message_text(saved.messages.last().unwrap()), "Done.");
+        assert!(unanswered_round("grok-4.7", 50, true).is_none());
+        assert!(unanswered_round("grok-4.7", 127_997, true).is_some());
     }
 
     fn text_round(text: &str) -> crate::model::Round {

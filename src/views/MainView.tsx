@@ -1785,6 +1785,7 @@ export function MainView() {
     pickProviderAccount,
     pickPermission,
     pickPlanMode,
+    draftPlanPending: planByChatRef.current.get("new-thread")?.state === "Pending",
     planMode: (() => {
       void planTick;
       const plan = planByChatRef.current.get(activeId) ?? emptyGrokPlan();

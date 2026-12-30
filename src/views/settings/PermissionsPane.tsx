@@ -82,8 +82,8 @@ export function PermissionsPane({
                     on ? "bg-wash-strong" : "hover:bg-ink/[0.03]",
                   )}
                 >
-                  <span className="block text-[13px] font-medium text-ink">{item.label}</span>
-                  <span className="mt-0.5 block text-[11px] leading-snug text-muted">{item.detail}</span>
+                  <span className="block text-[13px] leading-tight font-medium text-ink">{item.label}</span>
+                  <span className="mt-px block text-[11px] leading-[1.35] text-muted">{item.detail}</span>
                 </button>
               );
             })}

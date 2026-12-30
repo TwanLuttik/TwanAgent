@@ -1,3 +1,4 @@
+import { tip } from "../../lib/tooltip";
 import { startTransition, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
@@ -186,9 +187,9 @@ export function ChatStage() {
           <button
             type="button"
             aria-label="Show sidebar"
-            title="Show sidebar"
+            {...tip("Show sidebar", { side: "bottom" })}
             onClick={() => setSidebarCollapsed(false)}
-            className={`${isMacOS() ? "ml-9 mr-2" : "ml-2"} flex size-7 shrink-0 items-center justify-center self-center rounded-[6px] text-muted hover:bg-wash hover:text-ink`}
+            className={`${isMacOS() ? "ml-7 mr-2" : "ml-2"} flex size-7 shrink-0 items-center justify-center self-center rounded-[6px] text-muted hover:bg-wash hover:text-ink`}
           >
             <Symbol name="sidebar.left" className="size-3.5" />
           </button>

@@ -17,6 +17,10 @@ use crate::workspace::types::{DevChatEvent, DevChatUsage};
 pub const COALESCE_INTERVAL: Duration = Duration::from_millis(50);
 /// Flush immediately once a pending buffer reaches this many bytes.
 pub const COALESCE_MAX_BYTES: usize = 2048;
+/// Shown while tool arguments stream in. The arguments themselves wait for the end.
+pub const TOOLING_STATUS: &str = "Preparing a tool call";
+/// Tell the local turn the stream is alive even when no text is shown.
+const ALIVE_INTERVAL: Duration = Duration::from_secs(5);
 
 pub fn http_client() -> &'static reqwest::Client {
     use std::sync::OnceLock;
@@ -91,6 +95,8 @@ pub struct StreamSession<'a> {
     pending_reasoning: String,
     last_delta_emit: Option<Instant>,
     last_reasoning_emit: Option<Instant>,
+    /// Phase last told to the local turn for output it cannot see yet.
+    noted_phase: &'static str,
 }
 
 impl<'a> StreamSession<'a> {
@@ -110,6 +116,7 @@ impl<'a> StreamSession<'a> {
             pending_reasoning: String::new(),
             last_delta_emit: None,
             last_reasoning_emit: None,
+            noted_phase: "",
         }
     }
 
@@ -156,6 +163,18 @@ impl<'a> StreamSession<'a> {
             StreamPiece::ToolStart { index, .. } => self.order.tool_start(*index),
             _ => {}
         }
+        let phase = match &piece {
+            StreamPiece::ToolStart { name, .. } if !name.is_empty() => TOOLING_STATUS,
+            StreamPiece::ThinkingStart { .. } => "Thinking",
+            StreamPiece::Delta(_) | StreamPiece::Reasoning(_) => "",
+            _ => self.noted_phase,
+        };
+        if phase != self.noted_phase && !phase.is_empty() {
+            // Keep earlier text ahead of the new phase.
+            self.flush();
+            crate::workspace::chat::note_round_piece(self.stream_id, "status", phase);
+        }
+        self.noted_phase = phase;
         match piece {
             StreamPiece::Delta(text) => {
                 if note_coalesced(&mut self.pending_delta, &text, &mut self.last_delta_emit) {
@@ -459,9 +478,12 @@ pub async fn consume_sse(
     let mut raw = String::new();
     let mut saw_sse = false;
     let mut session = StreamSession::new(app, stream_id);
+    let mut alive = Instant::now();
     loop {
+        let holding = !session.pending_delta.is_empty() || !session.pending_reasoning.is_empty();
         // A quiet socket used to ignore Stop until the next byte. Poll the flag instead.
-        let next = timeout(Duration::from_millis(100), stream.next()).await;
+        let wait = if holding { COALESCE_INTERVAL } else { Duration::from_millis(100) };
+        let next = timeout(wait, stream.next()).await;
         let chunk = match next {
             Ok(Some(chunk)) => chunk,
             Ok(None) => {
@@ -472,9 +494,15 @@ pub async fn consume_sse(
                     session.stopped();
                     return Ok(());
                 }
+                // Held text used to wait for the next chunk, or for the end of the round.
+                session.flush();
                 continue;
             }
         };
+        if alive.elapsed() >= ALIVE_INTERVAL {
+            alive = Instant::now();
+            crate::workspace::chat::note_round_piece(stream_id, "alive", "1");
+        }
         if cancel.load(Ordering::Relaxed) {
             session.stopped();
             return Ok(());

@@ -7,14 +7,19 @@ type HotkeyEvent = {
   repeat?: boolean;
 };
 
-function isModHotkey(ev: HotkeyEvent, mac: boolean, key: string): boolean {
-  if (ev.repeat || ev.altKey || ev.shiftKey) return false;
+function isModHotkey(ev: HotkeyEvent, mac: boolean, key: string, shift = false): boolean {
+  if (ev.repeat || ev.altKey || ev.shiftKey !== shift) return false;
   if (ev.key.toLowerCase() !== key) return false;
   return mac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
 }
 
 export function isNewChatHotkey(ev: HotkeyEvent, mac: boolean): boolean {
   return isModHotkey(ev, mac, "n");
+}
+
+/** Mod+Shift+N opens the floating composer over the current chat. */
+export function isNewChatDialogHotkey(ev: HotkeyEvent, mac: boolean): boolean {
+  return isModHotkey(ev, mac, "n", true);
 }
 
 export function isSettingsHotkey(ev: HotkeyEvent, mac: boolean): boolean {
@@ -24,6 +29,9 @@ export function isSettingsHotkey(ev: HotkeyEvent, mac: boolean): boolean {
 export function isCommandPaletteHotkey(ev: HotkeyEvent, mac: boolean): boolean {
   return isModHotkey(ev, mac, "k");
 }
+
+/** Opens the command palette from a button. */
+export const OPEN_COMMAND_PALETTE_EVENT = "twanagent-open-palette";
 
 export function isCloseTabHotkey(ev: HotkeyEvent, mac: boolean): boolean {
   return isModHotkey(ev, mac, "w");

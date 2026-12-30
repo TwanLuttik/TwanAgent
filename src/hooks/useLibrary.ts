@@ -5,7 +5,7 @@ import { rememberShownTranscript } from "../lib/chat-window";
 import type { ChatMessage } from "../lib/core";
 import type { EditorState } from "../lib/editor";
 import { registerHostedTailReset } from "../lib/hosted";
-import { isNewChatHotkey, isSettingsHotkey } from "../lib/hotkeys";
+import { isNewChatDialogHotkey, isNewChatHotkey, isSettingsHotkey } from "../lib/hotkeys";
 import type { TabItem } from "../lib/split-pane";
 import { createPersistQueue } from "../lib/persist-queue";
 import * as api from "../lib/tauri";
@@ -14,7 +14,7 @@ import { acceptCreatedChat } from "../lib/worktree";
 import { bindCaptains } from "./library/captains";
 import { bindChatSettings } from "./library/chat-settings";
 import { bindHosted } from "./library/hosted";
-import { bindOpenChat } from "./library/open-chat";
+import { bindOpenChat, type NewChatKind } from "./library/open-chat";
 import { bindPersist } from "./library/persist";
 import { bindProjectActions } from "./library/projects";
 import { createLibraryScope, type HostedCatch, type LibraryDeps, type PersistPayload } from "./library/scope";
@@ -55,7 +55,7 @@ export function useLibrary(deps: LibraryDeps) {
   shownList.current = messages;
   noteScreenTranscript(shownId.current);
   const expandProjectRef = useRef<(path: string) => void>(() => {});
-  const startNewChatRef = useRef<(kind?: "chat" | "captain") => void>(() => {});
+  const startNewChatRef = useRef<(kind?: NewChatKind) => void>(() => {});
   const revealListedChatRef = useRef<((id: string) => boolean) | null>(null);
   const blurBrowserRef = useRef<(() => void) | null>(null);
   const openSettingsRef = useRef(openSettings);
@@ -140,6 +140,11 @@ export function useLibrary(deps: LibraryDeps) {
       if (isSettingsHotkey(ev, isMacOS())) {
         ev.preventDefault();
         openSettingsRef.current();
+        return;
+      }
+      if (isNewChatDialogHotkey(ev, isMacOS())) {
+        ev.preventDefault();
+        startNewChatRef.current("dialog");
         return;
       }
       if (!isNewChatHotkey(ev, isMacOS())) return;

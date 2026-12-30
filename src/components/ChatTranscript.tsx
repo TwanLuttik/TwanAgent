@@ -32,7 +32,7 @@ import { formatModelName } from "../lib/usage";
 import { isProviderRetryStatus } from "../lib/turn";
 import { subagentOpenId, type SubagentRecord, type SubagentRun } from "../lib/subagent";
 import { PinnedPromptCard, PinnedPromptSlot } from "./PinnedPrompt";
-import { RunningElapsed } from "./RunningElapsed";
+import { StepElapsed } from "./RunningElapsed";
 import { ThinkingTrace } from "./ThinkingTrace";
 
 const NO_AGENTS: SubagentRecord[] = [];
@@ -250,7 +250,16 @@ function UserBubble({
   );
 }
 
-export const ActivityStatus = memo(function ActivityStatus({ label, startedAt }: { label: string; startedAt?: number }) {
+export const ActivityStatus = memo(function ActivityStatus({
+  label,
+  startedAt,
+  stepAt,
+}: {
+  label: string;
+  startedAt?: number;
+  /** Epoch ms when the current step started. */
+  stepAt?: number;
+}) {
   const down = isProviderRetryStatus(label);
   return (
     <div className={`mb-3 flex items-center gap-1.5 text-[11px] ${down ? "text-warn" : "text-muted/55"}`} aria-live="polite">
@@ -261,7 +270,7 @@ export const ActivityStatus = memo(function ActivityStatus({ label, startedAt }:
         aria-hidden
       />
       <span>{label}</span>
-      <RunningElapsed startedAt={startedAt} />
+      <StepElapsed startedAt={startedAt} stepAt={stepAt} />
     </div>
   );
 });

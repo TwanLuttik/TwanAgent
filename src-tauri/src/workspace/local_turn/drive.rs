@@ -167,11 +167,9 @@ impl RoundWait {
         let progress_child = subagent_id.clone();
         // Register before the request starts. Stop during the handshake has to find this flag,
         // not a map that is still empty until the HTTP call returns.
-        let cancel = if let Ok(mut map) = super::super::chat::streams().lock() {
-            super::super::chat::claim_stream_flag(&mut map, &stream_id, cancel)
-        } else {
-            cancel
-        };
+        if let Ok(mut map) = super::super::chat::streams().lock() {
+            super::super::chat::claim_stream_flag(&mut map, &stream_id, cancel.clone());
+        }
         let streamed_text_flag = Arc::new(AtomicBool::new(false));
         let streamed_reasoning_flag = Arc::new(AtomicBool::new(false));
         let streamed_text_progress = streamed_text_flag.clone();
@@ -216,6 +214,10 @@ impl RoundWait {
             }),
             move |progress| {
                 if quiet || progress.text.is_empty() {
+                    return;
+                }
+                // Only a parent chat paints these phases.
+                if progress.kind == "status" && relay.is_none() {
                     return;
                 }
                 if let Some(relay) = relay.as_ref() {
@@ -271,6 +273,15 @@ impl RoundWait {
             streamed_text: streamed_text_flag.load(Ordering::Relaxed),
             streamed_reasoning: streamed_reasoning_flag.load(Ordering::Relaxed),
         })
+    }
+}
+
+/// Status for a round phase that has no text of its own. The page knows these as model phases.
+pub(super) fn round_phase_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        "reasoning" => Some("Thinking"),
+        "delta" => Some("Writing a reply"),
+        _ => None,
     }
 }
 

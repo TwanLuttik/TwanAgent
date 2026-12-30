@@ -59,16 +59,3 @@ export async function pickDir(): Promise<string | null> {
   const selected = await open({ directory: true, multiple: false });
   return typeof selected === "string" ? selected : null;
 }
-
-const IMAGE_FILTERS = [
-  { name: "Image", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "jfif", "heic", "heif"] },
-];
-
-export async function pickImage(): Promise<string | null> {
-  const selected = await open({
-    directory: false,
-    multiple: false,
-    filters: IMAGE_FILTERS,
-  });
-  return typeof selected === "string" ? selected : null;
-}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { nestedLogoDirs, pickProjectLogo, rootLogoDirs } from "../project-logo.ts";
+import { findAppLogo, findOwnLogo, nestedLogoDirs, pickProjectLogo, rootLogoDirs } from "../project-logo.ts";
 
 describe("pickProjectLogo", () => {
   it("prefers a favicon over every other logo", () => {
@@ -76,6 +76,42 @@ describe("pickProjectLogo", () => {
     assert.equal(pickProjectLogo([{ path: "Favicon.ICO" }, { path: "Logo.SVG" }]), "Favicon.ICO");
     assert.equal(pickProjectLogo([{ name: "Logo.SVG", path: "Logo.SVG" }]), "Logo.SVG");
     assert.equal(pickProjectLogo([{ path: "Public/Favicon.ICO" }]), "Public/Favicon.ICO");
+  });
+});
+
+describe("finding a logo", () => {
+  function tree(files: string[]) {
+    const children = new Map<string, Map<string, string>>();
+    for (const file of files) {
+      const parts = file.split("/");
+      parts.forEach((_, index) => {
+        const dir = parts.slice(0, index).join("/");
+        if (!children.has(dir)) children.set(dir, new Map());
+        children.get(dir)!.set(parts.slice(0, index + 1).join("/"), index === parts.length - 1 ? "file" : "dir");
+      });
+    }
+    const list = async (dir: string) => [...(children.get(dir) ?? [])].map(([path, kind]) => ({ path, kind }));
+    return async () => {
+      const root = await list("");
+      return ((await findOwnLogo(root, list)) ?? (await findAppLogo(root, list)))?.path ?? null;
+    };
+  }
+
+  it("finds a Tauri icon", async () => {
+    assert.equal(await tree(["src-tauri/icons/icon.icns", "src-tauri/icons/icon.png"])(), "src-tauri/icons/icon.png");
+  });
+
+  it("finds the icon of an app inside a monorepo", async () => {
+    assert.equal(await tree(["apps/api/logo.svg", "apps/web/src/app/favicon.ico"])(), "apps/web/src/app/favicon.ico");
+    assert.equal(await tree(["apps/aaa/logo.svg", "apps/zzz/public/favicon-32x32.png"])(), "apps/zzz/public/favicon-32x32.png");
+    assert.equal(await tree(["apps/web/public/images/logo.png"])(), "apps/web/public/images/logo.png");
+    assert.equal(await tree(["crates/mac/icons/icon.png"])(), "crates/mac/icons/icon.png");
+    assert.equal(await tree(["frontend/public/favicon.svg"])(), "frontend/public/favicon.svg");
+  });
+
+  it("prefers the project's own logo and ignores unrelated images", async () => {
+    assert.equal(await tree(["logo.png", "apps/web/public/favicon.ico"])(), "logo.png");
+    assert.equal(await tree(["docs/logo.png", "packages/e2e/public/favicon.ico", "apps/web/src/components/logo.svg"])(), null);
   });
 });
 

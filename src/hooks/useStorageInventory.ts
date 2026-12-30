@@ -6,7 +6,7 @@ import * as api from "../lib/tauri";
 const cache = createStorageCache({
   listProjects: api.listProjects,
   listConversations: api.listConversations,
-  projectRemoval: api.projectRemoval,
+  projectRemoval: api.projectStorage,
   gitWorktrees: api.gitWorktrees,
   async loadCloud() {
     const projects = await api.listRemoteProjects();

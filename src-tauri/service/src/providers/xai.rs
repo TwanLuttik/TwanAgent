@@ -8,6 +8,28 @@ pub const CLI_URL: &str = "https://cli-chat-proxy.grok.com/v1/chat/completions";
 pub const KEY_REJECTED: &str = "xAI rejected the API key.";
 /// Model used when a turn, search, or catalog has no id of its own.
 pub const DEFAULT_MODEL: &str = "grok-4.7";
+/// Output cap for one Grok 4 round. Unset, xAI allows 128,000 tokens, and a runaway
+/// round then took 7 to 10 minutes before ending empty. Tens of thousands of normal
+/// coding rounds stayed under about 25,000, reasoning and tool calls included.
+pub const MAX_OUTPUT_TOKENS: u64 = 40_000;
+const OUTPUT_CAP_FIELD: &str = "max_completion_tokens";
+
+/// True when a round with no reply and no tool call spent its output budget.
+pub fn hit_output_cap(completion_tokens: u64) -> bool {
+    // The provider stops a few tokens short of the cap.
+    completion_tokens >= MAX_OUTPUT_TOKENS - 100
+}
+
+/// Remove the output cap when the endpoint refused that field, so the same request
+/// can go out again without it. Any other refusal leaves the body alone.
+pub fn drop_refused_cap(body: &mut Value, status: u16, error: &str) -> bool {
+    if !matches!(status, 400 | 422) || !error.to_ascii_lowercase().contains(OUTPUT_CAP_FIELD) {
+        return false;
+    }
+    body.as_object_mut()
+        .and_then(|fields| fields.remove(OUTPUT_CAP_FIELD))
+        .is_some()
+}
 
 pub fn endpoint(via_cli: bool) -> &'static str {
     if via_cli {
@@ -46,6 +68,9 @@ pub fn chat_body(model: &str, effort: Option<&str>, messages: &Value, tools: &Va
         "tools": tools,
         "tool_choice": "auto",
     });
+    if model.trim().to_ascii_lowercase().starts_with("grok-4") {
+        body[OUTPUT_CAP_FIELD] = Value::from(MAX_OUTPUT_TOKENS);
+    }
     if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
         body["reasoning_effort"] = Value::String(effort.to_string());
     }
@@ -570,6 +595,25 @@ fn part_text(part: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grok_4_rounds_carry_an_output_cap_that_a_refusal_can_drop() {
+        let messages = serde_json::json!([{ "role": "user", "content": "hi" }]);
+        let tools = serde_json::json!([]);
+        let mut body = chat_body("grok-4.7", None, &messages, &tools);
+        assert_eq!(body["max_completion_tokens"], MAX_OUTPUT_TOKENS);
+        assert!(chat_body("grok-3", None, &messages, &tools)
+            .get("max_completion_tokens")
+            .is_none());
+        assert!(!drop_refused_cap(&mut body, 400, "bad messages"));
+        assert!(!drop_refused_cap(&mut body, 500, "max_completion_tokens"));
+        assert!(drop_refused_cap(&mut body, 400, "Argument not supported: max_completion_tokens"));
+        assert!(body.get("max_completion_tokens").is_none());
+        assert!(!drop_refused_cap(&mut body, 400, "max_completion_tokens"));
+        assert!(hit_output_cap(127_997));
+        assert!(hit_output_cap(MAX_OUTPUT_TOKENS - 3));
+        assert!(!hit_output_cap(25_000));
+    }
 
     #[test]
     fn endpoint_follows_the_login() {

@@ -76,7 +76,10 @@ export function captainActivityLabel(name: string, label: string): string {
   const who = name.trim() || "Captain";
   const text = label.trim();
   if (text === "Thinking" || text === "Thinking…") return `${who} is thinking`;
-  if (!text || text === "Waiting for the model") return `${who} is typing`;
+  if (!text || text === "Waiting for the model" || text === "Writing a reply") return `${who} is typing`;
+  if (text === "Preparing a tool call") return `${who} is thinking`;
+  if (text === "Queued behind other Grok chats") return `${who} is waiting for a turn`;
+  if (text === "Compacting the conversation") return `${who} is compacting the conversation`;
   return text;
 }
 

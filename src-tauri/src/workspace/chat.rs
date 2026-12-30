@@ -19,24 +19,59 @@ fn http_client() -> &'static reqwest::Client {
 /// Parallel subagents each open their own chat stream. The Grok CLI proxy answers
 /// that burst with an empty 403, which used to kill every child but one.
 const XAI_IN_FLIGHT: usize = 2;
+/// An accepted stream gives its burst slot back after this long. Two slow or
+/// runaway rounds used to hold every other chat in the queue for many minutes.
+const XAI_SLOT_HOLD: Duration = Duration::from_secs(15);
+/// Ceiling on open Grok streams, counting those that gave their burst slot back.
+const XAI_OPEN_STREAMS: usize = 8;
+
+pub(crate) const WAITING_STATUS: &str = "Waiting for the model";
+pub(crate) const QUEUED_STATUS: &str = "Queued behind other Grok chats";
 
 fn xai_slots() -> &'static tokio::sync::Semaphore {
     static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     SLOTS.get_or_init(|| tokio::sync::Semaphore::new(XAI_IN_FLIGHT))
 }
 
+fn xai_open() -> &'static tokio::sync::Semaphore {
+    static OPEN: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    OPEN.get_or_init(|| tokio::sync::Semaphore::new(XAI_OPEN_STREAMS))
+}
+
 /// Wait for a chat slot. Stop during the wait must not sit until some other stream ends.
-async fn xai_permit(cancel: &AtomicBool) -> Result<tokio::sync::SemaphorePermit<'static>> {
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Other("Stopped.".into()));
-        }
-        match tokio::time::timeout(Duration::from_millis(200), xai_slots().acquire()).await {
-            Ok(Ok(permit)) => return Ok(permit),
-            Ok(Err(_)) => return Err(Error::Other("xAI request failed: cancelled".into())),
-            Err(_) => {}
-        }
+/// The same acquire stays pending, so chats are served in the order they arrived.
+async fn xai_permit(
+    slots: &'static tokio::sync::Semaphore,
+    cancel: &AtomicBool,
+    on_wait: &mut impl FnMut(),
+) -> Result<tokio::sync::SemaphorePermit<'static>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Other("Stopped.".into()));
     }
+    if let Ok(permit) = slots.try_acquire() {
+        return Ok(permit);
+    }
+    on_wait();
+    match crate::model_providers::runner::until_stopped(cancel, slots.acquire()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) => Err(Error::Other("xAI request failed: cancelled".into())),
+        Err(()) => Err(Error::Other("Stopped.".into())),
+    }
+}
+
+/// Run a stream and give `slot` back after `hold`, or when the stream ends.
+async fn hold_briefly<T>(
+    slot: tokio::sync::SemaphorePermit<'static>,
+    hold: Duration,
+    stream: impl std::future::Future<Output = T>,
+) -> T {
+    tokio::pin!(stream);
+    tokio::select! {
+        biased;
+        result = &mut stream => return result,
+        _ = tokio::time::sleep(hold) => drop(slot),
+    }
+    stream.await
 }
 
 pub(crate) fn streams() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
@@ -204,8 +239,9 @@ pub async fn collect_chat_round(
     }
     // Register this round's flag before the request. Stop must see that same Arc.
     // Reusing a previous round's flag would start this request already cancelled.
+    let stop = RoundStop::new(cancel);
     if let Ok(mut map) = streams().lock() {
-        claim_stream_flag(&mut map, &stream_id, cancel);
+        claim_stream_flag(&mut map, &stream_id, stop.stream.clone());
     }
     if let Ok(mut map) = extra_tool_slot().lock() {
         map.insert(stream_id.clone(), extra_tools);
@@ -227,11 +263,14 @@ pub async fn collect_chat_round(
         if let Ok(mut map) = round_slots().lock() {
             map.remove(&stream_id);
         }
+        if let Ok(mut map) = streams().lock() {
+            release_stream_flag(&mut map, &stream_id, &stop.stream);
+        }
         return Err(err);
     }
     let stream_id_for_wait = stream_id.clone();
     let round =
-        tokio::task::spawn_blocking(move || wait_round(&stream_id_for_wait, rx, on_progress))
+        tokio::task::spawn_blocking(move || wait_round(&stream_id_for_wait, rx, &stop, on_progress))
             .await
             .map_err(|err| Error::Other(format!("model round failed: {err}")))?;
     if let Ok(mut map) = round_slots().lock() {
@@ -240,9 +279,60 @@ pub async fn collect_chat_round(
     Ok(round)
 }
 
+/// How long a silent request may sit, before or after its headers. The hosted
+/// runner and the Grok CLI use the same ten minutes.
+const ROUND_IDLE: Duration = Duration::from_secs(600);
+/// Backstop for a stream that keeps sending bytes and never finishes.
+const ROUND_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// The request reads its own flag, so a timeout can end it without stopping the turn.
+struct RoundStop {
+    turn: Arc<AtomicBool>,
+    stream: Arc<AtomicBool>,
+    watch: tokio::task::JoinHandle<()>,
+}
+
+impl RoundStop {
+    fn new(turn: Arc<AtomicBool>) -> Self {
+        let stream = Arc::new(AtomicBool::new(turn.load(Ordering::Relaxed)));
+        let (from, to) = (turn.clone(), stream.clone());
+        let watch = tokio::spawn(async move {
+            while !from.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            to.store(true, Ordering::Relaxed);
+        });
+        Self { turn, stream, watch }
+    }
+}
+
+impl Drop for RoundStop {
+    fn drop(&mut self) {
+        self.watch.abort();
+    }
+}
+
+/// The failure for a round that ran too long. Worded so it is not retried forever.
+fn round_overdue(idle: Duration, total: Duration) -> Option<String> {
+    if idle > ROUND_IDLE {
+        Some(format!(
+            "the model stream timed out. Nothing arrived for {} minutes.",
+            ROUND_IDLE.as_secs() / 60
+        ))
+    } else if total > ROUND_LIMIT {
+        Some(format!(
+            "the model stream timed out. This step ran longer than {} minutes.",
+            ROUND_LIMIT.as_secs() / 60
+        ))
+    } else {
+        None
+    }
+}
+
 fn wait_round(
     stream_id: &str,
     rx: std::sync::mpsc::Receiver<DevChatEvent>,
+    stop: &RoundStop,
     on_progress: impl Fn(RoundProgress),
 ) -> CollectedRound {
     let mut text = String::new();
@@ -253,9 +343,17 @@ fn wait_round(
     let mut content_blocks = Vec::new();
     let mut usage = None;
     let started = std::time::Instant::now();
+    let mut sent = started;
+    let mut last = started;
+    let mut queued = false;
     loop {
-        if started.elapsed() > Duration::from_secs(15 * 60) {
-            chat_cancel(stream_id.to_string());
+        // Time in the queue is waiting on other chats, not on the model.
+        if queued {
+            sent = std::time::Instant::now();
+            last = sent;
+        }
+        if let Some(message) = round_overdue(last.elapsed(), sent.elapsed()) {
+            stop.stream.store(true, Ordering::Relaxed);
             return CollectedRound {
                 text,
                 reasoning,
@@ -264,13 +362,15 @@ fn wait_round(
                 reasoning_items,
                 content_blocks,
                 usage,
-                error: Some("the model stream timed out".into()),
+                error: Some(message),
             };
         }
         let event = match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(event) => event,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                let stopped = streams()
+                let stopped = stop.turn.load(Ordering::Relaxed)
+                    || stop.stream.load(Ordering::Relaxed)
+                    || streams()
                     .lock()
                     .ok()
                     .and_then(|map| map.get(stream_id).map(|flag| flag.load(Ordering::Relaxed)))
@@ -318,7 +418,17 @@ fn wait_round(
                 };
             }
         };
+        last = std::time::Instant::now();
         match event.kind.as_str() {
+            "status" => {
+                if let Some(label) = event.text {
+                    queued = label == QUEUED_STATUS;
+                    on_progress(RoundProgress {
+                        kind: "status",
+                        text: label,
+                    });
+                }
+            }
             "delta" => {
                 if let Some(chunk) = event.text.clone() {
                     text.push_str(&chunk);
@@ -774,7 +884,7 @@ async fn stream_chat(
     cancel: Arc<AtomicBool>,
     extra_tools: Vec<serde_json::Value>,
 ) -> Result<()> {
-    let body = twanagent_service::xai::chat_body(
+    let mut body = twanagent_service::xai::chat_body(
         &model,
         effort.as_deref(),
         &messages,
@@ -803,15 +913,35 @@ async fn stream_chat(
             .header(reqwest::header::USER_AGENT, headers.user_agent)
             .header("x-grok-model-override", &model);
     }
-    let _permit = xai_permit(&cancel).await?;
-    let resp = match crate::model_providers::runner::until_stopped(&cancel, req.json(&body).send())
-        .await
-    {
-        Err(()) => return Err(Error::Other("Stopped.".into())),
-        Ok(Err(e)) => return Err(Error::Other(format!("xAI request failed: {e}"))),
-        Ok(Ok(resp)) => resp,
+    let mut queued = false;
+    let mut on_wait = || {
+        if !queued {
+            queued = true;
+            note_round_piece(stream_id, "status", QUEUED_STATUS);
+        }
     };
-    if !resp.status().is_success() {
+    let _open = xai_permit(xai_open(), &cancel, &mut on_wait).await?;
+    let permit = xai_permit(xai_slots(), &cancel, &mut on_wait).await?;
+    if queued {
+        note_round_piece(stream_id, "status", WAITING_STATUS);
+    }
+    let resp = loop {
+        let Some(attempt) = req.try_clone() else {
+            return Err(Error::Other("xAI request failed: could not build it".into()));
+        };
+        let resp = match crate::model_providers::runner::until_stopped(
+            &cancel,
+            attempt.json(&body).send(),
+        )
+        .await
+        {
+            Err(()) => return Err(Error::Other("Stopped.".into())),
+            Ok(Err(e)) => return Err(Error::Other(format!("xAI request failed: {e}"))),
+            Ok(Ok(resp)) => resp,
+        };
+        if resp.status().is_success() {
+            break resp;
+        }
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let msg = if status.as_u16() == 401 && auth.via_cli {
@@ -819,12 +949,14 @@ async fn stream_chat(
         } else {
             twanagent_service::xai::http_error_message(status.as_u16(), &text)
         };
-        return Err(Error::Other(msg));
-    }
+        if !twanagent_service::xai::drop_refused_cap(&mut body, status.as_u16(), &text) {
+            return Err(Error::Other(msg));
+        }
+    };
     let fallback = Arc::new(Mutex::new(XaiFallback::default()));
     let parse_slot = fallback.clone();
     let stop_slot = fallback.clone();
-    crate::model_providers::runner::consume_sse(
+    let stream = crate::model_providers::runner::consume_sse(
         app,
         stream_id,
         resp,
@@ -861,8 +993,8 @@ async fn stream_chat(
             }
             twanagent_service::xai::unseen_reply_tail(&session.streamed_text(), &held.text)
         },
-    )
-    .await
+    );
+    hold_briefly(permit, XAI_SLOT_HOLD, stream).await
 }
 
 #[derive(Clone, Default)]
@@ -984,6 +1116,54 @@ fn parse_usage(json: &serde_json::Value) -> Option<DevChatUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silence_and_endless_rounds_fail_as_timeouts() {
+        assert!(round_overdue(Duration::from_secs(60), Duration::from_secs(16 * 60)).is_none());
+        for message in [
+            round_overdue(ROUND_IDLE + Duration::from_secs(1), ROUND_IDLE).unwrap(),
+            round_overdue(Duration::ZERO, ROUND_LIMIT + Duration::from_secs(1)).unwrap(),
+        ] {
+            assert!(message.contains("model stream timed out"), "{message}");
+            assert!(!twanagent_service::transient_provider_error(&message));
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_reaches_the_stream_and_a_slot_wait_is_announced() {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let turn = Arc::new(AtomicBool::new(false));
+        let stop = RoundStop::new(turn.clone());
+        let mut waits = 0;
+        let slot = xai_permit(&SLOTS, &stop.stream, &mut || waits += 1).await.unwrap();
+        assert_eq!(waits, 0);
+        // A long stream lets the next chat in.
+        let next = hold_briefly(slot, Duration::from_millis(5), async {
+            xai_permit(&SLOTS, &stop.stream, &mut || waits += 1).await
+        });
+        let held = next.await.unwrap();
+        assert_eq!(waits, 1);
+        turn.store(true, Ordering::Relaxed);
+        let err = xai_permit(&SLOTS, &stop.stream, &mut || {}).await.unwrap_err();
+        assert_eq!(err.to_string(), "Stopped.");
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn phase_labels_reach_the_turn() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        round_slots().lock().unwrap().insert("phase-test".into(), RoundSlot { tx });
+        note_round_piece("phase-test", "status", QUEUED_STATUS);
+        note_round_piece("phase-test", "alive", "1");
+        note_round_piece("phase-test", "status", WAITING_STATUS);
+        note_round_piece("phase-test", "done", "ok");
+        let stop = RoundStop::new(Arc::new(AtomicBool::new(false)));
+        let seen = Mutex::new(Vec::new());
+        let round = wait_round("phase-test", rx, &stop, |p| seen.lock().unwrap().push(p.kind));
+        round_slots().lock().unwrap().remove("phase-test");
+        assert_eq!(round.text, "ok");
+        assert_eq!(*seen.lock().unwrap(), ["status", "status", "delta"]);
+    }
 
     #[test]
     fn a_new_round_does_not_reuse_a_cancelled_stream_flag() {

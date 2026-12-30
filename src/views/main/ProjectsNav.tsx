@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
+import { SidebarRail } from "./SidebarRail";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
 import { Button, Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui";
 import { AccountUsageRow } from "../../components/AccountUsageRow";
 import { PortsPill } from "../../components/PortsPill";
 import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
-import { isMacOS } from "../../components/WindowButtons";
+import { tip } from "../../lib/tooltip";
 import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
 import { folderName, projectKey, type ChatMessage } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
@@ -68,11 +70,16 @@ export function ProjectsNav({
   openSettings,
   openUsage,
   openDocs,
-  focusPath: _focusPath,
   chatOrder,
+  onChatOrder,
   favoritePaths = [],
   onToggleFavorite,
+  railHost = null,
+  onExpand,
 }: {
+  /** While the sidebar is collapsed, its rail is drawn here. */
+  railHost?: HTMLElement | null;
+  onExpand?: () => void;
   usageHover: boolean;
   setUsageHover: (hover: boolean) => void;
   archiveOpen: Record<string, boolean>;
@@ -92,8 +99,8 @@ export function ProjectsNav({
   openSettings: () => void;
   openUsage: () => void;
   openDocs: () => void;
-  focusPath: string;
   chatOrder: SidebarChatOrder;
+  onChatOrder: (next: SidebarChatOrder) => void;
   favoritePaths?: readonly string[];
   onToggleFavorite?: (path: string) => void;
 }) {
@@ -184,7 +191,7 @@ export function ProjectsNav({
     () => activity.filter((item) => matchesSidebarQuery(query, item.title, item.project)),
     [activity, query],
   );
-  const threads = useMemo(() => {
+  const allThreads = useMemo(() => {
     void worktreeTick;
     const linked = linkedWorktrees();
     const extra = worktreeChatsForThreads(worktreeChats, linked).flatMap(([key, fetched]) => {
@@ -211,12 +218,17 @@ export function ProjectsNav({
     });
     // A linked checkout is not its own project. Leaving it in the groups paints
     // its chats again next to the copy under the branch.
-    return sidebarThreads(withoutLinkedWorktrees(allProjectGroups), extra).filter(
-      (row) =>
-        chatInProjectScope(row, projectScope) &&
-        matchesSidebarQuery(query, row.title, row.project, row.branch, row.preview),
-    );
-  }, [allProjectGroups, liveConversations, projectScope, query, worktreeChats, worktreeTick, worktreesByRepo, workspace]);
+    return sidebarThreads(withoutLinkedWorktrees(allProjectGroups), extra);
+  }, [allProjectGroups, liveConversations, worktreeChats, worktreeTick, worktreesByRepo, workspace]);
+  const threads = useMemo(
+    () =>
+      allThreads.filter(
+        (row) =>
+          chatInProjectScope(row, projectScope) &&
+          matchesSidebarQuery(query, row.title, row.project, row.branch, row.preview),
+      ),
+    [allThreads, projectScope, query],
+  );
   const gitRows = allProjectGroups
     .map((group: { path: string; remote?: boolean }) => `${group.remote ? "1" : "0"}\t${group.path}`)
     .join("\n");
@@ -669,8 +681,52 @@ export function ProjectsNav({
     return () => observer.disconnect();
   }, []);
 
+  // The rail ignores the search and filter left behind in the full sidebar.
+  const railed = Boolean(railHost);
+  const rail = useMemo(() => {
+    void worktreeTick;
+    if (!railed) return null;
+    const split = splitCaptainRows(allThreads);
+    const activeIds = activeSidebarIds(activeId, openingId, runningTurns);
+    for (const id of unseenFinished) activeIds.add(id);
+    return {
+      projects: withoutLinkedWorktrees(allProjectGroups),
+      threads: split.chats,
+      recent: sidebarAgeSections(split.chats, { now: recentNow, days: recentDays, activeIds, hold: chatHold }).active,
+      captains: captainIcons(split.captains, captainProfiles),
+    };
+  }, [railed, allThreads, allProjectGroups, activeId, openingId, runningTurns, unseenFinished, recentNow, recentDays, chatHold, captainProfiles, worktreeTick]);
+
   return (
     <>
+      {rail && railHost
+        ? createPortal(
+            <SidebarRail
+              projects={rail.projects}
+              threads={rail.threads}
+              recent={rail.recent}
+              worktrees={worktreesByRepo}
+              favorites={favoritePaths}
+              captains={rail.captains.map((captain) => {
+                let badge = captainBadge(captainBoard, captain.id);
+                if (badge !== "needs you" && runningTurns[captain.id]) badge = "working";
+                if (captain.id === activeId && badge === "unread") badge = "";
+                return { ...captain, badge };
+              })}
+              onExpand={(filter) => {
+                if (filter) {
+                  setQuery("");
+                  setProjectFilter(filter);
+                }
+                onExpand?.();
+              }}
+              onUsage={openUsage}
+              onDocs={() => (showDocs ? closeDocs() : openDocs())}
+              onSettings={() => (showSettings ? closeSettings() : openSettings())}
+            />,
+            railHost,
+          )
+        : null}
       {dev && uiKit ? <UiKitScreen onClose={() => setUiKit(false)} /> : null}
       {dev && uiDebug ? <UiDebugPanel onClose={() => setUiDebug(false)} /> : null}
       <SidebarToolbar
@@ -684,9 +740,14 @@ export function ProjectsNav({
         projectPath={activeProject}
         onProject={setProjectFilter}
         onNew={() => void startNewChat()}
+        onNewDialog={() => void startNewChat("dialog")}
         onCaptain={() => void startNewChat("captain")}
         projectsOpen={projectsOpen}
         onToggleProjects={toggleProjects}
+        favorites={favoritePaths}
+        onToggleFavorite={onToggleFavorite}
+        chatOrder={chatOrder}
+        onChatOrder={onChatOrder}
       />
       {captainMarks.length ? (
         <div className="relative z-20 grid grid-cols-3 gap-1 px-2 pt-1 pb-1">
@@ -954,7 +1015,8 @@ function SidebarFooter({
         {dev ? <DockIcon label="Components" symbol="square.grid.2x2" active={uiKit} onClick={onComponents} /> : null}
         {dev ? <DockIcon label="UI debug" symbol="slider.horizontal.3" active={uiDebug} onClick={onDebug} /> : null}
         <DockIcon
-          label={isMacOS() ? "Settings ⌘," : "Settings Ctrl+,"}
+          label="Settings"
+          keys="mod+,"
           symbol="gearshape"
           active={showSettings}
           onClick={onSettings}
@@ -970,11 +1032,13 @@ function SidebarFooter({
 /** Icon-only dock control. The name sits in a tip above the mark. */
 function DockIcon({
   label,
+  keys,
   symbol,
   active,
   onClick,
 }: {
   label: string;
+  keys?: string;
   symbol: string;
   active: boolean;
   onClick: () => void;
@@ -984,17 +1048,12 @@ function DockIcon({
       type="button"
       onClick={onClick}
       aria-label={label}
+      {...tip(label, { keys })}
       className={`group/dock relative flex size-8 items-center justify-center rounded-md ${
         active ? "text-ink" : "text-ink/70 hover:bg-wash hover:text-ink"
       }`}
     >
       <Symbol name={symbol} className="size-5" />
-      <span
-        role="tooltip"
-        className="model-tip pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 rounded-md border px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap opacity-0 shadow-card transition-opacity duration-150 group-hover/dock:opacity-100 group-focus-visible/dock:opacity-100"
-      >
-        {label}
-      </span>
     </button>
   );
 }

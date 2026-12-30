@@ -196,7 +196,7 @@ export function MentionField({
   files,
   projects = [],
   compact,
-  thread = false,
+  inline = false,
   area,
   mirror,
   placeholder,
@@ -217,7 +217,8 @@ export function MentionField({
   files: MentionFile[];
   projects?: MentionProject[];
   compact?: boolean;
-  thread?: boolean;
+  /** One row between round controls. */
+  inline?: boolean;
   area: RefObject<HTMLTextAreaElement | null>;
   mirror: RefObject<HTMLDivElement | null>;
   placeholder: string;
@@ -234,8 +235,10 @@ export function MentionField({
   onMouseEnter: () => void;
   onMouseLeave: () => void;
 }) {
-  const pad = thread ? "px-4 pt-3.5 pb-2" : compact ? "px-4 pt-3 pb-1.5" : "px-5 pt-4 pb-2";
-  const type = "m-0 whitespace-pre-wrap break-words border-0 font-sans text-[14px] leading-relaxed";
+  const pad = inline ? "px-1 py-1" : compact ? "px-4 pt-3 pb-1.5" : "px-5 pt-4 pb-2";
+  const type = `m-0 whitespace-pre-wrap break-words border-0 font-sans ${
+    inline ? "text-[13px] leading-5 placeholder:truncate" : "text-[14px] leading-relaxed"
+  }`;
   const spans = draftHighlightSpans(draft, files, pastes, images, projects);
   const showImageText = spans.some((span) => span.kind === "image");
   let cursor = 0;
@@ -310,7 +313,7 @@ export function MentionField({
     const ro = new ResizeObserver(sync);
     ro.observe(from);
     return () => ro.disconnect();
-  }, [draft, compact, area, mirror, spans.length]);
+  }, [draft, compact, inline, area, mirror, spans.length]);
 
   function placeCursor(cursor: number) {
     onCursor(cursor);
@@ -356,7 +359,7 @@ export function MentionField({
   }
 
   return (
-    <div className="relative">
+    <div className={inline ? "relative min-w-0 flex-1" : "relative"}>
       <div ref={mirror} aria-hidden className={`pointer-events-none absolute top-0 left-0 z-[2] overflow-hidden ${type}`}>
         {draft && spans.length ? parts : null}
       </div>

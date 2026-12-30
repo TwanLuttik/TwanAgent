@@ -1,7 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { fileStructureSignature, subscribeFileStructure } from "../lib/file-structure";
-import { nestedLogoDirs, pickProjectLogo, rootLogoDirs } from "../lib/project-logo";
+import { findAppLogo, findOwnLogo } from "../lib/project-logo";
 import * as api from "../lib/tauri";
 import { Symbol } from "./Symbol";
 
@@ -55,15 +55,40 @@ function logoUrl(abs: string, modified: number | null | undefined): string {
   return `${url}${url.includes("?") ? "&" : "?"}t=${modified}`;
 }
 
-async function findLogo(path: string): Promise<string | null> {
+const SUB_APP_SCAN_MS = 2 * 60 * 1000;
+type SubAppLogo = { path: string; modified: number | null };
+const subAppLogos = new Map<string, { at: number; found: SubAppLogo | null }>();
+const subAppScans = new Map<string, Promise<SubAppLogo | null>>();
+
+/** Monorepos take more listing, so they are searched less often than the usual folders. */
+async function subAppLogo(path: string, rootEntries: api.Entry[], rescan: boolean): Promise<SubAppLogo | null> {
+  const running = subAppScans.get(path);
+  if (running) return running;
+  const known = subAppLogos.get(path);
+  if (known && !rescan && Date.now() - known.at < SUB_APP_SCAN_MS) {
+    if (!known.found) return null;
+    const file = known.found.path;
+    const dir = file.slice(0, Math.max(0, file.replace(/\\/g, "/").lastIndexOf("/")));
+    const entry = (await readLogoDir(path, dir)).find((row) => row.path === file);
+    if (entry) return { path: file, modified: entry.modified ?? null };
+  }
+  const scan = findAppLogo(rootEntries, (dir) => readLogoDir(path, dir))
+    .then((entry) => {
+      const found = entry ? { path: entry.path, modified: entry.modified ?? null } : null;
+      subAppLogos.set(path, { at: Date.now(), found });
+      return found;
+    })
+    .finally(() => subAppScans.delete(path));
+  subAppScans.set(path, scan);
+  return scan;
+}
+
+async function findLogo(path: string, rescan: boolean): Promise<string | null> {
   const rootEntries = await api.listDir(path, "");
-  const nested = (await Promise.all(rootLogoDirs(rootEntries).map((dir) => readLogoDir(path, dir)))).flat();
-  const deepDirs = nestedLogoDirs(nested);
-  const deep = deepDirs.length ? (await Promise.all(deepDirs.map((dir) => readLogoDir(path, dir)))).flat() : [];
-  const files = [...rootEntries, ...nested, ...deep].filter((entry) => entry.kind !== "dir");
-  const picked = pickProjectLogo(files);
-  if (!picked) return null;
-  const modified = files.find((entry) => entry.path.replace(/\\/g, "/") === picked)?.modified ?? null;
+  const found =
+    (await findOwnLogo(rootEntries, (dir) => readLogoDir(path, dir))) ?? (await subAppLogo(path, rootEntries, rescan));
+  if (!found) return null;
+  const { path: picked, modified } = found;
   const abs = await api.resolveFile(path, picked);
   return abs ? logoUrl(abs, modified) : null;
 }
@@ -77,7 +102,7 @@ type SharedLogo = {
   listeners: Set<() => void>;
   stop: () => void;
   refresh: number;
-  reload: () => void;
+  reload: (rescan?: boolean) => void;
 };
 const logos = new Map<string, SharedLogo>();
 
@@ -86,9 +111,9 @@ function sharedLogo(path: string): SharedLogo {
   if (known) return known;
   const logo: SharedLogo = { url: null, listeners: new Set(), stop: () => {}, refresh: 0, reload: () => {} };
   let generation = 0;
-  logo.reload = () => {
+  logo.reload = (rescan = false) => {
     const mine = ++generation;
-    findLogo(path).then(
+    findLogo(path, rescan).then(
       (url) => {
         if (mine !== generation || url === logo.url) return;
         logo.url = url;
@@ -111,7 +136,7 @@ function watchLogo(path: string, listener: () => void): () => void {
       const next = fileStructureSignature(path);
       if (next === tree) return;
       tree = next;
-      logo.reload();
+      logo.reload(true);
     });
     const stopPoll = subscribeLogoPoll(logo.reload);
     logo.stop = () => {
@@ -142,7 +167,7 @@ export function useProjectLogo(path: string, remote = false, refresh = 0): strin
     const logo = sharedLogo(path);
     if (logo.refresh === refresh) return;
     logo.refresh = refresh;
-    logo.reload();
+    logo.reload(true);
   }, [watch, path, refresh]);
   return useSyncExternalStore(subscribe, () => (watch ? (logos.get(path)?.url ?? null) : null), noLogo);
 }

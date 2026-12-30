@@ -42,8 +42,8 @@ export function VoiceModelCard({
   const active = speechRowDownloading(speechDownloadFrom(Boolean(downloading), progress), model.id);
   return (
     <div className="px-3.5 py-2.5">
-      <div className="text-[13px] font-medium text-ink">{model.label}</div>
-      <div className="mt-0.5 text-[12px] leading-snug text-muted">{speechNote(model.id)}</div>
+      <div className="text-[13px] leading-tight font-medium text-ink">{model.label}</div>
+      <div className="mt-px text-[12px] leading-[1.35] text-muted">{speechNote(model.id)}</div>
       <div className="mt-1 text-[12px] text-muted">
         {speechSizeLabel(model.bytes)} · {voiceStatusText(status, active ? progress : null, active)}
       </div>
@@ -260,7 +260,7 @@ export function VoiceModelDialog({
                   <span className="text-[13px] font-medium text-ink">{model.label}</span>
                   <span className="shrink-0 text-[11px] text-muted">{speechSizeLabel(model.bytes)}</span>
                 </span>
-                <span className="mt-0.5 block text-[12px] leading-relaxed text-muted">{speechNote(model.id)}</span>
+                <span className="mt-px block text-[12px] leading-[1.35] text-muted">{speechNote(model.id)}</span>
                 <span className="mt-1 block text-[11px] text-muted">
                   {rowStatus === "ready" ? "Downloaded" : rowStatus === "partial" ? "Download incomplete" : "Not downloaded"}
                   {model.id === currentId ? " · In use" : ""}

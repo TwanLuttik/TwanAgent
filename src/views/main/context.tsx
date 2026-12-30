@@ -114,6 +114,7 @@ export type MainModel = {
   pickPermission: MainFn;
   pickPlanMode: MainFn;
   planMode: "off" | "pending" | "on";
+  draftPlanPending: boolean;
   pickSpeechModel: MainFn;
   dictate: MainFn;
   speechModel: any;

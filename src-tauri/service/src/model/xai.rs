@@ -17,7 +17,26 @@ pub(super) fn round(
     cancel: Option<&AtomicBool>,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<Round> {
-    let body = xai::chat_body(model, Some(effort), messages, tools);
+    let mut body = xai::chat_body(model, Some(effort), messages, tools);
+    let done = send(token, body.clone(), cancel, on_delta)?;
+    if let Some(error) = done.error.as_deref() {
+        let status = [400u16, 422]
+            .into_iter()
+            .find(|status| error.starts_with(&format!("xAI error {status}:")))
+            .unwrap_or(0);
+        if xai::drop_refused_cap(&mut body, status, error) {
+            return send(token, body, cancel, on_delta);
+        }
+    }
+    Ok(done)
+}
+
+fn send(
+    token: &str,
+    body: Value,
+    cancel: Option<&AtomicBool>,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<Round> {
     complete_sse(
         Posted {
             name: "xAI",

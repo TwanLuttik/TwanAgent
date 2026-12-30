@@ -245,7 +245,7 @@ pub fn dispatch(
         "write_file" => {
             if replayed_write(&args) {
                 return Err(Error::Other(
-                    "This write_file call has no file text. Earlier write_file calls keep only the path. Send the full contents. Do not copy a previous write_file call.".into(),
+                    "This write_file call has no file text. Send the full contents. Do not copy a previous write_file call.".into(),
                 ));
             }
             let path = text("path");
@@ -255,7 +255,7 @@ pub fn dispatch(
         "edit_file" => {
             if replayed_edit(&args) {
                 return Err(Error::Other(
-                    "This edit_file call has no file text. Earlier edit_file calls keep only the path. Read the file and send old_string and new_string. Do not copy a previous edit_file call.".into(),
+                    "This edit_file call has no file text. Read the file and send old_string and new_string. Do not copy a previous edit_file call.".into(),
                 ));
             }
             let path = text("path");
