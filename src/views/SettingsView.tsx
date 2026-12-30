@@ -15,7 +15,7 @@ import {
 import { useApp } from "../state/app-state";
 import { SPEECH_MODELS, type SpeechModelInfo } from "../lib/speech";
 import { AppearancePane } from "./settings/AppearancePane";
-import { Group, Line, Page } from "./settings/SettingsChrome";
+import { Block, FlatChromeProvider, Group, Line, Page } from "./settings/SettingsChrome";
 import { ProvidersPane, PROVIDER_CARDS, type ProviderCard, type ProviderCardId } from "./settings/ProvidersPane";
 import { MicTest, VoiceModelCard, VoiceModelDialog } from "./settings/VoiceSettings";
 import { StorageInventory } from "./settings/StorageInventory";
@@ -25,21 +25,18 @@ import { ProjectsPane } from "./settings/ProjectsPane";
 
 export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp" | "projects";
 
-export const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string; icon: string; group: string }[] = [
-  { id: "appearance", label: "Appearance", hint: "Theme, display, and screenshots", icon: "paintbrush.fill", group: "General" },
-  { id: "providers", label: "Providers", hint: "Grok, Claude, MiniMax, OpenAI, and DeepSeek", icon: "sparkles.fill", group: "Models" },
-  { id: "voice", label: "Voice", hint: "Dictation", icon: "mic.fill", group: "Models" },
-  { id: "projects", label: "Projects", hint: "On this Mac and in the cloud", icon: "folder.fill", group: "System" },
-  { id: "permissions", label: "Permissions", hint: "Folders and chats", icon: "lock.fill", group: "System" },
-  { id: "mcp", label: "MCP", hint: "Servers for every model", icon: "cable.connector.fill", group: "System" },
-  { id: "storage", label: "Storage", hint: "Projects and usage", icon: "externaldrive.fill", group: "System" },
+export const SETTINGS_TABS: { id: SettingsTab; label: string; icon: string; group: string }[] = [
+  { id: "appearance", label: "Appearance", icon: "paintbrush.fill", group: "General" },
+  { id: "providers", label: "Providers", icon: "sparkles.fill", group: "Models" },
+  { id: "voice", label: "Voice", icon: "mic.fill", group: "Models" },
+  { id: "projects", label: "Projects", icon: "folder.fill", group: "System" },
+  { id: "permissions", label: "Permissions", icon: "lock.fill", group: "System" },
+  { id: "mcp", label: "MCP", icon: "cable.connector.fill", group: "System" },
+  { id: "storage", label: "Storage", icon: "externaldrive.fill", group: "System" },
 ];
 
 export function SettingsView({
-  embedded = false,
-  active = true,
   tab: tabProp,
-  onTab,
   permission: permissionProp,
   onPermission,
   speechModel,
@@ -49,13 +46,8 @@ export function SettingsView({
   onSpeechModel,
   onSpeechDownload,
   onKeyChange,
-  onClose,
 }: {
-  embedded?: boolean;
-  /** False while the page is kept mounted but hidden. Escape is ignored then. */
-  active?: boolean;
   tab?: SettingsTab;
-  onTab?: (tab: SettingsTab) => void;
   permission?: PermissionMode;
   onPermission?: (id: PermissionMode) => void;
   speechModel?: string;
@@ -65,13 +57,12 @@ export function SettingsView({
   onSpeechModel?: (id: string) => void;
   onSpeechDownload?: (id: string) => void;
   onKeyChange?: (force?: boolean) => void;
-  onClose?: () => void;
 } = {}) {
   const { setFlash } = useApp();
   const providerStatus = useProviderStatus();
   useEffect(() => {
-    if (active) startProviderStatusCached();
-  }, [active]);
+    startProviderStatusCached();
+  }, []);
   const [providerKeys, setProviderKeys] = useState<Record<ProviderCardId, string>>({
     xai: "",
     anthropic: "",
@@ -92,20 +83,7 @@ export function SettingsView({
   const [permissionLocal, setPermissionLocal] = useState<PermissionMode>(() => parsePermissionMode(permissionProp));
   const permission = permissionProp ?? permissionLocal;
   const tab: SettingsTab = tabProp ?? "providers";
-  void onTab;
   const [voicePicker, setVoicePicker] = useState(false);
-
-  useEffect(() => {
-    if (!onClose) return;
-    const close = onClose;
-    function onKey(ev: KeyboardEvent) {
-      if (!active || ev.key !== "Escape" || voicePicker) return;
-      ev.preventDefault();
-      close();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [active, onClose, voicePicker]);
 
   function updateProvider(card: ProviderCard) {
     if (!card.cli) return Promise.resolve();
@@ -136,10 +114,8 @@ export function SettingsView({
       .finally(() => setResettingDb(false));
   }
 
-  const body = (
-    <div className="flex min-h-0 flex-1">
-      <div className="min-h-0 flex-1 overflow-auto px-10 py-8">
-        <div className="mx-auto grid w-full max-w-[760px] gap-8">
+  return (
+    <FlatChromeProvider>
           {tab === "appearance" && <AppearancePane />}
 
           {tab === "providers" && (
@@ -228,9 +204,9 @@ export function SettingsView({
                 />
               </Group>
               <Group title="Microphone">
-                <div className="px-3.5 py-3">
+                <Block>
                   <MicTest />
-                </div>
+                </Block>
               </Group>
               {voicePicker ? (
                 <VoiceModelDialog
@@ -289,7 +265,11 @@ export function SettingsView({
                 }
               >
                 {confirmReset ? (
-                  <p className="m-0 px-3.5 py-2 text-[12px] text-err">Delete the usage database? This cannot be undone.</p>
+                  <Block>
+                    <p className="m-0 rounded-[10px] bg-err/10 px-3 py-2 text-[12px] text-err" role="alert">
+                      Delete the usage database? This cannot be undone.
+                    </p>
+                  </Block>
                 ) : null}
                 <Line label="File" value={db?.path || "Checking…"} title={db?.path} mono />
                 <Line label="Size" value={db ? formatBytes(db.bytes) : "—"} />
@@ -336,13 +316,6 @@ export function SettingsView({
               }}
             />
           )}
-        </div>
-      </div>
-    </div>
+    </FlatChromeProvider>
   );
-
-  if (embedded) {
-    return <div className="flex min-h-0 flex-1 flex-col">{body}</div>;
-  }
-  return body;
 }

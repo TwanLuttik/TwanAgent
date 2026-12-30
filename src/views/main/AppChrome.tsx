@@ -41,8 +41,6 @@ export function CenterTabs({
   pulls,
   onPull,
   onClosePull,
-  settings = null,
-  onCloseSettings,
 }: {
   editor: EditorState;
   browser: BrowserState;
@@ -68,9 +66,6 @@ export function CenterTabs({
   onSplitSelected: (ids: string[]) => void;
   onUnsplit: (groupId: string) => void;
   onCloseMenu: () => void;
-  /** The open settings page. It takes the tab strip while settings fills the canvas. */
-  settings?: { label: string; icon: string } | null;
-  onCloseSettings?: () => void;
 }) {
   const browserOn = browser.focused;
   const pullOn = pulls.focused;
@@ -122,7 +117,7 @@ export function CenterTabs({
                 <FileChromeTab
                   key={tab.path}
                   path={tab.path}
-                  selected={!settings && !pullOn && !browserOn && editor.focus === "file" && tab.path === editor.activePath}
+                  selected={!pullOn && !browserOn && editor.focus === "file" && tab.path === editor.activePath}
                   dirty={Boolean(dirtyFiles[tab.path])}
                   warnClose={Boolean(dirtyFiles[tab.path]) && pendingClosePath === tab.path}
                   onFile={onFile}
@@ -136,10 +131,10 @@ export function CenterTabs({
           const [leftId, rightId] = item.group.chatIds;
           const groupOn = chatOn && (leftId === activeChatId || rightId === activeChatId);
           return (
-            <ChromeTabGroup key={item.group.id} selected={!settings && groupOn}>
+            <ChromeTabGroup key={item.group.id} selected={groupOn}>
               <ChatChromeTab
                 chat={byId.get(leftId)}
-                selected={!settings && groupOn && leftId === activeChatId}
+                selected={groupOn && leftId === activeChatId}
                 running={Boolean(byId.get(leftId)?.running) || chatHasRunningTurn(runningTurns, leftId)}
                 grouped
                 onClick={() => openChat(leftId)}
@@ -150,7 +145,7 @@ export function CenterTabs({
               />
               <ChatChromeTab
                 chat={byId.get(rightId)}
-                selected={!settings && groupOn && rightId === activeChatId}
+                selected={groupOn && rightId === activeChatId}
                 running={Boolean(byId.get(rightId)?.running) || chatHasRunningTurn(runningTurns, rightId)}
                 grouped
                 onClick={() => openChat(rightId)}
@@ -167,7 +162,7 @@ export function CenterTabs({
           <ChatChromeTab
             key={id}
             chat={byId.get(id)}
-            selected={!settings && chatOn && id === activeChatId}
+            selected={chatOn && id === activeChatId}
             marked={picked.includes(id)}
             running={Boolean(byId.get(id)?.running) || chatHasRunningTurn(runningTurns, id)}
             onClick={(event) => {
@@ -185,7 +180,7 @@ export function CenterTabs({
       {browser.tabs.map((tab) => (
         <ChromeTab
           key={tab.id}
-          selected={!settings && !pullOn && browserOn && tab.id === browser.activeId}
+          selected={!pullOn && browserOn && tab.id === browser.activeId}
           label={browserTabLabel(tab)}
           tip={tab.url}
           icon={<TabIcon name="globe" />}
@@ -196,7 +191,7 @@ export function CenterTabs({
       {pulls.tabs.map((tab) => (
         <ChromeTab
           key={tab.id}
-          selected={!settings && pullOn && tab.id === pulls.activeId}
+          selected={pullOn && tab.id === pulls.activeId}
           label={pullTabLabel(tab)}
           tip={`${tab.owner}/${tab.repo} #${tab.number}`}
           icon={<TabIcon name="pull" />}
@@ -204,15 +199,6 @@ export function CenterTabs({
           onClose={() => onClosePull(tab.id)}
         />
       ))}
-      {settings ? (
-        <ChromeTab
-          selected
-          label={settings.label}
-          icon={<TabIcon name={settings.icon} />}
-          onClick={() => undefined}
-          onClose={onCloseSettings}
-        />
-      ) : null}
       {menu ? (
         <ChatTabMenu
           menu={menu}

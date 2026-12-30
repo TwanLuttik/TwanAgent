@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import { Button } from "../../components/Button";
 import { Symbol } from "../../components/Symbol";
 import { Dialog, DialogDescription, DialogTitle } from "../../components/ui/dialog";
-import { controlTransition } from "../../components/ui/styles";
+import { USAGE_PROVIDER_COLORS } from "../../lib/usage-report";
 import { accountUsageMeter, type AccountUsage } from "../../lib/account-usage";
 import { useAccountUsage, useClaudeAccountUsages } from "../../lib/account-usage-store";
 import { DEFAULT_CLAUDE_ACCOUNT, type ClaudeAccountList } from "../../lib/claude-accounts";
@@ -21,7 +21,6 @@ export type ProviderCard = {
   title: string;
   text: string;
   logo: string;
-  markClass: string;
   keyLabel: string;
   keyName: string;
   envName: string;
@@ -38,7 +37,6 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     title: "Grok",
     text: "xAI models. A detected CLI is an account, and so is a saved key.",
     logo: "logo.grok",
-    markClass: "bg-[#1a1a1a] text-white",
     keyLabel: "xAI API key",
     keyName: "xAI",
     envName: "XAI_API_KEY",
@@ -52,7 +50,6 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     title: "Claude",
     text: "Anthropic models. A detected CLI is an account, and so is a saved key.",
     logo: "logo.claude",
-    markClass: "bg-[#d97757] text-[#faf9f5]",
     keyLabel: "Anthropic API key",
     keyName: "Anthropic",
     envName: "ANTHROPIC_API_KEY",
@@ -66,7 +63,6 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     title: "MiniMax",
     text: "MiniMax models. A detected CLI is an account, and so is a saved key.",
     logo: "logo.minimax",
-    markClass: "bg-wash",
     keyLabel: "MiniMax API key",
     keyName: "MiniMax",
     envName: "MINIMAX_API_KEY",
@@ -79,7 +75,6 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     title: "OpenAI",
     text: "OpenAI models. A saved key is an account. Add another for a different login.",
     logo: "logo.openai",
-    markClass: "bg-[#10a37f] text-white",
     keyLabel: "OpenAI API key",
     keyName: "OpenAI",
     envName: "OPENAI_API_KEY",
@@ -92,7 +87,6 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     title: "DeepSeek",
     text: "DeepSeek models. A saved key is an account. Add another for a different login.",
     logo: "logo.deepseek",
-    markClass: "bg-[#4d6bfe] text-white",
     keyLabel: "DeepSeek API key",
     keyName: "DeepSeek",
     envName: "DEEPSEEK_API_KEY",
@@ -181,12 +175,19 @@ function accountItems(
   return items;
 }
 
-const USAGE_COLOR: Partial<Record<ProviderCardId, string>> = {
-  xai: "var(--usage-xai, var(--color-ink))",
-  anthropic: "#d97757",
-  minimax: "#e21680",
-  openai: "#10a37f",
-};
+/** The same bare, colored mark the usage dialog shows. */
+function CardMark({ card, large = false }: { card: ProviderCard; large?: boolean }) {
+  return (
+    <span
+      className={`flex shrink-0 items-center justify-center ${large ? "size-7" : "size-4"}`}
+      style={{ color: USAGE_PROVIDER_COLORS[card.id] }}
+    >
+      <Symbol name={card.logo} colored className={large ? "size-6" : "size-3.5"} />
+    </span>
+  );
+}
+
+const providerRow = `cursor-pointer [&>*]:transition-colors [&>*]:duration-200 [&:hover>*]:bg-wash motion-reduce:[&>*]:transition-none [&>:first-child]:rounded-l-[8px] [&>:last-child]:rounded-r-[8px]`;
 
 function usageForAccount(
   provider: ProviderCardId,
@@ -220,7 +221,7 @@ function AccountUsageMeter({ usage, remaining, color }: { usage: AccountUsage | 
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5" title={meter.label}>
       <span
-        className="relative h-1 w-14 overflow-hidden rounded-full bg-wash-strong"
+        className="relative h-1.5 w-14 overflow-hidden rounded-full bg-wash"
         role="meter"
         aria-valuemin={0}
         aria-valuemax={100}
@@ -320,16 +321,16 @@ export function ProvidersPane({
         </Button>
       }
     >
-      <div className="settings-card overflow-x-auto rounded-[10px] border">
-        <table className="w-full border-collapse text-left">
+      <div className="-mx-3 overflow-x-auto">
+        <table className="w-full border-separate border-spacing-0 text-left">
           <caption className="sr-only">Model providers</caption>
           <thead>
-            <tr className="text-[11px] tracking-wide text-muted">
-              <th scope="col" className="px-3.5 py-2 font-medium">Provider</th>
-              <th scope="col" className="px-3 py-2 font-medium">Status</th>
-              <th scope="col" className="px-3 py-2 font-medium">CLI</th>
-              <th scope="col" className="px-3 py-2 font-medium">Key</th>
-              <th scope="col" className="px-3 py-2 font-medium">
+            <tr className="text-[11px] text-muted">
+              <th scope="col" className="px-3 pb-1 font-normal">Provider</th>
+              <th scope="col" className="px-3 pb-1 font-normal">Status</th>
+              <th scope="col" className="px-3 pb-1 font-normal">CLI</th>
+              <th scope="col" className="px-3 pb-1 font-normal">Key</th>
+              <th scope="col" className="px-3 pb-1 font-normal">
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
@@ -345,14 +346,12 @@ export function ProvidersPane({
               return (
                 <Fragment key={card.id}>
                 <tr
-                  className={`cursor-pointer border-t border-line/50 hover:bg-wash/70 ${controlTransition}`}
+                  className={providerRow}
                   onClick={() => openCard(card)}
                 >
-                  <th scope="row" className="px-3.5 py-2.5 font-medium">
-                    <span className="flex items-center gap-2.5">
-                      <span className={`flex size-7 shrink-0 items-center justify-center rounded-lg ${card.markClass}`}>
-                        <Symbol name={card.logo} colored className="size-4" />
-                      </span>
+                  <th scope="row" className="px-3 py-3 font-medium">
+                    <span className="flex items-center gap-2">
+                      <CardMark card={card} />
                       <span className="truncate text-[13px] text-ink">{card.title}</span>
                     </span>
                   </th>
@@ -382,26 +381,29 @@ export function ProvidersPane({
                   </td>
                   <td className="px-3 py-2.5 text-right">
                     <Button
-                      size="sm"
+                      variant="toolbar"
+                      aria-label={`Manage ${card.title}`}
+                      className="text-muted hover:text-ink"
                       onClick={(event) => {
                         event.stopPropagation();
                         openCard(card);
                       }}
                     >
                       Manage
+                      <Symbol name="chevron.right" className="size-3" />
                     </Button>
                   </td>
                 </tr>
                 {accounts.map((account) => (
                   <tr
                     key={account.id}
-                    className={`cursor-pointer border-t border-line/30 hover:bg-wash/70 ${controlTransition}`}
+                    className={providerRow}
                     onClick={() => openCard(card)}
                   >
-                    <th scope="row" className="py-1.5 pr-3.5 pl-14 font-normal">
+                    <th scope="row" className="max-w-64 py-1.5 pr-3 pl-9 font-normal">
                       <span className="flex min-w-0 items-center gap-2">
                         <span className={`size-1 shrink-0 rounded-full ${account.active ? "bg-ok" : "bg-muted/50"}`} />
-                        <span className="truncate text-[12px] text-ink" title={account.label}>
+                        <span className="truncate text-[12px] text-ink/80" title={account.label}>
                           {account.label}
                         </span>
                       </span>
@@ -421,7 +423,7 @@ export function ProvidersPane({
                               claude: claudeLogins,
                             })}
                             remaining={card.id === "minimax"}
-                            color={USAGE_COLOR[card.id] ?? "var(--color-ink)"}
+                            color={USAGE_PROVIDER_COLORS[card.id]}
                           />
                         ) : null}
                       </span>
@@ -442,12 +444,10 @@ export function ProvidersPane({
           label={`Manage ${selected.title}`}
           onClose={() => setOpen(false)}
           width="lg"
-          className="max-h-[min(720px,calc(100%-3rem))] overflow-y-auto"
+          className="max-h-[min(720px,calc(100%-3rem))] overflow-y-auto p-6"
         >
-          <div className="mb-4 flex items-center gap-3">
-            <span className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${selected.markClass}`}>
-              <Symbol name={selected.logo} colored className="size-5" />
-            </span>
+          <div className="mb-6 flex items-center gap-3">
+            <CardMark card={selected} large />
             <div className="min-w-0">
               <DialogTitle>{selected.title}</DialogTitle>
               <DialogDescription>{selected.text}</DialogDescription>

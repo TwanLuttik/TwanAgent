@@ -22,10 +22,7 @@ import { PANE_DEFAULT, PANE_MAX, PANE_MIN, loadMarkdownOpenMode, loadPaneWidth, 
 import { markPaneResizing, markPaneSliding, requestPaneFit } from "../../lib/terminal-fit";
 import { ServersDialog } from "../../components/ServersDialog";
 import { ProjectSettingsView } from "../ProjectSettingsView";
-import { SETTINGS_TABS } from "../SettingsView";
-import { SettingsDialog } from "../settings/SettingsDialog";
 import { PullRequestView } from "../PullRequestView";
-import { UsageView } from "../UsageView";
 import { Symbol } from "../../components/Symbol";
 import { isMacOS, isWindows, WindowButtons } from "../../components/WindowButtons";
 import { CenterTabs } from "./AppChrome";
@@ -47,8 +44,6 @@ export function ChatStage() {
     closeOverlays,
     closeProjectSettings,
     closeServers,
-    closeSettings,
-    closeUsage,
     dirtyFiles,
     editor,
     folderOpen,
@@ -60,7 +55,6 @@ export function ChatStage() {
     setDirtyFiles,
     setDrafts,
     setEditor,
-    settingsTab,
     bumpFiles,
     chatTabs,
     tabItems,
@@ -89,11 +83,9 @@ export function ChatStage() {
   } = useMain();
   const { openProjectFromSidebar, rememberOpenedProject } = useSidebar();
   const fullPage = overlayCoversChat(overlay);
-  const settingsOpen = overlay.kind === "settings";
-  const settingsSection = SETTINGS_TABS.find((row) => row.id === settingsTab);
   const pullTab = pulls.tabs.find((tab) => tab.id === pulls.activeId) ?? null;
-  const pullOpen = pulls.focused && pullTab != null && !settingsOpen && !fullPage;
-  const chatHidden = fullPage || settingsOpen || pullOpen;
+  const pullOpen = pulls.focused && pullTab != null && !fullPage;
+  const chatHidden = fullPage || pullOpen;
   // A new chat has no transcript yet. The files pane stays with a real conversation.
   const newChat = !activeId && messages.length === 0 && !openingId;
   const [paneWorkspace, setPaneWorkspace] = useState(workspace);
@@ -211,26 +203,13 @@ export function ChatStage() {
             dirtyFiles={dirtyFiles}
             pendingClosePath={pendingClosePath}
             menu={tabMenu}
-            settings={
-              settingsOpen
-                ? { label: settingsSection?.label ?? "Settings", icon: settingsSection?.icon ?? "gear" }
-                : null
-            }
-            onCloseSettings={closeSettings}
             browser={browser}
             pulls={pulls}
-            onPull={(id) => {
-              if (settingsOpen) closeSettings();
-              selectPullTab(id);
-            }}
+            onPull={selectPullTab}
             onClosePull={closePullTab}
-            onBrowser={(id) => {
-              if (settingsOpen) closeSettings();
-              selectBrowserTab(id);
-            }}
+            onBrowser={selectBrowserTab}
             onCloseBrowser={closeBrowserTab}
             onChat={(id) => {
-              if (settingsOpen) closeSettings();
               blurBrowser();
               setEditor((prev: typeof editor) => selectChatTab(prev));
               const group = splitGroupForChat(tabItems, id);
@@ -243,7 +222,6 @@ export function ChatStage() {
             }}
             onCloseChat={closeChatTab}
             onFile={(path) => {
-              if (settingsOpen) closeSettings();
               blurBrowser();
               setEditor((prev: typeof editor) => selectEditorTab(prev, path));
             }}
@@ -277,19 +255,12 @@ export function ChatStage() {
               onClose={folderOpen ? undefined : closeProjectSettings}
             />
           ) : null}
-          {overlay.kind === "usage" ? (
-            <UsageView onClose={folderOpen ? undefined : closeUsage} />
-          ) : null}
           {overlay.kind === "servers" ? (
             <ServersDialog
               onClose={folderOpen ? () => undefined : closeServers}
               onOpenProject={(path, name) => applyWorkspace(path, "", name, true)}
             />
           ) : null}
-          {/* Settings fills this canvas and keeps the tab bar. Stay mounted after the first open. */}
-          <div className={settingsOpen ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
-            <SettingsDialog />
-          </div>
           {pullTab ? (
             <div className={pullOpen ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
               <PullRequestView

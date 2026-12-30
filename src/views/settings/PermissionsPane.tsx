@@ -7,7 +7,9 @@ import {
   permissionEffect,
   type PermissionMode,
 } from "../../lib/permission";
-import { Block, Group, Page } from "./SettingsChrome";
+import { cn } from "../../lib/cn";
+import { controlTransition, focusRing } from "../../components/ui/styles";
+import { Empty, Group, Page } from "./SettingsChrome";
 
 const EFFECT_LABEL: Record<ReturnType<typeof permissionEffect>, string> = {
   allow: "Allowed",
@@ -42,9 +44,7 @@ export function PermissionsPane({
         }
       >
         {folders.length === 0 ? (
-          <p className="m-0 px-3.5 py-3 text-[12px] leading-relaxed text-muted">
-            No folders yet. Add one, or open a project. macOS may ask the first time. It should not ask again.
-          </p>
+          <Empty>No folders yet. Add one, or open a project. macOS may ask the first time. It should not ask again.</Empty>
         ) : (
           folders.map((path) => (
             <div key={path} className="flex items-center gap-2 px-3.5 py-2">
@@ -55,7 +55,7 @@ export function PermissionsPane({
                   {path}
                 </div>
               </div>
-              <Button size="sm" variant="danger" onClick={() => onRemove(path)}>
+              <Button size="sm" variant="toolbar-danger" onClick={() => onRemove(path)}>
                 Remove
               </Button>
             </div>
@@ -64,8 +64,8 @@ export function PermissionsPane({
       </Group>
 
       <Group title="This chat" text="Reading is always allowed inside an approved folder.">
-        <Block>
-          <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Chat permissions">
+        <div className="px-3.5 pt-1 pb-2">
+          <div className="-mx-3 grid grid-cols-3 gap-1" role="radiogroup" aria-label="Chat permissions">
             {PERMISSION_MODES.map((item) => {
               const on = mode === item.id;
               return (
@@ -75,7 +75,12 @@ export function PermissionsPane({
                   role="radio"
                   aria-checked={on}
                   onClick={() => onMode(item.id)}
-                  className="settings-choice rounded-[8px] border px-3 py-2.5 text-left"
+                  className={cn(
+                    "flex cursor-pointer flex-col justify-start rounded-[10px] p-3 text-left",
+                    controlTransition,
+                    focusRing,
+                    on ? "bg-wash-strong" : "hover:bg-ink/[0.03]",
+                  )}
                 >
                   <span className="block text-[13px] font-medium text-ink">{item.label}</span>
                   <span className="mt-0.5 block text-[11px] leading-snug text-muted">{item.detail}</span>
@@ -83,7 +88,7 @@ export function PermissionsPane({
               );
             })}
           </div>
-        </Block>
+        </div>
         {PERMISSION_ACTIONS.map((action) => {
           const effect = permissionEffect(mode, action.id);
           return (

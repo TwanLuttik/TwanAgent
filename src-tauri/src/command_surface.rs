@@ -128,6 +128,7 @@ const REGISTERED: &[&str] = &[
     "git_worktree_remove",
     "run_command",
     "stop_command",
+    "live_commands",
     "open_url",
     "reveal_folder",
     "sidebar_snapshot",

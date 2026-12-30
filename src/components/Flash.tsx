@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useApp } from "../state/app-state";
 import { IconButton } from "./ui/button";
@@ -14,8 +15,9 @@ export function Flash() {
     return () => window.clearTimeout(id);
   }, [flash, setFlash]);
 
-  return (
-    <div className="pointer-events-none fixed right-4 bottom-10 z-40 flex w-[min(360px,calc(100vw-2rem))] justify-end">
+  // Portaled above dialogs, since Settings reports its results here.
+  return createPortal(
+    <div className="pointer-events-none fixed right-4 bottom-10 z-[95] flex w-[min(360px,calc(100vw-2rem))] justify-end">
       <AnimatePresence>
         {flash && (
           <motion.div
@@ -42,6 +44,7 @@ export function Flash() {
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </div>,
+    document.body,
   );
 }

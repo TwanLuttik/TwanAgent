@@ -11,7 +11,7 @@ import {
 } from "../lib/overlay";
 import type { SettingsTab } from "../views/SettingsView";
 
-/** Opening one screen closes the others. Settings fills the canvas. Docs and project settings float. Usage and servers cover the chat. */
+/** Opening one screen closes the others. Settings, docs, usage, and project settings float. Servers cover the chat. */
 export function useOverlays() {
   const [overlay, setOverlay] = useState<AppOverlay>(overlayNone);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("providers");

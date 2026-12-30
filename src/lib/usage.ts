@@ -428,7 +428,8 @@ export function estimateUsageCost(
   return { usd, xai, anthropic, minimax, openai, deepseek, unpricedTokens, byModel };
 }
 
-function eachUsageDelta(
+/** New tokens of each row inside the window, oldest first. Rows before it still count as history. */
+export function eachUsageDelta(
   events: UsageEvent[],
   inside: (ev: UsageEvent, atMs: number) => boolean,
 ): { ev: UsageEvent; atMs: number; delta: UsageDelta }[] {

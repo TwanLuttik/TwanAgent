@@ -6,7 +6,7 @@ export type ClosableTab =
   | { kind: "chat"; id: string };
 
 export type ActiveTabSurface = {
-  /** Usage and servers hide the tab bar. */
+  /** Servers hide the tab bar. */
   tabBarHidden: boolean;
   settingsOpen: boolean;
   pullFocused: boolean;

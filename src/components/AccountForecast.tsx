@@ -2,109 +2,238 @@ import {
   allowanceKind,
   formatForecastWhen,
   formatResetWhen,
-  timelineSlices,
   windowTimeline,
   type AccountForecast,
   type ForecastHeadline,
 } from "../lib/account-forecast";
 import { formatAccountBalance } from "../lib/account-usage";
+import { USAGE_PROVIDER_COLORS } from "../lib/usage-report";
 import { ProviderAccessNote } from "./ProviderAccessNote";
 import { Symbol } from "./Symbol";
-import { UsageSlots } from "./UsageSlots";
 
 const DAY = 24 * 60 * 60 * 1000;
+const columns = "grid grid-cols-2 gap-x-12 gap-y-8";
 
-export function AccountForecastView({
-  rows,
-  headline,
-  nowMs,
-}: {
-  rows: AccountForecast[];
-  headline: ForecastHeadline;
-  nowMs: number;
-}) {
-  return (
-    <section className="min-w-0">
-      <header className="relative mb-3 flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="m-0 text-[18px] font-semibold tracking-tight text-ink">{headlineTitle(headline)}</h2>
-          <p className="mt-1 mb-0 text-[12px] text-muted">{headlineDetail(headline, nowMs)}</p>
-        </div>
-        <ProviderAccessNote />
-      </header>
-      <div className="grid gap-0.5">
-        {rows.map((row) => (
-          <ForecastRow key={`${row.account.slot}:${row.window?.id ?? "none"}`} row={row} nowMs={nowMs} />
-        ))}
-      </div>
-    </section>
-  );
+export function forecastKey(row: AccountForecast): string {
+  return `${row.account.slot}:${row.window?.id ?? "none"}`;
 }
 
-function headlineTitle(headline: ForecastHeadline): string {
+export function runsOutEarly(row: AccountForecast): boolean {
+  const reset = row.window?.resetsAt;
+  return row.runsOut != null && reset != null && row.runsOut.atMs < reset;
+}
+
+/** The limits closest to trouble first. */
+export function urgentLimits(rows: readonly AccountForecast[]): AccountForecast[] {
+  return rows
+    .filter((row) => row.window != null)
+    .sort(
+      (a, b) =>
+        Number(runsOutEarly(b)) - Number(runsOutEarly(a)) ||
+        (runsOutEarly(a) ? (a.runsOut?.atMs ?? 0) - (b.runsOut?.atMs ?? 0) : b.usedPercent - a.usedPercent),
+    );
+}
+
+export function forecastTitle(headline: ForecastHeadline): string {
   if (headline.count <= 0) return "No account runs out before reset";
   if (headline.count === 1) return "1 account runs out before reset";
   return `${headline.count} accounts run out before reset`;
 }
 
-function headlineDetail(headline: ForecastHeadline, nowMs: number): string {
+export function AccountForecastView({
+  rows,
+  headline,
+  nowMs,
+  checking = false,
+}: {
+  rows: AccountForecast[];
+  headline: ForecastHeadline;
+  nowMs: number;
+  checking?: boolean;
+}) {
+  const plans = urgentLimits(rows);
+  const others = rows.filter((row) => !row.window && !row.account.reconnect);
+  const offline = rows.filter((row) => row.account.reconnect);
   const first = headline.first;
-  if (!first?.runsOut) return "Assumes the current pace holds.";
-  return `${first.account.name} first, ${formatForecastWhen(first.runsOut.atMs, nowMs)}`;
+  return (
+    <div className="grid gap-8">
+      <header className="relative flex items-start gap-3">
+        {checking ? (
+          <p className="m-0 flex-1 text-[12px] text-muted">Checking signed-in accounts…</p>
+        ) : (
+          <>
+            <div className="min-w-0 flex-1">
+              <h3 className="m-0 flex items-center gap-2 text-[18px] font-semibold tracking-tight text-ink">
+                <Symbol
+                  name={first ? "exclamationmark.triangle" : plans.length ? "checkmark" : "gauge.medium"}
+                  className={`size-4 shrink-0 ${first ? "text-warn" : plans.length ? "text-ok" : "text-muted"}`}
+                />
+                {plans.length ? forecastTitle(headline) : "No plan limits to track"}
+              </h3>
+              <p className="mt-0.5 mb-0 text-[12px] text-muted">
+                {first?.runsOut
+                  ? `${first.account.name} runs out ${headline.count > 1 ? "first, " : ""}${formatForecastWhen(first.runsOut.atMs, nowMs)}. Assumes the current pace holds.`
+                  : plans.length
+                    ? "Assumes the current pace holds."
+                    : "Limits show up here when you sign in with a plan."}
+              </p>
+            </div>
+          </>
+        )}
+        <ProviderAccessNote />
+      </header>
+      {checking ? null : (
+        <>
+          {plans.length ? (
+            <div className="grid gap-7">
+              <div className={columns}>
+                {plans.map((row) => (
+                  <PlanLimit key={forecastKey(row)} row={row} nowMs={nowMs} />
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted" aria-hidden>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-1.5 w-3 rounded-full bg-ink/80" /> Used
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-1.5 w-3 rounded-full bg-ink/25" /> Expected by reset
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-3 w-0.5 rounded-full bg-ink" /> Time passed in the window
+                </span>
+              </div>
+            </div>
+          ) : null}
+          {others.length ? (
+            <div className={columns}>
+              {others.map((row) => {
+                const summary = rowSummary(row, nowMs);
+                return (
+                  <div key={forecastKey(row)} className="flex min-w-0 items-center gap-3">
+                    <Logo row={row} />
+                    <AccountName row={row} />
+                    <span className="ml-auto shrink-0 text-right">
+                      <span className="block text-[13px] font-medium text-ink tabular-nums">{summary.title}</span>
+                      <span className="block text-[11px] text-muted">{summary.detail}</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          {offline.length ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-muted">
+              <span>Not connected</span>
+              {offline.map((row) => (
+                <span key={forecastKey(row)} className="flex items-center gap-1.5 opacity-70" title="Sign in to see the plan">
+                  <Symbol name={row.account.logo} className="size-3.5" />
+                  {row.account.name}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
 }
 
-const BAR_COLOR: Record<string, string> = {
-  xai: "var(--usage-xai)",
-  anthropic: "#d97757",
-  minimax: "#e21680",
-  openai: "#10a37f",
-};
-
-function ForecastRow({ row, nowMs }: { row: AccountForecast; nowMs: number }) {
+function PlanLimit({ row, nowMs }: { row: AccountForecast; nowMs: number }) {
   const summary = rowSummary(row, nowMs);
-  const color = BAR_COLOR[row.account.id] ?? "var(--color-ink)";
-  const timeline = row.window ? windowTimeline(row.window, row.usedPercent, nowMs) : null;
-  const slices = timeline ? timelineSlices(timeline.openedAt, timeline.resetsAt) : [];
+  const early = runsOutEarly(row);
   return (
-    <div className="px-1 py-3">
-      <div className="flex items-center gap-2">
-        <Symbol name={row.account.logo} colored className="size-4 shrink-0 text-muted" />
-        <span className="min-w-0">
-          <span className="block truncate text-[13px] font-medium text-ink">{row.account.name}</span>
-          {row.account.detail ? <span className="block truncate text-[11px] text-muted">{row.account.detail}</span> : null}
-        </span>
-        <span className="ml-auto min-w-0 text-right">
-          <span className="block truncate text-[12px] font-medium text-ink">{summary.title}</span>
-          <span className="block truncate text-[11px] text-muted">{summary.detail}</span>
+    <div className="grid min-w-0 content-between gap-4">
+      <div className="flex items-center gap-3">
+        <Logo row={row} />
+        <AccountName row={row} />
+        <span className="ml-auto shrink-0 text-[22px] leading-none font-semibold tracking-tight tabular-nums">
+          {Math.round(row.usedPercent)}%<span className="ml-1 text-[12px] font-normal tracking-normal text-muted">used</span>
         </span>
       </div>
-      {timeline ? (
-        <>
-          <AllowanceMeter used={row.usedPercent} color={color} />
-          <UsageSlots slices={slices} now={timeline.now} />
-        </>
+      <div className="grid gap-2.5">
+        <LimitMeter row={row} nowMs={nowMs} />
+        <div className="flex items-baseline justify-between gap-3 text-[12px]">
+          <span className={`truncate font-medium ${early ? "text-warn" : "text-ink/85"}`}>{summary.title}</span>
+          <span className="shrink-0 text-[11px] tabular-nums text-muted">{summary.detail}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Short version of a plan for the overview. */
+export function LimitRow({ row, nowMs }: { row: AccountForecast; nowMs: number }) {
+  const early = runsOutEarly(row);
+  return (
+    <div className="grid gap-1.5">
+      <div className="flex items-center gap-2 text-[12px]">
+        <span className="shrink-0" style={{ color: USAGE_PROVIDER_COLORS[row.account.id] }}>
+          <Symbol name={row.account.logo} colored className="block size-3.5" />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-ink">{row.account.name}</span>
+        <span className="shrink-0 tabular-nums text-muted">{Math.round(row.usedPercent)}%</span>
+      </div>
+      <LimitMeter row={row} nowMs={nowMs} thin />
+      <div className={`text-[11px] ${early ? "text-warn" : "text-muted"}`}>{rowSummary(row, nowMs)[early ? "title" : "detail"]}</div>
+    </div>
+  );
+}
+
+/**
+ * One bar for the allowance and its clock. Solid is spent, faint is where this
+ * pace ends at reset, and the marker is how much of the window has passed.
+ */
+function LimitMeter({ row, nowMs, thin = false }: { row: AccountForecast; nowMs: number; thin?: boolean }) {
+  const used = Math.max(0, Math.min(100, row.usedPercent));
+  const color = USAGE_PROVIDER_COLORS[row.account.id];
+  const timeline = row.window ? windowTimeline(row.window, row.usedPercent, nowMs) : null;
+  const projected = row.window?.resetsAt != null ? atReset(row, row.window.resetsAt, nowMs) : used;
+  return (
+    <div
+      className={`relative ${thin ? "h-1.5" : "h-2"}`}
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(used)}
+      aria-label={`${Math.round(used)}% of this allowance is used`}
+    >
+      <div className="absolute inset-0 overflow-hidden rounded-full bg-wash-strong">
+        <div className="absolute inset-y-0 left-0 rounded-full opacity-30" style={{ width: `${projected}%`, background: color }} />
+        <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${used}%`, background: color }} />
+      </div>
+      {timeline && !thin ? (
+        <div
+          className="absolute -inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-ink ring-2 ring-canvas"
+          style={{ left: `${timeline.now * 100}%` }}
+          title={`${Math.round(timeline.now * 100)}% of this window has passed`}
+        />
       ) : null}
     </div>
   );
 }
 
-/** How much of this window is already spent. The slots below are only the clock. */
-function AllowanceMeter({ used, color }: { used: number; color: string }) {
-  const pct = Math.max(0, Math.min(100, Math.round(used)));
+function atReset(row: AccountForecast, reset: number, nowMs: number): number {
+  return Math.max(row.usedPercent, Math.min(100, row.usedPercent + row.pacePerDay * ((reset - nowMs) / DAY)));
+}
+
+function Logo({ row }: { row: AccountForecast }) {
   return (
-    <div className="mt-2.5 flex items-center gap-2">
-      <span
-        className="relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-wash-strong"
-        role="meter"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={pct}
-        aria-label={`${pct}% of this allowance is used`}
-      >
-        <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${pct}%`, background: color }} />
-      </span>
-      <span className="shrink-0 text-[10px] tabular-nums text-muted">{pct}% used</span>
-    </div>
+    <span
+      className="flex shrink-0 items-center justify-center"
+      style={{ color: USAGE_PROVIDER_COLORS[row.account.id] }}
+    >
+      <Symbol name={row.account.logo} colored className="size-4" />
+    </span>
+  );
+}
+
+function AccountName({ row }: { row: AccountForecast }) {
+  const detail = row.account.detail && !GENERIC_DETAIL.has(row.account.detail) ? row.account.detail : "";
+  return (
+    <span className="min-w-0">
+      <span className="block truncate text-[13px] font-medium text-ink">{row.account.name}</span>
+      {detail ? <span className="block truncate text-[11px] text-muted" title={detail}>{detail}</span> : null}
+    </span>
   );
 }
 
@@ -114,9 +243,9 @@ function rowSummary(row: AccountForecast, nowMs: number): { title: string; detai
   if (kind === "api") return { title: "API", detail: "No session limit" };
   if (kind === "credits") {
     const balance = formatAccountBalance(row.account.balanceCents, row.account.balanceCurrency ?? "USD");
-    if (balance) return { title: "Credits", detail: `${balance} left` };
-    if (row.account.creditStatus === "exhausted") return { title: "Credits", detail: "Used up" };
-    return { title: "Credits", detail: "Available" };
+    if (balance) return { title: balance, detail: "Credits left" };
+    if (row.account.creditStatus === "exhausted") return { title: "Used up", detail: "Credits" };
+    return { title: "Available", detail: "Credits" };
   }
   if (kind === "unknown") {
     return row.account.detail && !GENERIC_DETAIL.has(row.account.detail)
@@ -126,14 +255,13 @@ function rowSummary(row: AccountForecast, nowMs: number): { title: string; detai
   const reset = row.window?.resetsAt;
   if (row.runsOut && reset != null && row.runsOut.atMs < reset) {
     return {
-      title: `Runs out ${formatForecastWhen(row.runsOut.atMs, nowMs)}`,
+      title: row.usedPercent >= 100 ? "Limit reached" : `Runs out ${formatForecastWhen(row.runsOut.atMs, nowMs)}`,
       detail: formatResetWhen(reset, nowMs),
     };
   }
   if (reset != null) {
-    const atReset = Math.min(100, row.usedPercent + row.pacePerDay * ((reset - nowMs) / DAY));
     return {
-      title: `~${Math.round(atReset)}% at reset`,
+      title: `~${Math.round(atReset(row, reset, nowMs))}% at reset`,
       detail: formatResetWhen(reset, nowMs),
     };
   }

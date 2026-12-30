@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Symbol } from "../Symbol";
 import { cn } from "../../lib/cn";
-import { fieldClass, menuSurfaceClass, optionOffClass, optionOnClass } from "./styles";
+import { controlTransition, fieldClass, focusRing, menuSurfaceClass, optionOffClass, optionOnClass } from "./styles";
 
 export type OptionItem = {
   value: string;
@@ -21,6 +21,7 @@ export function OptionSelect({
   placeholder = "Select",
   label = "Options",
   disabled = false,
+  flat = false,
 }: {
   value: string;
   onValueChange: (value: string) => void;
@@ -28,6 +29,8 @@ export function OptionSelect({
   placeholder?: string;
   label?: string;
   disabled?: boolean;
+  /** Borderless trigger that matches a flat Segmented control. */
+  flat?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [box, setBox] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
@@ -61,18 +64,21 @@ export function OptionSelect({
       setOpen(false);
     }
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
     }
     function onLayout() {
       place();
     }
     document.addEventListener("mousedown", onDoc);
-    window.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onLayout);
     window.addEventListener("scroll", onLayout, true);
     return () => {
       document.removeEventListener("mousedown", onDoc);
-      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onLayout);
       window.removeEventListener("scroll", onLayout, true);
     };
@@ -89,7 +95,12 @@ export function OptionSelect({
         aria-controls={listId}
         aria-label={label}
         onClick={() => setOpen((next) => !next)}
-        className={cn(fieldClass, "flex items-center justify-between gap-2 text-left")}
+        className={cn(
+          flat
+            ? cn("h-8 w-full cursor-pointer rounded-[8px] bg-ink/[0.05] px-2.5 text-[12px] hover:bg-ink/[0.08]", controlTransition, focusRing)
+            : fieldClass,
+          "flex items-center justify-between gap-2 text-left",
+        )}
       >
         <span className={cn("min-w-0 flex-1 truncate", current ? "text-ink" : "text-muted")}>
           {current?.label ?? placeholder}
@@ -101,7 +112,9 @@ export function OptionSelect({
             <div
               ref={menu}
               id={listId}
+              data-escape-layer
               role="listbox"
+              onMouseDown={(event) => event.stopPropagation()}
               aria-label={label}
               style={{ top: box.top, left: box.left, width: box.width, maxHeight: box.maxHeight }}
               className={cn("no-scrollbar fixed z-[90] flex flex-col gap-1 overflow-auto p-1.5", menuSurfaceClass)}
@@ -122,7 +135,7 @@ export function OptionSelect({
                       setOpen(false);
                     }}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-[6px] py-1.5 pr-2.5 pl-2.5 text-left text-[13px]",
+                      "flex w-full shrink-0 items-center gap-3 rounded-[6px] py-1.5 pr-2.5 pl-2.5 text-left text-[13px]",
                       option.disabled ? "cursor-not-allowed text-muted" : on ? optionOnClass : optionOffClass,
                     )}
                   >

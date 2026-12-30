@@ -1,7 +1,7 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/cn";
-import { useDialogMotion } from "./dialog-motion";
+import { useDialogMotion, useDialogPop } from "./dialog-motion";
 import { dialogOverlayClass, dialogPanelClass } from "./styles";
 
 const widths = {
@@ -9,7 +9,24 @@ const widths = {
   md: "w-[min(440px,calc(100%-2rem))]",
   lg: "w-[min(640px,calc(100%-2rem))]",
   xl: "w-[min(720px,calc(100%-2rem))]",
+  wide: "w-[min(940px,calc(100%-2rem))]",
 } as const;
+
+/** True when another live modal is stacked over this one. Docs stays in the DOM, inert, while hidden. */
+function coveredByModal(overlay: HTMLElement | null): boolean {
+  if (!overlay) return false;
+  const depth = (node: Element) => Number.parseInt(getComputedStyle(node).zIndex, 10) || 0;
+  const mine = depth(overlay);
+  for (const modal of document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')) {
+    if (overlay.contains(modal) || modal.closest('[inert], [aria-hidden="true"]')) continue;
+    let layer = modal;
+    while (layer.parentElement && layer.parentElement !== document.body) layer = layer.parentElement;
+    const theirs = depth(layer);
+    if (theirs > mine) return true;
+    if (theirs === mine && overlay.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING) return true;
+  }
+  return false;
+}
 
 /**
  * Centered modal. Escape and a click on the scrim both call onClose.
@@ -22,6 +39,9 @@ export function Dialog({
   width = "md",
   className = "",
   zClass = "z-[80]",
+  flush = false,
+  open,
+  onExited,
 }: {
   label: string;
   onClose?: () => void;
@@ -29,33 +49,57 @@ export function Dialog({
   width?: keyof typeof widths;
   className?: string;
   zClass?: string;
+  /** No padding, for content with its own header and scrolling body. Takes focus while open. */
+  flush?: boolean;
+  /** Set this to animate the real panel out. useDialogPresence holds the mount until onExited. */
+  open?: boolean;
+  onExited?: () => void;
 }) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  useDialogMotion(overlayRef, panelRef);
+  const shown = open !== false;
+  useDialogMotion(overlayRef, panelRef, open === undefined);
+  useDialogPop(overlayRef, panelRef, shown, open !== undefined, onExited);
+  const close = shown ? onClose : undefined;
 
   useEffect(() => {
-    if (!onClose) return;
-    const close = onClose;
+    if (!flush || !shown) return;
+    const before = document.activeElement;
+    panelRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
+    };
+  }, [flush, shown]);
+
+  useEffect(() => {
+    if (!close) return;
     function onKey(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
+      // An open menu, popover, or dialog on top takes this Escape. The dialog closes on the next one.
+      if (document.querySelector('[data-escape-layer]:not([aria-hidden="true"])') || coveredByModal(overlayRef.current)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      close();
+      close?.();
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  }, [close]);
 
   return createPortal(
-    <div ref={overlayRef} className={cn(dialogOverlayClass, zClass)} onMouseDown={() => onClose?.()}>
+    <div
+      ref={overlayRef}
+      className={cn(dialogOverlayClass, zClass, !shown && "pointer-events-none")}
+      inert={!shown}
+      onMouseDown={() => close?.()}
+    >
       <div
         ref={panelRef}
         data-dialog-panel
         role="dialog"
         aria-modal="true"
         aria-label={label}
-        className={cn(dialogPanelClass, widths[width], "p-5", className)}
+        tabIndex={flush ? -1 : undefined}
+        className={cn(dialogPanelClass, widths[width], !flush && "p-5", className)}
         onMouseDown={(event) => event.stopPropagation()}
       >
         {children}
@@ -63,6 +107,13 @@ export function Dialog({
     </div>,
     document.body,
   );
+}
+
+/** Keeps a Dialog mounted from open until its exit has finished. */
+export function useDialogPresence(open: boolean) {
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  return { mounted: open || mounted, motion: { open, onExited: () => setMounted(false) } };
 }
 
 export function DialogTitle({ children, id }: { children: ReactNode; id?: string }) {

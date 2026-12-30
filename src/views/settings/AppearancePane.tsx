@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "../../components/Button";
 import { ThemePicker } from "../../components/ThemePicker";
+import { OptionSelect } from "../../components/ui/option-select";
 import { DEFAULT_SCENE, isSceneId, SCENES, type SceneId } from "../../lib/ascii/scenes";
 import {
   loadDesignV2,
@@ -38,7 +39,7 @@ import {
 import { loadTheme, type ThemeSelection } from "../../lib/theme";
 import * as api from "../../lib/tauri";
 import { useApp } from "../../state/app-state";
-import { Block, Choice, fieldClass, Group, Page, Toggle } from "./SettingsChrome";
+import { Block, Choice, flatFieldClass, Group, Page, Row, Toggle } from "./SettingsChrome";
 
 export function AppearancePane() {
   const { setFlash } = useApp();
@@ -71,38 +72,30 @@ export function AppearancePane() {
       </Group>
 
       <Group title="Sidebar" text="How far back the chat list goes, and what sits under it.">
-        <Block>
-          <div className="flex items-center gap-4">
-            <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-medium text-ink">Recent chats</div>
-              <div className="mt-0.5 text-[12px] leading-snug text-muted">
-                Show chats from the last few days, plus any that are open or still running. Search still finds older ones.
-              </div>
-            </div>
-            <label className="flex shrink-0 items-center gap-2 text-[12px] text-muted">
-              <input
-                type="number"
-                min={1}
-                max={365}
-                inputMode="numeric"
-                aria-label="Recent chats, in days"
-                value={recentDays}
-                onChange={(event) => setRecentDays(event.target.value)}
-                onBlur={() => {
-                  const next = clampSidebarRecentDays(Number(recentDays));
-                  setRecentDays(String(next));
-                  saveSidebarRecentDays(next);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter") return;
-                  event.currentTarget.blur();
-                }}
-                className={`${fieldClass} w-16 text-center`}
-              />
-              days
-            </label>
-          </div>
-        </Block>
+        <Row title="Recent chats" text="Show chats from the last few days, plus any that are open or still running. Search still finds older ones.">
+          <label className="flex shrink-0 items-center gap-2 text-[12px] text-muted">
+            <input
+              type="number"
+              min={1}
+              max={365}
+              inputMode="numeric"
+              aria-label="Recent chats, in days"
+              value={recentDays}
+              onChange={(event) => setRecentDays(event.target.value)}
+              onBlur={() => {
+                const next = clampSidebarRecentDays(Number(recentDays));
+                setRecentDays(String(next));
+                saveSidebarRecentDays(next);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.currentTarget.blur();
+              }}
+              className={`${flatFieldClass} w-14 [appearance:textfield] text-center tabular-nums [&::-webkit-inner-spin-button]:appearance-none`}
+            />
+            days
+          </label>
+        </Row>
         <Choice
           title="Account usage"
           text="Plans and rate limits under Usage. Minimized is one line per account."
@@ -126,71 +119,66 @@ export function AppearancePane() {
             setSpaceCorner(next);
           }}
         />
-        <Block>
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-ink">Picture</div>
-              <div className="mt-0.5 text-[12px] leading-snug text-muted">
-                {spaceImage
-                  ? `${spaceImage.name} is saved with the app, so it stays if you delete the original.`
-                  : "Uses the built-in picture. A chosen image is copied into the app folder."}
-              </div>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <Button
-                size="sm"
-                disabled={pickingImage}
-                onClick={() => {
-                  setPickingImage(true);
-                  void api
-                    .pickImage()
-                    .then(async (path) => {
-                      if (!path) return;
-                      const saved = await api.setSpaceCornerImage(path);
-                      const next = {
-                        path: saved.path,
-                        name: saved.name,
-                        width: saved.width,
-                        height: saved.height,
-                      };
-                      setSpaceImage(next);
-                      setSpaceCornerImage(next);
-                      if (!spaceArt) {
-                        setSpaceArt(true);
-                        setSpaceCorner(true);
-                      }
-                      if (spaceVideo) {
-                        setSpaceVideo(false);
-                        setSpaceCornerScene("");
-                      }
-                      setFlash({ kind: "ok", text: `Using ${saved.name} in the corner.` });
-                    })
-                    .catch((e) => setFlash({ kind: "err", text: String(e) }))
-                    .finally(() => setPickingImage(false));
-                }}
-              >
-                {pickingImage ? "Choosing…" : spaceImage ? "Change" : "Choose"}
-              </Button>
-              {spaceImage ? (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    void api
-                      .clearSpaceCornerImage()
-                      .then(() => {
-                        setSpaceImage(null);
-                        setSpaceCornerImage(null);
-                        setFlash({ kind: "ok", text: "Using the built-in picture." });
-                      })
-                      .catch((e) => setFlash({ kind: "err", text: String(e) }));
-                  }}
-                >
-                  Default
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        </Block>
+        <Row
+          title="Picture"
+          text={
+            spaceImage
+              ? `${spaceImage.name} is saved with the app, so it stays if you delete the original.`
+              : "Uses the built-in picture. A chosen image is copied into the app folder."
+          }
+        >
+          <Button
+            size="sm"
+            disabled={pickingImage}
+            onClick={() => {
+              setPickingImage(true);
+              void api
+                .pickImage()
+                .then(async (path) => {
+                  if (!path) return;
+                  const saved = await api.setSpaceCornerImage(path);
+                  const next = {
+                    path: saved.path,
+                    name: saved.name,
+                    width: saved.width,
+                    height: saved.height,
+                  };
+                  setSpaceImage(next);
+                  setSpaceCornerImage(next);
+                  if (!spaceArt) {
+                    setSpaceArt(true);
+                    setSpaceCorner(true);
+                  }
+                  if (spaceVideo) {
+                    setSpaceVideo(false);
+                    setSpaceCornerScene("");
+                  }
+                  setFlash({ kind: "ok", text: `Using ${saved.name} in the corner.` });
+                })
+                .catch((e) => setFlash({ kind: "err", text: String(e) }))
+                .finally(() => setPickingImage(false));
+            }}
+          >
+            {pickingImage ? "Choosing…" : spaceImage ? "Change" : "Choose"}
+          </Button>
+          {spaceImage ? (
+            <Button
+              size="sm"
+              onClick={() => {
+                void api
+                  .clearSpaceCornerImage()
+                  .then(() => {
+                    setSpaceImage(null);
+                    setSpaceCornerImage(null);
+                    setFlash({ kind: "ok", text: "Using the built-in picture." });
+                  })
+                  .catch((e) => setFlash({ kind: "err", text: String(e) }));
+              }}
+            >
+              Default
+            </Button>
+          ) : null}
+        </Row>
         <Toggle
           title="Video"
           text="Play an animated ascii scene instead of the picture."
@@ -205,25 +193,21 @@ export function AppearancePane() {
           }}
         />
         {spaceVideo ? (
-          <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
-            <span className="text-[13px] font-medium text-ink">Scene</span>
-            <select
-              value={spaceScene}
-              onChange={(e) => {
-                const next = e.target.value;
-                if (!isSceneId(next)) return;
-                setSpaceScene(next);
-                setSpaceCornerScene(next);
-              }}
-              className={`${fieldClass} max-w-[12rem]`}
-            >
-              {SCENES.map((scene) => (
-                <option key={scene.id} value={scene.id}>
-                  {scene.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Row title="Scene">
+            <div className="w-40">
+              <OptionSelect
+                flat
+                label="Scene"
+                value={spaceScene}
+                options={SCENES.map((scene) => ({ value: scene.id, label: scene.name }))}
+                onValueChange={(next) => {
+                  if (!isSceneId(next)) return;
+                  setSpaceScene(next);
+                  setSpaceCornerScene(next);
+                }}
+              />
+            </div>
+          </Row>
         ) : null}
       </Group>
 

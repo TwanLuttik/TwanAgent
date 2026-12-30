@@ -1,4 +1,4 @@
-/** One screen covers the chat. Settings fills the canvas and keeps the tab bar. Docs and project settings float. A pull request is a tab, not a screen. */
+/** One screen covers the chat. Settings, docs, usage, and project settings float. A pull request is a tab, not a screen. */
 export type AppOverlay =
   | { kind: "none" }
   | { kind: "settings" }
@@ -32,9 +32,9 @@ export function overlayFlags(overlay: AppOverlay): {
   };
 }
 
-/** Usage and servers hide the chat and its tab bar. Settings is a tab. Project settings floats over the chat. */
+/** Servers hide the chat and its tab bar. Settings, usage, and project settings float over the chat. */
 export function overlayCoversChat(overlay: AppOverlay): boolean {
-  return overlay.kind === "usage" || overlay.kind === "servers";
+  return overlay.kind === "servers";
 }
 
 export function showOverlay(current: AppOverlay, kind: OverlayScreen): AppOverlay {

@@ -16,6 +16,8 @@ import { CreateCaptainDialog } from "./CreateCaptainDialog";
 import { NewThreadModal } from "./NewThreadModal";
 import { newThreadOpen } from "../../lib/new-thread-open";
 import { DocsDialog } from "../docs/DocsDialog";
+import { SettingsDialog } from "../settings/SettingsDialog";
+import { UsageDialog } from "../usage/UsageDialog";
 
 export function MainShell() {
   const { showLanding } = useMain();
@@ -23,6 +25,8 @@ export function MainShell() {
     <>
       <CommandPalette />
       <DocsDialog />
+      <UsageDialog />
+      <SettingsDialog />
       {showLanding ? <LandingScreen /> : <WorkspaceShell />}
       <NewThreadModal />
       <CreateCaptainDialog />

@@ -137,6 +137,10 @@ pub trait Workspace: Sync {
     fn grep(&self, pattern: &str, path: &str, glob: &str) -> Result<String>;
     fn glob(&self, pattern: &str, path: &str) -> Result<String>;
     fn run(&self, command: &str) -> Result<String>;
+    /// `run` with the sentence the model gave for it. Hosts that show commands use that.
+    fn run_described(&self, command: &str, _description: &str) -> Result<String> {
+        self.run(command)
+    }
 }
 
 pub trait ToolHost: Sync {
@@ -266,7 +270,7 @@ pub fn dispatch(
             if permission == "ask" && !host.allow_shell(&command) {
                 return Ok("User skipped this command.".into());
             }
-            workspace.run(&command)
+            workspace.run_described(&command, &text("description"))
         }
         other => Ok(format!("Unknown tool: {other}")),
     }

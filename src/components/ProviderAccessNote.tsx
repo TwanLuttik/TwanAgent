@@ -9,17 +9,19 @@ export function ProviderAccessNote() {
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
     };
     const onPointer = (event: PointerEvent) => {
       const panel = root.current?.parentElement?.querySelector("[data-provider-access]");
       if (event.target instanceof Node && (root.current?.contains(event.target) || panel?.contains(event.target))) return;
       setOpen(false);
     };
-    window.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onPointer);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onPointer);
     };
   }, [open]);
@@ -41,6 +43,7 @@ export function ProviderAccessNote() {
       {open ? (
         <div
           data-provider-access
+          data-escape-layer
           className="absolute inset-x-0 top-full z-20 mt-2 rounded-xl border border-line/70 bg-panel px-3 py-2.5 shadow-lg"
         >
           <p className="m-0 text-[12px] font-medium text-ink">What each provider allows</p>

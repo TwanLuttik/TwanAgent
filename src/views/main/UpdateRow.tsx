@@ -1,4 +1,5 @@
 import { Symbol } from "../../components/Symbol";
+import { controlTransition, focusRing } from "../../components/ui/styles";
 import { updateButtonLabel, updateCopy, versionCore } from "../../lib/update";
 import { checkAppUpdate, failUpdateDemo, installAppUpdate, relaunchAppUpdate, toggleUpdateDemo, useAppUpdate } from "../../lib/update-store";
 import { useApp } from "../../state/app-state";
@@ -108,13 +109,20 @@ export function UpdateNotice() {
   );
 }
 
-/** Asks GitHub again. Hidden once a release is already on screen. */
+/** The installed version. A click asks GitHub again, unless a release is already on screen. */
 export function UpdateCheckButton() {
   const { setFlash } = useApp();
   const { update, phase } = useAppUpdate();
   const checking = phase === "checking";
   const installing = phase === "downloading" || phase === "installing" || phase === "ready";
-  if (update || installing) return null;
+  const version = versionCore(__APP_VERSION_LABEL__);
+  if (update || installing) {
+    return (
+      <span className="px-2 text-[12px] text-muted tabular-nums" title={`TwanAgent ${__APP_VERSION_LABEL__}`}>
+        {version}
+      </span>
+    );
+  }
 
   function check() {
     void checkAppUpdate()
@@ -128,15 +136,16 @@ export function UpdateCheckButton() {
     <button
       type="button"
       disabled={checking}
-      title="Check for updates"
+      title={`TwanAgent ${__APP_VERSION_LABEL__}. Check for updates`}
+      aria-label={`Version ${version}. Check for updates`}
       onClick={check}
-      className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[13px] text-ink/90 hover:bg-wash hover:text-ink disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+      className={`flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-[12px] whitespace-nowrap text-muted tabular-nums hover:bg-wash hover:text-ink disabled:cursor-default ${controlTransition} ${focusRing}`}
     >
       <Symbol
         name="arrow.clockwise"
-        className={`size-4 shrink-0 text-muted ${checking ? "animate-spin motion-reduce:animate-none" : ""}`}
+        className={`size-3.5 shrink-0 ${checking ? "animate-spin motion-reduce:animate-none" : ""}`}
       />
-      <span className="min-w-0 flex-1 truncate">{checking ? "Checking…" : "Check for updates"}</span>
+      {checking ? "Checking…" : version}
     </button>
   );
 }

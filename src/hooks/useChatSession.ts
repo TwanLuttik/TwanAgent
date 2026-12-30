@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { bindTurn, type TurnDeps } from "./useTurn";
 import { resumeLocalTurn } from "../lib/agent";
-import { noteCommandStream } from "../lib/command-run";
 import { insertCompactionEvent } from "../lib/compact";
 import { parseChatUsage, putChatUsage, type ChatUsage } from "../lib/context";
 import type { ChatMessage, ChatToolCall, ConversationActivity, LiveToolRow } from "../lib/core";
@@ -785,9 +784,6 @@ export async function rejoinLocalTurn(input: {
       onEvent: (event) => {
         if (event.compaction?.summary && event.compaction.through > 0) input.onCompaction?.(event.compaction);
         if (event.usage) input.onUsage?.(event.usage);
-        if (event.kind === "command-start" || event.kind === "command" || event.kind === "command-exit") {
-          noteCommandStream(input.chatId, event);
-        }
         if (event.kind === "tool" && event.tool?.name) input.onTool?.(event.tool);
         if (event.kind === "saved" && event.messages?.length) input.onMessages(event.messages);
         else if (event.kind === "delta" && event.text) input.onStream(event.text);

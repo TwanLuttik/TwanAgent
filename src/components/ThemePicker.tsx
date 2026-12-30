@@ -20,7 +20,10 @@ import {
   type ThemeSelection,
   type ThemeTokens,
 } from "../lib/theme";
-import { fieldClass, popoverClass } from "./ui/styles";
+import { cn } from "../lib/cn";
+import { Button } from "./ui/button";
+import { Segmented } from "./ui/nav";
+import { controlTransition, fieldClass, focusRing, popoverClass } from "./ui/styles";
 
 function Swatch({ tokens }: { tokens: ThemeTokens }) {
   return (
@@ -57,12 +60,15 @@ function ThemeCard({
       role="option"
       aria-selected={selected}
       onClick={onClick}
-      className={`rounded-lg border p-1.5 text-left ${
-        selected ? "border-accent" : "border-line hover:border-muted"
-      }`}
+      className={cn(
+        "min-w-0 cursor-pointer rounded-[10px] p-1.5 text-left",
+        controlTransition,
+        focusRing,
+        selected ? "bg-wash-strong text-ink" : "text-muted hover:bg-ink/[0.04] hover:text-ink",
+      )}
     >
       <Swatch tokens={tokens} />
-      <div className="mt-1.5 truncate px-0.5 text-[12px] font-medium">{label}</div>
+      <div className={`mt-1.5 truncate px-0.5 text-[12px] ${selected ? "font-medium" : ""}`}>{label}</div>
     </button>
   );
 }
@@ -154,7 +160,7 @@ function ColorField({
 
   return (
     <div ref={rootRef} className="relative flex items-center gap-2">
-      <span className="w-[5.5rem] shrink-0 text-[11px] font-semibold tracking-wide text-muted uppercase">
+      <span className="w-20 shrink-0 text-[12px] text-muted">
         {label}
       </span>
       <button
@@ -183,6 +189,7 @@ function ColorField({
         createPortal(
           <div
             ref={popRef}
+            data-escape-layer
             id={pickerId}
             role="dialog"
             aria-label={`${label} picker`}
@@ -238,7 +245,7 @@ export function ThemePicker({
 
   return (
     <div className="grid gap-3">
-      <div className="grid grid-cols-3 gap-2" role="listbox" aria-label="Theme">
+      <div className="-mx-1.5 grid grid-cols-5 gap-1" role="listbox" aria-label="Theme">
         {PRESET_META.map((preset) => (
           <ThemeCard
             key={preset.id}
@@ -259,28 +266,21 @@ export function ThemePicker({
       {value.id === "custom" && (
         <div className="grid gap-2">
           <div className="flex items-center gap-2">
-            <div className="flex min-w-0 flex-1 rounded-md border border-line bg-canvas p-0.5">
-              {(["light", "dark"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setCustom({ mode })}
-                  className={`h-7 flex-1 rounded px-2 text-[12px] capitalize ${
-                    modeOf(value) === mode ? "bg-inset font-medium text-ink" : "text-muted hover:text-ink"
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => choose(randomCustomTheme(modeOf(value)))}
-              className="h-8 shrink-0 rounded-md border border-line px-2.5 text-[12px] text-ink hover:bg-wash"
-            >
+            <Segmented
+              look="flat"
+              label="Custom theme mode"
+              value={modeOf(value)}
+              options={[
+                { id: "light", label: "Light" },
+                { id: "dark", label: "Dark" },
+              ]}
+              onChange={(mode) => setCustom({ mode })}
+            />
+            <Button size="sm" className="ml-auto" onClick={() => choose(randomCustomTheme(modeOf(value)))}>
               Regenerate
-            </button>
+            </Button>
           </div>
+          <div className="grid grid-cols-3 gap-6">
           <ColorField
             label="Accent"
             value={custom.accent}
@@ -302,6 +302,7 @@ export function ThemePicker({
             onDraft={(next) => setDrafts((d) => ({ ...d, sidebar: next }))}
             onCommit={(hex) => setCustom({ sidebar: hex })}
           />
+          </div>
         </div>
       )}
       <ThemeShare text={exportThemeText(themeShare(value))} onImport={(next) => choose(next)} />
@@ -340,12 +341,11 @@ function ThemeShare({ text, onImport }: { text: string; onImport: (next: ThemeSe
   }
 
   return (
-    <div className="grid gap-1.5">
-      <span className="text-[11px] font-semibold tracking-wide text-muted uppercase">Share</span>
-      <textarea
+    <div className="flex items-center gap-2">
+      <span className="w-20 shrink-0 text-[12px] text-muted">Share</span>
+      <input
         value={draft}
         spellCheck={false}
-        rows={2}
         aria-label="Theme text"
         onFocus={() => {
           editing.current = true;
@@ -355,23 +355,15 @@ function ThemeShare({ text, onImport }: { text: string; onImport: (next: ThemeSe
           setDraft(event.target.value);
           if (note) setNote("");
         }}
-        className="min-h-14 w-full resize-none rounded-md border border-line bg-canvas px-2.5 py-1.5 font-mono text-[12px] leading-5 text-ink outline-none focus:border-accent"
+        className="h-8 min-w-0 flex-1 rounded-[8px] bg-ink/[0.05] px-2.5 font-mono text-[12px] leading-5 text-ink outline-none focus:ring-2 focus:ring-accent/30"
       />
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={copy}
-          className="h-7 cursor-pointer rounded-md border border-line px-2.5 text-[12px] text-ink hover:bg-wash"
-        >
+        <Button size="sm" onClick={copy}>
           Copy
-        </button>
-        <button
-          type="button"
-          onClick={apply}
-          className="h-7 cursor-pointer rounded-md border border-line px-2.5 text-[12px] text-ink hover:bg-wash"
-        >
+        </Button>
+        <Button size="sm" onClick={apply}>
           Import
-        </button>
+        </Button>
         {note ? <span className="text-[12px] text-muted">{note}</span> : null}
       </div>
     </div>

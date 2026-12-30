@@ -6,6 +6,7 @@ import { AnchoredMenu, MenuItem, MenuSeparator } from "../components/ContextMenu
 import { GridLoader } from "../components/GridLoader";
 import { Symbol } from "../components/Symbol";
 import { Composer } from "../components/Composer";
+import { SAMPLE_CHAT_ID, appendCommandOutput, clearCommandRunsForChat, noteCommandStream, startCommandRun, watchCommandRun } from "../lib/command-run";
 import { PastePopup } from "../components/PastePopup";
 import { forgetSeenToolSignature, ToolTrail } from "../components/ToolTrail";
 import type { SidebarThread } from "../lib/all-projects";
@@ -268,7 +269,6 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                         workspace={sample.workspace}
                         runningTurns={sample.running}
                         unseenIds={sample.unseen}
-                        todoByChat={{}}
                         dimmed={false}
                         onOpen={() => undefined}
                         onArchive={() => undefined}
@@ -286,6 +286,7 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
               </Section>
 
               <Section id="composer" title="Composer">
+                <CommandSampleControls />
                 <ComposerSample />
               </Section>
 
@@ -390,7 +391,7 @@ const THREAD_SAMPLES: {
     unseen: new Set(),
   },
   {
-    label: "Running, with a checklist",
+    label: "Running, editing a file",
     thread: demoThread("edit", "Build a backrooms game", "backrooms-sim"),
     activeId: "",
     workspace: "",
@@ -398,7 +399,6 @@ const THREAD_SAMPLES: {
       edit: {
         activity: { kind: "editing", path: "src/game.ts" },
         startedAt: THREAD_NOW - 8 * 60_000,
-        todo: { done: 2, total: 5 },
       },
     },
     unseen: new Set(),
@@ -407,8 +407,8 @@ const THREAD_SAMPLES: {
     label: "On a server",
     thread: demoThread("cloud", "What can you see in this folder", "Apple", {
       server: "studio",
-      model: "minimax",
-      modelsUsed: ["minimax"],
+      model: "MiniMax-M4",
+      modelsUsed: ["MiniMax-M4"],
     }),
     activeId: "",
     workspace: "",
@@ -494,7 +494,60 @@ function ComposerSample() {
       onPlanMode={setPlanMode}
       compact
       onDictate={async () => null}
+      commandChatId={SAMPLE_CHAT_ID}
     />
+  );
+}
+
+let sampleCommand = 0;
+
+/** Drives the command card above the sample composer. */
+function CommandSampleControls() {
+  const timers = useRef<number[]>([]);
+  const current = useRef("");
+  const end = (state: string) =>
+    noteCommandStream(SAMPLE_CHAT_ID, {
+      kind: "command-exit",
+      text: "",
+      tool: { id: current.current, name: "run_command", arguments: state },
+    });
+  useEffect(
+    () => () => {
+      timers.current.forEach((id) => window.clearTimeout(id));
+      clearCommandRunsForChat(SAMPLE_CHAT_ID);
+    },
+    [],
+  );
+  function start(command: string, label: string, lines: string[], state?: string) {
+    const id = `ui-kit-command-${++sampleCommand}`;
+    current.current = id;
+    startCommandRun({ id, chatId: SAMPLE_CHAT_ID, command, label, description: label });
+    lines.forEach((line, index) => {
+      timers.current.push(window.setTimeout(() => appendCommandOutput(id, `${line}\n`), 400 * (index + 1)));
+    });
+    if (state) end(state);
+  }
+  const lines = Array.from({ length: 20 }, (_, index) => ` \u001b[32m✓\u001b[0m suite ${index + 1} passed (12ms)`);
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" onClick={() => start("npm test -- --run src/lib", "Run unit tests", lines)}>
+        Run command
+      </Button>
+      <Button size="sm" onClick={() => start("npm run dev &", "Start dev server", ["ready in 240ms", "http://localhost:5173"], "background")}>
+        Background
+      </Button>
+      <Button size="sm" onClick={() => end("exit:0")}>Finish</Button>
+      <Button
+        size="sm"
+        onClick={() => {
+          watchCommandRun(current.current, true);
+          end("exit:1");
+        }}
+      >
+        Fail
+      </Button>
+      <Button size="sm" onClick={() => clearCommandRunsForChat(SAMPLE_CHAT_ID)}>Clear</Button>
+    </div>
   );
 }
 

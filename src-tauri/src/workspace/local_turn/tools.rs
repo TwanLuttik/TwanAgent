@@ -54,6 +54,7 @@ pub(super) fn run_shell(
     if let Ok(mut commands) = live.commands.lock() {
         commands.push(command_id.clone());
     }
+    let announced = super::super::cmd::announce_command(&command_id);
     emit_command(
         app,
         conversation_id,
@@ -65,14 +66,21 @@ pub(super) fn run_shell(
     let app_chunks = app.clone();
     let id = conversation_id.to_string();
     let chunk_id = command_id.clone();
-    let outcome =
-        super::super::cmd::run_command_streaming(workspace, command, &command_id, move |chunk| {
+    let traced =
+        super::super::cmd::run_command_traced(workspace, command, &command_id, move |chunk| {
             emit_command(&app_chunks, &id, "command", &chunk_id, chunk, "");
         });
     if let Ok(mut commands) = live.commands.lock() {
         commands.retain(|running| running != &command_id);
     }
+    let (outcome, mut ended) = match traced {
+        Ok((text, ended)) => (Ok(text), ended),
+        Err(err) => (Err(err), "error".to_string()),
+    };
     let reported = if stopped_flag(&live.cancel) {
+        // Its card closes now, so a job that just detached would have no Stop left.
+        let _ = super::super::cmd::stop_command(&command_id);
+        ended = "stopped".into();
         "Skipped: stopped.".to_string()
     } else {
         match &outcome {
@@ -80,14 +88,16 @@ pub(super) fn run_shell(
             Err(err) => format!("Error: {err}"),
         }
     };
+    // The ending rides where the start event carried its description.
     emit_command(
         app,
         conversation_id,
         "command-exit",
         &command_id,
         &reported,
-        "",
+        &ended,
     );
+    drop(announced);
     if stopped_flag(&live.cancel) {
         return Ok("Skipped: stopped.".into());
     }

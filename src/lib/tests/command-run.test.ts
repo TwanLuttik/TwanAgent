@@ -7,7 +7,15 @@ import {
   commandDetaches,
   commandPhase,
   commandRunForChat,
+  commandEndLabel,
+  commandIdsToCheck,
+  commandPreview,
   commandRunVisible,
+  dismissFinishedCommandRuns,
+  endedCommandRun,
+  liveCommandCount,
+  reconcileCommandRuns,
+  stopForegroundCommandRuns,
   finishCommandRun,
   getCommandRuns,
   noteCommandStream,
@@ -188,6 +196,97 @@ describe("command runs", () => {
     settleCommandRun("chain", "main\norigin");
     assert.equal(commandRunForChat("chat"), null);
     assert.equal(getCommandRuns().find((row) => row.id === "chain"), undefined);
+  });
+
+  const send = (kind: string, id: string, text = "", args = "") =>
+    noteCommandStream("chat", { kind, text, tool: { id, name: "run_command", arguments: args } });
+
+  it("believes the runner over text that mentions the background", () => {
+    send("command-start", "grep", "grep background notes.md");
+    send("command-exit", "grep", "still running in the background", "exit:0");
+    assert.equal(commandRunForChat("chat"), null);
+    // An older runner sends no state. Only its closing note counts.
+    send("command-start", "mid", "npm start & sleep 1");
+    send("command-exit", "mid", "still running in the background\nmore");
+    assert.equal(commandRunForChat("chat"), null);
+    send("command-start", "bg", "npm start &");
+    send("command-exit", "bg", "ready\n\nstill running in the background", "background");
+    assert.equal(commandRunForChat("chat")?.output, "ready");
+  });
+
+  it("records how a watched command ended", () => {
+    send("command-start", "a", "npm test");
+    send("command", "a", "boom\n");
+    watchCommandRun("a", true);
+    send("command-exit", "a", "boom\n\nexit 2", "exit:2");
+    const run = commandRunForChat("chat")!;
+    assert.equal(run.end, "failed");
+    assert.equal(run.exitCode, 2);
+    assert.equal(commandEndLabel(run), "Exit 2");
+    assert.ok(run.endedAt);
+    send("command-start", "b", "sleep 90");
+    assert.equal(commandRunForChat("chat")?.id, "a");
+    watchCommandRun("b", true);
+    send("command-exit", "b", "command timed out after 60s", "timeout");
+    const slow = commandRunForChat("chat")!;
+    assert.equal(slow.end, "timeout");
+    assert.equal(slow.output, "command timed out after 60s");
+    dismissFinishedCommandRuns("chat");
+    assert.equal(getCommandRuns().length, 0);
+  });
+
+  it("closes a background command whose process is gone, and waits once for a foreground one", () => {
+    send("command-start", "bg", "npm start &");
+    send("command-exit", "bg", "still running in the background", "background");
+    send("command-start", "fg", "npm test");
+    reconcileCommandRuns(commandIdsToCheck(), [
+      { id: "bg", background: true },
+      { id: "fg", background: false },
+    ]);
+    assert.equal(liveCommandCount("chat"), 2);
+    reconcileCommandRuns(commandIdsToCheck(), []);
+    assert.deepEqual(getCommandRuns().map((row) => row.id), ["fg"]);
+    reconcileCommandRuns(commandIdsToCheck(), []);
+    assert.equal(getCommandRuns().length, 0);
+    send("command-start", "lost", "npm start &");
+    reconcileCommandRuns(["lost"], [{ id: "lost", background: true }]);
+    reconcileCommandRuns(["lost"], [{ id: "lost", background: true }]);
+    assert.equal(commandPhase(commandRunForChat("chat")!), "background");
+  });
+
+  it("does not reopen a dismissed command and forgets why it left", () => {
+    send("command-start", "a", "ls");
+    send("command", "a", "one\n");
+    send("command-start", "a", "ls");
+    assert.equal(commandRunForChat("chat")?.output, "one\n");
+    send("command-exit", "a", "one\n", "exit:0");
+    assert.equal(endedCommandRun("chat", "a")?.end, "done");
+    send("command-start", "a", "ls");
+    assert.equal(commandRunForChat("chat"), null);
+  });
+
+  it("stop closes foreground commands and leaves servers", () => {
+    send("command-start", "bg", "npm start &");
+    send("command-exit", "bg", "", "background");
+    send("command-start", "fg", "npm test");
+    stopForegroundCommandRuns("chat");
+    assert.equal(commandRunForChat("chat")?.id, "bg");
+    assert.equal(endedCommandRun("chat", "fg"), null);
+    assert.equal(getCommandRuns().length, 1);
+  });
+
+  it("keeps streaming past the output cap", () => {
+    send("command-start", "a", "yes");
+    send("command", "a", "x".repeat(80_000));
+    send("command", "a", "tail");
+    assert.equal(commandRunForChat("chat")?.dropped, 4);
+  });
+
+  it("titles and previews a command on one line", () => {
+    send("command-start", "a", "npm test", "run unit tests");
+    assert.equal(commandRunForChat("chat")?.description, "Run unit tests");
+    assert.equal(commandPreview("done\n\u001b[32m10%\r90%\u001b[0m\n\n"), "90%");
+    assert.equal(commandDetaches("echo \\& ok # a & b"), false);
   });
 
   it("drops every run for one chat", () => {

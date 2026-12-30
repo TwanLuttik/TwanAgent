@@ -60,6 +60,7 @@ const iconSize = {
 } as const;
 
 const iconTone = {
+  flat: "text-muted hover:bg-wash hover:text-ink",
   quiet: "border border-line/80 text-muted hover:bg-wash hover:text-ink",
   ink: "border border-line/80 text-ink hover:bg-wash",
   accent: "border border-white/20 bg-accent text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.08)] hover:bg-accent-hover hover:text-on-accent",

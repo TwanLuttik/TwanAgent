@@ -552,13 +552,16 @@ impl twanagent_service::tools::Workspace for DesktopWorkspace {
         local_files(&self.root).glob(pattern, path)
     }
     fn run(&self, command: &str) -> twanagent_service::Result<String> {
+        self.run_described(command, "")
+    }
+    fn run_described(&self, command: &str, description: &str) -> twanagent_service::Result<String> {
         // Approval already happened. Running here keeps the command card and Stop.
         tools::run_shell(
             &self.app,
             &self.conversation_id,
             &self.root,
             command,
-            "",
+            description,
             "approve-all",
             &self.live,
         )

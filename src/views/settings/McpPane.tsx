@@ -7,7 +7,7 @@ import { findMcpTemplate, mcpHost } from "../../lib/mcp";
 import type { McpCatalogRow } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
 import { useApp } from "../../state/app-state";
-import { Group, Page } from "./SettingsChrome";
+import { Empty, Group, Page } from "./SettingsChrome";
 
 export function McpPane() {
   const { setFlash } = useApp();
@@ -66,7 +66,7 @@ export function McpPane() {
       }
     >
       <Group title="Servers">
-        {rows.length === 0 ? <p className="m-0 px-3.5 py-3 text-[12px] text-muted">No servers yet.</p> : null}
+        {rows.length === 0 ? <Empty>No servers yet.</Empty> : null}
         {rows.map((row) => {
           const pending = confirmRemove === row.name;
           const locked = busy === row.name;
@@ -85,7 +85,7 @@ export function McpPane() {
                     .then(reload)
                     .catch((err) => setFlash({ kind: "err", text: String(err) }));
                 }}
-                className="shrink-0"
+                className="flex shrink-0 cursor-pointer"
               >
                 <Switch on={row.default_enabled} />
               </button>
@@ -103,7 +103,7 @@ export function McpPane() {
               ) : null}
               <Button
                 size="sm"
-                variant="danger"
+                variant={pending ? "danger" : "toolbar-danger"}
                 disabled={locked}
                 onClick={() => {
                   if (!pending) {

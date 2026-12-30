@@ -1176,12 +1176,62 @@ html[data-theme-mode="light"] .running-notch::after {
   height: 100% !important;
 }
 
-/* Fixed box. `.term { height: 100% }` would follow the opening row and grow forever. */
-.command-term.term {
-  height: 9rem;
-  min-height: 9rem;
-  max-height: 9rem;
+/* Command card above the composer. Same glass, a step denser for small text. */
+.command-card.composer-shell {
+  --composer-radius: calc(18px * var(--ui-radius));
+  --composer-fill: color-mix(in srgb, var(--composer-solid) 86%, transparent);
+  --composer-lift: 0 8px 24px -14px rgb(0 0 0 / 0.6), 0 1px 2px rgb(0 0 0 / 0.18);
+}
+:where(html[data-theme-mode="light"]) .command-card.composer-shell {
+  --composer-lift: 0 6px 20px -12px rgb(0 0 0 / 0.18), 0 1px 2px rgb(0 0 0 / 0.05);
+}
+
+.command-fold {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 250ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+.command-fold[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease 40ms;
+}
+.command-fold > div {
   overflow: hidden;
+}
+/* The card itself slides under the composer, so its shadow is never clipped. */
+.command-fold[data-lift] > div {
+  overflow: visible;
+  transform: translateY(12px) scale(0.98);
+  transform-origin: 50% 100%;
+  transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.command-fold[data-lift][data-open] > div {
+  transform: none;
+  transition-duration: 320ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .command-fold,
+  .command-fold[data-open],
+  .command-fold[data-lift] > div {
+    transition: none;
+  }
+}
+
+/* xterm sizes this box itself. The window around it decides how much shows. */
+.command-term.term {
+  height: auto;
+}
+.command-term .xterm .xterm-cursor {
+  outline: none;
+  background: transparent;
+  color: inherit;
+}
+.command-folded {
+  -webkit-mask-image: linear-gradient(to bottom, black 45%, rgb(0 0 0 / 0.35));
+  mask-image: linear-gradient(to bottom, black 45%, rgb(0 0 0 / 0.35));
 }
 
 * {
@@ -1472,27 +1522,4 @@ html[data-theme-mode="light"] .settings-card {
 }
 html[data-theme-mode="light"] .settings-card > :not(:last-child) {
   border-color: color-mix(in srgb, var(--color-line) 80%, transparent);
-}
-
-.settings-choice {
-  background: color-mix(in srgb, black 14%, transparent);
-  border-color: color-mix(in srgb, var(--color-line) 65%, transparent);
-}
-html[data-theme-mode="light"] .settings-choice {
-  background: var(--color-canvas);
-  border-color: transparent;
-}
-.settings-choice:hover {
-  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
-}
-.settings-choice[aria-checked="true"] {
-  background: color-mix(in srgb, var(--color-ink) 7%, var(--color-inset));
-  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
-  box-shadow: none;
-}
-html[data-theme-mode="light"] .settings-choice[aria-checked="true"] {
-  background: white;
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.9),
-    0 1px 2px rgb(0 0 0 / 0.05);
 }

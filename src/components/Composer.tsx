@@ -27,10 +27,9 @@ import { shouldRemeasureComposer, textareaFitHeight } from "../lib/composer-size
 import { PERMISSION_MODES, permissionLabel, parsePermissionMode } from "../lib/permission";
 import { openMicCapture, pushVoiceTrace, VOICE_TRACE, type MicCapture } from "../lib/mic-capture";
 import { audioInputDevices, encodeWav, loadMicDevice, micAudioConstraints, saveMicDevice, type MicDevice } from "../lib/speech";
-import { commandRunVisible, useCommandRun } from "../lib/command-run";
 import { todosAreOpen, type AgentTodo } from "../lib/todo";
 import type { Model } from "../lib/tauri";
-import { CommandRunPill } from "./CommandRunPill";
+import { CommandDock } from "./CommandRunPill";
 import { ContextUsageChip, ContextUsageReadout } from "./ContextUsageChip";
 import { PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
@@ -246,8 +245,6 @@ export function Composer({
       }));
   const canSend = canSendPrompt(expandPasteTokens(draft, pastes), images) && ready;
   const showUsage = Boolean(usage && usageWindow);
-  const commandRun = useCommandRun(commandChatId ?? "");
-  const showCommand = commandRunVisible(commandRun);
 
   function stopMic() {
     recordCapture.current?.stop();
@@ -642,11 +639,7 @@ export function Composer({
 
   return (
     <form ref={box} onSubmit={submit} className="relative w-full">
-      {commandRun && showCommand ? (
-        <div className="pb-2">
-          <CommandRunPill key={commandRun.id} run={commandRun} />
-        </div>
-      ) : null}
+      <CommandDock chatId={commandChatId ?? ""} />
       <div className="relative">
       <div
         className={`relative box-border outline-none ${

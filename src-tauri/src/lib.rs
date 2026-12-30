@@ -196,6 +196,7 @@ pub fn run() {
             workspace::commands::git_cmds::git_worktree_remove,
             workspace::commands::shell_cmds::run_command,
             workspace::commands::shell_cmds::stop_command,
+            workspace::commands::shell_cmds::live_commands,
             workspace::commands::shell_cmds::open_url,
             workspace::commands::shell_cmds::reveal_folder,
             workspace::conv::sidebar_snapshot,

@@ -3,6 +3,7 @@ import { Symbol } from "../../components/Symbol";
 import { formatBytes } from "../../lib/usage";
 import { folderName, projectKey } from "../../lib/core";
 import * as api from "../../lib/tauri";
+import { Empty, Group } from "./SettingsChrome";
 
 type StorageProject = {
   name: string;
@@ -99,8 +100,8 @@ export function StorageInventory() {
   const chats = (local ?? []).reduce((sum, row) => sum + (row.chats ?? 0), 0);
   const cloudChats = (cloud ?? []).reduce((sum, row) => sum + (row.chats ?? 0), 0);
   return (
-    <div className="grid gap-5">
-      <div className="settings-card grid grid-cols-3 divide-x overflow-hidden rounded-[10px] border">
+    <>
+      <div className="grid grid-cols-3 gap-6">
         <CountTile label="Projects" value={local == null ? "—" : String(local.length)} />
         <CountTile label="Chats" value={local == null ? "—" : String(chats)} />
         <CountTile label="Worktrees" value={local == null ? "—" : String(worktrees)} />
@@ -140,15 +141,15 @@ export function StorageInventory() {
           />
         )}
       />
-    </div>
+    </>
   );
 }
 
 function CountTile({ label, value }: { label: string; value: string }) {
   return (
-    <div className="px-3.5 py-3">
-      <div className="text-[18px] font-semibold leading-none tabular-nums tracking-[-0.02em] text-ink">{value}</div>
-      <div className="mt-1 text-[11px] text-muted">{label}</div>
+    <div className="min-w-0">
+      <div className="truncate text-[12px] text-muted">{label}</div>
+      <div className="mt-1.5 truncate text-[24px] leading-none font-semibold tracking-tight text-ink tabular-nums">{value}</div>
     </div>
   );
 }
@@ -167,15 +168,9 @@ function StorageGroup<T>({
   render: (row: T) => ReactNode;
 }) {
   return (
-    <section className="grid gap-1.5">
-      <div className="flex items-baseline justify-between gap-2 px-1">
-        <h3 className="m-0 text-[11px] font-semibold tracking-[0.08em] text-muted uppercase">{title}</h3>
-        {note ? <div className="text-[11px] text-muted">{note}</div> : null}
-      </div>
-      <div className="settings-card divide-y overflow-hidden rounded-[10px] border">
-        {!rows || rows.length === 0 ? <p className="m-0 px-3.5 py-3 text-[12px] text-muted">{empty}</p> : rows.map(render)}
-      </div>
-    </section>
+    <Group title={title} note={note}>
+      {!rows || rows.length === 0 ? <Empty>{empty}</Empty> : rows.map(render)}
+    </Group>
   );
 }
 
@@ -197,19 +192,21 @@ function ProjectLine({
   chips?: { label: string; detail: string }[];
 }) {
   return (
-    <div className="grid gap-1 px-3.5 py-2 hover:bg-wash" title={title ?? hint}>
+    <div className="grid gap-1 rounded-[8px] px-3.5 py-2 hover:bg-wash" title={title ?? hint}>
       <div className="flex min-w-0 items-center gap-2">
         <Symbol name={icon} className="size-3.5 shrink-0 text-muted" />
         <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{name}</span>
         {size != null ? <span className="shrink-0 text-[11px] tabular-nums text-muted">{formatBytes(size)}</span> : null}
-        <span className="w-6 shrink-0 text-right text-[11px] tabular-nums text-muted">{count == null ? "—" : count}</span>
+        <span className="w-14 shrink-0 text-right text-[11px] tabular-nums text-muted">
+          {count == null ? "—" : `${count} ${count === 1 ? "chat" : "chats"}`}
+        </span>
       </div>
       {chips.length > 0 ? (
         <div className="flex flex-wrap gap-1 pl-5">
           {chips.map((chip) => (
             <span
               key={chip.label}
-              className="inline-flex max-w-full items-center gap-1 rounded-full bg-inset px-1.5 py-0.5 text-[11px] text-muted"
+              className="inline-flex max-w-full items-center gap-1 rounded-full bg-wash px-1.5 py-0.5 text-[11px] text-muted"
             >
               <Symbol name="arrow.triangle.branch" className="size-2.5 shrink-0" />
               <span className="truncate">{chip.label}</span>

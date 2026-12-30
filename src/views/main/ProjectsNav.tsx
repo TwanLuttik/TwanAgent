@@ -120,7 +120,7 @@ export function ProjectsNav({
     startNewChat,
     workspace,
   } = useSidebar();
-  const fullPage = Boolean(showUsage || projectSettings);
+  const fullPage = Boolean(projectSettings);
   const [query, setQuery] = useState("");
   const [projectFilter, setProjectFilter] = useState("");
   const [listMode, setListMode] = useState(loadSidebarList);
@@ -799,7 +799,6 @@ export function ProjectsNav({
                   ? "No chats in this project."
                   : `No chats in the last ${recentDays} ${recentDays === 1 ? "day" : "days"}.`
             }
-            todoByChat={todoByChat}
             onOpen={(path, id) => void openSidebarChat(path, id)}
             onArchive={archiveThread}
             onDelete={deleteThread}
@@ -825,7 +824,6 @@ export function ProjectsNav({
               placement="past"
               faded
               stayingIds={stayingIds}
-              todoByChat={todoByChat}
               onOpen={(path, id) => void openSidebarChat(path, id)}
               onArchive={archiveThread}
               onDelete={deleteThread}

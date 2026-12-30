@@ -5,6 +5,7 @@ import { AppBoundary } from "./components/AppBoundary";
 import "./index.css";
 import "./window-drag";
 import { startAccountUsage } from "./lib/account-usage-store";
+import { startCommandFeed } from "./lib/command-feed";
 import { installDocumentScrollLock } from "./lib/document-scroll";
 import { installOverlayScroll } from "./lib/overlay-scroll";
 import { applyFileHoverCard, applySpaceCorner, loadFileHoverCard, loadSpaceCorner } from "./lib/prefs";
@@ -19,6 +20,7 @@ applyTheme(bootTheme.selection);
 // Allowance checks start before the first paint and keep running while settings
 // covers the sidebar. The row only reads the latest snapshot.
 startAccountUsage();
+startCommandFeed();
 void microphoneInfo().catch(() => undefined);
 void getAppSetting(THEME_SETTING_KEY)
   .then((stored) => {

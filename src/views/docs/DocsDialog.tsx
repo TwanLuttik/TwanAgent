@@ -17,7 +17,7 @@ const DOC_TABS: { id: DocTab; label: string; hint: string; icon: string; group: 
 ];
 
 /**
- * Docs stays mounted after the first open, same as Settings. Closing only
+ * Docs stays mounted after the first open. Closing only
  * plays the transition, so the page is still there the next time.
  */
 export function DocsDialog() {

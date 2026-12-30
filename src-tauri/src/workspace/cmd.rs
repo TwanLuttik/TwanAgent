@@ -70,6 +70,14 @@ pub fn stop_command(id: &str) -> Result<()> {
         let Some(live) = map.get_mut(id) else {
             return Ok(());
         };
+        // A detached job has no runner left to forget it.
+        if live.child.is_none() && live.pid != 0 {
+            let pid = live.pid;
+            map.remove(id);
+            drop(map);
+            kill_process_group(pid);
+            return Ok(());
+        }
         // The runner sees `stopped` on its next poll and only then forgets the id.
         // Clearing the pid here keeps a second click from killing a reused process.
         let taken = LiveCommand {
@@ -167,6 +175,132 @@ pub(crate) fn command_port_roots() -> Vec<(u32, String, String)> {
             }
         })
         .collect()
+}
+
+fn announced_commands() -> &'static Mutex<HashSet<String>> {
+    static ANNOUNCED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    ANNOUNCED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Holds an id as live from before its start event until after its exit event,
+/// so a liveness check in between never mistakes it for a finished command.
+pub(crate) struct AnnouncedCommand(String);
+
+pub(crate) fn announce_command(id: &str) -> AnnouncedCommand {
+    announced_commands()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(id.to_string());
+    AnnouncedCommand(id.to_string())
+}
+
+impl Drop for AnnouncedCommand {
+    fn drop(&mut self) {
+        announced_commands()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&self.0);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LiveCommandState {
+    pub id: String,
+    pub background: bool,
+}
+
+/// Every command still running, including background jobs whose turn has ended.
+/// The window checks its command cards against this, so a lost event or a
+/// background job that exited on its own cannot leave a card up.
+pub fn live_command_states() -> Vec<LiveCommandState> {
+    let announced = announced_commands()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let mut rows: Vec<LiveCommandState> = announced
+        .iter()
+        .map(|id| LiveCommandState {
+            id: id.clone(),
+            background: false,
+        })
+        .collect();
+    let detached: Vec<(String, u32)> = {
+        let map = live_commands().lock().unwrap_or_else(|err| err.into_inner());
+        map.iter()
+            .filter(|(id, _)| !announced.contains(*id))
+            .filter_map(|(id, live)| {
+                if live.child.is_some() || (live.stopped && live.pid == 0) {
+                    rows.push(LiveCommandState {
+                        id: id.clone(),
+                        background: false,
+                    });
+                    None
+                } else if live.pid != 0 {
+                    Some((id.clone(), live.pid))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    if detached.is_empty() {
+        return rows;
+    }
+    let mut sessions: Option<HashSet<u32>> = None;
+    for (id, pid) in detached {
+        let alive = process_group_alive(pid) || {
+            let seen = sessions.get_or_insert_with(live_sessions);
+            // An empty list means the scan failed. Keep the job.
+            seen.is_empty() || seen.contains(&pid)
+        };
+        if alive {
+            rows.push(LiveCommandState {
+                id,
+                background: true,
+            });
+        } else {
+            let mut map = live_commands().lock().unwrap_or_else(|err| err.into_inner());
+            if map.get(&id).is_some_and(|live| live.pid == pid) {
+                map.remove(&id);
+            }
+        }
+    }
+    rows
+}
+
+fn process_group_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::kill(-(pid as i32), 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Children that moved to another process group still share the session.
+fn live_sessions() -> HashSet<u32> {
+    let mut seen = HashSet::new();
+    #[cfg(unix)]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        for (pid, proc) in system.processes() {
+            seen.insert(pid.as_u32());
+            if let Some(sid) = proc.session_id().map(Pid::as_u32) {
+                seen.insert(sid);
+            }
+        }
+    }
+    seen
 }
 
 /// Drop a detached job once nothing is left in its session.
@@ -393,6 +527,7 @@ pub fn run_command(workspace: &Path, command: &str) -> Result<String> {
 /// True when the shell is asked to leave the command running, as `cmd &` does.
 /// The runner then returns once the shell exits and leaves that process alive.
 /// `&&`, `|&`, and redirects such as `2>&1` or `&>` are not a background job.
+/// Neither is an `&` that is escaped, in a comment, or inside a heredoc.
 pub fn command_detaches(command: &str) -> bool {
     // cmd.exe uses & to chain commands. Windows commands remain foreground jobs subject to
     // timeout; there is no portable shell syntax for a tracked detached job on Windows.
@@ -402,7 +537,12 @@ pub fn command_detaches(command: &str) -> bool {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let chars: Vec<char> = command.chars().collect();
-    for (index, ch) in chars.iter().copied().enumerate() {
+    let mut heredocs: Vec<String> = Vec::new();
+    let mut cursor = 0;
+    while cursor < chars.len() {
+        let index = cursor;
+        cursor += 1;
+        let ch = chars[index];
         if let Some(open) = quote {
             if escaped {
                 escaped = false;
@@ -418,12 +558,36 @@ pub fn command_detaches(command: &str) -> bool {
             continue;
         }
         if ch == '\\' {
-            escaped = !escaped;
+            cursor += 1;
             continue;
         }
-        escaped = false;
         if ch == '\'' || ch == '"' {
             quote = Some(ch);
+            continue;
+        }
+        if ch == '#' && (index == 0 || chars[index - 1].is_whitespace() || chars[index - 1] == ';') {
+            while cursor < chars.len() && chars[cursor] != '\n' {
+                cursor += 1;
+            }
+            continue;
+        }
+        if ch == '<' && chars.get(index + 1) == Some(&'<') {
+            if chars.get(index + 2) == Some(&'<') {
+                cursor = index + 3;
+                continue;
+            }
+            if let Some((word, end)) = heredoc_word(&chars, index + 2) {
+                heredocs.push(word);
+                cursor = end;
+            } else {
+                cursor = index + 2;
+            }
+            continue;
+        }
+        if ch == '\n' && !heredocs.is_empty() {
+            for word in heredocs.drain(..) {
+                cursor = skip_heredoc(&chars, cursor, &word);
+            }
             continue;
         }
         if ch == '&' && is_background_amp(&chars, index) {
@@ -431,6 +595,46 @@ pub fn command_detaches(command: &str) -> bool {
         }
     }
     false
+}
+
+fn heredoc_word(chars: &[char], mut at: usize) -> Option<(String, usize)> {
+    if chars.get(at) == Some(&'-') {
+        at += 1;
+    }
+    while matches!(chars.get(at), Some(' ' | '\t')) {
+        at += 1;
+    }
+    let mut word = String::new();
+    while let Some(&ch) = chars.get(at) {
+        if ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | '<' | '>' | '(' | ')') {
+            break;
+        }
+        if !matches!(ch, '\'' | '"' | '\\') {
+            word.push(ch);
+        }
+        at += 1;
+    }
+    // `1 << 4` is a bit shift.
+    let first = word.chars().next()?;
+    (first.is_alphabetic() || first == '_').then_some((word, at))
+}
+
+/// The index after the line that closes this heredoc. Without one, nothing is skipped.
+fn skip_heredoc(chars: &[char], start: usize, word: &str) -> usize {
+    let mut at = start;
+    while at < chars.len() {
+        let end = chars[at..]
+            .iter()
+            .position(|&ch| ch == '\n')
+            .map(|len| at + len)
+            .unwrap_or(chars.len());
+        let line: String = chars[at..end].iter().collect();
+        at = (end + 1).min(chars.len());
+        if line.trim() == word {
+            return at;
+        }
+    }
+    start
 }
 
 /// True when this `&` backgrounds a command rather than joining or redirecting one.
@@ -473,13 +677,40 @@ pub fn run_command_streaming(
     )
 }
 
+/// Same as `run_command_streaming`, plus how it ended: `background`, `timeout`,
+/// `stopped`, or `exit:<code>`. Output that merely mentions the background cannot fake this.
+pub fn run_command_traced(
+    workspace: &Path,
+    command: &str,
+    id: &str,
+    on_chunk: impl FnMut(&str),
+) -> Result<(String, String)> {
+    run_command_traced_with_timeout(
+        workspace,
+        command,
+        id,
+        Duration::from_secs(CMD_TIMEOUT_SECS),
+        on_chunk,
+    )
+}
+
 fn run_command_with_timeout(
     workspace: &Path,
     command: &str,
     id: &str,
     timeout: Duration,
-    mut on_chunk: impl FnMut(&str),
+    on_chunk: impl FnMut(&str),
 ) -> Result<String> {
+    run_command_traced_with_timeout(workspace, command, id, timeout, on_chunk).map(|(text, _)| text)
+}
+
+fn run_command_traced_with_timeout(
+    workspace: &Path,
+    command: &str,
+    id: &str,
+    timeout: Duration,
+    mut on_chunk: impl FnMut(&str),
+) -> Result<(String, String)> {
     let root = resolve_in_workspace(workspace, "")?;
     let trimmed = command.trim();
     if trimmed.is_empty() {
@@ -560,7 +791,7 @@ fn run_command_with_timeout(
     } else {
         timeout
     };
-    let outcome = loop {
+    let mut outcome = loop {
         let out_added = read_available(&mut stdout, &mut out_buf);
         let err_added = read_available(&mut stderr, &mut err_buf);
         emit_fresh(&out_buf, out_added, &mut on_chunk);
@@ -569,6 +800,7 @@ fn run_command_with_timeout(
             Ok(Some(_)) if command_was_stopped(id) => {
                 forget_command(id);
                 let out_added = read_available(&mut stdout, &mut out_buf);
+                kill_launched_job(detaches, &out_buf);
                 let err_added = read_available(&mut stderr, &mut err_buf);
                 emit_fresh(&out_buf, out_added, &mut on_chunk);
                 emit_fresh(&err_buf, err_added, &mut on_chunk);
@@ -611,6 +843,7 @@ fn run_command_with_timeout(
                 let _ = kill_command_tree(&mut child);
                 forget_command(id);
                 let out_added = read_available(&mut stdout, &mut out_buf);
+                kill_launched_job(detaches, &out_buf);
                 let err_added = read_available(&mut stderr, &mut err_buf);
                 emit_fresh(&out_buf, out_added, &mut on_chunk);
                 emit_fresh(&err_buf, err_added, &mut on_chunk);
@@ -624,11 +857,34 @@ fn run_command_with_timeout(
         }
     };
     if matches!(outcome, CommandWait::Detached) {
-        if let Some(pid) = detached_pid(&out_buf) {
+        if command_was_stopped(id) {
+            kill_launched_job(true, &out_buf);
+            outcome = CommandWait::Stopped;
+        }
+        if let Some(pid) = detached_pid(&out_buf).filter(|_| matches!(outcome, CommandWait::Detached)) {
             remember_command(id, pid);
+        } else {
+            forget_command(id);
         }
     }
-    Ok(format_command_output(&out_buf, &err_buf, outcome))
+    let ended = match &outcome {
+        CommandWait::Exited(status) => format!("exit:{}", status.code().unwrap_or(-1)),
+        CommandWait::TimedOut => "timeout".into(),
+        CommandWait::Stopped => "stopped".into(),
+        CommandWait::Detached if detached_pid(&out_buf).is_some() => "background".into(),
+        CommandWait::Detached => "exit:0".into(),
+    };
+    Ok((format_command_output(&out_buf, &err_buf, outcome), ended))
+}
+
+/// Stop can land before a detached job is registered. Its marker still names it.
+fn kill_launched_job(detaches: bool, stdout: &[u8]) {
+    if !detaches {
+        return;
+    }
+    if let Some(pid) = detached_pid(stdout) {
+        kill_process_group(pid);
+    }
 }
 
 enum CommandWait {
@@ -677,36 +933,26 @@ fn format_command_output(stdout: &[u8], stderr: &[u8], outcome: CommandWait) -> 
         }
         text.push_str(&stderr);
     }
-    match outcome {
+    let note = match outcome {
         CommandWait::Exited(status) if !status.success() => {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&format!("exit {}", status.code().unwrap_or(-1)));
+            format!("exit {}", status.code().unwrap_or(-1))
         }
-        CommandWait::TimedOut => {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&format!("command timed out after {CMD_TIMEOUT_SECS}s"));
-        }
-        CommandWait::Stopped => {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str("Skipped: stopped.");
-        }
-        CommandWait::Detached => {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str("still running in the background");
-        }
-        CommandWait::Exited(_) => {}
-    }
-    if text.len() > CMD_OUTPUT_LIMIT {
-        text.truncate(CMD_OUTPUT_LIMIT);
+        CommandWait::TimedOut => format!("command timed out after {CMD_TIMEOUT_SECS}s"),
+        CommandWait::Stopped => "Skipped: stopped.".into(),
+        CommandWait::Detached => "still running in the background".into(),
+        CommandWait::Exited(_) => String::new(),
+    };
+    // The ending survives the cap: it says whether the command failed or is still up.
+    let joined = text.len() + note.len() + usize::from(!text.is_empty() && !note.is_empty());
+    if joined > CMD_OUTPUT_LIMIT {
+        text.truncate(floor_char_boundary(text.as_bytes(), CMD_OUTPUT_LIMIT));
         text.push_str("\n…truncated");
+    }
+    if !note.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&note);
     }
     if text.is_empty() {
         text = "(no output)".into();
@@ -822,6 +1068,50 @@ mod tests {
         assert!(!command_detaches("npm test 2>&1"));
         assert!(!command_detaches("cmd &> log.txt"));
         assert!(!command_detaches("cmd |& cat"));
+        assert!(!command_detaches("echo a \\& b"));
+        assert!(!command_detaches("cargo test # build & test"));
+        assert!(!command_detaches("python3 - <<'EOF'\nprint(1 & 2)\nprint(\"it's\")\nEOF"));
+        assert!(command_detaches("python3 - <<'EOF' &\nprint(1)\nEOF"));
+        assert!(command_detaches("cat <<EOF\na\nEOF\nnpm start &"));
+        assert!(command_detaches("cat <<< hi\nnpm start &"));
+        assert!(command_detaches("serve http://localhost/#top &"));
+    }
+
+    #[test]
+    fn a_capped_result_keeps_its_ending() {
+        let big = "é".repeat(CMD_OUTPUT_LIMIT / 2 + 1);
+        let out = format_command_output(&big.as_bytes()[2..], b"x", CommandWait::Detached);
+        assert!(out.ends_with("\nstill running in the background"));
+        let out = format_command_output(format!("a{big}").as_bytes(), b"", CommandWait::TimedOut);
+        assert!(out.contains("…truncated\ncommand timed out"));
+    }
+
+    #[test]
+    fn live_commands_follow_a_command_until_it_is_gone() {
+        let dir = temp_ws();
+        let alive = |id: &str| live_command_states().iter().any(|row| row.id == id);
+        let held = announce_command("announce-only");
+        assert!(alive("announce-only"));
+        drop(held);
+        assert!(!alive("announce-only"));
+        let (_, ended) = run_command_traced(dir.path(), "exit 3", "", |_| {}).unwrap();
+        assert_eq!(ended, "exit:3");
+        if cfg!(unix) {
+            let (_, ended) =
+                run_command_traced(dir.path(), "sleep 30 &", "bg-alive", |_| {}).unwrap();
+            assert_eq!(ended, "background");
+            assert!(alive("bg-alive"));
+            let (_, ended) =
+                run_command_traced(dir.path(), "sleep 0.5 &", "bg-brief", |_| {}).unwrap();
+            assert_eq!(ended, "background");
+            let gone = std::time::Instant::now();
+            while alive("bg-brief") {
+                assert!(gone.elapsed() < Duration::from_secs(5), "job still listed");
+                thread::sleep(Duration::from_millis(50));
+            }
+            stop_command("bg-alive").unwrap();
+            assert!(!alive("bg-alive"));
+        }
     }
 
     #[test]

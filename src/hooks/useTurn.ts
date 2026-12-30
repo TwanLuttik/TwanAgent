@@ -8,7 +8,7 @@ const placingChats = new Set<string>();
 let placingNewChat = false;
 import { expectSidebarChat, finishedSidebarTime, isSameProject, nextTopSort } from "../lib/all-projects";
 import { resumeLocalTurn } from "../lib/agent";
-import { noteCommandStream } from "../lib/command-run";
+import { dismissFinishedCommandRuns, isCommandStreamEvent, stopForegroundCommandRuns } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedStatusIsTool, hostedTurnStaysOnServer, hostedTurnStopped, hostedTurnWasReplaced, linkSendBlock, replaceHostedTurn } from "../lib/hosted";
 import { seedOnSend } from "../lib/seed-server";
@@ -448,10 +448,8 @@ function applyDetachedEvent(
     });
     return;
   }
-  if (event.kind === "command-start" || event.kind === "command" || event.kind === "command-exit") {
-    noteCommandStream(id, event);
-    return;
-  }
+  // The command feed listens for these for the whole window.
+  if (isCommandStreamEvent(event.kind)) return;
   if (event.kind === "refresh") bumpFiles();
   if (event.kind === "status") {
     const activity = activityFromTurnStatus(event.text);
@@ -1674,6 +1672,7 @@ async function runTurn(
   setBusy(true);
   const startedAt = Date.now();
   startRunningTurn(id, startedAt);
+  dismissFinishedCommandRuns(id);
   setUnseenFinished((prev) => clearUnseenFinished(prev, id));
   const foreground = turnAppliesToChat(id, activeIdRef.current);
   if (foreground) {
@@ -2051,6 +2050,8 @@ function stop(targetId = activeIdRef.current) {
   // The button follows this map. Clear it on the click. A late tool event must not put it back
   // while the request is still closing.
   stoppedChats.add(visibleId);
+  stopForegroundCommandRuns(visibleId);
+  if (parentId && !target && parentTurn) stopForegroundCommandRuns(parentId);
   clearRunning(visibleId);
   rejectShells(visibleId);
   if (visibleId === activeIdRef.current) {

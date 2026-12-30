@@ -89,6 +89,11 @@ pub fn stop_command(id: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn live_commands() -> Result<Vec<crate::workspace::cmd::LiveCommandState>> {
+    off_main(|| Ok(crate::workspace::cmd::live_command_states())).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn run_command(
     app: AppHandle,
     state: State<'_, AppState>,

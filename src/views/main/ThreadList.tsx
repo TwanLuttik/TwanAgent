@@ -1,3 +1,4 @@
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useState } from "react";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
@@ -7,11 +8,15 @@ import { useProjectLogo } from "../../components/ProjectMark";
 import { RunningElapsed } from "../../components/RunningElapsed";
 import { MachineHover } from "../../components/projects/MachineHover";
 import { Symbol } from "../../components/Symbol";
-import { isSameProject, sidebarTodoKey, threadOpenPath, type SidebarThread } from "../../lib/all-projects";
-import { conversationActivityLabel } from "../../lib/core";
+import { MODEL_MENU_EASE } from "../../components/composer/menuEase";
+import { isSameProject, threadOpenPath, type SidebarThread } from "../../lib/all-projects";
+import { conversationActivityLabel, sidebarActivityIcon, sidebarActivityText } from "../../lib/core";
 import { formatRelativeAge, relativeAgeTickMs } from "../../lib/relative-time";
-import type { TodoBadge } from "../../lib/todo";
-import type { RunningTurn } from "../../lib/turn";
+import { isProviderRetryStatus, type RunningTurn } from "../../lib/turn";
+
+const FADE = "transition-colors duration-150 ease-out motion-reduce:transition-none";
+const ACTIVITY_SWAP = { duration: 0.2, ease: MODEL_MENU_EASE };
+const INSTANT = { duration: 0 };
 
 /** Flat thread list. The project is a label, not a folder. */
 export function ThreadList({
@@ -21,7 +26,6 @@ export function ThreadList({
   workspace,
   runningTurns,
   unseenIds,
-  todoByChat,
   dimmed,
   emptyLabel = "No threads yet.",
   faded = false,
@@ -39,7 +43,6 @@ export function ThreadList({
   workspace: string;
   runningTurns: Readonly<Record<string, RunningTurn>>;
   unseenIds: ReadonlySet<string>;
-  todoByChat: Readonly<Record<string, TodoBadge>>;
   dimmed: boolean;
   emptyLabel?: string;
   /** Past rows stay dim until the pointer is on that row. */
@@ -105,10 +108,10 @@ export function ThreadList({
         const current = !dimmed && thread.id === activeId && here;
         const turn = runningTurns[thread.id];
         const activity = turn ? conversationActivityLabel(turn.activity) : "";
-        const liveTodo = turn?.todo;
-        const stored = todoByChat[sidebarTodoKey(thread.path, thread.id)];
-        const todo = liveTodo && liveTodo.total > 0 ? liveTodo : !turn && stored ? stored : null;
         const place = threadPlace(thread, activity);
+        const held = menu?.thread.id === thread.id && menu.thread.path === thread.path;
+        const lit = current || unseen || running || held;
+        const updated = Date.parse(thread.updatedAt);
         return (
           <button
             key={`${thread.path}:${thread.id}`}
@@ -120,9 +123,19 @@ export function ThreadList({
               event.preventDefault();
               setMenu({ x: event.clientX, y: event.clientY, thread });
             }}
-            className={`flex w-full min-w-0 cursor-pointer items-start rounded-[8px] px-2 py-1.5 text-left ${
-              faded && !current ? "opacity-50 hover:opacity-100" : ""
-            } ${current ? "bg-select text-ink" : unseen ? "bg-warn/15 text-ink hover:bg-warn/25" : "text-ink hover:bg-wash"}`}
+            className={`group/thread relative flex w-full min-w-0 cursor-pointer items-start rounded-[8px] px-2 py-1.5 text-left text-ink outline-none transition-[background-color,opacity] duration-150 ease-out hover:z-10 focus-visible:ring-2 focus-visible:ring-accent/30 focus-visible:ring-inset motion-reduce:transition-none ${
+              faded && !current && !held ? "opacity-50 hover:opacity-100 focus-visible:opacity-100" : ""
+            } ${
+              current
+                ? "bg-select"
+                : unseen
+                  ? `bg-linear-to-r from-warn/[0.18] to-warn/[0.06] ${
+                      held ? "bg-warn/10" : "hover:bg-warn/10"
+                    }`
+                  : held
+                    ? "bg-wash"
+                    : "hover:bg-wash"
+            }`}
           >
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-center gap-1.5">
@@ -131,41 +144,83 @@ export function ThreadList({
                 ) : (
                   <ChatLogo model={thread.model} modelsUsed={thread.modelsUsed} />
                 )}
-                <span className="min-w-0 flex-1 truncate text-[13px] leading-4">{thread.title}</span>
-                {running && turn?.startedAt ? (
-                  <RunningElapsed startedAt={turn.startedAt} className="shrink-0 text-[11px] tabular-nums text-muted" />
-                ) : (
-                  <span className="shrink-0 text-[11px] tabular-nums text-muted">
-                    {formatRelativeAge(thread.updatedAt, nowMs)}
-                  </span>
-                )}
+                <span
+                  title={thread.title}
+                  className={`min-w-0 flex-1 truncate text-[13px] leading-4 ${FADE} ${
+                    current || unseen ? "font-medium" : ""
+                  } ${lit ? "text-ink" : "text-ink/85 group-hover/thread:text-ink group-focus-visible/thread:text-ink"}`}
+                >
+                  {thread.title}
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5 pl-1 text-[11px] leading-4 tabular-nums">
+                  {running ? <GridLoader label={activity || "Running"} /> : null}
+                  {unseen ? (
+                    <span
+                      role="img"
+                      aria-label="Unseen reply"
+                      title="Unseen reply"
+                      className="size-1.5 shrink-0 rounded-full bg-warn ring-[3px] ring-warn/20"
+                    />
+                  ) : null}
+                  {running && turn?.startedAt ? (
+                    <RunningElapsed startedAt={turn.startedAt} className="text-ink/70" />
+                  ) : (
+                    <span
+                      title={Number.isFinite(updated) ? new Date(updated).toLocaleString() : undefined}
+                      className={`${FADE} ${
+                        unseen ? "pl-0.5 text-[color-mix(in_srgb,var(--color-warn)_80%,var(--color-ink))]" : lit ? "text-muted" : "text-muted/75 group-hover/thread:text-muted"
+                      }`}
+                    >
+                      {formatRelativeAge(thread.updatedAt, nowMs)}
+                    </span>
+                  )}
+                </span>
               </span>
-              <span className="mt-0.5 flex min-w-0 items-center gap-1 pl-[26px] text-[11px] leading-4 text-muted">
-                <ProjectGlyph path={thread.path} remote={Boolean(thread.server)} />
-                <span className="min-w-0 flex-1 truncate">{place}</span>
-                {todo ? (
-                  <span className="shrink-0 tabular-nums text-muted">
-                    {todo.done}/{todo.total}
+              <span className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 pl-[26px] text-[11px] leading-4 text-muted">
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span
+                    title={place}
+                    className={`flex min-w-0 items-center gap-1 ${
+                      activity ? `shrink-0 ${thread.branch ? "max-w-[58%]" : "max-w-[45%]"}` : ""
+                    }`}
+                  >
+                    <ProjectGlyph path={thread.path} remote={Boolean(thread.server)} />
+                    <span className="min-w-0 truncate">{thread.project}</span>
+                    {thread.branch ? (
+                      <span className="ml-0.5 flex max-w-[55%] min-w-0 shrink-0 items-center gap-0.5 text-ok/80">
+                        <Symbol name="arrow.triangle.branch" className="size-3 shrink-0" />
+                        <span className="min-w-0 truncate">{thread.branch}</span>
+                      </span>
+                    ) : null}
                   </span>
-                ) : null}
+                  {activity ? <ThreadActivity activity={activity} title={place} /> : null}
+                </span>
                 {thread.machine ? (
                   <MachineHover
                     host={thread.machine.host}
                     port={thread.machine.port}
                     name={thread.server}
                     online={thread.machine.online}
-                    className={`flex size-4 shrink-0 items-center justify-center ${
-                      thread.machine.online ? "text-muted" : "text-err"
+                    className={`flex size-4 shrink-0 items-center justify-center ${FADE} ${
+                      thread.machine.online ? "text-muted hover:text-ink" : "text-err"
                     }`}
                   >
                     <Symbol name="server.rack" className="size-3.5" />
                   </MachineHover>
+                ) : thread.server ? (
+                  <span title={thread.server} className="flex size-4 shrink-0 items-center justify-center text-muted">
+                    <Symbol name="server.rack" className="size-3.5" />
+                  </span>
                 ) : (
-                  <span title="This Mac" className="flex size-4 shrink-0 items-center justify-center text-muted">
+                  <span
+                    title="This Mac"
+                    className={`flex size-4 shrink-0 items-center justify-center ${FADE} ${
+                      lit ? "text-muted" : "text-muted/45 group-hover/thread:text-muted"
+                    }`}
+                  >
                     <Symbol name="desktopcomputer" className="size-3.5" />
                   </span>
                 )}
-                {running ? <GridLoader label={activity || "Running"} /> : null}
               </span>
             </span>
           </button>
@@ -213,6 +268,34 @@ function ProjectGlyph({ path, remote }: { path: string; remote: boolean }) {
   const logo = useProjectLogo(path, remote);
   if (!logo) return null;
   return <img src={logo} alt="" draggable={false} className="size-3 shrink-0 rounded-[2px] object-contain" />;
+}
+
+/** What a running chat is doing. The new step rises in as the old one leaves. */
+function ThreadActivity({ activity, title }: { activity: string; title: string }) {
+  const reduce = useReducedMotion();
+  const away = reduce ? 0 : 5;
+  return (
+    <span
+      title={title}
+      className={`grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden ${
+        isProviderRetryStatus(activity) ? "text-warn" : "text-ink/80"
+      }`}
+    >
+      <AnimatePresence initial={false}>
+        <motion.span
+          key={activity}
+          initial={{ opacity: 0, y: away }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -away }}
+          transition={reduce ? INSTANT : ACTIVITY_SWAP}
+          className="col-start-1 row-start-1 flex min-w-0 items-center gap-1"
+        >
+          <Symbol name={sidebarActivityIcon(activity)} className="size-3 shrink-0 opacity-70" />
+          <span className="min-w-0 truncate">{sidebarActivityText(activity)}</span>
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
 }
 
 function threadPlace(thread: SidebarThread, activity: string): string {

@@ -17,7 +17,6 @@ import type { ConversationSummary } from "../../lib/tauri";
 import { ProjectFocusButton } from "./ProjectFocusButton";
 import { useMain, useSidebar } from "./context";
 import { ProjectsNav } from "./ProjectsNav";
-import { SettingsSidebar } from "../settings/SettingsDialog";
 
 export function AppSidebar() {
   const {
@@ -30,7 +29,6 @@ export function AppSidebar() {
     openSettings,
     openUsage,
     openDocs,
-    showSettings,
     sidebarDragging,
     sidebarWidth,
     sidebarCollapsed,
@@ -99,8 +97,7 @@ export function AppSidebar() {
   const [worktreeChats, setWorktreeChats] = useState<Record<string, ConversationSummary[]>>({});
   const [todoByChat, setTodoByChat] = useState<Record<string, TodoBadge>>({});
 
-  // Settings takes the sidebar. A collapsed rail would hide the section list.
-  const collapsed = sidebarCollapsed && !showSettings;
+  const collapsed = sidebarCollapsed;
 
   return (
     <aside
@@ -132,54 +129,44 @@ export function AppSidebar() {
       <div className={collapsed ? "hidden" : "contents"}>
       <div className={`relative z-30 flex shrink-0 items-center ${headerBarClass()}`} data-tauri-drag-region>
         {isWindows() ? null : <WindowButtons />}
-        {showSettings ? null : <SidebarOrderButton order={chatOrder} onChange={chooseChatOrder} />}
+        <SidebarOrderButton order={chatOrder} onChange={chooseChatOrder} />
         <div className="min-w-0 flex-1" data-tauri-drag-region />
-        {showSettings ? null : (
-          <ProjectFocusButton
-            focusPath={focusPath}
-            onFocus={chooseFocus}
-            hidden={collapsed}
-            favoritePaths={favoritePaths}
-            onToggleFavorite={toggleFavorite}
-          />
-        )}
-        {showSettings ? null : (
-          <PanelToggle
-            label="Hide sidebar"
-            icon="sidebar.left"
-            pressed
-            onClick={() => setSidebarCollapsed(true)}
-          />
-        )}
-        {showSettings ? null : (
-          <button
-            type="button"
-            aria-label="Servers"
-            aria-pressed={showServers}
-            title="Servers"
-            onClick={showServers ? closeServers : openServers}
-            className={`flex size-7 items-center justify-center rounded-[6px] hover:bg-wash ${
-              showServers ? "bg-wash-strong text-ink" : "text-ink"
-            }`}
-          >
-            <Symbol name="server.rack" className="size-3.5" />
-          </button>
-        )}
-        {showSettings ? null : (
-          <button
-            type="button"
-            aria-label="Open project"
-            title="Open project"
-            onClick={openFolder}
-            className="mr-2 flex size-7 items-center justify-center rounded-[6px] text-ink hover:bg-wash"
-          >
-            <Symbol name="plus" className="size-3.5" />
-          </button>
-        )}
+        <ProjectFocusButton
+          focusPath={focusPath}
+          onFocus={chooseFocus}
+          hidden={collapsed}
+          favoritePaths={favoritePaths}
+          onToggleFavorite={toggleFavorite}
+        />
+        <PanelToggle
+          label="Hide sidebar"
+          icon="sidebar.left"
+          pressed
+          onClick={() => setSidebarCollapsed(true)}
+        />
+        <button
+          type="button"
+          aria-label="Servers"
+          aria-pressed={showServers}
+          title="Servers"
+          onClick={showServers ? closeServers : openServers}
+          className={`flex size-7 items-center justify-center rounded-[6px] hover:bg-wash ${
+            showServers ? "bg-wash-strong text-ink" : "text-ink"
+          }`}
+        >
+          <Symbol name="server.rack" className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-label="Open project"
+          title="Open project"
+          onClick={openFolder}
+          className="mr-2 flex size-7 items-center justify-center rounded-[6px] text-ink hover:bg-wash"
+        >
+          <Symbol name="plus" className="size-3.5" />
+        </button>
       </div>
       <div className="relative z-10 flex min-h-0 flex-1 flex-col">
-        {showSettings ? <SettingsSidebar /> : null}
-        <div className={showSettings ? "hidden" : "contents"}>
         <ProjectsNav
           usageHover={usageHover}
           setUsageHover={setUsageHover}
@@ -202,7 +189,6 @@ export function AppSidebar() {
           favoritePaths={favoritePaths}
           onToggleFavorite={toggleFavorite}
         />
-      </div>
       </div>
       </div>
     </aside>

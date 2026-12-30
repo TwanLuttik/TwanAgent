@@ -1,7 +1,7 @@
 import { Symbol } from "../../components/Symbol";
 import { settingsProjectLists, type SettingsProject } from "../../lib/settings-projects";
 import { useMain } from "../main/context";
-import { Group, Page } from "./SettingsChrome";
+import { Empty, Group, Page } from "./SettingsChrome";
 
 export function ProjectsPane() {
   const { allProjectGroups } = useMain();
@@ -19,9 +19,9 @@ export function ProjectsPane() {
 
 function ProjectGroup({ title, empty, rows }: { title: string; empty: string; rows: SettingsProject[] }) {
   return (
-    <Group title={title} text={rows.length ? `${rows.length}` : undefined}>
+    <Group title={title} note={rows.length ? `${rows.length}` : undefined}>
       {rows.length === 0 ? (
-        <p className="m-0 px-3.5 py-3 text-[12px] leading-relaxed text-muted">{empty}</p>
+        <Empty>{empty}</Empty>
       ) : (
         rows.map((row) => <ProjectLine key={row.path} row={row} />)
       )}

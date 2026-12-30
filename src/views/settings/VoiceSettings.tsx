@@ -19,8 +19,8 @@ import {
   type SpeechModelInfo,
 } from "../../lib/speech";
 import { useApp } from "../../state/app-state";
-import { DialogDescription, DialogTitle, ListButton } from "../../components/ui";
-import { dialogPanelClass, dialogScrimClass, fieldClass } from "../../components/ui/styles";
+import { DialogDescription, DialogTitle, ListButton, OptionSelect } from "../../components/ui";
+import { dialogPanelClass, dialogScrimClass } from "../../components/ui/styles";
 
 function speechRowStatus(models: SpeechModelInfo[], id: string): SpeechModelStatus {
   return models.find((row) => row.id === id)?.status ?? "missing";
@@ -150,29 +150,24 @@ export function MicTest() {
 
   return (
     <div className="grid gap-2">
-      <label className="grid gap-1.5">
-        <select
-          aria-label="Microphone"
-          value={devices.some((row) => row.id === deviceId) ? deviceId : ""}
-          onChange={(event) => {
-            const next = event.target.value;
-            setDeviceId(next);
-            saveMicDevice(next);
-            if (testing) {
-              stopRef.current?.();
-              void startTest();
-            }
-          }}
-          className={fieldClass}
-        >
-          <option value="">System default</option>
-          {devices.map((device) => (
-            <option key={device.id || "default"} value={device.id}>
-              {device.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <OptionSelect
+        flat
+        label="Microphone"
+        value={devices.some((row) => row.id === deviceId) ? deviceId : ""}
+        options={[
+          { value: "", label: "System default" },
+          // Before permission is granted a device has no id, and "" already means the default.
+          ...devices.filter((device) => device.id).map((device) => ({ value: device.id, label: device.label })),
+        ]}
+        onValueChange={(next) => {
+          setDeviceId(next);
+          saveMicDevice(next);
+          if (testing) {
+            stopRef.current?.();
+            void startTest();
+          }
+        }}
+      />
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="h-2 overflow-hidden rounded-full bg-wash">
@@ -235,7 +230,7 @@ export function VoiceModelDialog({
   }, [onClose]);
 
   return createPortal(
-    <div ref={overlayRef} className={`fixed inset-0 z-[75] flex items-center justify-center p-6 ${dialogScrimClass}`} onMouseDown={onClose}>
+    <div ref={overlayRef} data-escape-layer className={`fixed inset-0 z-[75] flex items-center justify-center p-6 ${dialogScrimClass}`} onMouseDown={onClose}>
       <div
         ref={panelRef}
         data-dialog-panel

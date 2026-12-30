@@ -12,6 +12,11 @@ export function stopCommand(id: string): Promise<void> {
   return invoke("stop_command", { id });
 }
 
+/** Every command whose process is still alive. */
+export function liveCommands(): Promise<{ id: string; background: boolean }[]> {
+  return invoke("live_commands");
+}
+
 export function runCommand(workspace: string, command: string, streamId?: string): Promise<string> {
   return invoke("run_command", {
     workspace,

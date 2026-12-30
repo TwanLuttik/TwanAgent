@@ -28,7 +28,8 @@ describe("app overlay", () => {
     const flags = overlayFlags(usage);
     assert.equal(flags.showUsage, true);
     assert.equal(flags.showSettings, false);
-    assert.equal(overlayCoversChat(usage), true);
+    assert.equal(overlayCoversChat(usage), false);
+    assert.equal(overlayCoversChat(showOverlay(usage, "servers")), true);
     assert.equal(overlayCoversChat(settings), false);
   });
 
