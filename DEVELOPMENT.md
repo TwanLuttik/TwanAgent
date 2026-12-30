@@ -134,7 +134,7 @@ The desktop version and the server version are two numbers.
 - Desktop: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the root `version` in `package-lock.json`. This is the GitHub tag, such as `v1.0.0-beta.52`.
 - Server: `src-tauri/service/Cargo.toml`. `twanagent-server --version` prints this. Bump it whenever the server binary changes, even when the desktop version stays put.
 
-One tag publishes both. Pushing `v*` runs `.github/workflows/release.yml`. A push to `main` runs the same compiles without publishing, and that is the run that saves the Rust cache. The next tag restores it. The macOS job creates the GitHub release and attaches the universal app and the macOS server binaries. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The asset names carry the service crate version:
+One release publishes both. Bump the desktop version and push to `main`. Do not push a tag yourself. `.github/workflows/release.yml` sees the new version, creates the `v*` tag, and publishes the release in a single run. A push to `main` that keeps the same version runs the same compiles without publishing. Either kind of run saves the Rust cache for the next one. To retry a release or publish by hand, run the workflow manually on `main`. The macOS job creates the GitHub release and attaches the universal app and the macOS server binaries. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The asset names carry the service crate version:
 
 ```
 twanagent-server-<server>-aarch64-apple-darwin
@@ -142,7 +142,7 @@ twanagent-server-<server>-x86_64-apple-darwin
 twanagent-server-<server>-x86_64-pc-windows-msvc.exe
 ```
 
-The app still installs a server by copying a binary built on that Mac. The release assets are what a machine without a local Cargo build can download. A server-only fix bumps the service crate, commits, and pushes a new desktop tag so the binaries are rebuilt and attached. Do not retag an existing `v*`. GitHub will not run the workflow again for a tag that already exists.
+The app still installs a server by copying a binary built on that Mac. The release assets are what a machine without a local Cargo build can download. A server-only fix bumps the service crate, and also bumps the desktop version, then pushes to `main` so the binaries are rebuilt and attached.
 
 ## Layout
 

@@ -1,15 +1,18 @@
 name: Release
 
-# Push a v* tag, or run this by hand, to publish one GitHub release.
-# The tag is the desktop version (`v1.0.0-beta.52`). The same release also
-# carries `twanagent-server` binaries. Their version is the service crate
-# version, which can move without the desktop version moving.
+# One run builds and publishes a release. Push to main with a new desktop
+# version, or run this by hand. The run creates the `v<version>` tag and the
+# GitHub release, and it saves the Rust cache for the next run. Do not push
+# the tag yourself: tags do not start this workflow.
 #
-# A push to main runs the same release compiles and saves the Rust cache.
-# GitHub only shares caches with a tag from the default branch, so a tag
-# build restores that cache instead of compiling every dependency again.
-# Tag runs do not save a cache. A cache saved on a tag is invisible to the
-# next tag, and it counts against the repository cache limit.
+# Keep the current version out of this file. GitHub can refuse to let this
+# workflow tag a commit whose workflow files differ from the tip of main.
+#
+# The same release also carries `twanagent-server` binaries. Their version is
+# the service crate version, which can move without the desktop version moving.
+#
+# A push to main that keeps the same version runs the same release compiles
+# without publishing.
 #
 # Assets:
 #   TwanAgent_<version>_universal.app.tar.gz
@@ -20,23 +23,64 @@ name: Release
 on:
   workflow_dispatch:
   push:
-    tags:
-      - "v*"
     branches:
       - main
-
-# A newer push to main cancels a warm compile that is already running.
-# Tag releases are not cancelled.
-concurrency:
-  group: release-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write
 
 jobs:
+  plan:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Decide whether to publish
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version src-tauri/tauri.conf.json)
+          tag="v$version"
+          publish=true
+
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            git fetch --no-tags --depth=1 origin "$BEFORE"
+            previous=$(git show "$BEFORE:src-tauri/tauri.conf.json" | jq -er .version)
+            if [ "$previous" = "$version" ]; then
+              echo "Version is still $version. Building without publishing."
+              publish=false
+            else
+              tagged=$(git ls-remote --tags origin | awk -v ref="refs/tags/$tag" '$2 == ref || $2 == ref "^{}" { sha = $1 } END { print sha }')
+              if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+                echo "::error::$tag already points at $tagged. Bump the desktop version."
+                exit 1
+              fi
+              echo "Version changed from $previous to $version. Publishing $tag."
+              # Create the tag now, while this commit is likely still the tip
+              # of main. The release reuses it.
+              if [ -z "$tagged" ]; then
+                gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+              fi
+            fi
+          fi
+
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  # Each build job has the same concurrency rule. A newer warm compile
+  # cancels the warm compile that is already running. Releases are never
+  # cancelled: every release run has its own group.
   macos:
     name: macOS
+    needs: plan
+    concurrency:
+      group: release-macos-${{ needs.plan.outputs.publish == 'true' && github.run_id || 'warm' }}
+      cancel-in-progress: true
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -96,11 +140,11 @@ jobs:
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
           rm -f certificate.p12
 
-      # Tag builds call the same compiler through tauri-action. This step only
+      # Releases call the same compiler through tauri-action. This step only
       # fills the cache. Both architectures have to be compiled: a universal
       # bundle links the two release binaries.
       - name: Compile universal release binaries
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: needs.plan.outputs.publish == 'false'
         run: |
           set -euo pipefail
           bun run build
@@ -109,7 +153,7 @@ jobs:
           done
 
       - name: Build and publish
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        if: needs.plan.outputs.publish == 'true'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -120,6 +164,7 @@ jobs:
         with:
           projectPath: .
           tagName: v__VERSION__
+          releaseCommitish: ${{ github.sha }}
           releaseName: TwanAgent v__VERSION__
           releaseBody: |
             macOS: download `TwanAgent.app.tar.gz`, unpack it, and move TwanAgent to Applications.
@@ -136,6 +181,10 @@ jobs:
 
   windows:
     name: Windows x64
+    needs: plan
+    concurrency:
+      group: release-windows-${{ needs.plan.outputs.publish == 'true' && github.run_id || 'warm' }}
+      cancel-in-progress: true
     runs-on: windows-2022
     defaults:
       run:
@@ -274,7 +323,7 @@ jobs:
           cargo build --manifest-path src-tauri/service/Cargo.toml --locked --release --target x86_64-pc-windows-msvc --bin twanagent-server
 
       - name: Upload Windows installer
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        if: needs.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: TwanAgent-windows-x86_64
@@ -282,7 +331,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload the Windows server
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        if: needs.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: twanagent-server-windows
@@ -291,6 +340,10 @@ jobs:
 
   windows-test:
     name: Windows tests
+    needs: plan
+    concurrency:
+      group: release-windows-test-${{ needs.plan.outputs.publish == 'true' && github.run_id || 'warm' }}
+      cancel-in-progress: true
     runs-on: windows-2022
     defaults:
       run:
@@ -362,6 +415,10 @@ jobs:
 
   server-macos:
     name: twanagent-server macOS
+    needs: plan
+    concurrency:
+      group: release-server-macos-${{ needs.plan.outputs.publish == 'true' && github.run_id || 'warm' }}
+      cancel-in-progress: true
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -389,7 +446,7 @@ jobs:
           cp "src-tauri/service/target/x86_64-apple-darwin/release/twanagent-server" "server-dist/twanagent-server-${version}-x86_64-apple-darwin"
 
       - name: Upload macOS servers
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        if: needs.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: twanagent-server-macos
@@ -398,8 +455,8 @@ jobs:
 
   publish-windows:
     name: Attach Windows installer and servers
-    needs: [macos, windows, windows-test, server-macos]
-    if: ${{ always() && !cancelled() && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.windows-test.result == 'success' && needs.server-macos.result == 'success' }}
+    needs: [plan, macos, windows, windows-test, server-macos]
+    if: ${{ always() && !cancelled() && needs.plan.outputs.publish == 'true' && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.windows-test.result == 'success' && needs.server-macos.result == 'success' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
