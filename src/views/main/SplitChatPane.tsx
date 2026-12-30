@@ -276,7 +276,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
                 }}
                 onShell={(approved, id) => answerShell(approved, id || chatId)}
                 activeRunning={activeRunning}
-                activity={runningTurns[chatId]?.activity}
+                turns={runningTurns}
                 startedAt={runningTurnStartedAt(runningTurns, chatId)}
               />
             ) : (
@@ -316,7 +316,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             scrollerRef={scroller}
             pendingShell={false}
             pendingPlan={false}
-            activity={runningTurns[chatId]?.activity}
+            turns={runningTurns}
             startedAt={runningTurnStartedAt(runningTurns, chatId)}
             secondary={!active}
             onChooseOption={chatId ? onChooseOption : undefined}

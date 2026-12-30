@@ -4,6 +4,23 @@ export const GIT_STATUS_STATS_COALESCE_MS = 1500;
 /** Name-only status while the git tab is closed. The file tree may lag a little. */
 export const GIT_STATUS_NAMES_MS = 30_000;
 
+type CountedChange = { path: string; status: string; staged: boolean; additions: number; deletions: number };
+
+/**
+ * A pass without line counts reports zero for every file. While the trailing
+ * pass is pending, known files keep the counts already shown.
+ */
+export function keepLineCounts<T extends CountedChange>(prev: readonly T[], next: T[]): T[] {
+  if (!prev.length || !next.length) return next;
+  const known = new Map(prev.map((row) => [`${row.staged ? 1 : 0}${row.path}`, row]));
+  return next.map((row) => {
+    if (row.additions || row.deletions) return row;
+    const held = known.get(`${row.staged ? 1 : 0}${row.path}`);
+    if (!held || held.status !== row.status || !(held.additions || held.deletions)) return row;
+    return { ...row, additions: held.additions, deletions: held.deletions };
+  });
+}
+
 export type GitStatusRefresh =
   | { run: true; stats: boolean }
   | { run: false; stats: false; delayMs: number };

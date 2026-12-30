@@ -83,6 +83,24 @@ export function publishFileStructure(
   return prev !== undefined;
 }
 
+/** The file tree shows names and kinds. A write that only changes size or time is the same listing. */
+export function sameListing(
+  a: readonly { name: string; path: string; kind: string }[] | undefined,
+  b: readonly { name: string; path: string; kind: string }[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((row, i) => row.path === b[i].path && row.name === b[i].name && row.kind === b[i].kind);
+}
+
+export function sameListings<T extends { name: string; path: string; kind: string }>(
+  a: Record<string, T[]>,
+  b: Record<string, T[]>,
+): boolean {
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every((key) => sameListing(a[key], b[key]));
+}
+
 export function resetFileStructureForTests(): void {
   signatures.clear();
   dirLists.clear();

@@ -4,10 +4,11 @@ import { GridLoader } from "../../components/GridLoader";
 import { RunningElapsed } from "../../components/RunningElapsed";
 import { menuPanelClass } from "../../components/ui/styles";
 import { Symbol } from "../../components/Symbol";
+import { useTurnActivity } from "../../hooks/useLiveTurns";
 import type { SidebarActivityItem } from "../../lib/all-projects";
-import { sidebarActivityIcon, type ChatMessage } from "../../lib/core";
+import { conversationActivityLabel, sidebarActivityIcon, type ChatMessage } from "../../lib/core";
 import { providerProfile } from "../../lib/provider";
-import { isProviderRetryStatus } from "../../lib/turn";
+import { isProviderRetryStatus, type RunningTurn } from "../../lib/turn";
 
 /** One ease for the dock rows and their tips. */
 const DOCK_EASE = [0.22, 1, 0.36, 1] as const;
@@ -16,13 +17,13 @@ const DOCK_EASE = [0.22, 1, 0.36, 1] as const;
 export function ActivityDock({
   items,
   activeId,
-  runningPreview,
+  runningTurns,
   runningStartedAt,
   onOpen,
 }: {
   items: SidebarActivityItem[];
   activeId: string;
-  runningPreview: (id: string) => string;
+  runningTurns: Readonly<Record<string, RunningTurn>>;
   runningStartedAt: (id: string) => number;
   onOpen: (path: string, id: string) => void;
 }) {
@@ -40,7 +41,7 @@ export function ActivityDock({
           ariaLabel={one ? one.title : `${running.length} running chats`}
           clock={one ? runningStartedAt(one.id) : 0}
           running
-          previewFor={runningPreview}
+          turns={runningTurns}
           onOpen={onOpen}
         />
       ) : null}
@@ -52,7 +53,6 @@ export function ActivityDock({
           label={finished.length === 1 ? finished[0]!.title : `${finished.length} finished`}
           ariaLabel={finished.length === 1 ? finished[0]!.title : `${finished.length} finished chats`}
           clock={0}
-          previewFor={() => ""}
           onOpen={onOpen}
         />
       ) : null}
@@ -67,7 +67,7 @@ function DockRow({
   ariaLabel,
   clock,
   running = false,
-  previewFor,
+  turns,
   onOpen,
 }: {
   items: SidebarActivityItem[];
@@ -76,7 +76,7 @@ function DockRow({
   ariaLabel: string;
   clock: number;
   running?: boolean;
-  previewFor: (id: string) => string;
+  turns?: Readonly<Record<string, RunningTurn>>;
   onOpen: (path: string, id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -159,7 +159,7 @@ function DockRow({
                     key={`${item.path}\t${item.id}`}
                     item={item}
                     selected={item.id === activeId}
-                    preview={previewFor(item.id)}
+                    turns={turns}
                     running={running}
                     onOpen={onOpen}
                   />
@@ -194,16 +194,19 @@ function ProviderMark({ model, large = false }: { model: string; large?: boolean
 function RunningTipRow({
   item,
   selected,
-  preview,
+  turns,
   running = false,
   onOpen,
 }: {
   item: SidebarActivityItem;
   selected: boolean;
-  preview: string;
+  turns?: Readonly<Record<string, RunningTurn>>;
   running?: boolean;
   onOpen: (path: string, id: string) => void;
 }) {
+  // Only the open tip shows activity, so only these rows follow it.
+  const activity = useTurnActivity(turns, item.id);
+  const preview = turns ? conversationActivityLabel(activity) : "";
   const live = preview.replace(/(…|\.\.\.)$/u, "").trim();
   const caption = live || item.project;
   const activityIcon = live ? sidebarActivityIcon(caption) : "folder";

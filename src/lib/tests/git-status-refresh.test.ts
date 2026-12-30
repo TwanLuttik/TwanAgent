@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { GIT_STATUS_STATS_COALESCE_MS, planGitStatusRefresh, switchedOntoGitTab } from "../git-status-refresh.ts";
+import { GIT_STATUS_STATS_COALESCE_MS, keepLineCounts, planGitStatusRefresh, switchedOntoGitTab } from "../git-status-refresh.ts";
+
+describe("keepLineCounts", () => {
+  const row = (path: string, additions = 0, deletions = 0, staged = false) => ({ path, status: "modified", staged, additions, deletions });
+
+  it("carries shown counts through a pass without them", () => {
+    const prev = [row("a.ts", 3, 1), row("b.ts", 2, 2)];
+    assert.deepEqual(keepLineCounts(prev, [row("a.ts"), row("b.ts", 0, 0, true), row("c.ts")]), [
+      row("a.ts", 3, 1),
+      row("b.ts", 0, 0, true),
+      row("c.ts"),
+    ]);
+  });
+});
 
 const NOW = 10_000;
 const WINDOW = GIT_STATUS_STATS_COALESCE_MS;

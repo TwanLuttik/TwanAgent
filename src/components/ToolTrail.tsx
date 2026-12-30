@@ -1,6 +1,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
+import { RiseSwap } from "./RiseSwap";
 import {
   foldToolTrailRows,
   toolTrailKind,
@@ -1023,22 +1024,15 @@ function ToolLine({ label }: { label: string }) {
         {reduce ? (
           <ToolLabel label={label} single />
         ) : (
-          <AnimatePresence initial={false}>
-            <motion.span
-              key={label}
-              className="col-start-1 row-start-1 min-w-0"
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={REVEAL}
-            >
-              <ToolLabel label={label} single />
-            </motion.span>
-          </AnimatePresence>
+          <RiseSwap value={label} className="col-start-1 row-start-1 min-w-0" render={toolLineLabel} />
         )}
       </span>
     </span>
   );
+}
+
+function toolLineLabel(label: string) {
+  return <ToolLabel label={label} single />;
 }
 
 /** Dims a row that is not in the hovered summary category. */

@@ -3,11 +3,18 @@ import { cloudSendWaiting } from "../lib/hosted";
 import { detectMcp, withMcpAuth, type DetectedMcpServer } from "../lib/mcp";
 import { detectSkills, parseSkillOrigin, type DetectedSkill, type SkillFileInput } from "../lib/skill";
 import { subscribeFileRefresh } from "../lib/file-structure";
+import { keepSame } from "../lib/keep-same";
 import type { RemoteWorkspace } from "../lib/permission";
 import type { McpCatalogRow, SkillFile } from "../lib/tauri";
 import * as api from "../lib/tauri";
 
 type Update<T> = Dispatch<SetStateAction<T>>;
+
+/** Every file edit reloads these lists. An unchanged list must not render MainView. */
+function keeping<T>(set: Update<T>): Update<T> {
+  return (update) =>
+    set((prev) => keepSame(prev, typeof update === "function" ? (update as (prev: T) => T)(prev) : update));
+}
 
 /** MCP servers and skills for the open project. A cloud project reads the paired machine. */
 export function useCapabilities({
@@ -30,13 +37,15 @@ export function useCapabilities({
 
   useEffect(() => {
     let cancelled = false;
+    const putServers = keeping(setMcpServers);
+    const putSkills = keeping(setSkills);
     const load = () => {
       if (cloudSendWaiting(Boolean(workspace), remoteKnown, remoteWorkspace, linkReady)) return;
       if (remoteWorkspace && workspace) {
-        void loadHosted(workspace, () => cancelled, setMcpServers, setSkills);
+        void loadHosted(workspace, () => cancelled, putServers, putSkills);
         return;
       }
-      void loadLocal(workspace, () => cancelled, setMcpServers, setSkills);
+      void loadLocal(workspace, () => cancelled, putServers, putSkills);
     };
     load();
     const stopRefresh = subscribeFileRefresh(load);

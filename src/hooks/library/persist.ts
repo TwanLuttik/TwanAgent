@@ -7,6 +7,7 @@ import { persistableCompaction, persistableMessages } from "../../lib/image";
 import { loadCaptainProfiles } from "../../lib/captain-profile";
 import { captainRecord, deleteCaptainRecord } from "../../lib/captain-store";
 import { closeTabChat } from "../../lib/split-pane";
+import { liveUsage } from "../../lib/live-turns";
 import { canPersistTurn, clearPendingForChat, clearUnseenFinished, composerChipOwnsChat, modelIdForPersist } from "../../lib/turn";
 import { rememberUsedModels, replyModelsUsed } from "../../lib/provider-stack";
 import { loadConversation, loadModel, saveConversation } from "../../lib/prefs";
@@ -21,7 +22,6 @@ export function bindPersist(scope: LibraryScope) {
     conversations,
     activeId,
     runningId,
-    usageByChat,
     compactionByChat,
     setCompactionByChat,
     model,
@@ -228,7 +228,7 @@ export function bindPersist(scope: LibraryScope) {
       archived: existing?.archived ?? false,
       ...(series.length ? { models_used: series } : {}),
       messages: persistableMessages(next),
-      context_usage: usageToPersist(usage, usageByChat[id]),
+      context_usage: usageToPersist(usage, liveUsage.get()[id]),
       compaction: persistableCompaction(compaction ?? compactionByChat[id]),
     });
     const sortOrder = typeof saved.sort_order === "number" ? saved.sort_order : (existing?.sort_order ?? 0);

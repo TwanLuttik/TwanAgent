@@ -1,100 +1,15 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { Button } from "../../components/Button";
 import { Symbol } from "../../components/Symbol";
+import { useStorageInventory } from "../../hooks/useStorageInventory";
+import { measuredLabel } from "../../lib/storage-cache";
 import { formatBytes } from "../../lib/usage";
-import { folderName, projectKey } from "../../lib/core";
-import * as api from "../../lib/tauri";
 import { Empty, Group } from "./SettingsChrome";
-
-type StorageProject = {
-  name: string;
-  path: string;
-  bytes: number | null;
-  chats: number | null;
-  worktrees: { path: string; branch: string; bytes: number | null }[];
-};
-
-type StorageCloud = {
-  id: string;
-  name: string;
-  path: string;
-  host: string;
-  chats: number | null;
-};
 
 /** Local projects, their chats and open worktrees, plus the cloud projects on paired machines. */
 export function StorageInventory() {
-  const [local, setLocal] = useState<StorageProject[] | null>(null);
-  const [cloud, setCloud] = useState<StorageCloud[] | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    void api
-      .listProjects()
-      .then(async (projects) => {
-        const rows = await Promise.all(
-          projects.map(async (project) => {
-            const [chats, size, listed] = await Promise.all([
-              api.listConversations(project.path).then((rows) => rows.length).catch(() => null),
-              api.projectRemoval(project.path).catch(() => null),
-              api.gitWorktrees(project.path).catch(() => [] as api.GitWorktree[]),
-            ]);
-            const branchFor = new Map(
-              listed.map((row) => [
-                projectKey(row.path),
-                row.detached ? "detached" : row.branch?.trim() || folderName(row.path),
-              ]),
-            );
-            const trees = (size?.worktree_sizes ?? []).map((row) => ({
-              path: row.path,
-              branch: branchFor.get(projectKey(row.path)) || folderName(row.path),
-              bytes: row.bytes,
-            }));
-            return {
-              name: project.name || folderName(project.path),
-              path: project.path,
-              bytes: size ? size.project : null,
-              chats,
-              worktrees: trees,
-            };
-          }),
-        );
-        if (!alive) return;
-        // A linked worktree can also be saved as its own project. It belongs under the main checkout.
-        const linked = new Set(rows.flatMap((row) => row.worktrees.map((tree) => projectKey(tree.path))));
-        setLocal(rows.filter((row) => !linked.has(projectKey(row.path))).sort((a, b) => a.name.localeCompare(b.name)));
-      })
-      .catch(() => {
-        if (alive) setLocal([]);
-      });
-    void api
-      .listRemoteProjects()
-      .then(async (projects) => {
-        const machines = await api.listMachines().catch(() => []);
-        const hostFor = new Map(machines.map((machine) => [machine.id, machine.host]));
-        const rows = await Promise.all(
-          projects.map(async (project) => {
-            const chats = await api
-              .hostedSidebarCached(project.mount_path)
-              .then((cached) => cached.conversations.length)
-              .catch(() => null);
-            return {
-              id: project.id,
-              name: project.name || folderName(project.remote_path),
-              path: project.remote_path,
-              host: hostFor.get(project.machine_id) || "",
-              chats,
-            };
-          }),
-        );
-        if (alive) setCloud(rows.sort((a, b) => a.name.localeCompare(b.name)));
-      })
-      .catch(() => {
-        if (alive) setCloud([]);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const { local, cloud, measuredAt, measuring, refresh } = useStorageInventory();
+  const age = measuring ? "" : measuredLabel(measuredAt);
 
   const worktrees = (local ?? []).reduce((sum, row) => sum + row.worktrees.length, 0);
   const chats = (local ?? []).reduce((sum, row) => sum + (row.chats ?? 0), 0);
@@ -108,6 +23,16 @@ export function StorageInventory() {
       </div>
       <StorageGroup
         title="On this Mac"
+        action={
+          local && local.length > 0 ? (
+            <div className="flex items-center gap-3">
+              {age ? <span className="text-[12px] text-muted tabular-nums">{age}</span> : null}
+              <Button size="sm" disabled={measuring} onClick={refresh}>
+                {measuring ? "Refreshing…" : "Refresh"}
+              </Button>
+            </div>
+          ) : undefined
+        }
         empty={local == null ? "Checking…" : "No saved projects yet."}
         rows={local}
         render={(project) => (
@@ -157,18 +82,20 @@ function CountTile({ label, value }: { label: string; value: string }) {
 function StorageGroup<T>({
   title,
   note,
+  action,
   empty,
   rows,
   render,
 }: {
   title: string;
   note?: string;
+  action?: ReactNode;
   empty: string;
   rows: T[] | null;
   render: (row: T) => ReactNode;
 }) {
   return (
-    <Group title={title} note={note}>
+    <Group title={title} note={note} action={action}>
       {!rows || rows.length === 0 ? <Empty>{empty}</Empty> : rows.map(render)}
     </Group>
   );

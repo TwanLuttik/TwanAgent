@@ -1,3 +1,5 @@
+import { resolveGithubHref } from "./github-link.ts";
+
 export type GithubMarkdown = { type: "markdown"; text: string };
 export type GithubImage = { type: "image"; alt: string; src: string; href?: string; compact: boolean };
 export type GithubDetails = { type: "details"; summary: string; open: boolean; pieces: GithubPiece[] };
@@ -5,7 +7,9 @@ export type GithubPiece = GithubMarkdown | GithubImage | GithubDetails;
 
 export type CheckRow = { name: string; state: string };
 
+// Code is masked as `\0C<n>\0`, so that form is not an image.
 const SENTINEL = /\u0000([01])\u0001([^\u0001]*)\u0001([^\u0001]*)\u0001([^\u0000]*)\u0000/g;
+const ONLY_SENTINEL = /^\u0000([01])\u0001([^\u0001]*)\u0001([^\u0001]*)\u0001([^\u0000]*)\u0000$/;
 const VOID_TAGS = new Set(["br", "img", "source", "hr", "input", "wbr", "meta", "link", "col", "area", "base"]);
 const DROP_TAGS = new Set(["script", "style", "iframe", "object", "embed", "noscript"]);
 const UNWRAP_TAGS = new Set([
@@ -51,10 +55,50 @@ type Frame = {
  * GitHub comment bodies mix markdown with HTML from bots (Vercel, Actions).
  * Turn the safe parts into markdown, collapsible details, and images.
  * `dark` picks the picture source that matches the theme.
+ * `base` is the page the text was written on, for relative `href`s.
  */
-export function githubPieces(body: string, dark = true): GithubPiece[] {
-  const { text, slots } = maskCode(body);
-  return unmaskPieces(piecesFromMasked(revealEncodedTags(text), dark), slots);
+export function githubPieces(body: string, dark = true, base?: string): GithubPiece[] {
+  const { text, slots } = maskCode(dropCutTag(body));
+  const ctx: Ctx = { dark, base };
+  return unmaskPieces(piecesFromMasked(shareDefinitions(revealEncodedTags(text)), ctx), slots);
+}
+
+type Ctx = { dark: boolean; base?: string };
+
+/** The backend cuts a long comment with `…`. Half a tag or a link at the cut is dropped. */
+function dropCutTag(body: string): string {
+  // A shorter text that ends in `…` was written that way.
+  if (body.length < 24_000 || !body.endsWith("…")) return body;
+  return body
+    .replace(/<\/?[a-zA-Z][^<>]*…$/, "…")
+    .replace(/\]\([^)\s]*…$/, "]…")
+    .replace(/https?:\/\/[^\s<>"'()]*…$/, "…");
+}
+
+/**
+ * Each piece is parsed alone, so `[docs][1]` lost the `[1]: https://…` defined in another.
+ * Turn those into inline links while the whole text is still together.
+ */
+function shareDefinitions(text: string): string {
+  if (!text.includes("]:") || !/<(?:details|img|picture)\b/i.test(text)) return text;
+  const defs = new Map<string, string>();
+  const key = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
+  const rest = text.replace(
+    /^ {0,3}\[([^\]\^\n][^\]\n]*)\]:[ \t]*<?(https?:\/\/[^\s>]+)>?(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*\r?$/gim,
+    (_, label: string, url: string) => {
+      if (!defs.has(key(label))) defs.set(key(label), url);
+      return "";
+    },
+  );
+  if (defs.size === 0) return text;
+  return rest.replace(
+    /(!?)\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\](?:\[([^\[\]\n]*)\])?(?![(:])/g,
+    (all: string, bang: string, label: string, ref: string | undefined, at: number, whole: string) => {
+      if (whole[at - 1] === "\\") return all;
+      const url = defs.get(key(ref || label));
+      return url ? `${bang}[${label}](<${url}>)` : all;
+    },
+  );
 }
 
 /** Last state wins, so a finished check replaces the pending copy of the same name. */
@@ -102,16 +146,16 @@ export function checkHeadline(checks: CheckRow[]): { label: string; tone: "ok" |
   return { label: pass === 1 ? "1 passed" : `${pass} passed`, tone: "ok" };
 }
 
-function piecesFromMasked(text: string, dark: boolean): GithubPiece[] {
+function piecesFromMasked(text: string, ctx: Ctx): GithubPiece[] {
   const out: GithubPiece[] = [];
   for (const chunk of splitDetails(text)) {
     if (chunk.kind === "text") {
-      pushPieces(out, splitSentinels(htmlToMarkdown(chunk.text, dark)));
+      pushPieces(out, splitSentinels(htmlToMarkdown(chunk.text, ctx)));
       continue;
     }
-    const { summary, rest } = takeSummary(chunk.inner, dark);
+    const { summary, rest } = takeSummary(chunk.inner, ctx);
     const pieces: GithubPiece[] = [];
-    pushPieces(pieces, piecesFromMasked(rest, dark));
+    pushPieces(pieces, piecesFromMasked(rest, ctx));
     out.push({ type: "details", summary, open: chunk.open, pieces });
   }
   return out;
@@ -151,7 +195,8 @@ function maskCode(input: string): { text: string; slots: string[] } {
     return token;
   };
   let text = input.replace(/```[\s\S]*?```/g, put);
-  text = text.replace(/`[^`\n]+`/g, put);
+  text = text.replace(/^ {0,3}~~~[^\n]*\n[\s\S]*?\n {0,3}~~~[ \t]*$/gm, put);
+  text = text.replace(/``(?:[^`\n]|`(?!`))+``|`[^`\n]+`/g, put);
   return { text, slots };
 }
 
@@ -214,10 +259,10 @@ function splitDetails(text: string): Array<{ kind: "text"; text: string } | { ki
   return out;
 }
 
-function takeSummary(inner: string, dark: boolean): { summary: string; rest: string } {
+function takeSummary(inner: string, ctx: Ctx): { summary: string; rest: string } {
   const match = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(inner);
   if (!match) return { summary: "Details", rest: inner };
-  const summary = plain(htmlToMarkdown(match[1] ?? "", dark)) || "Details";
+  const summary = plain(htmlToMarkdown(match[1] ?? "", ctx)) || "Details";
   const rest = inner.slice(0, match.index) + inner.slice(match.index + match[0].length);
   return { summary, rest };
 }
@@ -257,7 +302,7 @@ function splitSentinels(text: string): GithubPiece[] {
   return pieces;
 }
 
-function htmlToMarkdown(input: string, dark: boolean): string {
+function htmlToMarkdown(input: string, { dark, base }: Ctx): string {
   const root: string[] = [];
   const stack: Frame[] = [];
   const top = () => (stack.length ? stack[stack.length - 1].parts : root);
@@ -267,6 +312,9 @@ function htmlToMarkdown(input: string, dark: boolean): string {
       continue;
     }
     if (tok.kind === "open") {
+      if (base && tok.name === "a" && tok.attrs.href) {
+        tok.attrs.href = resolveGithubHref(tok.attrs.href, base) ?? "";
+      }
       if (tok.void) {
         top().push(voidTag(tok.name, tok.attrs, stack));
         continue;
@@ -320,6 +368,11 @@ function voidTag(name: string, attrs: Attrs, stack: Frame[]): string {
       return "";
     }
     if (tiny(attrs)) return "";
+    // An image cut out of a table row would split the table in two.
+    if (inCell(stack)) {
+      const safe = safeUrl(src);
+      return safe ? `![${(alt || attrs.title || "").replace(/[[\]\n]/g, "")}](${mdDest(safe)})` : "";
+    }
     return imageSentinel(false, src, alt, "");
   }
   return "";
@@ -359,10 +412,18 @@ function closeFrame(frame: Frame, stack: Frame[], dark: boolean): string {
 
 function closeAnchor(inner: string, href: string): string {
   const only = inner.trim();
-  const image = only.match(/^\u0000([01])\u0001([^\u0001]*)\u0001([^\u0001]*)\u0001([^\u0000]*)\u0000$/);
+  const image = only.match(ONLY_SENTINEL);
   if (image) return imageSentinel(image[1] === "1", image[2] ?? "", image[3] ?? "", href);
-  if (only.includes("\u0000")) return inner;
-  return mdLink(only, href);
+  if (!only.includes("\u0000")) return mdLink(only, href);
+  // An image beside words: each part carries the link. Masked code is ordinary label text.
+  const parts = only.split(/(\u0000[01]\u0001[^\u0000]*\u0000)/);
+  return parts
+    .map((part) => {
+      const shot = part.match(ONLY_SENTINEL);
+      if (shot) return imageSentinel(shot[1] === "1", shot[2] ?? "", shot[3] ?? "", href);
+      return part.trim() ? mdLink(part, href) : part;
+    })
+    .join("");
 }
 
 function imageSentinel(compact: boolean, src: string, alt: string, href: string): string {
@@ -378,8 +439,15 @@ function mdLink(text: string, href: string): string {
   const label = text.replace(/\s+/g, " ").trim();
   if (!label) return "";
   if (!safe) return label;
-  if (/^!\[[^\]]*\]\([^)]+\)$/.test(label)) return `[${label}](${safe})`;
-  return `[${label.replace(/[\[\]]/g, "")}](${safe})`;
+  const dest = mdDest(safe);
+  if (/^!\[[^\]]*\]\([^)]+\)$/.test(label)) return `[${label}](${dest})`;
+  const words = label.replace(/!\[([^\]]*)\]\([^)\s]*\)/g, "$1").trim();
+  return `[${(words || label.replace(/[()]/g, "")).replace(/[[\]]/g, "")}](${dest})`;
+}
+
+/** Parentheses in an address would end the markdown link early. */
+function mdDest(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29");
 }
 
 function wrap(text: string, mark: string): string {
@@ -391,13 +459,22 @@ function wrap(text: string, mark: string): string {
 function markdownTable(rows: string[][]): string {
   const kept = rows.filter((row) => row.some((cell) => cell.trim()));
   if (kept.length === 0) return "";
+  // A picture left inside a cell would split the table.
+  for (const row of kept) {
+    for (let i = 0; i < row.length; i += 1) {
+      row[i] = (row[i] ?? "").replace(SENTINEL, (_, _c, src: string, alt: string, href: string) => {
+        const image = `![${alt.replace(/[[\]]/g, "")}](${mdDest(src)})`;
+        return href ? `[${image}](${mdDest(href)})` : image;
+      });
+    }
+  }
   const width = kept.reduce((max, row) => Math.max(max, row.length), 0);
   const line = (row: string[]) =>
     `| ${Array.from({ length: width }, (_, index) => (row[index] ?? "").replace(/\|/g, "\\|")).join(" | ")} |`;
   const head = line(kept[0] ?? []);
   const rule = `| ${Array.from({ length: width }, () => "---").join(" | ")} |`;
   const body = kept.slice(1).map(line);
-  return `\n${[head, rule, ...body].join("\n")}\n`;
+  return `\n\n${[head, rule, ...body].join("\n")}\n\n`;
 }
 
 function nearest(stack: Frame[], name: string): Frame | null {
@@ -464,12 +541,19 @@ function tokenize(input: string): Tok[] {
       i = end < 0 ? input.length : end + 3;
       continue;
     }
+    // `a < b` starts no tag and must not swallow the link after it.
+    if (!/^<\/?[a-zA-Z]/.test(input.slice(lt, lt + 3))) {
+      out.push({ kind: "text", text: "<" });
+      i = lt + 1;
+      continue;
+    }
     const closing = input.startsWith("</", lt);
     const start = lt + (closing ? 2 : 1);
-    const end = input.indexOf(">", start);
+    const end = tagEnd(input, start);
     if (end < 0) {
-      out.push({ kind: "text", text: input.slice(lt) });
-      break;
+      out.push({ kind: "text", text: "<" });
+      i = lt + 1;
+      continue;
     }
     let raw = input.slice(start, end).trim();
     const selfClose = raw.endsWith("/");
@@ -487,6 +571,25 @@ function tokenize(input: string): Tok[] {
     i = end + 1;
   }
   return out;
+}
+
+/** The `>` that closes a tag, skipping one inside a quoted attribute. */
+function tagEnd(input: string, start: number): number {
+  let quote = "";
+  for (let k = start; k < input.length; k += 1) {
+    const ch = input[k];
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === ">") {
+      return k;
+    } else if (ch === "<") {
+      // Not a tag after all. Leave the next one intact.
+      return -1;
+    } else if ((ch === '"' || ch === "'") && /=\s*$/.test(input.slice(start, k))) {
+      quote = ch;
+    }
+  }
+  return -1;
 }
 
 function parseAttrs(raw: string): Attrs {

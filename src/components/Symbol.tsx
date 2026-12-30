@@ -379,6 +379,9 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M7.1 8.8h9.8l-.75 10.3a1.5 1.5 0 0 1-1.5 1.4H9.35a1.5 1.5 0 0 1-1.5-1.4L7.1 8.8Z" fill="currentColor" />
     </>
   ),
+  "git.pull": <path d="M12 5v14M6.5 13.5 12 19l5.5-5.5" {...stroke} />,
+  "git.push": <path d="M12 19V5M6.5 10.5 12 5l5.5 5.5" {...stroke} />,
+  "git.discard": <path d="M8.5 6.5 4.5 10.5l4 4M5 10.5h9.5a5 5 0 0 1 0 10H12" {...stroke} transform="translate(0 -2)" />,
   "arrow.down.to.line": <path d="M12 4v11M7.5 11.5 12 16l4.5-4.5M6 20h12" {...stroke} />,
   checkmark: <path d="M5.5 12.5 10 17l8.5-9.5" {...stroke} />,
   "checkmark.thick": <path d="M5.2 12.4 10 17.3 18.8 7.8" {...thick} />,

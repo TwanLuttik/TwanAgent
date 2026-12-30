@@ -37,6 +37,7 @@ export function PullRequestView({
 }) {
   const [page, setPage] = useState<GitPullRequestPage | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!onClose) return;
@@ -65,7 +66,7 @@ export function PullRequestView({
     return () => {
       gone = true;
     };
-  }, [owner, repo, number]);
+  }, [owner, repo, number, attempt]);
 
   useEffect(() => {
     const title = page?.title.trim();
@@ -74,7 +75,28 @@ export function PullRequestView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
-      {error ? <p className="px-6 py-5 text-[13px] text-err">{error}</p> : null}
+      {error ? (
+        <div className="px-6 py-5">
+          <p className="text-[13px] text-err">{error}</p>
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAttempt((n) => n + 1)}
+              className="inline-flex items-center rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-wash"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={() => void api.openUrl(`https://github.com/${owner}/${repo}/pull/${number}`)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-wash"
+            >
+              <Symbol name="arrow.up.forward" className="size-3.5" />
+              Open on GitHub
+            </button>
+          </div>
+        </div>
+      ) : null}
       {!error && !page ? <p className="px-6 py-5 text-[13px] text-muted">Loading pull request…</p> : null}
       {page ? <PullRequestBody page={page} /> : null}
     </div>
@@ -161,7 +183,7 @@ function PullRequestBody({ page }: { page: GitPullRequestPage }) {
             <div className="flex min-w-0 flex-col gap-3">
               {page.body ? (
                 <Note author={page.author || "Someone"} action="opened this pull request">
-                  <GithubComment text={page.body} />
+                  <GithubComment text={page.body} page={page.url} />
                 </Note>
               ) : null}
               {page.conversation.length === 0 && !page.body ? <Empty>No comments yet.</Empty> : null}
@@ -172,7 +194,7 @@ function PullRequestBody({ page }: { page: GitPullRequestPage }) {
                   action={note.kind === "review" ? "reviewed" : "commented"}
                   at={note.at}
                 >
-                  <GithubComment text={note.body} />
+                  <GithubComment text={note.body} page={page.url} />
                 </Note>
               ))}
             </div>

@@ -1,4 +1,4 @@
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { afterInput } from "../lib/after-input";
 import { oneGroupRepo } from "../lib/all-projects";
 import { useGroupMembers } from "../lib/project-groups";
@@ -14,8 +14,9 @@ import {
   validEntryName,
   validNewFileName,
 } from "../lib/file-actions";
-import { bumpFileRefresh, dirsToList, fileRefreshRevision, fileStructureDirs, subscribeFileRefresh, subscribeFileStructure } from "../lib/file-structure";
-import { planGitStatusRefresh, switchedOntoGitTab } from "../lib/git-status-refresh";
+import { bumpFileRefresh, dirsToList, fileStructureDirs, sameListing, sameListings, subscribeFileRefresh, subscribeFileStructure } from "../lib/file-structure";
+import { keepSame, keepSameAs } from "../lib/keep-same";
+import { keepLineCounts, planGitStatusRefresh, switchedOntoGitTab } from "../lib/git-status-refresh";
 import {
   closedTerminalTabs,
   filePaneNeedsReload,
@@ -53,7 +54,7 @@ type PaneAct = {
   stage: (paths: string[]) => void;
   unstage: (paths: string[]) => void;
   discard: (paths: string[]) => void;
-  commit: (message: string) => void;
+  commit: (message: string) => Promise<boolean>;
   setIdentity: (name: string, email: string) => void;
   sync: (action: "fetch" | "pull" | "push" | "publish") => void;
   refreshGit: () => void;
@@ -119,7 +120,6 @@ export const Workspace = memo(function Workspace({
   // start that shell immediately, so selecting a chat after launch froze the
   // Loading cover for as long as xterm took.
   const [terminalReady, setTerminalReady] = useState(false);
-  const [structureTick, setStructureTick] = useState(0);
   const refreshGen = useRef(0);
   const branchGen = useRef(0);
   const lastStatsAt = useRef<number | null>(null);
@@ -167,7 +167,6 @@ export const Workspace = memo(function Workspace({
     switchedToGitRef.current = false;
     lastStatsAt.current = null;
   }
-  const fileRefresh = useSyncExternalStore(subscribeFileRefresh, fileRefreshRevision, fileRefreshRevision);
 
   const loadDir = useCallback(
     async (path: string) => {
@@ -177,7 +176,7 @@ export const Workspace = memo(function Workspace({
       if (gen !== refreshGen.current) return;
       startTransition(() => {
         if (gen !== refreshGen.current) return;
-        setChildren((prev) => ({ ...prev, [path]: rows }));
+        setChildren((prev) => (sameListing(prev[path], rows) ? prev : { ...prev, [path]: rows }));
       });
     },
     [workspace],
@@ -267,7 +266,7 @@ export const Workspace = memo(function Workspace({
             delete next[listing.path];
             continue;
           }
-          next[listing.path] = listing.rows;
+          if (!sameListing(prev[listing.path], listing.rows)) next[listing.path] = listing.rows;
         }
         const live = new Set(
           listed.filter((listing) => !listing.missing).flatMap((listing) => listing.rows.map((row) => row.path)),
@@ -275,7 +274,7 @@ export const Workspace = memo(function Workspace({
         for (const path of Object.keys(next)) {
           if (path && !live.has(path)) delete next[path];
         }
-        return next;
+        return sameListings(prev, next) ? prev : next;
       });
       setTreeReady(true);
     });
@@ -298,8 +297,9 @@ export const Workspace = memo(function Workspace({
     startTransition(() => {
       if (gen !== refreshGen.current) return;
       setGitMissing(git.missing);
-      setChanges(git.rows);
-      setIgnored(git.missing || !ignoredList.repo ? null : ignoredList.paths);
+      const awaitingStats = !plan.run && activeKind === "git";
+      setChanges((prev) => keepSame(prev, awaitingStats ? keepLineCounts(prev, git.rows) : git.rows));
+      setIgnored(keepSameAs(git.missing || !ignoredList.repo ? null : ignoredList.paths));
       if (listError) setError(listError);
       else if (!gitFailed) setError(null);
     });
@@ -373,8 +373,6 @@ export const Workspace = memo(function Workspace({
     [workspace],
   );
 
-  useEffect(() => subscribeFileStructure(() => setStructureTick((n) => n + 1)), []);
-
   useEffect(() => {
     return () => {
       if (statsTimer.current != null) clearTimeout(statsTimer.current);
@@ -384,7 +382,15 @@ export const Workspace = memo(function Workspace({
 
   useEffect(() => {
     void refreshTree();
-  }, [workspace, fileRefresh, structureTick, refreshTree]);
+    // Start reloading at once. A state bump used to render the pane before any result.
+    const again = () => void refreshTree();
+    const stopStructure = subscribeFileStructure(again);
+    const stopRefresh = subscribeFileRefresh(again);
+    return () => {
+      stopStructure();
+      stopRefresh();
+    };
+  }, [workspace, refreshTree]);
 
   useEffect(() => {
     // Branches, history, and worktrees are not needed to paint the chat.
@@ -592,7 +598,7 @@ export const Workspace = memo(function Workspace({
   }
 
   async function runGit(work: () => Promise<unknown>) {
-    if (!workspace || gitBusy) return;
+    if (!workspace || gitBusy) return false;
     setGitBusy(true);
     try {
       await work();
@@ -600,8 +606,10 @@ export const Workspace = memo(function Workspace({
       setBranchError(null);
       onRefresh?.();
       void refreshBranches();
+      return true;
     } catch (e) {
       setBranchError(String(e));
+      return false;
     } finally {
       setGitBusy(false);
     }
@@ -681,7 +689,7 @@ export const Workspace = memo(function Workspace({
     unstage: (paths) => void runGit(() => inMember(paths, api.gitUnstage)),
     discard: (paths) => void runGit(() => inMember(paths, api.gitDiscard)),
     commit: (message) =>
-      void runGit(async () => {
+      runGit(async () => {
         if (!groupMembers) return api.gitCommit(workspace, message);
         const staged = changes.filter((row) => row.staged).map((row) => row.path);
         const split = oneGroupRepo(groupMembers, staged);
@@ -737,7 +745,7 @@ export const Workspace = memo(function Workspace({
               {tab.kind === "terminal" ? (
                 terminalReady ? <Terminal workspace={workspace} sessionKey={tab.id} active={active} /> : null
               ) : null}
-              {tab.kind === "files" ? <StableFiles model={fileModel} act={act} /> : null}
+              {tab.kind === "files" ? <StableFiles model={fileModel} act={act} shown={active} /> : null}
               {tab.kind === "git" ? <StableGit model={gitModel} act={act} /> : null}
               {tab.kind === "context" ? <ContextPane active={active} /> : null}
             </div>
@@ -784,7 +792,8 @@ type GitModel = {
   selectedPath: string | null;
 };
 
-const StableFiles = memo(function StableFiles({ model, act }: { model: FilesModel; act: { current: PaneAct } }) {
+// Behind another tab the tree waits, and catches up in the render that shows it.
+const StableFiles = memo(function StableFiles({ model, act }: { model: FilesModel; act: { current: PaneAct }; shown: boolean }) {
   const picked = model.selected.filter((path) => fileNodeMap(model.children).has(path));
   return (
     <FilesPane
@@ -813,7 +822,7 @@ const StableFiles = memo(function StableFiles({ model, act }: { model: FilesMode
       onNewFileCancel={() => act.current.cancelNewFile()}
     />
   );
-});
+}, (prev, next) => !next.shown || prev.model === next.model);
 
 const StableGit = memo(function StableGit({ model, act }: { model: GitModel; act: { current: PaneAct } }) {
   return (

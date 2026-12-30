@@ -22,6 +22,8 @@ export function ChromeTabStrip({ children }: { children: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
 
+  const watcher = useRef<ResizeObserver | null>(null);
+
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -30,14 +32,21 @@ export function ChromeTabStrip({ children }: { children: ReactNode }) {
       const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
     };
-    read();
     el.addEventListener("scroll", read, { passive: true });
-    const observer = new ResizeObserver(read);
-    observer.observe(el);
+    watcher.current = new ResizeObserver(read);
     return () => {
       el.removeEventListener("scroll", read);
-      observer.disconnect();
+      watcher.current?.disconnect();
+      watcher.current = null;
     };
+  }, []);
+
+  // Observing again reports after this frame's layout. Measuring here would force one.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !watcher.current) return;
+    watcher.current.unobserve(el);
+    watcher.current.observe(el);
   }, [children]);
 
   return (

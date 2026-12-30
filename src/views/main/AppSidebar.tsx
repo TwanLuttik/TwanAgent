@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, memo } from "react";
 import { createPortal } from "react-dom";
 import { PortsPill } from "../../components/PortsPill";
 import { Symbol } from "../../components/Symbol";
@@ -15,10 +15,10 @@ import type { TodoBadge } from "../../lib/todo";
 import { PROJECT_PATHS_EVENT, SIDEBAR_DEFAULT, loadProjectFavorites, loadSidebarChatOrder, loadSidebarFocus, saveProjectFavorites, saveSidebarChatOrder, saveSidebarFocus, saveSidebarWidth } from "../../lib/prefs";
 import type { ConversationSummary } from "../../lib/tauri";
 import { ProjectFocusButton } from "./ProjectFocusButton";
-import { useMain, useSidebar } from "./context";
+import { useMainSlice, useSidebar } from "./context";
 import { ProjectsNav } from "./ProjectsNav";
 
-export function AppSidebar() {
+export const AppSidebar = memo(function AppSidebar() {
   const {
     closeServers,
     onSidebarResizeStart,
@@ -33,9 +33,11 @@ export function AppSidebar() {
     sidebarWidth,
     sidebarCollapsed,
     setSidebarCollapsed,
-    usageTick,
     workspace,
-  } = useMain();
+  } = useMainSlice(
+    ["showServers", "sidebarDragging", "sidebarWidth", "sidebarCollapsed", "workspace"],
+    ["closeServers", "onSidebarResizeStart", "openFolder", "openServers", "setSidebarWidth", "openSettings", "openUsage", "openDocs", "setSidebarCollapsed"],
+  );
   const [usageHover, setUsageHover] = useState(false);
   const [chatOrder, setChatOrder] = useState<SidebarChatOrder>(loadSidebarChatOrder);
   const chooseChatOrder = useCallback((next: SidebarChatOrder) => {
@@ -53,13 +55,22 @@ export function AppSidebar() {
   useLayoutEffect(() => {
     const root = sidebarRef.current;
     if (!root) return;
-    const skip = () => {
-      for (const el of root.querySelectorAll<HTMLElement>("button, [role='button']")) {
+    const skip = (scope: HTMLElement) => {
+      for (const el of scope.querySelectorAll<HTMLElement>("button, [role='button']")) {
         if (el.tabIndex !== -1) el.tabIndex = -1;
       }
     };
-    skip();
-    const observer = new MutationObserver(skip);
+    skip(root);
+    // A running chat swaps its label often. Look only at what was added.
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (node.tabIndex !== -1 && node.matches("button, [role='button']")) node.tabIndex = -1;
+          if (node.childElementCount) skip(node);
+        }
+      }
+    });
     observer.observe(root, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, []);
@@ -183,7 +194,6 @@ export function AppSidebar() {
           openSettings={openSettings}
           openUsage={openUsage}
           openDocs={openDocs}
-          usageTick={usageTick}
           focusPath={focusPath}
           chatOrder={chatOrder}
           favoritePaths={favoritePaths}
@@ -193,7 +203,7 @@ export function AppSidebar() {
       </div>
     </aside>
   );
-}
+});
 
 function CollapsedRail() {
   const { allProjectGroups, openProjectFromSidebar, workspace } = useSidebar();

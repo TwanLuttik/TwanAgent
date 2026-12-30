@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ActionRun } from "../github-actions";
+import { expiringStorage } from "../storage-cache";
 
 export type GitChange = {
   path: string;
@@ -272,14 +273,14 @@ export function gitPullRequestCheckout(workspace: string, number: number): Promi
 }
 
 export function gitWorktreeAdd(workspace: string, branch: string, create = true): Promise<GitWorktreeAdd> {
-  return invoke("git_worktree_add", { workspace, branch, create });
+  return expiringStorage(workspace, invoke("git_worktree_add", { workspace, branch, create }));
 }
 
 /** Rename a linked worktree's branch and move its folder. Chats stay with the folder. */
 export function gitWorktreeRename(workspace: string, path: string, branch: string): Promise<GitWorktreeAdd> {
-  return invoke("git_worktree_rename", { workspace, path, branch });
+  return expiringStorage(path, invoke("git_worktree_rename", { workspace, path, branch }));
 }
 
 export function gitWorktreeRemove(workspace: string, path: string): Promise<GitWorktree[]> {
-  return invoke("git_worktree_remove", { workspace, path });
+  return expiringStorage(path, invoke("git_worktree_remove", { workspace, path }));
 }

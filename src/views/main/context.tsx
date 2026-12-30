@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ProjectChatGroup } from "../../lib/all-projects";
 import type { TabItem, TabMenu } from "../../lib/split-pane";
 import type { ConversationSummary } from "../../lib/tauri";
@@ -185,8 +185,6 @@ export type MainModel = {
   toggleProjectCollapsed: MainFn;
   toggleSkill: MainFn;
   turnStartedAt: any;
-  usageByChat: any;
-  usageTick: any;
   workspace: any;
 };
 
@@ -251,11 +249,79 @@ export function MainProvider({
   sidebar: SidebarSlice;
   children: ReactNode;
 }) {
+  const [store] = useState(() => mainStore(value));
+  useLayoutEffect(() => {
+    if (store.model === value) return;
+    store.model = value;
+    store.listeners.forEach((cb) => cb());
+  }, [store, value]);
   return (
-    <MainContext.Provider value={value}>
-      <SidebarContext.Provider value={sidebar}>{children}</SidebarContext.Provider>
-    </MainContext.Provider>
+    <MainStoreContext.Provider value={store}>
+      <MainContext.Provider value={value}>
+        <SidebarContext.Provider value={sidebar}>{children}</SidebarContext.Provider>
+      </MainContext.Provider>
+    </MainStoreContext.Provider>
   );
+}
+
+type MainKey = keyof MainModel;
+
+function mainStore(model: MainModel) {
+  const listeners = new Set<() => void>();
+  const actions = new Map<MainKey, MainFn>();
+  const store = {
+    model,
+    listeners,
+    subscribe(cb: () => void) {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+    /** One function per action that always calls the newest. */
+    action(key: MainKey): MainFn {
+      let stable = actions.get(key);
+      if (!stable) {
+        stable = (...args) => (store.model[key] as MainFn | undefined)?.(...args);
+        actions.set(key, stable);
+      }
+      return stable;
+    },
+  };
+  return store;
+}
+
+const MainStoreContext = createContext<ReturnType<typeof mainStore> | null>(null);
+
+/** A fresh array holding the same items counts as unchanged. */
+function sameField(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => Object.is(item, b[i]));
+}
+
+/**
+ * Part of the main model. The caller renders only when one of `fields` changes.
+ * `actions` must be functions; they keep one identity and call the current one.
+ * Pass the same keys on every render.
+ */
+export function useMainSlice<F extends MainKey, A extends MainKey = never>(
+  fields: readonly F[],
+  actions: readonly A[] = [],
+): Pick<MainModel, F | A> {
+  const store = useContext(MainStoreContext);
+  if (!store) throw new Error("useMainSlice must be used inside MainProvider");
+  const held = useRef<Record<string, unknown> | null>(null);
+  const read = () => {
+    const prev = held.current;
+    const model = store.model;
+    if (prev && fields.every((key) => sameField(prev[key], model[key]))) return prev;
+    const next: Record<string, unknown> = {};
+    for (const key of fields) next[key] = prev && sameField(prev[key], model[key]) ? prev[key] : model[key];
+    for (const key of actions) next[key] = store.action(key);
+    held.current = next;
+    return next;
+  };
+  return useSyncExternalStore(store.subscribe, read, read) as Pick<MainModel, F | A>;
 }
 
 export function useMain(): MainModel {

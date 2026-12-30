@@ -10,10 +10,11 @@ import { conversationActivityLabel } from "../../lib/core";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo, type SubagentRecord } from "../../lib/subagent";
 import { holdTranscript } from "../../lib/chat-window";
+import { useTurnActivity } from "../../hooks/useLiveTurns";
 import { useChatScroller } from "../../hooks/useChatScroller";
 import { clearTranscriptPreview, useTranscriptPreview } from "../../lib/transcript-open";
 import { composerDockPlace } from "../../lib/composer-dock";
-import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
+import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage, type RunningTurn } from "../../lib/turn";
 import { providerProfile } from "../../lib/provider";
 import { rememberSplitPane } from "../../lib/split-pane";
 import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
@@ -183,7 +184,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                   }}
                   onShell={(approved, chatId) => answerShell(approved, chatId || transcriptId)}
                   activeRunning={activeRunning}
-                  activity={runningTurns[transcriptId]?.activity}
+                  turns={runningTurns}
                   startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}
                 />
               ) : (
@@ -205,7 +206,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                 scrollerRef={scroller}
                 pendingShell={Boolean(pendingShell)}
                 pendingPlan={Boolean(pendingPlan)}
-                activity={runningTurns[transcriptId]?.activity}
+                turns={runningTurns}
                 startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}
                 onChooseOption={transcriptId ? onChooseOption : undefined}
               />
@@ -436,7 +437,7 @@ export const LiveTranscript = memo(function LiveTranscript({
   scrollerRef,
   pendingShell,
   pendingPlan,
-  activity,
+  turns,
   startedAt,
   onChooseOption,
   secondary = false,
@@ -459,7 +460,7 @@ export const LiveTranscript = memo(function LiveTranscript({
   scrollerRef?: RefObject<HTMLDivElement | null>;
   pendingShell: boolean;
   pendingPlan: boolean;
-  activity: Parameters<typeof conversationActivityLabel>[0];
+  turns?: Readonly<Record<string, RunningTurn>>;
   startedAt: number;
   onChooseOption?: (letter: string) => void;
   /** Follow the split pane's stream instead of the focused one. */
@@ -495,11 +496,24 @@ export const LiveTranscript = memo(function LiveTranscript({
         />
       {transcriptPending && !activeRunning ? <ActivityStatus label="Loading…" /> : null}
       {activeRunning && !pendingShell && !pendingPlan && (
-        <ActivityStatus
-          label={conversationActivityLabel(activity ?? runningActivity)}
-          startedAt={startedAt}
-        />
+        <TurnStatus turns={turns} id={conversationId} fallback={runningActivity} startedAt={startedAt} />
       )}
     </>
   );
 });
+
+/** Follows the turn's activity on its own, at the sidebar's pace, so a new label does not render the transcript. */
+function TurnStatus({
+  turns,
+  id,
+  fallback,
+  startedAt,
+}: {
+  turns?: Readonly<Record<string, RunningTurn>>;
+  id: string;
+  fallback: RunningTurn["activity"];
+  startedAt: number;
+}) {
+  const activity = useTurnActivity(turns, id, true);
+  return <ActivityStatus label={conversationActivityLabel(activity ?? fallback)} startedAt={startedAt} />;
+}

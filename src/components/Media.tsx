@@ -27,33 +27,46 @@ export function Media({
   onMeta?: (meta: MediaMeta | null) => void;
 }) {
   const tick = useSyncExternalStore(subscribeFileRefresh, fileRefreshRevision, fileRefreshRevision);
-  const seenRefresh = useRef(tick);
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const onMetaRef = useRef(onMeta);
   onMetaRef.current = onMeta;
+  const opened = useRef<string | null>(null);
+  const shown = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setSrc(null);
-    setError(null);
-    onMetaRef.current?.(null);
+    const file = `${workspace}\n${path}`;
+    const refresh = opened.current === file;
+    opened.current = file;
+    // A refresh comes with every command a chat runs. Keep showing the file meanwhile,
+    // and leave a video or PDF where the reader is.
+    if (refresh && shown.current && kind !== "image") return;
+    const reread = refresh && shown.current != null;
+    if (!refresh) {
+      shown.current = null;
+      setSrc(null);
+      setError(null);
+      onMetaRef.current?.(null);
+    }
     void api
       .resolveFile(workspace, path)
       .then((abs) => {
         if (cancelled) return;
         const url = convertFileSrc(abs);
-        const changed = tick !== seenRefresh.current;
-        seenRefresh.current = tick;
-        setSrc(changed ? `${url}${url.includes("?") ? "&" : "?"}t=${tick}` : url);
+        shown.current = reread ? `${url}${url.includes("?") ? "&" : "?"}t=${tick}` : url;
+        setError(null);
+        setSrc(shown.current);
       })
       .catch((e) => {
-        if (!cancelled) setError(String(e));
+        if (cancelled) return;
+        shown.current = null;
+        setError(String(e));
       });
     return () => {
       cancelled = true;
     };
-  }, [workspace, path, tick]);
+  }, [workspace, path, kind, tick]);
 
   if (error) {
     return <div className="min-h-0 flex-1 overflow-auto px-4 py-3 text-[13px] text-err">{error}</div>;
@@ -217,7 +230,8 @@ function ImagePreview({
   path: string;
   onMeta?: (meta: MediaMeta | null) => void;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = failedSrc === src;
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-inset p-4">
@@ -233,7 +247,7 @@ function ImagePreview({
             onMeta?.({ label: `${img.naturalWidth} × ${img.naturalHeight}` });
           }}
           onError={() => {
-            setFailed(true);
+            setFailedSrc(src);
             onMeta?.(null);
           }}
         />

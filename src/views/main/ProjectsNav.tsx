@@ -8,7 +8,7 @@ import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
 import { isMacOS } from "../../components/WindowButtons";
 import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
-import { conversationActivityLabel, folderName, projectKey, type ChatMessage } from "../../lib/core";
+import { folderName, projectKey, type ChatMessage } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
 import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarList, loadSidebarRecentDays, saveSidebarChatHold, saveSidebarList, subscribeSidebarChatHold } from "../../lib/prefs";
 import { projectGitKey, projectGitLabel, sameGitLabels, type ProjectGit } from "../../lib/project-git";
@@ -25,6 +25,7 @@ import { captainOverview, deleteCaptainRecord, stopCaptain, subscribeCaptains } 
 import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
+import { useUsageTick } from "../../hooks/useLiveTurns";
 import { SidebarProjects } from "./SidebarProjects";
 import { ThreadList } from "./ThreadList";
 import { SidebarToolbar } from "./SidebarToolbar";
@@ -67,7 +68,6 @@ export function ProjectsNav({
   openSettings,
   openUsage,
   openDocs,
-  usageTick,
   focusPath: _focusPath,
   chatOrder,
   favoritePaths = [],
@@ -92,7 +92,6 @@ export function ProjectsNav({
   openSettings: () => void;
   openUsage: () => void;
   openDocs: () => void;
-  usageTick: number;
   focusPath: string;
   chatOrder: SidebarChatOrder;
   favoritePaths?: readonly string[];
@@ -264,16 +263,22 @@ export function ProjectsNav({
       }),
     ).then(publish);
   };
+  // Only the project folders show these labels. While they are closed, a refresh
+  // waits instead of running git status in every project.
+  const gitStale = useRef(false);
+  const projectsOpenRef = useRef(projectsOpen);
+  projectsOpenRef.current = projectsOpen;
   useEffect(() => {
-    loadGitLabels.current(false);
-  }, [gitRows]);
-  const gitRefresh = useSyncExternalStore(subscribeFileRefresh, fileRefreshRevision, fileRefreshRevision);
-  const seenGitRefresh = useRef(gitRefresh);
-  useEffect(() => {
-    if (gitRefresh === seenGitRefresh.current) return;
-    seenGitRefresh.current = gitRefresh;
-    loadGitLabels.current(true);
-  }, [gitRefresh]);
+    const stale = projectsOpen && gitStale.current;
+    if (stale) gitStale.current = false;
+    loadGitLabels.current(stale);
+  }, [gitRows, projectsOpen]);
+  // Only the project folders pass this on to their icons. The thread list is not rendered for it.
+  const gitRefresh = useSyncExternalStore(
+    subscribeFileRefresh,
+    projectsOpen ? fileRefreshRevision : noRefresh,
+    noRefresh,
+  );
 
   const worktreePaths = allProjectGroups
     .filter((group: { remote?: boolean; server?: unknown }) => !group.remote && !group.server)
@@ -326,7 +331,16 @@ export function ProjectsNav({
   };
   useEffect(() => {
     loadWorktrees.current();
-  }, [worktreePaths, gitRefresh]);
+  }, [worktreePaths]);
+  useEffect(
+    () =>
+      subscribeFileRefresh(() => {
+        if (projectsOpenRef.current) loadGitLabels.current(true);
+        else gitStale.current = true;
+        loadWorktrees.current();
+      }),
+    [],
+  );
 
   const worktreeChatPaths = Object.values(worktreesByRepo)
     .flatMap((list) => list.filter((row) => !row.main && !row.bare).map((row) => row.path))
@@ -841,7 +855,7 @@ export function ProjectsNav({
           <ActivityDock
             items={visibleActivity}
             activeId={activeId}
-            runningPreview={(id) => conversationActivityLabel(runningTurns[id]?.activity)}
+            runningTurns={runningTurns}
             runningStartedAt={(id) => runningTurns[id]?.startedAt ?? 0}
             onOpen={(path, id) => void openSidebarChat(path, id)}
           />
@@ -856,9 +870,9 @@ export function ProjectsNav({
           >
             <Symbol name="chart.xyaxis.line" className="size-5 shrink-0" />
             <span>Usage</span>
-            <UsageTeaser refresh={usageTick} hover={usageHover} />
+            <LiveUsageTeaser hover={usageHover} />
           </button>
-          <AccountUsageRow refresh={usageTick} />
+          <LiveAccountUsage />
           <UpdateNotice />
           <PortsPill />
         </div>
@@ -983,4 +997,14 @@ function DockIcon({
       </span>
     </button>
   );
+}
+
+const noRefresh = () => 0;
+
+function LiveUsageTeaser({ hover }: { hover: boolean }) {
+  return <UsageTeaser refresh={useUsageTick()} hover={hover} />;
+}
+
+function LiveAccountUsage() {
+  return <AccountUsageRow refresh={useUsageTick()} />;
 }

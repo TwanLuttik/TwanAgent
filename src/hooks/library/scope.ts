@@ -31,7 +31,6 @@ export type LibraryDeps = {
   runningTurns: Record<string, RunningTurn>;
   pendingClosePath: string | null;
   dirtyFiles: Record<string, boolean>;
-  usageByChat: Record<string, ChatUsage>;
   compactionByChat: Record<string, { summary: string; through: number }>;
   setCompactionByChat: Update<Record<string, { summary: string; through: number }>>;
   model: string;

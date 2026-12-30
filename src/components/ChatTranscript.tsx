@@ -3,7 +3,7 @@ import type { ThoughtSource } from "../lib/live-stream";
 import { shareTranscriptTurns, thoughtLayout } from "../lib/transcript";
 import { letteredChoice, type LetteredChoice } from "../lib/lettered-choice";
 import { loadDesignV2, subscribePrefs } from "../lib/prefs";
-import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatMarkdown, PlainLinks } from "./ChatMarkdown";
 import { OptionSelector } from "./OptionSelector";
 import { FilePathTip, PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
@@ -171,7 +171,9 @@ function MentionText({ text, projects }: { text: string; projects: MentionProjec
     part.project ? (
       <ProjectToken key={index} token={part.text} project={part.project} />
     ) : (
-      <span key={index}>{part.text}</span>
+      <span key={index}>
+        <PlainLinks text={part.text} />
+      </span>
     ),
   );
 }

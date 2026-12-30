@@ -1416,47 +1416,68 @@ html[data-theme-mode="light"] .running-notch::after {
   border-radius: 999px;
 }
 
-@keyframes sidebar-grid-cell {
-  0%,
-  100% {
-    opacity: 0.18;
-    transform: scale(0.72);
-  }
-  4% {
-    opacity: 0.55;
-    transform: scale(0.86);
-  }
-  8% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  19% {
-    opacity: 0.55;
-    transform: scale(0.9);
-  }
-  30% {
-    opacity: 0.32;
-    transform: scale(0.8);
-  }
-  41% {
-    opacity: 0.22;
-    transform: scale(0.74);
-  }
-  52% {
-    opacity: 0.18;
-    transform: scale(0.72);
+/* GridLoader: a strip of 36 frames (GRID_FRAMES), moved one frame at a time. */
+@keyframes grid-loader {
+  to {
+    transform: translateX(-100%);
   }
 }
 
-.sidebar-grid-cell {
-  animation: sidebar-grid-cell 1.26s linear infinite;
+.grid-loader {
+  background-image: var(--grid-moving);
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  animation: grid-loader 1.26s steps(36) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-grid-cell {
+  .grid-loader {
+    background-image: var(--grid-still);
+    background-size: calc(100% / 36) 100%;
     animation: none;
-    opacity: 0.75;
-    transform: none;
+  }
+}
+
+/* RiseSwap: one live label replaces another. Plain CSS keeps it off the main thread. */
+.rise-in {
+  animation: rise-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rise-out {
+  animation: rise-out 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  pointer-events: none;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rise-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise-in {
+    animation: none;
+  }
+
+  .rise-out {
+    display: none;
+    animation: none;
   }
 }
 

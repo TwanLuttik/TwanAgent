@@ -1,8 +1,8 @@
-import { Prec, type Extension } from "@codemirror/state";
+import { Prec, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { langs } from "@uiw/codemirror-extensions-langs";
-import CodeMirror from "@uiw/react-codemirror";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import CodeMirror, { ExternalChange, type BasicSetupOptions, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { popoverClass } from "./ui/styles";
 import {
@@ -23,6 +23,15 @@ import { userSkillRel } from "../lib/skill";
 import { addedFileDiff, deletedFileDiff, gutterMarksFromDiff, parseGitDiff, type GutterMark } from "../lib/git-diff";
 import { gitChangeGutter } from "../lib/editor-git-gutter";
 import { editorLineWrapping, editorTheme } from "../lib/editor-theme";
+import {
+  bufferIsDirty,
+  buffersAfterRefresh,
+  buffersWithRead,
+  editorText,
+  minimalChange,
+  sameMarks,
+  type EditorBuffer as Buffer,
+} from "../lib/editor-buffer";
 import { loadWrapLines, subscribePrefs } from "../lib/prefs";
 import { normalizeGitPath } from "../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../lib/file-structure";
@@ -34,22 +43,16 @@ import { Media, type MediaMeta } from "./Media";
 import { GitDiffView } from "./GitDiffView";
 import { Symbol } from "./Symbol";
 
-type Buffer = {
-  path: string;
-  original: string;
-  draft: string;
-  error: string | null;
+// CodeMirror reconfigures whenever one of these props changes identity, so all of them stay stable.
+const BASIC_SETUP: BasicSetupOptions = {
+  lineNumbers: true,
+  foldGutter: true,
+  highlightActiveLine: true,
+  autocompletion: true,
+  tabSize: 2,
 };
 
-export function Editor({
-  workspace,
-  path,
-  markdownView = null,
-  fileView = "edit",
-  onMarkdownView,
-  onDirty,
-  onSendToChat,
-}: {
+type EditorProps = {
   workspace: string;
   path: string;
   markdownView?: MarkdownOpenMode | null;
@@ -57,7 +60,29 @@ export function Editor({
   onMarkdownView?: (mode: MarkdownOpenMode) => void;
   onDirty?: (path: string, dirty: boolean) => void;
   onSendToChat?: (snippet: string) => void;
-}) {
+};
+
+/** A streaming reply redraws the window many times a second. The open file sits those out. */
+export function Editor({ onMarkdownView, onDirty, onSendToChat, ...rest }: EditorProps) {
+  const latest = useRef({ onMarkdownView, onDirty, onSendToChat });
+  useLayoutEffect(() => {
+    latest.current = { onMarkdownView, onDirty, onSendToChat };
+  });
+  const showMarkdown = useCallback((mode: MarkdownOpenMode) => latest.current.onMarkdownView?.(mode), []);
+  const markDirty = useCallback((path: string, dirty: boolean) => latest.current.onDirty?.(path, dirty), []);
+  const sendToChat = useCallback((snippet: string) => latest.current.onSendToChat?.(snippet), []);
+  return <OpenEditor {...rest} onMarkdownView={showMarkdown} onDirty={markDirty} onSendToChat={sendToChat} />;
+}
+
+const OpenEditor = memo(function OpenEditor({
+  workspace,
+  path,
+  markdownView = null,
+  fileView = "edit",
+  onMarkdownView,
+  onDirty,
+  onSendToChat,
+}: EditorProps) {
   const [buffers, setBuffers] = useState<Record<string, Buffer>>({});
   const [saving, setSaving] = useState(false);
   const [mediaMeta, setMediaMeta] = useState<MediaMeta | null>(null);
@@ -68,45 +93,66 @@ export function Editor({
   const tick = useSyncExternalStore(subscribeFileRefresh, fileRefreshRevision, fileRefreshRevision);
   const seenRefresh = useRef(tick);
   const buf = buffers[path];
-  const dirty = Boolean(buf && buf.draft !== buf.original && !buf.error);
+  const dirty = Boolean(buf && bufferIsDirty(buf) && !buf.error);
   const media = mediaKindForPath(path);
   const mode = useThemeMode();
   const wrapLines = useWrapLines();
 
   const buffersRef = useRef(buffers);
   buffersRef.current = buffers;
+  const editorRef = useRef<ReactCodeMirrorRef>(null);
+  const openPath = useRef(path);
+  openPath.current = path;
+  // Only the newest read of a file may land. Saving also outdates a read still on its way.
+  const reads = useRef(new Map<string, object>());
 
   const load = useCallback(
     async (file: string, force = false) => {
       if (mediaKindForPath(file) || isAllDiffPath(file)) return;
       const existing = buffersRef.current[file];
-      if (existing && existing.draft !== existing.original) return;
+      if (existing && bufferIsDirty(existing)) return;
       if (existing && !force && !existing.error) return;
+      const read = {};
+      reads.current.set(file, read);
+      const current = () => reads.current.get(file) === read;
       try {
         const text = await readEditorFile(workspace, file);
-        setBuffers((prev) => {
-          const cur = prev[file];
-          if (cur && cur.draft !== cur.original) return prev;
-          return { ...prev, [file]: { path: file, original: text, draft: text, error: null } };
-        });
+        if (!current()) return;
+        reads.current.delete(file);
+        const shown = buffersRef.current[file];
+        const view = editorRef.current?.view;
+        if (view && shown && file === openPath.current && shown.draft !== text && !bufferIsDirty(shown)) {
+          const doc = view.state.doc.toString();
+          const before = editorText(shown.draft);
+          const after = editorText(text);
+          if (doc === before && doc !== after) {
+            view.dispatch({
+              changes: minimalChange(doc, after),
+              annotations: [ExternalChange.of(true), Transaction.addToHistory.of(false)],
+            });
+          }
+        }
+        setBuffers((prev) => buffersWithRead(prev, file, { text }));
       } catch (e) {
-        setBuffers((prev) => {
-          const cur = prev[file];
-          if (cur && cur.draft !== cur.original) return prev;
-          return { ...prev, [file]: { path: file, original: "", draft: "", error: String(e) } };
-        });
+        if (current()) setBuffers((prev) => buffersWithRead(prev, file, { error: String(e) }));
+      } finally {
+        if (current()) reads.current.delete(file);
       }
     },
     [workspace],
   );
 
+  const loadedWorkspace = useRef(workspace);
   useEffect(() => {
-    setBuffers({});
-  }, [workspace]);
-
-  useEffect(() => {
+    if (loadedWorkspace.current !== workspace) {
+      loadedWorkspace.current = workspace;
+      reads.current.clear();
+      buffersRef.current = {};
+      setBuffers({});
+      setGutterMarks(new Map());
+    }
     if (path) void load(path);
-  }, [path, load]);
+  }, [workspace, path, load]);
 
   useEffect(() => {
     setSelectionTip(null);
@@ -124,15 +170,11 @@ export function Editor({
   useEffect(() => {
     if (tick === seenRefresh.current) return;
     seenRefresh.current = tick;
-    // A branch switch or discard rewrote the worktree. Drop clean buffers so the
-    // next open reads disk. A dirty buffer is the user's unsaved edit.
-    setBuffers((prev) => {
-      const next: Record<string, Buffer> = {};
-      for (const [file, buffer] of Object.entries(prev)) {
-        if (buffer.draft !== buffer.original) next[file] = buffer;
-      }
-      return next;
-    });
+    // Files on disk may have changed, from a running chat or a branch switch.
+    setBuffers((prev) => buffersAfterRefresh(prev, path));
+    for (const file of reads.current.keys()) {
+      if (file !== path) reads.current.delete(file);
+    }
     if (path) void load(path, true);
   }, [tick, path, load]);
 
@@ -182,9 +224,10 @@ export function Editor({
             }
           }
         }
-        if (!cancelled) setGutterMarks(gutterMarksFromDiff(parseGitDiff(text)));
+        const next = gutterMarksFromDiff(parseGitDiff(text));
+        if (!cancelled) setGutterMarks((prev) => (sameMarks(prev, next) ? prev : next));
       } catch {
-        if (!cancelled) setGutterMarks(new Map());
+        if (!cancelled) setGutterMarks((prev) => (prev.size === 0 ? prev : new Map()));
       }
     })();
     return () => {
@@ -198,6 +241,7 @@ export function Editor({
     setSaving(true);
     try {
       await writeEditorFile(workspace, path, current.draft);
+      reads.current.delete(path);
       setBuffers((prev) => ({
         ...prev,
         [path]: { ...current, original: current.draft, error: null },
@@ -212,8 +256,12 @@ export function Editor({
     }
   }, [path, workspace]);
 
+  // Rebuilding a language or theme reparses and repaints the file, so each keeps its own memo.
+  const lang = useMemo(() => languageExtension(path), [path]);
+  const theme = useMemo(() => editorTheme(mode), [mode]);
+  const gutter = useMemo(() => gitChangeGutter(gutterMarks), [gutterMarks]);
+
   const extensions = useMemo(() => {
-    const lang = languageExtension(path);
     const saveKey = Prec.highest(
       keymap.of([
         {
@@ -253,20 +301,25 @@ export function Editor({
     });
     return [
       ...(lang ? [lang] : []),
-      editorTheme(mode),
+      theme,
       ...(wrapLines ? [editorLineWrapping()] : []),
-      gitChangeGutter(gutterMarks),
+      gutter,
       saveKey,
       selection,
     ];
-  }, [path, mode, save, gutterMarks, wrapLines]);
+  }, [path, lang, theme, save, gutter, wrapLines]);
 
-  function setDraft(draft: string) {
-    const current = buffersRef.current[path];
-    if (!current) return;
-    setBuffers((prev) => ({ ...prev, [path]: { ...current, draft } }));
-  }
+  const setDraft = useCallback(
+    (draft: string) => {
+      const current = buffersRef.current[path];
+      if (!current) return;
+      setBuffers((prev) => (prev[path] ? { ...prev, [path]: { ...prev[path], draft } } : prev));
+    },
+    [path],
+  );
 
+  const draftText = buf?.draft ?? "";
+  const shownText = useMemo(() => editorText(draftText), [draftText]);
   const showChrome = editorChromeVisible(fileView, markdownView, Boolean(media), dirty, saving);
 
   return (
@@ -287,7 +340,7 @@ export function Editor({
       {fileView === "diff" ? (
         <GitDiffView workspace={workspace} path={path} />
       ) : media ? (
-        <Media workspace={workspace} path={path} kind={media} onMeta={setMediaMeta} />
+        <Media key={`${workspace}\n${path}`} workspace={workspace} path={path} kind={media} onMeta={setMediaMeta} />
       ) : buf?.error ? (
         <div className="min-h-0 flex-1 overflow-auto px-4 py-3 text-[13px] text-err">{buf.error}</div>
       ) : buf && markdownView === "viewer" ? (
@@ -303,16 +356,11 @@ export function Editor({
       ) : buf ? (
         <div className="min-h-0 min-w-0 flex-1 [&_.cm-theme]:h-full [&_.cm-editor]:h-full">
           <CodeMirror
-            value={buf.draft}
+            ref={editorRef}
+            value={shownText}
             height="100%"
             theme="none"
-            basicSetup={{
-              lineNumbers: true,
-              foldGutter: true,
-              highlightActiveLine: true,
-              autocompletion: true,
-              tabSize: 2,
-            }}
+            basicSetup={BASIC_SETUP}
             extensions={extensions}
             onChange={setDraft}
             className="h-full"
@@ -352,7 +400,7 @@ export function Editor({
       </div>
     </div>
   );
-}
+});
 
 /** Save, preview, and the diff note. File names already sit in the top tabs. */
 function editorChromeVisible(

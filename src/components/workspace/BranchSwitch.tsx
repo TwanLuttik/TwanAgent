@@ -3,6 +3,8 @@ import type { GitWorktree } from "../../lib/tauri";
 import { MenuItem, MenuLabel, MenuSeparator } from "../ContextMenu";
 import { Symbol } from "../Symbol";
 import { PopChoice, PopMenu } from "../composer/PopMenu";
+import { controlTransition, focusRing } from "../ui/styles";
+import { gitFieldClass } from "./gitBits";
 
 export function BranchSwitch({
   current,
@@ -10,28 +12,27 @@ export function BranchSwitch({
   switching,
   onSwitch,
   upstream,
-  ahead,
-  behind,
   workspace,
   worktrees,
   busy,
   onOpenWorktree,
   onCreateWorktree,
   onRemoveWorktree,
+  onNewBranch,
 }: {
   current: string | null;
   names: string[];
   switching: boolean;
   onSwitch: (name: string) => void;
   upstream: string | null;
-  ahead: number;
-  behind: number;
   workspace: string;
   worktrees: GitWorktree[];
   busy: boolean;
   onOpenWorktree: (path: string) => void;
   onCreateWorktree: (branch: string) => void;
   onRemoveWorktree: (path: string) => void;
+  /** Left out where a branch cannot be made. */
+  onNewBranch?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState(false);
@@ -49,6 +50,7 @@ export function BranchSwitch({
     worktrees.map((row) => (row.detached ? "" : row.branch || "")).filter(Boolean),
   );
   const otherBranches = names.filter((name) => name !== current && !checkedOut.has(name));
+  const hint = here?.path || (current ? `Branch ${current}` : label);
 
   useEffect(() => {
     if (naming) field.current?.focus();
@@ -75,22 +77,20 @@ export function BranchSwitch({
         disabled={!canOpen}
         aria-haspopup="menu"
         aria-expanded={open}
-        title={here?.path || (current ? `Branch ${current}` : label)}
+        title={upstream ? `${hint}\nTracks ${upstream}` : hint}
         onClick={() => {
           if (open) close();
           else setOpen(true);
         }}
-        className={`flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-[12px] hover:bg-wash disabled:opacity-50 ${
-          open ? "bg-wash text-ink" : "text-ink"
+        className={`flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-[8px] px-2 text-left text-ink hover:bg-wash disabled:cursor-default disabled:text-muted disabled:hover:bg-transparent ${controlTransition} ${focusRing} ${
+          open ? "bg-wash" : ""
         }`}
       >
-        <Symbol name="arrow.triangle.branch" className="size-3.5 shrink-0 text-muted" />
-        <span className="min-w-0 flex-1 truncate">{switching ? "Switching…" : label}</span>
-        {ahead > 0 ? <span className="shrink-0 text-[10px] font-medium text-ok">↑{ahead}</span> : null}
-        {behind > 0 ? <span className="shrink-0 text-[10px] font-medium text-warn">↓{behind}</span> : null}
-        {canOpen ? <Symbol name="chevron.down" className={`size-2.5 shrink-0 text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`} /> : null}
+        <Symbol name="arrow.triangle.branch" className="size-3.5 text-muted" />
+        <span className="min-w-0 truncate text-[13px] font-medium">{switching ? "Switching…" : label}</span>
+        {canOpen ? <Symbol name="chevron.down" className={`size-3 text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`} /> : null}
       </button>
-      <PopMenu open={open} anchor={button} label="Branches and worktrees" width="anchor" onClose={close}>
+      <PopMenu open={open} anchor={button} label="Branches and worktrees" placement="below" width={240} onClose={close}>
         <div className="max-h-72 overflow-auto">
           {worktrees.length ? (
             <>
@@ -98,28 +98,32 @@ export function BranchSwitch({
               {worktrees.map((row) => {
                 const selected = sameGitPath(row.path, workspace);
                 const name = row.detached ? "detached" : row.branch || folderName(row.path);
+                const note = row.main ? "main" : folderName(row.path);
+                const removable = !row.main && !selected;
                 return (
                   <div key={row.path} className="group/wt relative">
-                    <PopChoice
-                      label={name}
-                      meta={row.main ? "main" : folderName(row.path)}
-                      icon="arrow.triangle.branch"
-                      title={row.path}
-                      selected={selected}
-                      onPick={() => {
-                        if (selected) return;
-                        close();
-                        onOpenWorktree(row.path);
-                      }}
-                    />
-                    {!row.main && !selected ? (
+                    {/* The remove button takes the place of the note on the right. */}
+                    <div className={removable ? "group-hover/wt:[&_span.shrink-0]:invisible" : ""}>
+                      <PopChoice
+                        label={name}
+                        meta={note === name ? undefined : note}
+                        icon="arrow.triangle.branch"
+                        title={row.path}
+                        selected={selected}
+                        onPick={() => {
+                          close();
+                          if (!selected) onOpenWorktree(row.path);
+                        }}
+                      />
+                    </div>
+                    {removable ? (
                       <button
                         type="button"
                         aria-label={`Remove worktree ${name}`}
                         title="Remove worktree"
                         disabled={busy}
                         onClick={() => onRemoveWorktree(row.path)}
-                        className="absolute top-1 right-1 z-10 flex size-5 items-center justify-center rounded text-muted opacity-0 hover:bg-wash-strong hover:text-err group-hover/wt:opacity-100 disabled:opacity-40"
+                        className="absolute top-0.5 right-1 z-10 flex size-6 items-center justify-center rounded-[6px] text-muted opacity-0 hover:bg-wash-strong hover:text-err group-hover/wt:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
                       >
                         <Symbol name="xmark" className="size-3" />
                       </button>
@@ -141,7 +145,7 @@ export function BranchSwitch({
                   }}
                 >
                   <Symbol name="arrow.triangle.branch" className="size-3.5 shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate" title={upstream && name === current ? upstream : undefined}>
+                  <span className="min-w-0 flex-1 truncate text-[12px]" title={name}>
                     {name}
                   </span>
                 </MenuItem>
@@ -154,32 +158,49 @@ export function BranchSwitch({
         </div>
         <MenuSeparator />
         {naming ? (
-          <input
-            ref={field}
-            value={draft}
-            aria-label="New worktree name"
-            placeholder="feat/name"
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.stopPropagation();
-                createWorktree();
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                setNaming(false);
-                setDraft("");
-              }
-            }}
-            className="h-7 w-full rounded-[5px] bg-transparent px-2 text-[13px] text-ink outline-none placeholder:text-muted"
-          />
+          <div className="text-[12px]">
+            <input
+              ref={field}
+              value={draft}
+              aria-label="New worktree name"
+              placeholder="feat/name"
+              spellCheck={false}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  createWorktree();
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setNaming(false);
+                  setDraft("");
+                }
+              }}
+              className={gitFieldClass}
+            />
+          </div>
         ) : (
-          <MenuItem disabled={busy} onClick={() => setNaming(true)}>
-            <Symbol name="plus" className="size-3.5 shrink-0 text-accent" />
-            <span className="min-w-0 flex-1 truncate">New worktree</span>
-          </MenuItem>
+          <>
+            {onNewBranch ? (
+              <MenuItem
+                disabled={busy}
+                onClick={() => {
+                  close();
+                  onNewBranch();
+                }}
+              >
+                <Symbol name="plus" className="size-3.5 shrink-0 text-muted" />
+                <span className="min-w-0 flex-1 truncate text-[12px]">New branch</span>
+              </MenuItem>
+            ) : null}
+            <MenuItem disabled={busy} onClick={() => setNaming(true)}>
+              <Symbol name="plus" className="size-3.5 shrink-0 text-muted" />
+              <span className="min-w-0 flex-1 truncate text-[12px]">New worktree</span>
+            </MenuItem>
+          </>
         )}
       </PopMenu>
     </div>

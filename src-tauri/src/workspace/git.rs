@@ -1180,9 +1180,17 @@ pub fn parse_git_log(text: &str) -> Vec<GitCommit> {
 
 pub fn git_show(target: &GitTarget, hash: &str) -> Result<String> {
     let hash = sanitize_revision(hash)?;
+    // The revision goes before `--`. After it git reads the hash as a path and prints nothing.
     git_output(
         target,
-        &["show", "--no-color", "--format=fuller", "--", &hash],
+        &[
+            "show",
+            "--no-color",
+            "--no-ext-diff",
+            "--format=fuller",
+            &hash,
+            "--",
+        ],
     )
 }
 
@@ -2064,6 +2072,18 @@ abc1234\trefs/pull/4/merge
         let err = git_pull_request_checkout(&local(dir.path()), 4).unwrap_err();
         assert!(err.to_string().contains("GitHub"));
         assert!(git_pull_requests(&local(dir.path())).unwrap().is_empty());
+    }
+
+    #[test]
+    fn git_show_returns_the_commit_and_its_diff() {
+        let dir = temp_ws();
+        init_repo(dir.path());
+        let target = local(dir.path());
+        let head = git_log(&target, 1).unwrap();
+        let shown = git_show(&target, &head[0].hash).unwrap();
+        assert!(shown.starts_with(&format!("commit {}", head[0].hash)));
+        assert!(shown.contains("diff --git a/README.md b/README.md"));
+        assert!(git_show(&target, "--output=x").is_err());
     }
 
     fn owned_repo(dir: &tempfile::TempDir) -> (PathBuf, GitTarget) {

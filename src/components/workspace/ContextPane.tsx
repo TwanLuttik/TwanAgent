@@ -14,6 +14,7 @@ import { contextInspect, usageForConversation } from "../../lib/tauri";
 import { systemPrompt } from "../../lib/turn-prompt";
 import { useElementWidth } from "../../hooks/useElementWidth";
 import { useMain } from "../../views/main/context";
+import { useChatUsage } from "../../hooks/useLiveTurns";
 
 const PART_COLOR: Record<string, string> = {
   thinking: "#e0b15a",
@@ -103,7 +104,6 @@ export function ContextPane({ active }: { active: boolean }) {
     planMode,
     remoteWorkspace,
     skills,
-    usageByChat,
     workspace,
   } = useMain();
   const [raw, setRaw] = useState(false);
@@ -112,7 +112,7 @@ export function ContextPane({ active }: { active: boolean }) {
   const [panel, setPanel] = useState<ContextPanelModel | null>(null);
   const [tip, setTip] = useState<Tip | null>(null);
   const messageCount = Array.isArray(messages) ? messages.length : 0;
-  const live = usageByChat?.[activeId] ?? null;
+  const live = useChatUsage(activeId) ?? null;
   const livePrompt = live?.promptTokens ?? 0;
   const liveCache = live?.cacheReadTokens ?? 0;
   const system = useMemo(() => {

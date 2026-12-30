@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { githubPieces, type GithubPiece } from "../lib/github-comment";
-import * as api from "../lib/tauri";
-import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatMarkdown, useOpenLink } from "./ChatMarkdown";
 import { Symbol } from "./Symbol";
 
 function themeIsDark(): boolean {
@@ -21,12 +20,20 @@ function useDarkTheme(): boolean {
 }
 
 /** GitHub comment or description. Bot HTML, such as a Vercel update, becomes text, tables, and images. */
-export function GithubComment({ text }: { text: string }) {
+export function GithubComment({ text, page }: { text: string; page?: string }) {
   const dark = useDarkTheme();
-  const pieces = useMemo(() => githubPieces(text, dark), [text, dark]);
+  const base = page || undefined;
+  const pieces = useMemo(() => githubPieces(text, dark, base), [text, dark, base]);
   if (pieces.length === 0) return null;
-  return <GithubPieces pieces={pieces} />;
+  return (
+    <PageContext value={base}>
+      <GithubPieces pieces={pieces} />
+    </PageContext>
+  );
 }
+
+/** The GitHub page these pieces come from. Relative links start there. */
+const PageContext = createContext<string | undefined>(undefined);
 
 function GithubPieces({ pieces }: { pieces: GithubPiece[] }) {
   return (
@@ -39,7 +46,8 @@ function GithubPieces({ pieces }: { pieces: GithubPiece[] }) {
 }
 
 function GithubPieceView({ piece }: { piece: GithubPiece }) {
-  if (piece.type === "markdown") return <ChatMarkdown text={piece.text} />;
+  const page = useContext(PageContext);
+  if (piece.type === "markdown") return <ChatMarkdown text={piece.text} base={page} />;
   if (piece.type === "image") return <CommentImage piece={piece} />;
   return (
     <DetailsBlock open={piece.open} summary={piece.summary}>
@@ -65,6 +73,7 @@ function DetailsBlock({ open, summary, children }: { open: boolean; summary: str
 }
 
 function CommentImage({ piece }: { piece: Extract<GithubPiece, { type: "image" }> }) {
+  const openLink = useOpenLink();
   const image = (
     <img
       src={piece.src}
@@ -85,7 +94,7 @@ function CommentImage({ piece }: { piece: Extract<GithubPiece, { type: "image" }
       className="inline-flex"
       onClick={(event) => {
         event.preventDefault();
-        void api.openUrl(piece.href!);
+        openLink(piece.href!);
       }}
     >
       {image}

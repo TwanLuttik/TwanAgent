@@ -1,12 +1,22 @@
+import { memo, useMemo, useRef } from "react";
+import { cn } from "../../lib/cn";
+import { sameData } from "../../lib/keep-same";
 import { gitLineStats, type GitChangeTreeNode } from "../../lib/core";
+import { gitTreeChanges, hasUnstagedWork, stageState } from "../../lib/git-pane";
 import type { GitChange } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
-import { GitLineStats, statusMark, statusTone } from "./gitBits";
+import { controlTransition, focusRing } from "../ui/styles";
+import { GitIconButton, GitLineStats, GitPathLabel, GitStatus, StageCheck } from "./gitBits";
 
-export function changeLabel(row: GitChange): string {
-  if (row.original && row.original !== row.path) return `${row.original} → ${row.path}`;
-  return row.path;
-}
+export type ChangeActions = {
+  busy: boolean;
+  onOpen: (row: GitChange, mode?: "preview" | "pin") => void;
+  onStage: (paths: string[]) => void;
+  onUnstage: (paths: string[]) => void;
+  onDiscard: (paths: string[]) => void;
+};
+
+const ROW = cn("flex h-7 w-full items-center rounded-[6px] px-1 text-left", controlTransition);
 
 export function ChangeTree({
   node,
@@ -14,48 +24,51 @@ export function ChangeTree({
   selected,
   collapsed,
   onToggle,
-  onOpen,
-  onStage,
-  onUnstage,
-  onDiscard,
+  actions,
 }: {
   node: GitChangeTreeNode<GitChange>;
   depth: number;
   selected: string | null;
   collapsed: Record<string, boolean>;
   onToggle: (path: string) => void;
-  onOpen: (row: GitChange, mode?: "preview" | "pin") => void;
-  onStage: (paths: string[]) => void;
-  onUnstage: (paths: string[]) => void;
-  onDiscard: (paths: string[]) => void;
+  actions: ChangeActions;
 }) {
+  const indent = 6 + depth * 12;
   if (node.kind === "file") {
     return (
-      <ChangeFileRow
-        row={node.change}
-        label={node.name}
-        selected={selected === node.change.path}
-        pad={8 + depth * 12}
-        onOpen={onOpen}
-        onStage={onStage}
-        onUnstage={onUnstage}
-        onDiscard={onDiscard}
-      />
+      <ChangeFileRow row={node.change} selected={selected === node.change.path} indent={indent + 20} tree actions={actions} />
     );
   }
 
   const open = !collapsed[node.path];
+  const inside = gitTreeChanges(node);
+  const state = stageState(inside);
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => onToggle(node.path)}
-        className="flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[12px] text-muted select-none hover:bg-wash hover:text-ink"
-        style={{ paddingLeft: 8 + depth * 12 }}
-      >
-        <Symbol name={open ? "chevron.down" : "chevron.right"} className="size-2.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{node.name}</span>
-      </button>
+      <div className={cn(ROW, "hover:bg-wash")}>
+        <StageCheck
+          state={state}
+          label={`Stage ${node.path}`}
+          title={state === "all" ? "Unstage folder" : "Stage folder"}
+          disabled={actions.busy}
+          onToggle={() => {
+            if (state === "all") actions.onUnstage(inside.map((row) => row.path));
+            else actions.onStage(inside.filter(hasUnstagedWork).map((row) => row.path));
+          }}
+        />
+        <button
+          type="button"
+          aria-expanded={open}
+          title={node.path}
+          onClick={() => onToggle(node.path)}
+          className={cn("flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-[6px] pr-1 text-left text-muted hover:text-ink", focusRing)}
+          style={{ paddingLeft: indent }}
+        >
+          <Symbol name="chevron.right" className={cn("mx-px size-3 transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
+          <span className="min-w-0 flex-1 truncate pl-0.5 text-[13px]">{node.name}</span>
+          {open ? null : <span className="text-[11px] tabular-nums">{inside.length}</span>}
+        </button>
+      </div>
       {open
         ? node.children.map((child) => (
             <ChangeTree
@@ -65,10 +78,7 @@ export function ChangeTree({
               selected={selected}
               collapsed={collapsed}
               onToggle={onToggle}
-              onOpen={onOpen}
-              onStage={onStage}
-              onUnstage={onUnstage}
-              onDiscard={onDiscard}
+              actions={actions}
             />
           ))
         : null}
@@ -76,69 +86,83 @@ export function ChangeTree({
   );
 }
 
-export function ChangeFileRow({
-  row,
-  label,
-  selected,
-  pad,
-  onOpen,
-  onStage,
-  onUnstage,
-  onDiscard,
-}: {
+type RowProps = {
   row: GitChange;
-  label: string;
   selected: boolean;
-  pad: number;
-  onOpen: (row: GitChange, mode?: "preview" | "pin") => void;
-  onStage: (paths: string[]) => void;
-  onUnstage: (paths: string[]) => void;
-  onDiscard: (paths: string[]) => void;
-}) {
+  indent?: number;
+  tree?: boolean;
+  actions: ChangeActions;
+};
+
+/** Handlers that forward to whatever was passed last, so rows keep one object. */
+export function useSteadyActions(actions: ChangeActions): ChangeActions {
+  const latest = useRef(actions);
+  latest.current = actions;
+  const { busy } = actions;
+  return useMemo(
+    () => ({
+      busy,
+      onOpen: (row, mode) => latest.current.onOpen(row, mode),
+      onStage: (paths) => latest.current.onStage(paths),
+      onUnstage: (paths) => latest.current.onUnstage(paths),
+      onDiscard: (paths) => latest.current.onDiscard(paths),
+    }),
+    [busy],
+  );
+}
+
+function sameRow(a: RowProps, b: RowProps): boolean {
   return (
-    <div
-      className={`group/change relative flex w-full items-center rounded-md py-1 pr-2 text-left text-[13px] select-none ${
-        selected ? "bg-wash" : "hover:bg-wash"
-      }`}
-      style={{ paddingLeft: pad }}
-    >
+    a.selected === b.selected &&
+    a.indent === b.indent &&
+    a.tree === b.tree &&
+    a.actions === b.actions &&
+    sameData(a.row, b.row)
+  );
+}
+
+/** A refresh usually touches one file. The other rows stay as they are. */
+export const ChangeFileRow = memo(function ChangeFileRow({ row, selected, indent = 6, tree = false, actions }: RowProps) {
+  const state = stageState([row]);
+  return (
+    <div className={cn(ROW, "group/change", selected ? "bg-wash-strong" : "hover:bg-wash")}>
+      <StageCheck
+        state={state}
+        label={`Stage ${row.path}`}
+        title={state === "all" ? "Unstage" : state === "some" ? "Stage the rest of this file" : "Stage"}
+        disabled={actions.busy}
+        onToggle={() => (state === "all" ? actions.onUnstage([row.path]) : actions.onStage([row.path]))}
+      />
       <button
         type="button"
-        onClick={() => onOpen(row, "preview")}
-        onDoubleClick={() => onOpen(row, "pin")}
-        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        aria-current={selected || undefined}
+        title={row.original && row.original !== row.path ? `${row.original} → ${row.path}` : row.path}
+        onClick={() => actions.onOpen(row, "preview")}
+        onDoubleClick={() => actions.onOpen(row, "pin")}
+        className={cn("flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[6px] pr-1.5 text-left", focusRing)}
+        style={{ paddingLeft: indent }}
       >
-        <span className={`w-3 shrink-0 text-center text-[11px] font-medium ${statusTone(row.status)}`}>{statusMark(row.status)}</span>
-        <span className="min-w-0 flex-1 truncate text-ink" title={row.original ? `${row.original} → ${row.path}` : row.path}>
-          {label}
-        </span>
-        {row.staged ? <span className="shrink-0 text-[11px] text-accent">staged</span> : null}
-        <span className="transition-opacity group-hover/change:opacity-0">
-          <GitLineStats {...gitLineStats(row)} />
+        <GitPathLabel path={row.path} folder={!tree} deleted={row.status === "deleted"} />
+        {/* On hover or keyboard focus the counts make way for Discard. */}
+        <span className="flex group-hover/change:hidden group-has-[:focus-visible]/change:hidden @max-[15rem]:hidden">
+          <GitLineStats {...gitLineStats(row)} compact />
         </span>
       </button>
-      <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center group-hover/change:flex">
-        <button
-          type="button"
-          title={row.staged && !row.unstaged ? "Unstage" : "Stage"}
-          aria-label={row.staged && !row.unstaged ? "Unstage" : "Stage"}
-          onClick={() => (row.staged && !row.unstaged ? onUnstage([row.path]) : onStage([row.path]))}
-          className="flex size-5 items-center justify-center rounded text-muted hover:bg-wash-strong hover:text-ink"
-        >
-          <Symbol name={row.staged && !row.unstaged ? "xmark" : "plus"} className="size-3" />
-        </button>
-        <button
-          type="button"
-          title="Discard"
-          aria-label="Discard"
-          onClick={() => {
-            if (window.confirm(`Discard changes in ${row.path}?`)) onDiscard([row.path]);
-          }}
-          className="flex size-5 items-center justify-center rounded text-muted hover:bg-wash-strong hover:text-err"
-        >
-          <Symbol name="arrow.2.circlepath" className="size-3" />
-        </button>
+      <GitIconButton
+        small
+        danger
+        label={`Discard changes in ${row.path}`}
+        title="Discard changes"
+        icon="git.discard"
+        disabled={actions.busy}
+        className="hidden! group-hover/change:flex! group-has-[:focus-visible]/change:flex!"
+        onClick={() => {
+          if (window.confirm(`Discard changes in ${row.path}?`)) actions.onDiscard([row.path]);
+        }}
+      />
+      <span className="flex pr-1 pl-0.5">
+        <GitStatus status={row.status} />
       </span>
     </div>
   );
-}
+}, sameRow);

@@ -3,13 +3,14 @@ import {
   memo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   fileExistsSnapshot,
@@ -19,9 +20,10 @@ import {
   uncachedFileExists,
   watchFileRefresh,
 } from "../lib/file-exists";
-import { fileRefreshRevision, subscribeFileRefresh } from "../lib/file-structure";
-import { bareUrlLabel, linkifyBareUrls } from "../lib/bare-link";
+import { subscribeFileRefresh } from "../lib/file-structure";
+import { bareUrlLabel, linkifyBareUrls, plainTextLinks } from "../lib/bare-link";
 import { githubLink } from "../lib/github-link";
+import { remarkLinks } from "../lib/markdown-links";
 import * as api from "../lib/tauri";
 import {
   inlineCodeValues,
@@ -45,7 +47,52 @@ const OpenLinkContext = createContext<(href: string) => void>((href) => {
 
 /** Chat links open here. Without a provider they still go to the system browser. */
 export function OpenLinks({ open, children }: { open: (href: string) => void; children: ReactNode }) {
-  return <OpenLinkContext.Provider value={open}>{children}</OpenLinkContext.Provider>;
+  // A new identity rebuilds every parsed reply, so keep one for the life of the provider.
+  const latest = useRef(open);
+  useLayoutEffect(() => {
+    latest.current = open;
+  });
+  const [stable] = useState(() => (href: string) => latest.current(href));
+  return <OpenLinkContext.Provider value={stable}>{children}</OpenLinkContext.Provider>;
+}
+
+/** Opens a link the way a link in a reply opens. */
+export function useOpenLink(): (href: string) => void {
+  return useContext(OpenLinkContext);
+}
+
+const LINK_CLASS =
+  "cursor-pointer text-accent underline decoration-accent/35 underline-offset-[0.15em] hover:decoration-accent [&_strong]:text-accent [&_code]:text-accent";
+
+/** Unformatted text whose web addresses can still be clicked. */
+export function PlainLinks({ text }: { text: string }) {
+  const openLink = useOpenLink();
+  const parts = useMemo(() => plainTextLinks(text), [text]);
+  return (
+    <>
+      {parts.map(({ text: shown, href }, index) =>
+        href ? (
+          <a
+            key={index}
+            href={href}
+            title={href}
+            rel="noreferrer noopener"
+            className={LINK_CLASS}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              openLink(href);
+            }}
+          >
+            {githubLink(href) ? <GithubMark /> : null}
+            {shown}
+          </a>
+        ) : (
+          shown
+        ),
+      )}
+    </>
+  );
 }
 
 export function useWorkspaceFileLinks(): FileLinkCtx {
@@ -62,16 +109,20 @@ export function WorkspaceFileLinks({
   children: ReactNode;
 }) {
   const value = useMemo(() => ({ workspace, onOpenFile }), [workspace, onOpenFile]);
-  const tick = useSyncExternalStore(subscribeFileRefresh, fileRefreshRevision, fileRefreshRevision);
   useEffect(() => {
     refreshFileExists();
-  }, [tick]);
+    return subscribeFileRefresh(refreshFileExists);
+  }, []);
   return <FileLinkContext.Provider value={value}>{children}</FileLinkContext.Provider>;
 }
 
 const STREAM_PARSE_MS = 80;
 const EMPTY_PATHS: string[] = [];
-const REMARK = [remarkGfm];
+const REMARK = pluginsFor();
+
+function pluginsFor(base?: string): Options["remarkPlugins"] {
+  return [remarkGfm, remarkLinks(base) as never];
+}
 
 /**
  * While `live` is set, tokens arrive faster than markdown can be parsed.
@@ -82,25 +133,31 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   live = false,
   className = "",
+  base,
 }: {
   text: string;
   live?: boolean;
   className?: string;
+  /** The GitHub page this text comes from, for its relative links. */
+  base?: string;
 }) {
   const shown = useSettledStream(text, live);
   if (!shown) return null;
   // `text` changes on every token. The parsed tree follows `shown`, which moves
   // on the throttle, so a token does not run remark again.
-  return <ParsedMarkdown shown={shown} className={className} />;
+  return <ParsedMarkdown shown={shown} className={className} base={base} />;
 });
 
 const ParsedMarkdown = memo(function ParsedMarkdown({
   shown,
   className,
+  base,
 }: {
   shown: string;
   className: string;
+  base?: string;
 }) {
+  const remark = useMemo(() => (base ? pluginsFor(base) : REMARK), [base]);
   const { workspace, onOpenFile } = useContext(FileLinkContext);
   const openLink = useContext(OpenLinkContext);
   const candidateKey = useMemo(() => fileCandidates(shown).join("\0"), [shown]);
@@ -116,7 +173,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
         className || "text-[13px] leading-[1.65] text-ink/80"
       }`}
     >
-      <Markdown remarkPlugins={REMARK} components={components}>
+      <Markdown remarkPlugins={remark} components={components}>
         {linkifyBareUrls(closeOpenFence(shown))}
       </Markdown>
     </div>
@@ -299,7 +356,7 @@ function markdownComponents(
           href={href}
           title={href}
           rel="noreferrer noopener"
-          className="cursor-pointer text-accent underline decoration-accent/35 underline-offset-[0.15em] hover:decoration-accent [&_strong]:text-accent"
+          className={LINK_CLASS}
           onClick={(event) => {
             if (!href || !browserLink(href)) return;
             event.preventDefault();

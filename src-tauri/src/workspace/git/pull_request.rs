@@ -8,7 +8,10 @@ use std::thread;
 use std::time::Duration;
 
 use super::worktree::{git_worktree_add, git_worktrees, GitWorktreeAdd};
-use super::{clip, clip_bytes, drain, git_output, git_run, git_text, kill_git, GitTarget, GitText};
+use super::{
+    clip, clip_bytes, drain, git_output, git_run, git_text, kill_git, GitTarget, GitText,
+    OUTPUT_LIMIT,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::env_path::command_path;
@@ -85,10 +88,15 @@ pub fn github_repo_slug(remote: &str) -> Option<String> {
     let mut parts = path.split('/').filter(|part| !part.is_empty());
     let owner = parts.next()?;
     let repo = parts.next()?;
-    if parts.next().is_some() || !github_slug_part(owner) || !github_slug_part(repo) {
+    if parts.next().is_some() || !github_slug_part(owner) || !github_repo_part(repo) {
         return None;
     }
     Some(format!("{owner}/{repo}"))
+}
+
+/// A repository name may start with a dot, as an organization's `.github` does.
+fn github_repo_part(part: &str) -> bool {
+    part.len() <= 100 && github_slug_part(part.strip_prefix('.').unwrap_or(part))
 }
 
 fn github_slug_part(part: &str) -> bool {
@@ -559,6 +567,11 @@ pub(super) fn local_tool(root: &Path, program: &str, args: &[&str]) -> Result<St
     let status = loop {
         drain(&mut stdout, &mut out_buf);
         drain(&mut stderr, &mut err_buf);
+        // Nothing reads past the cap, so the command would block on its pipe until the timeout.
+        if out_buf.len() >= OUTPUT_LIMIT {
+            kill_git(&mut child);
+            return Ok(clip_bytes(&String::from_utf8_lossy(&out_buf)));
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 drain(&mut stdout, &mut out_buf);
@@ -626,7 +639,7 @@ pub struct GitPullRequestNote {
 
 /// `owner/repo` when both parts and the number could be a GitHub pull request.
 pub fn github_pull_slug(owner: &str, repo: &str, number: u32) -> Option<String> {
-    if number == 0 || !github_slug_part(owner) || !github_slug_part(repo) {
+    if number == 0 || !github_slug_part(owner) || !github_repo_part(repo) {
         return None;
     }
     Some(format!("{owner}/{repo}"))
@@ -709,7 +722,8 @@ pub fn parse_pull_request_page(text: &str, diff: &str) -> Option<GitPullRequestP
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim(),
-            12_000,
+            // Bot descriptions are mostly markup. Cutting them early loses links.
+            40_000,
         ),
         author: head.author,
         base: head.base,
@@ -753,7 +767,7 @@ fn push_note(
     }
     notes.push(GitPullRequestNote {
         author,
-        body: clip_text(&body, 4_000),
+        body: clip_text(&body, 24_000),
         at: row
             .get(at_key)
             .and_then(|v| v.as_str())
@@ -1351,7 +1365,7 @@ pub fn parse_pull_request_url(text: &str) -> Option<(String, String, u32, String
         let Some(number) = pull_number(parts.next().unwrap_or("")) else {
             continue;
         };
-        if !github_slug_part(owner) || !github_slug_part(repo) {
+        if !github_slug_part(owner) || !github_repo_part(repo) {
             continue;
         }
         let url = format!("https://github.com/{owner}/{repo}/pull/{number}");
@@ -1595,6 +1609,32 @@ mod create_tests {
             "Open pr",
         )
         .is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_with_endless_output_stops_at_the_cap() {
+        use super::{local_tool, Duration, OUTPUT_LIMIT};
+        let started = std::time::Instant::now();
+        let out = local_tool(&std::env::temp_dir(), "yes", &[]).unwrap();
+        assert_eq!(out.len(), OUTPUT_LIMIT);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_repository_name_may_start_with_a_dot() {
+        use super::{github_pull_slug, github_repo_slug};
+        assert_eq!(
+            github_pull_slug("acme", ".github", 3).as_deref(),
+            Some("acme/.github")
+        );
+        assert_eq!(
+            github_repo_slug("git@github.com:acme/.github.git").as_deref(),
+            Some("acme/.github")
+        );
+        assert!(github_pull_slug("acme", "..", 3).is_none());
+        assert!(github_pull_slug("acme", ".", 3).is_none());
+        assert!(github_pull_slug(".acme", "repo", 3).is_none());
     }
 
     #[test]

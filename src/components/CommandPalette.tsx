@@ -22,7 +22,7 @@ import { dialogPanelClass, dialogScrimClass, optionOffClass, optionOnClass, opti
 import { FileIcon } from "./FileIcon";
 import { ProjectMark } from "./ProjectMark";
 import { Symbol } from "./Symbol";
-import { useMain, useSidebar } from "../views/main/context";
+import { useMainSlice, useSidebar } from "../views/main/context";
 
 /**
  * ⌘K jumps to a running chat, a finished chat, a project, or a file.
@@ -39,7 +39,10 @@ export function CommandPalette() {
     mentionFiles,
     openWorkspaceFile,
     workspace,
-  } = useMain();
+  } = useMainSlice(
+    ["mentionFiles", "workspace"],
+    ["applyWorkspace", "closeDocs", "closeProjectSettings", "closeServers", "closeSettings", "closeUsage", "openWorkspaceFile"],
+  );
   const { allProjectGroups, conversations, openSidebarChat, runningTurns } = useSidebar();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");

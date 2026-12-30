@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { expiringStorage } from "../storage-cache";
 
 export function projectsRoot(): Promise<string> {
   return invoke("projects_root");
@@ -106,7 +107,7 @@ export function projectRemoval(path: string): Promise<ProjectRemoval> {
 
 /** Delete every linked worktree. The main checkout stays. Returns the folders that were removed. */
 export function deleteProjectWorktrees(path: string): Promise<string[]> {
-  return invoke("delete_project_worktrees", { path });
+  return expiringStorage(path, invoke("delete_project_worktrees", { path }));
 }
 
 export function cloneRepo(url: string, name?: string): Promise<string> {

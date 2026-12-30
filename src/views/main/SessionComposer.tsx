@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Composer } from "../../components/Composer";
+import { useChatUsage } from "../../hooks/useLiveTurns";
 import { bumpFileRefresh } from "../../lib/file-structure";
 import * as api from "../../lib/tauri";
 import {
@@ -71,7 +72,6 @@ export const SessionComposer = memo(function SessionComposer({
     setDraftPastes,
     setDraftImages,
     stop,
-    usageByChat,
     workspace,
     dictate,
   } = useMain();
@@ -88,6 +88,7 @@ export const SessionComposer = memo(function SessionComposer({
   void worktreeTick;
   const threadDraft = "new-thread";
   const boundId = placement === "thread" ? threadDraft : (chatId ?? activeId);
+  const chatUsage = useChatUsage(boundId);
   const suggestedWorktree =
     worktreeNameForChat(boundId) ||
     worktreeNameFromPrompt(
@@ -271,7 +272,7 @@ export const SessionComposer = memo(function SessionComposer({
       compact={!landing && !thread}
       tall={thread || !boundId || (focused && messages.length === 0)}
       thread={thread}
-      usage={landing || !boundId ? undefined : usageByChat[boundId]}
+      usage={landing || !boundId ? undefined : chatUsage}
       usageWindow={
         landing
           ? undefined

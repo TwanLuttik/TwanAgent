@@ -26,7 +26,9 @@ export function openPullTab(state: PullTabsState, owner: string, repo: string, n
   const ownerName = owner.trim();
   const repoName = repo.trim();
   if (!ownerName || !repoName || !Number.isInteger(number) || number < 1) return state;
-  const id = pullTabId(ownerName, repoName, number);
+  const wanted = pullTabId(ownerName, repoName, number);
+  // GitHub ignores case in owner and repository names.
+  const id = state.tabs.find((tab) => tab.id.toLowerCase() === wanted.toLowerCase())?.id ?? wanted;
   if (state.tabs.some((tab) => tab.id === id)) {
     if (state.activeId === id && state.focused) return state;
     return { ...state, activeId: id, focused: true };

@@ -6,6 +6,7 @@ import { conversationActivityLabel } from "../../lib/core";
 import type { ConversationSummary } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
 import type { TodoBadge } from "../../lib/todo";
+import { useSidebarTurns } from "../../hooks/useLiveTurns";
 import { useSidebar } from "./context";
 
 const EMPTY_PLACE: ChatPlace = { branch: "", worktree: false, server: false, pr: null };
@@ -75,6 +76,7 @@ export function ProjectConversations({
     openListedChat,
     workspace,
   } = useSidebar();
+  const liveTurns = useSidebarTurns(runningTurns);
   const actions = useRef({
     archiveChat,
     openSidebarChat,
@@ -106,8 +108,8 @@ export function ProjectConversations({
     [path, onSelectChat, onArchiveSelected],
   );
   const runningPreview = useMemo(
-    () => (id: string) => conversationActivityLabel(runningTurns[id]?.activity),
-    [runningTurns],
+    () => (id: string) => conversationActivityLabel(liveTurns[id]?.activity),
+    [liveTurns],
   );
   const pr = useBranchPullRequest(path || "", place.branch);
   const footer = useMemo(

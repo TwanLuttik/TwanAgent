@@ -84,6 +84,29 @@ describe("githubPieces", () => {
     assert.doesNotMatch(table.text, /&lt;|&gt;|<a /);
   });
 
+  it("keeps links whatever their label holds", () => {
+    const text = (body: string, base?: string) =>
+      githubPieces(body, true, base)
+        .map((piece) => (piece.type === "markdown" ? piece.text : piece.type === "image" ? piece.href : ""))
+        .join("\n");
+    const url = "https://github.com/acme/app/pull/7";
+    assert.equal(text(`<a href="${url}">\`3\`</a>`), `[\`3\`](${url})`);
+    assert.equal(text(`<a href="${url}">fixes</a> and <https://example.com>`), `[fixes](${url}) and <https://example.com>`);
+    assert.equal(text(`if a <T and <a href="${url}">fixes</a>`), `if a <T and [fixes](${url})`);
+    assert.equal(text(`<a href="${url}\n">fixes</a>`), `[fixes](${url})`);
+    assert.equal(text(`<a href="../pull/7">fixes</a>`, "https://github.com/acme/app/pull/12"), `[fixes](${url})`);
+    assert.equal(text(`<a href="${url}"><img src="https://e.com/i.png"> fixes</a>`), `${url}\n[fixes](${url})`);
+    assert.equal(text(`<a href="https://e.com/a(b)">x</a>`), "[x](https://e.com/a%28b%29)");
+    assert.match(
+      JSON.stringify(githubPieces(`[see [docs] here][1]\n\n<details><summary>S</summary>[docs][]</details>\n\n[1]: ${url}\n[docs]: ${url}`)),
+      /\[docs\]\(<https/,
+    );
+    const words = "word ".repeat(5_000);
+    assert.match(text(`${words}<a href="https://example.com/lo…`), /word …$/);
+    assert.match(text(`${words}https://github.com/acme/app/pull/1…`), /word …$/);
+    assert.equal(text(`Read ${url}…`), `Read ${url}…`);
+  });
+
   it("turns an html table into a markdown table", () => {
     const pieces = githubPieces("<table><tr><th>Job</th><th>Result</th></tr><tr><td>test</td><td>pass</td></tr></table>");
     assert.equal(pieces[0]?.type, "markdown");

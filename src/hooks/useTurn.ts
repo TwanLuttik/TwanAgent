@@ -98,6 +98,7 @@ import { screenHasTranscript, transcriptLoad } from "../lib/transcript-open";
 import { beginTurnClock, endTurnClock } from "../lib/turn-clock";
 import { isTodoTool } from "../lib/todo";
 import { getLiveStream, setSecondaryLiveStream } from "../lib/live-stream";
+import { liveUsage } from "../lib/live-turns";
 import { rememberSplitPane, splitPaneCache } from "../lib/split-pane";
 import { chatProviderAccount, pendingChatAccount, setPendingChatAccount } from "../lib/provider-account";
 import {
@@ -183,7 +184,6 @@ export type TurnDeps = {
   contextWindow: number;
   models: Model[];
   conversations: ConversationSummary[];
-  usageByChat: Record<string, ChatUsage>;
   compactionByChat: Record<string, { summary: string; through: number }>;
   persist: (
     next: ChatMessage[],
@@ -220,7 +220,7 @@ export type TurnDeps = {
   setSubagents: Update<SubagentRecord[]>;
   setExpandedAgents: Update<Record<string, boolean>>;
   setUsageByChat: Update<Record<string, ChatUsage>>;
-  setUsageTick: Update<number>;
+  setUsageTick: () => void;
   bumpFiles: () => void;
   /** Opens the server copy after the first prompt uploads this folder. */
   openSeededProjectRef?: RefObject<((path: string, name: string) => void) | null>;
@@ -281,7 +281,7 @@ export type TurnDeps = {
 export function bindTurn(deps: TurnDeps) {
   const {
     workspace, activeId, messages, draft, draftPastes, draftsRef, draftImagesRef, mentionFiles, mentionProjects, runtime, models,
-    conversations, usageByChat, compactionByChat, persist, setFlash, setModel, setEffort, setContextWindow, setPermission, setDraftImages,
+    conversations, compactionByChat, persist, setFlash, setModel, setEffort, setContextWindow, setPermission, setDraftImages,
     setPendingByChat, setEditingPending, setFolderOpen, setActiveId, setBusy, setRunningId, setRunningTurns, setUnseenFinished, setMessages, setConversations, setDrafts, setPastesByChat, setTurnStartedAt,
     setStreamText, setStreamReasoning, setLiveTools, setRunningActivity, setSubagents, setExpandedAgents, setUsageByChat, setUsageTick, bumpFiles, adoptWorktreeName, placeChatOnWorktree,
     setShellQueue, setPlanQueue, planByChatRef, onPlanChange, permissionRef, modelRef, effortRef, contextWindowRef, conversationsRef, activeIdRef, runningIdRef, runningWsRef, busyRef, abortRef, turnsRef, pendingRef, editingRef,
@@ -339,7 +339,7 @@ function applyDetachedEvent(
   if (turnHasSealed(id)) {
     if (event.kind === "saved" && event.usage) {
       setUsageByChat((prev) => (sameChatUsage(prev[id], event.usage!) ? prev : { ...prev, [id]: event.usage! }));
-      setUsageTick((n) => n + 1);
+      setUsageTick();
     }
     return;
   }
@@ -373,7 +373,7 @@ function applyDetachedEvent(
     rememberLive(id, covered ? { messages, streamText: "", streamReasoning: "" } : { messages });
     if (event.usage) {
       setUsageByChat((prev) => (sameChatUsage(prev[id], event.usage!) ? prev : { ...prev, [id]: event.usage! }));
-      setUsageTick((n) => n + 1);
+      setUsageTick();
     }
     if (visible()) {
       setMessages(messages);
@@ -1690,7 +1690,7 @@ async function runTurn(
   }
   const visible = () => turnAppliesToChat(id, activeIdRef.current);
   let latestMessages = closeDanglingToolCalls(next);
-  let latestUsage = usageByChat[id];
+  let latestUsage = liveUsage.get()[id];
   let latestCompaction: { summary: string; through: number } | null = compactionByChat[id] ?? null;
   let persistQueue = Promise.resolve();
   const saveMessages = (snapshot: ChatMessage[], options?: { flush?: boolean }) => {

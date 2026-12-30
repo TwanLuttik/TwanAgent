@@ -3,7 +3,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { CHAT_BOTTOM_PAD_FALLBACK, chatBottomPadding, forgetChatScroll } from "../lib/chat-scroll";
 import { insertCompactionEvent } from "../lib/compact";
 import { cloudSendWaiting, commitHostedConfigToggle, linkChatsOnServer, projectLink } from "../lib/hosted";
-import { type ChatUsage } from "../lib/context";
+import { bumpUsageTick, liveUsage } from "../lib/live-turns";
+import { useRunningTurns } from "../hooks/useLiveTurns";
 import { setMcpEnabledInToml, type DetectedMcpServer } from "../lib/mcp";
 import { setSkillEnabledInToml, type DetectedSkill } from "../lib/skill";
 import {
@@ -42,7 +43,7 @@ import {
 import { bumpFileRefresh, fileStructureFiles, fileStructureSignature, publishFileStructure, subscribeFileStructure } from "../lib/file-structure";
 import { attachmentPathsFromDrop, imagesForChat } from "../lib/image";
 import { isSameProject } from "../lib/all-projects";
-import { githubPull } from "../lib/github-link";
+import { githubLink } from "../lib/github-link";
 import { overlayCoversChat } from "../lib/overlay";
 
 import {
@@ -95,7 +96,7 @@ import { mentionProjectsFor, publishMentionProjects } from "../lib/project-menti
 import { useProjectGroups } from "../lib/project-groups";
 import type { PasteBlock } from "../lib/paste";
 import { ensureComposerDrafts, publishComposerDraft } from "../lib/composer-draft";
-import { chatHasRunningTurn, draftForChat, pendingForChat, setDraftForChat, type PendingEdit, type PendingMessage, type RunningTurn } from "../lib/turn";
+import { chatHasRunningTurn, draftForChat, pendingForChat, setDraftForChat, type PendingEdit, type PendingMessage } from "../lib/turn";
 import { sidebarTodoBadge, todosInLatestTurn } from "../lib/todo";
 import * as api from "../lib/tauri";
 import type { ConversationSummary } from "../lib/tauri";
@@ -202,9 +203,10 @@ export function MainView() {
   const paintedChatsRef = useRef(new Set<string>());
   const [tabMenu, setTabMenu] = useState<TabMenu | null>(null);
   const [runningId, setRunningId] = useState("");
-  const [runningTurns, setRunningTurns] = useState<Record<string, RunningTurn>>({});
+  const [runningTurns, setRunningTurns] = useRunningTurns();
   const [unseenFinished, setUnseenFinished] = useState<ReadonlySet<string>>(() => new Set());
-  const [usageByChat, setUsageByChat] = useState<Record<string, ChatUsage>>({});
+  const setUsageByChat = liveUsage.set;
+  const setUsageTick = bumpUsageTick;
   const [compactionByChat, setCompactionByChat] = useState<Record<string, { summary: string; through: number }>>({});
   // Foreground live tail lives in the external store so a token does not render MainView.
   const setStreamText = useCallback((value: string | ((prev: string) => string)) => {
@@ -271,7 +273,6 @@ export function MainView() {
     openProjectSettings,
     dismissProjectSettings,
   } = useOverlays();
-  const [usageTick, setUsageTick] = useState(0);
   const [fileDrag, setFileDrag] = useState<string | boolean>(false);
   const [editor, setEditor] = useState<EditorState>(() =>
     loadActiveTab() === "code" ? codeTabEditor() : emptyEditor(),
@@ -551,7 +552,6 @@ export function MainView() {
     effort,
     contextWindow,
     conversations,
-    usageByChat,
     compactionByChat,
     setFlash,
     setDrafts,
@@ -857,7 +857,6 @@ export function MainView() {
     runningTurns,
     pendingClosePath,
     dirtyFiles,
-    usageByChat,
     compactionByChat,
     setCompactionByChat,
     model,
@@ -1344,12 +1343,13 @@ export function MainView() {
   }, []);
 
   const openBrowserLink = useCallback(
-    (raw: string) => {
-      const pull = githubPull(raw);
-      if (pull) {
-        openPullRequest(pull.owner, pull.repo, pull.number);
+    (link: string) => {
+      const github = githubLink(link);
+      if (github?.kind === "pull") {
+        openPullRequest(github.owner, github.repo, github.number);
         return;
       }
+      const raw = github?.url ?? link;
       if (!pageUrl(raw)) return;
       closeOverlays();
       setPulls((prev) => blurPullTabs(prev));
@@ -1861,8 +1861,6 @@ export function MainView() {
     toggleProjectCollapsed,
     toggleSkill,
     turnStartedAt,
-    usageByChat,
-    usageTick,
     workspace,
   };
 

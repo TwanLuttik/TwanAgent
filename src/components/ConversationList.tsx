@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { menuPanelClass } from "./ui/styles";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { RiseSwap } from "./RiseSwap";
 import {
   DndContext,
   DragOverlay,
@@ -427,46 +427,22 @@ const SortableRow = memo(function SortableRow({
   );
 });
 
-const SNIPPET_EASE = [0.22, 1, 0.36, 1] as const;
+const sameText = (text: string) => text;
+const snippetIcon = (name: string) => <Symbol name={name} className="size-3" />;
 
 /** The activity line changes while a chat runs. The new text rises as the old one leaves. */
 function RisingText({ text, title }: { text: string; title: string }) {
-  const reduce = useReducedMotion();
   return (
     <span className="relative block h-[14px] min-w-0 flex-1 overflow-hidden">
-      <AnimatePresence initial={false}>
-        <motion.span
-          key={text}
-          initial={reduce ? false : { opacity: 0, y: 5 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={reduce ? { opacity: 0 } : { opacity: 0, y: -5 }}
-          transition={{ duration: reduce ? 0 : 0.18, ease: SNIPPET_EASE }}
-          className="absolute inset-0 truncate"
-          title={title}
-        >
-          {text}
-        </motion.span>
-      </AnimatePresence>
+      <RiseSwap value={text} className="absolute inset-0 truncate" title={title} render={sameText} />
     </span>
   );
 }
 
 function RisingIcon({ name }: { name: string }) {
-  const reduce = useReducedMotion();
   return (
     <span className="relative block size-3 shrink-0 overflow-hidden">
-      <AnimatePresence initial={false}>
-        <motion.span
-          key={name}
-          initial={reduce ? false : { opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
-          transition={{ duration: reduce ? 0 : 0.18, ease: SNIPPET_EASE }}
-          className="absolute inset-0"
-        >
-          <Symbol name={name} className="size-3" />
-        </motion.span>
-      </AnimatePresence>
+      <RiseSwap value={name} className="absolute inset-0" render={snippetIcon} />
     </span>
   );
 }

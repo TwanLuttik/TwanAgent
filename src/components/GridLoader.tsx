@@ -1,35 +1,48 @@
-/** Clockwise around the grid, then the center, so the light travels instead of the mark spinning. */
-const RING = [0, 1, 2, 5, 8, 7, 6, 3, 4];
-/** One step of the ring. Nine steps match the 1.26s animation, so the trail stays behind the head. */
-const STEP = 0.14;
+import { memo, type CSSProperties } from "react";
+import { GRID_FRAMES, gridLoaderArt } from "../lib/grid-loader";
+
+const strips = new Map<number, CSSProperties>();
+
+/**
+ * The frames are a long image URL. One shared rule per size keeps it out of every row.
+ * An adopted sheet, because the release content policy can refuse an inline <style>.
+ */
+function stripStyle(size: number): CSSProperties {
+  let style = strips.get(size);
+  if (style) return style;
+  style = { width: size * GRID_FRAMES };
+  const { moving, still } = gridLoaderArt(size);
+  if (typeof document !== "undefined" && "adoptedStyleSheets" in document && "replaceSync" in CSSStyleSheet.prototype) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`.grid-loader[data-size="${size}"] { --grid-moving: ${moving}; --grid-still: ${still}; }`);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  } else {
+    style = { ...style, "--grid-moving": moving, "--grid-still": still } as CSSProperties;
+  }
+  strips.set(size, style);
+  return style;
+}
 
 /** Nine cells. The bright one walks the ring. Used for sidebar loading. */
-export function GridLoader({
+export const GridLoader = memo(function GridLoader({
   size = 12,
   label = "Loading",
 }: {
   size?: number;
   label?: string;
 }) {
-  const cell = Math.max(2, Math.floor((size - 2) / 3));
   return (
     <span
       role="status"
       aria-label={label}
-      className="inline-grid shrink-0 grid-cols-3 place-content-center text-[#3b82f6]"
-      style={{ width: size, height: size, gap: 1 }}
+      className="relative inline-block shrink-0 overflow-hidden"
+      style={{ width: size, height: size }}
     >
-      {Array.from({ length: 9 }, (_, index) => (
-        <span
-          key={index}
-          className="sidebar-grid-cell rounded-[1px] bg-current"
-          style={{
-            width: cell,
-            height: cell,
-            animationDelay: `${RING.indexOf(index) * STEP}s`,
-          }}
-        />
-      ))}
+      <span
+        data-size={size}
+        className="grid-loader absolute top-0 left-0 block h-full"
+        style={stripStyle(size)}
+      />
     </span>
   );
-}
+});
