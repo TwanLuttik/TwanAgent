@@ -1227,6 +1227,12 @@ html[data-theme-mode="light"] .running-notch::after {
   overflow-anchor: none;
 }
 
+/* The turn a restored or prepended scroll is anchored to needs its real height. */
+.chat-scroll [data-chat-measure],
+.chat-scroll [data-chat-measure] * {
+  content-visibility: visible !important;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
   width: 0;

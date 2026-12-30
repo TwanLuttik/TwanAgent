@@ -10,6 +10,7 @@ import { conversationActivityLabel } from "../../lib/core";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo, type SubagentRecord } from "../../lib/subagent";
 import { holdTranscript } from "../../lib/chat-window";
+import { useChatScroller } from "../../hooks/useChatScroller";
 import { clearTranscriptPreview, useTranscriptPreview } from "../../lib/transcript-open";
 import { composerDockPlace } from "../../lib/composer-dock";
 import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
@@ -36,7 +37,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     editMcpServer,
     editSkill,
     fileDrag,
-    holdScrollForOlder,
     mcpBusy,
     mcpServers,
     mentionFiles,
@@ -54,6 +54,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     runningTurns,
     savePendingEdit,
     scroller,
+    stickToBottom,
     skillBusy,
     skills,
     subagents,
@@ -88,6 +89,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const showingTranscript = held.id === activeId || previewMessages !== null;
   const transcriptMessages = previewMessages ?? held.messages;
   const transcriptId = previewMessages ? activeId : held.id;
+  useChatScroller(scroller, showingTranscript ? activeId : "", stickToBottom);
   const openChatRef = useRef(openChat);
   openChatRef.current = openChat;
   const activeForOpen = useRef(activeId);
@@ -200,7 +202,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                 subagents={subagents}
                 subagentRuns={subagentRuns}
                 onOpenConversation={onOpenConversation}
-                onLoadOlder={holdScrollForOlder}
                 scrollerRef={scroller}
                 pendingShell={Boolean(pendingShell)}
                 pendingPlan={Boolean(pendingPlan)}
@@ -370,6 +371,7 @@ function StreamComposerDock({
   return (
     <motion.div
       ref={dockRef}
+      data-composer-dock=""
       initial={false}
       animate={{ top: place.top, bottom: place.bottom, y: place.y ?? 0 }}
       transition={dock.current.sliding ? { duration: 0.42, ease: [0.22, 1, 0.36, 1] } : { duration: 0 }}
@@ -431,7 +433,6 @@ export const LiveTranscript = memo(function LiveTranscript({
   subagents = [],
   subagentRuns,
   onOpenConversation,
-  onLoadOlder,
   scrollerRef,
   pendingShell,
   pendingPlan,
@@ -455,7 +456,6 @@ export const LiveTranscript = memo(function LiveTranscript({
   subagents?: SubagentRecord[];
   subagentRuns?: ReturnType<typeof subagentRunInfo>;
   onOpenConversation?: (id: string) => void;
-  onLoadOlder: () => { scrollTop: number; scrollHeight: number } | null | void;
   scrollerRef?: RefObject<HTMLDivElement | null>;
   pendingShell: boolean;
   pendingPlan: boolean;
@@ -490,7 +490,6 @@ export const LiveTranscript = memo(function LiveTranscript({
           subagents={subagents}
           subagentRuns={subagentRuns}
           onOpenConversation={onOpenConversation}
-          onLoadOlder={onLoadOlder}
           scrollerRef={scrollerRef}
           onChooseOption={pendingShell || pendingPlan ? undefined : onChooseOption}
         />

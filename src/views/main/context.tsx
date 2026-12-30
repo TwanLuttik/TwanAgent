@@ -51,7 +51,6 @@ export type MainModel = {
   collapsedProjects: any;
   composerDockRef: any;
   composerPad: any;
-  holdScrollForOlder: MainFn;
   contextWindow: any;
   conversations: any;
   deleteProjectFromSidebar: MainFn;
@@ -148,6 +147,7 @@ export type MainModel = {
   runtime: any;
   savePendingEdit: MainFn;
   scroller: any;
+  stickToBottom: { current: boolean };
   send: MainFn;
   stop: MainFn;
   setDirtyFiles: MainFn;

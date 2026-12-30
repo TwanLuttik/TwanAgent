@@ -74,7 +74,7 @@ const base = {
   remoteWorkspace: null,
   send: noop,
   openChat: noop,
-  holdScrollForOlder: () => null,
+  stickToBottom: { current: true },
   setDraft: noop,
   setChatDraft: noop,
   allProjectGroups: none,

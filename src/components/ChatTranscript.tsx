@@ -10,9 +10,10 @@ import { Symbol } from "./Symbol";
 import { Button, IconButton } from "./ui/button";
 import { bubbleClass } from "./ui/styles";
 import { forgetSeenToolSignature, ToolTrail } from "./ToolTrail";
-import { CHAT_NEAR_BOTTOM_PX } from "../lib/chat-scroll";
-import { TRANSCRIPT_PAGE_MESSAGES, nextTranscriptLimit, scrollTopAfterPrepend, scrollerNeedsOlderPage, visibleTranscriptEnd } from "../lib/chat-window";
-import { commitDeferredTranscript } from "../lib/transcript-open";
+import { CHAT_NEAR_BOTTOM_PX, anchorPrompt, chatAnchorFor } from "../lib/chat-scroll";
+import { CHAT_OLDER_EVENT, chatScrollerFor, noteChatLimit } from "../lib/chat-scroller";
+import { TRANSCRIPT_PAGE_MESSAGES, nextTranscriptLimit, scrollerNeedsOlderPage, visibleTranscriptEnd } from "../lib/chat-window";
+import { commitDeferredTranscript, hasDeferredTranscript } from "../lib/transcript-open";
 import {
   splitLiveTranscript,
   type ChatImage,
@@ -327,7 +328,6 @@ export function ChatTranscript({
   modelName = "",
   models,
   liveModel = "",
-  onLoadOlder,
   scrollerRef,
   subagents = NO_AGENTS,
   subagentRuns,
@@ -351,8 +351,6 @@ export function ChatTranscript({
   models?: ModelNameList;
   /** Model id the open turn started with. Empty until a turn is running. */
   liveModel?: string;
-  /** Called before older turns mount so the scroller can keep its place. */
-  onLoadOlder?: () => { scrollTop: number; scrollHeight: number } | null | void;
   /** The chat scroller. Older rows mount only when this is near the top. */
   scrollerRef?: RefObject<HTMLDivElement | null>;
   /** Live subagents for this chat. A running row opens before its result is saved. */
@@ -367,7 +365,6 @@ export function ChatTranscript({
   // while only the stream changes, so SettledTurn does not rebuild per token.
   const [revealed, setRevealed] = useState(0);
   const revealingRef = useRef(false);
-  const pendingHold = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
   /** The full list was committed from a scroll-up. Reveal one page after it paints. */
   const armRevealRef = useRef(false);
   const chatRef = useRef<string | null>(null);
@@ -378,9 +375,11 @@ export function ChatTranscript({
     forgetSeenToolSignature(conversationId);
     chatRef.current = conversationId;
     revealingRef.current = false;
-    pendingHold.current = null;
     armRevealRef.current = false;
-    if (revealed !== 0) setRevealed(0);
+    // Coming back to a place further up mounts the turns that were there.
+    const saved = scrollerRef ? (chatAnchorFor(conversationId)?.limit ?? 0) : 0;
+    const start = saved > TRANSCRIPT_PAGE_MESSAGES ? saved : 0;
+    if (revealed !== start) setRevealed(start);
   }
   const limit = revealed > 0 ? revealed : TRANSCRIPT_PAGE_MESSAGES;
   const layoutThought = () =>
@@ -424,54 +423,69 @@ export function ChatTranscript({
     const current = revealed > 0 ? revealed : TRANSCRIPT_PAGE_MESSAGES;
     if (next <= current || revealingRef.current) return;
     revealingRef.current = true;
-    const held = onLoadOlder?.();
-    pendingHold.current = held && typeof held === "object" ? held : null;
+    chatScrollerFor(scrollerRef?.current)?.beforeOlder();
     setRevealed(next);
   };
+  const hasOlder = visible.hidden || split.moreAbove;
+  const revealRef = useRef(revealOnePage);
+  revealRef.current = revealOnePage;
   const requestOlderRef = useRef(revealOnePage);
   requestOlderRef.current = () => {
     if (revealingRef.current) return;
-    if (conversationId && commitDeferredTranscript(conversationId)) {
+    const control = chatScrollerFor(scrollerRef?.current);
+    if (!control?.readerWantsOlder()) return;
+    const deferred = Boolean(conversationId) && hasDeferredTranscript(conversationId);
+    if (!deferred && !hasOlder) return;
+    control.beforeOlder();
+    if (deferred && commitDeferredTranscript(conversationId)) {
       armRevealRef.current = true;
-      return;
-    }
-    if (!visible.hidden && !split.moreAbove) return;
-    revealOnePage();
+    } else if (hasOlder) revealOnePage();
+    else control.afterOlder();
   };
   useEffect(() => {
     const el = scrollerRef?.current;
     if (!el) return;
+    const request = () => {
+      if (el.scrollTop <= CHAT_NEAR_BOTTOM_PX) requestOlderRef.current();
+    };
+    // A timer lets the scroller's own listener see this scroll first.
+    let timer = 0;
     const onScroll = () => {
-      if (el.scrollTop > CHAT_NEAR_BOTTOM_PX) return;
-      requestOlderRef.current();
+      if (timer || el.scrollTop > CHAT_NEAR_BOTTOM_PX) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        request();
+      });
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    el.addEventListener(CHAT_OLDER_EVENT, request);
+    return () => {
+      window.clearTimeout(timer);
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener(CHAT_OLDER_EVENT, request);
+    };
   }, [scrollerRef, conversationId]);
   useLayoutEffect(() => {
-    if (!armRevealRef.current) return;
-    armRevealRef.current = false;
-    if (revealingRef.current || (!visible.hidden && !split.moreAbove)) return;
-    revealOnePage();
-  }, [messages, visible.hidden, split.moreAbove, limit]);
-  useLayoutEffect(() => {
-    if (!revealingRef.current) return;
-    const before = pendingHold.current;
-    pendingHold.current = null;
-    const el = scrollerRef?.current ?? null;
-    if (before && el) el.scrollTop = scrollTopAfterPrepend(before, el.scrollHeight);
     revealingRef.current = false;
-    // A page that grew but still sits near the top waits for the next user scroll.
-    // Keep chaining only while the scroller cannot move.
-    if (!scrollerNeedsOlderPage(el, visible.hidden || split.moreAbove)) return;
-    revealOnePage();
-  }, [limit, visible.hidden, split.moreAbove]);
-  useLayoutEffect(() => {
-    if (revealingRef.current) return;
-    const el = scrollerRef?.current ?? null;
-    if (!scrollerNeedsOlderPage(el, visible.hidden || split.moreAbove)) return;
-    revealOnePage();
-  }, [visible.hidden, split.moreAbove, limit, messages, conversationId]);
+    const el = scrollerRef?.current;
+    if (!el) return;
+    noteChatLimit(el, limit, hasOlder);
+    if (armRevealRef.current) {
+      armRevealRef.current = false;
+      if (hasOlder) revealOnePage();
+    }
+    if (!revealingRef.current) chatScrollerFor(el)?.afterOlder();
+    if (!hasOlder) return;
+    // Turns get their real size only once painted. Measuring before that
+    // loaded page after page that was not needed.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        if (revealingRef.current) return;
+        if (chatScrollerFor(el)?.anchorMissing() || scrollerNeedsOlderPage(el, true)) revealRef.current();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scrollerRef, messages, hasOlder, limit, conversationId]);
   const designV2 = useDesignV2();
   const streamingModel = visibleReplyModel(liveModel, model, true);
   const streamingName = markName(streamingModel, liveModel, model, modelName, models);
@@ -553,7 +567,7 @@ const SettledTurn = memo(function SettledTurn({
   onOpenConversation?: (id: string) => void;
 }) {
   return (
-    <div className="[content-visibility:auto] [contain-intrinsic-size:auto_96px]">
+    <div data-chat-settled="" className="[content-visibility:auto] [contain-intrinsic-size:auto_96px]">
       <TranscriptTurn
         turn={turn}
         mentionFiles={mentionFiles}
@@ -819,7 +833,7 @@ function TranscriptTurn({
   const trailModel = visibleReplyModel(storedModel, model, false);
   const trailName = markName(trailModel, storedModel, model, modelName, models);
   return (
-    <div className="mb-4">
+    <div className="mb-4" data-chat-turn={turn.user ? anchorPrompt(turn.user.content) || "(image)" : ""}>
       {turn.user ? (
         <StickyTurnHeader text={turn.user.content} images={turn.user.images} mentionFiles={mentionFiles} />
       ) : null}

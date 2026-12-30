@@ -35,7 +35,7 @@ const mcpServers: never[] = [];
 const skills: never[] = [];
 const scroller = { current: null };
 const composerDockRef = { current: null };
-const holdScrollForOlder = () => null;
+const stickToBottom = { current: true };
 
 function model(draft: string): MainModel {
   return {
@@ -77,7 +77,7 @@ function model(draft: string): MainModel {
     remoteWorkspace: null,
     send: noop,
     openChat: noop,
-    holdScrollForOlder,
+    stickToBottom,
     setDraft: noop,
     setChatDraft: noop,
     allProjectGroups: [],

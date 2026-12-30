@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { insertCompactionEvent } from "../../lib/compact";
 import type { ChatMessage } from "../../lib/core";
-import { getSecondaryLiveStream, subscribeLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveText, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
+import { getSecondaryLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveText, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
 import { DropImagesHint, PendingUserMessage } from "../../components/ChatTranscript";
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo } from "../../lib/subagent";
-import { applyComposerPadResize, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, followChatEnd, isNearBottom, nextOpeningStability, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../../lib/chat-scroll";
+import { useChatScroller } from "../../hooks/useChatScroller";
 import { holdTranscript } from "../../lib/chat-window";
 import { screenHasTranscript } from "../../lib/transcript-open";
 import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
@@ -111,26 +111,12 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     runningTurns,
     savePendingEdit,
     send,
+    stickToBottom,
     tabItems,
     workspace,
   } = useMain();
   const scroller = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
-  const followingRef = useRef(false);
-  const followFrame = useRef(0);
-  const lastScrollTop = useRef(0);
-  const ownScroll = useRef(0);
-  const openingFollow = useRef(false);
-  const openedHeight = useRef(-1);
-  const openStable = useRef(0);
-  const relayout = useRef(false);
-  const pendingRestore = useRef<number | null>(null);
-  /** True while a prepend is writing scrollTop. That event is not the user leaving the bottom. */
-  const scrollAdjustRef = useRef(false);
-  /** False until this pane's transcript is showing. A short first paint must not decide. */
-  const settledRef = useRef(false);
-  const restoredFor = useRef("");
   const [storedMessages, setStoredMessages] = useState<ChatMessage[]>(() => splitPaneCache(chatId)?.messages ?? []);
   const messages = active ? liveMessages : storedMessages;
   const sendRef = useRef(send);
@@ -143,24 +129,6 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   }, [chatId]);
   const onChooseOption = useCallback((letter: string) => {
     if (chatId) void sendRef.current(chatId, letter);
-  }, [chatId]);
-  const onLoadOlder = useCallback(() => {
-    const el = scroller.current;
-    if (!el) return null;
-    stickRef.current = false;
-    scrollAdjustRef.current = true;
-    // The prepend's resize pin runs in this frame. Follow again only after that paint.
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        scrollAdjustRef.current = false;
-        const node = scroller.current;
-        if (!node) return;
-        const near = isNearBottom(node);
-        stickRef.current = near;
-        rememberChatScroll(chatId, node.scrollTop, near);
-      });
-    });
-    return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight };
   }, [chatId]);
   // Only a pane that has nothing to show yet is loading. Flipping focus must not
   // replace a transcript that is already on screen with Loading….
@@ -187,38 +155,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   // The loading shell clamps scrollTop. That is not this chat's position, and it must not pin.
   // Rows, a finished load (including a real empty chat), or the committed transcript count.
   const transcriptShowing = messages.length > 0 || !loading || (active && screenHasTranscript(chatId));
-  useLayoutEffect(() => {
-    if (restoredFor.current !== chatId) {
-      restoredFor.current = chatId;
-      settledRef.current = false;
-    }
-    if (settledRef.current) return;
-    const el = scroller.current;
-    if (!el) return;
-    if (!transcriptShowing) {
-      stickRef.current = false;
-      return;
-    }
-    const saved = chatScrollFor(chatId);
-    const atEnd = saved == null || chatScrollNearBottom(chatId);
-    const plan = restoreOpeningScroll(el, saved, atEnd);
-    followingRef.current = true;
-    const before = el.scrollTop;
-    if (before !== plan.scrollTop) el.scrollTop = plan.scrollTop;
-    ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
-    lastScrollTop.current = el.scrollTop;
-    stickRef.current = plan.follow;
-    openingFollow.current = plan.follow;
-    openedHeight.current = -1;
-    openStable.current = 0;
-    pendingRestore.current = plan.pending;
-    settledRef.current = true;
-    if (!plan.follow) {
-      requestAnimationFrame(() => {
-        followingRef.current = false;
-      });
-    }
-  }, [chatId, messages, transcriptShowing]);
+  // The focused pane shares its follow flag, so sending a prompt returns to the end.
+  useChatScroller(scroller, transcriptShowing ? chatId : "", active ? stickToBottom : undefined);
   const streamEmpty = useSecondaryLiveStreamEmpty();
   const activeRunning = chatHasRunningTurn(runningTurns, chatId);
   const queued = pendingForChat(pendingByChat, chatId);
@@ -279,111 +217,16 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     };
   }, [workspace, chatId, active]);
 
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    if (pendingRestore.current != null && settledRef.current) {
-      const plan = restoreOpeningScroll(el, pendingRestore.current, false);
-      if (plan.pending == null) {
-        followingRef.current = true;
-        const before = el.scrollTop;
-        if (before !== plan.scrollTop) el.scrollTop = plan.scrollTop;
-        ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
-        lastScrollTop.current = el.scrollTop;
-        pendingRestore.current = null;
-        stickRef.current = false;
-        requestAnimationFrame(() => {
-          followingRef.current = false;
-        });
-      }
-    }
-    const tick = () => {
-      followFrame.current = 0;
-      follow();
-    };
-    const follow = () => {
-      if (scrollAdjustRef.current || !settledRef.current || !stickRef.current) return;
-      const node = scroller.current;
-      if (!node) return;
-      followingRef.current = true;
-      const before = node.scrollTop;
-      const opening = openingFollow.current;
-      if (opening) scrollChatToEnd(node, true);
-      const more = opening ? false : followChatEnd(node, true);
-      ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== before);
-      if (!more) {
-        if (openingFollow.current) {
-          const step = nextOpeningStability(openedHeight.current, node.scrollHeight, openStable.current);
-          openedHeight.current = step.height;
-          openStable.current = step.stable;
-          if (!step.settled) {
-            if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
-            return;
-          }
-        }
-        openingFollow.current = false;
-        rememberChatScroll(chatId, node.scrollTop, isNearBottom(node));
-        requestAnimationFrame(() => {
-          if (openingFollow.current || followFrame.current) return;
-          followingRef.current = false;
-        });
-        return;
-      }
-      if (followFrame.current) return;
-      followFrame.current = requestAnimationFrame(tick);
-    };
-    const followAfterLayout = () => {
-      if (!stickRef.current) return;
-      if (followFrame.current) {
-        relayout.current = true;
-        return;
-      }
-      followFrame.current = requestAnimationFrame(() => {
-        followFrame.current = 0;
-        follow();
-        if (!relayout.current) return;
-        relayout.current = false;
-        followAfterLayout();
-      });
-    };
-    follow();
-    // The focused pane reads the primary stream. The other pane reads the secondary one.
-    const stopStream = active ? subscribeLiveStream(follow) : subscribeSecondaryLiveStream(follow);
-    const content = el.firstElementChild;
-    const ro = content && typeof ResizeObserver !== "undefined" ? new ResizeObserver(followAfterLayout) : null;
-    if (content) ro?.observe(content);
-    return () => {
-      followingRef.current = false;
-      if (followFrame.current) cancelAnimationFrame(followFrame.current);
-      followFrame.current = 0;
-      relayout.current = false;
-      stopStream();
-      ro?.disconnect();
-    };
-  }, [active, chatId, messages, pad]);
 
   useLayoutEffect(() => {
     const el = dockRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const apply = (fromResize: boolean) => {
+    const apply = () => {
       const next = Math.max(96, Math.round(el.getBoundingClientRect().height) + 24);
-      if (fromResize) {
-        const scrollerEl = scroller.current;
-        const top = applyComposerPadResize(scrollerEl, next, stickRef.current && settledRef.current);
-        if (scrollerEl && top != null && scrollerEl.scrollTop !== top) {
-          followingRef.current = true;
-          const before = scrollerEl.scrollTop;
-          scrollerEl.scrollTop = top;
-          ownScroll.current = countOwnScroll(ownScroll.current, scrollerEl.scrollTop !== before);
-          requestAnimationFrame(() => {
-            followingRef.current = false;
-          });
-        }
-      }
       setPad(next);
     };
-    apply(false);
-    const ro = new ResizeObserver(() => apply(true));
+    apply();
+    const ro = new ResizeObserver(apply);
     ro.observe(el);
     return () => ro.disconnect();
   }, [centered]);
@@ -410,55 +253,6 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
         className={`chat-scroll chat-fade no-scrollbar absolute inset-0 overflow-auto [overflow-anchor:none] ${subagentParent ? "chat-fade-top" : ""}`}
         data-chat-fade={centered ? undefined : ""}
         style={{ "--chat-pad": `${pad}px` } as CSSProperties}
-        onScroll={() => {
-          const el = scroller.current;
-          if (!el || scrollAdjustRef.current) return;
-          const top = el.scrollTop;
-          // The loading shell and the restore itself move scrollTop. That is not the user.
-          if (!transcriptShowing || !settledRef.current) {
-            lastScrollTop.current = top;
-            return;
-          }
-          const caused = consumeOwnScroll(ownScroll.current);
-          ownScroll.current = caused.pending;
-          if (caused.own) {
-            lastScrollTop.current = top;
-            if (!stickRef.current) rememberChatScroll(chatId, top, isNearBottom(el));
-            return;
-          }
-          if (stickRef.current) {
-            const max = Math.max(0, el.scrollHeight - el.clientHeight);
-            if (top < max - 1) {
-              const before = el.scrollTop;
-              el.scrollTop = max;
-              ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
-            }
-            lastScrollTop.current = el.scrollTop;
-            rememberChatScroll(chatId, el.scrollTop, true);
-            return;
-          }
-          const near = isNearBottom(el);
-          const stick = stickAfterUserScroll(lastScrollTop.current, top, near, stickRef.current);
-          lastScrollTop.current = top;
-          if (!stick) {
-            stickRef.current = false;
-            followingRef.current = false;
-            openingFollow.current = false;
-            if (followFrame.current) cancelAnimationFrame(followFrame.current);
-            followFrame.current = 0;
-          } else {
-            stickRef.current = true;
-          }
-          rememberChatScroll(chatId, top, stick);
-        }}
-        onWheel={(event) => {
-          if (event.deltaY >= 0) return;
-          openingFollow.current = false;
-          stickRef.current = false;
-          followingRef.current = false;
-          if (followFrame.current) cancelAnimationFrame(followFrame.current);
-          followFrame.current = 0;
-        }}
         onMouseDown={() => {
           if (group) focusSplitPane(group.id, pane as 0 | 1);
         }}
@@ -519,7 +313,6 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             subagents={chatId === activeId ? subagents : NO_SUBAGENTS}
             subagentRuns={subagentRuns}
             onOpenConversation={onOpenConversation}
-            onLoadOlder={onLoadOlder}
             scrollerRef={scroller}
             pendingShell={false}
             pendingPlan={false}
@@ -551,7 +344,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
         </div>
       </div>
       <PinnedPromptHost />
-      <div ref={dockRef} className={`pointer-events-none absolute inset-x-0 z-10 ${centered ? "top-[42%] -translate-y-1/2" : "bottom-0"}`}>
+      <div ref={dockRef} data-composer-dock="" className={`pointer-events-none absolute inset-x-0 z-10 ${centered ? "top-[42%] -translate-y-1/2" : "bottom-0"}`}>
         <ComposerDockChrome>
           <SessionComposer placement="chat" chatId={chatId} />
         </ComposerDockChrome>

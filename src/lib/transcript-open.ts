@@ -69,10 +69,9 @@ export function screenHasTranscript(id: string): boolean {
   return id !== "" && screenTranscriptId === id;
 }
 
-/** The tail preview or the committed transcript. The loading shell is neither. */
-export function transcriptOnScreen(id: string): boolean {
-  if (!id) return false;
-  return screenHasTranscript(id) || preview?.id === id;
+/** Only the last turns of this chat are up. */
+export function previewOnScreen(id: string): boolean {
+  return id !== "" && preview?.id === id;
 }
 
 export function transcriptLoad(id: string): Promise<ChatMessage[] | null> | undefined {

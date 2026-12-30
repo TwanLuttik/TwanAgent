@@ -1,7 +1,6 @@
-import { chatScrollFor, chatScrollNearBottom, followWhenOpening, isNearBottom, rememberChatScroll } from "../../lib/chat-scroll";
 import { TRANSCRIPT_PAGE_MESSAGES, cachedTranscript, cachedTranscriptIsLoaded, openedTranscriptIsCurrent, transcriptTailIsComplete } from "../../lib/chat-window";
 import { afterInput } from "../../lib/after-input";
-import { beginTranscriptLoad, cancelDeferredTranscript, clearTranscriptPreview, deferTranscriptCommit, hasDeferredTranscript, setTranscriptPreview, transcriptOnScreen } from "../../lib/transcript-open";
+import { beginTranscriptLoad, cancelDeferredTranscript, clearTranscriptPreview, deferTranscriptCommit, hasDeferredTranscript, setTranscriptPreview } from "../../lib/transcript-open";
 import { activityFromToolCall, type ChatMessage } from "../../lib/core";
 import { isSameProject, patchSidebarConversations } from "../../lib/all-projects";
 import { parseChatUsage, putChatUsage } from "../../lib/context";
@@ -26,7 +25,6 @@ export function bindOpenChat(scope: LibraryScope) {
     runningId,
     runningTurns,
     setCompactionByChat,
-    scroller,
     activeIdRef,
     runningIdRef,
     abortRef,
@@ -36,7 +34,6 @@ export function bindOpenChat(scope: LibraryScope) {
     liveByChatRef,
     planByChatRef,
     onPlanChange,
-    stickToBottomRef,
     openGeneration,
     setConversations,
     setMessages,
@@ -230,13 +227,6 @@ export function bindOpenChat(scope: LibraryScope) {
     return next;
   }
 
-  /** The place on screen, read before the next chat replaces this transcript. */
-  function captureVisibleChatScroll(id: string) {
-    const el = scroller.current;
-    if (!id || !el || !transcriptOnScreen(id)) return;
-    rememberChatScroll(id, el.scrollTop, isNearBottom(el));
-  }
-
   async function openChat(id: string, tabs = openTabsRef.current, path = workspace) {
     blurBrowserRef.current?.();
     setUnseenFinished((prev) => clearUnseenFinished(prev, id));
@@ -249,7 +239,6 @@ export function bindOpenChat(scope: LibraryScope) {
     else if (path && home !== path) rememberTabHome(id, path);
     if (!path) return;
     const fromId = activeIdRef.current;
-    if (fromId && fromId !== id) captureVisibleChatScroll(fromId);
     followLocalTurn(id, path);
     if (!isSameProject(path, workspace)) scope.applyWorkspace(path, id);
     setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
@@ -286,8 +275,6 @@ export function bindOpenChat(scope: LibraryScope) {
       scope.finishOpen(generation, id);
       return;
     }
-    // A chat we have already opened keeps its place. One we have not opened starts at the end.
-    stickToBottomRef.current = followWhenOpening(chatScrollFor(id), chatScrollNearBottom(id));
     const openLive = liveByChatRef.current.get(id);
     const parked = !openLive?.messages.length ? splitPaneCache(id) : null;
     // An empty list is the follow socket opening, not the saved transcript.

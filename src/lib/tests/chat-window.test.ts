@@ -12,7 +12,6 @@ import {
   openedTranscriptIsCurrent,
   rememberShownTranscript,
   revealOlderTurns,
-  scrollTopAfterPrepend,
   TRANSCRIPT_PAGE_MESSAGES,
   nextTranscriptLimit,
   scrollerNeedsOlderPage,
@@ -206,16 +205,3 @@ describe("revealOlderTurns", () => {
   });
 });
 
-describe("scrollTopAfterPrepend", () => {
-  it("shifts the viewport by the height inserted above it", () => {
-    assert.equal(
-      scrollTopAfterPrepend({ scrollTop: 40, scrollHeight: 800 }, 1400),
-      640,
-    );
-  });
-
-  it("leaves the viewport alone when nothing grew", () => {
-    assert.equal(scrollTopAfterPrepend({ scrollTop: 40, scrollHeight: 800 }, 800), 40);
-    assert.equal(scrollTopAfterPrepend({ scrollTop: 40, scrollHeight: 800 }, 700), 40);
-  });
-});

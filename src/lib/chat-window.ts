@@ -210,15 +210,3 @@ export function hasOlderTurns(turnCount: number, revealed: number): boolean {
   return chatTurnSlice(turnCount, revealed).start > 0;
 }
 
-/**
- * Keep the viewport still when older content is inserted above it.
- * `before` is the scroller metrics captured before the prepend.
- */
-export function scrollTopAfterPrepend(
-  before: { scrollTop: number; scrollHeight: number },
-  afterScrollHeight: number,
-): number {
-  const grew = afterScrollHeight - before.scrollHeight;
-  if (!Number.isFinite(grew) || grew <= 0) return before.scrollTop;
-  return before.scrollTop + grew;
-}

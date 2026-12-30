@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { CHAT_BOTTOM_PAD_FALLBACK, applyComposerPadResize, chatBottomPadding, chatScrollFor, chatScrollNearBottom, consumeOwnScroll, countOwnScroll, chatScrollMax, followChatEnd, forgetChatScroll, isNearBottom, nextOpeningStability, rememberChatScroll, restoreOpeningScroll, scrollChatToEnd, stickAfterUserScroll } from "../lib/chat-scroll";
+import { CHAT_BOTTOM_PAD_FALLBACK, chatBottomPadding, forgetChatScroll } from "../lib/chat-scroll";
 import { insertCompactionEvent } from "../lib/compact";
 import { cloudSendWaiting, commitHostedConfigToggle, linkChatsOnServer, projectLink } from "../lib/hosted";
 import { type ChatUsage } from "../lib/context";
@@ -96,7 +96,6 @@ import { useProjectGroups } from "../lib/project-groups";
 import type { PasteBlock } from "../lib/paste";
 import { ensureComposerDrafts, publishComposerDraft } from "../lib/composer-draft";
 import { chatHasRunningTurn, draftForChat, pendingForChat, setDraftForChat, type PendingEdit, type PendingMessage, type RunningTurn } from "../lib/turn";
-import { transcriptOnScreen } from "../lib/transcript-open";
 import { sidebarTodoBadge, todosInLatestTurn } from "../lib/todo";
 import * as api from "../lib/tauri";
 import type { ConversationSummary } from "../lib/tauri";
@@ -357,16 +356,6 @@ export function MainView() {
   const holdEmptyChatRef = useRef(false);
   /** A new chat picked a project in the composer. Do not open that project's last chat. */
   const keepDraftProjectRef = useRef(false);
-  const followingRef = useRef(false);
-  const followHolds = useRef(0);
-  const holdFollow = useCallback(() => {
-    followHolds.current += 1;
-    followingRef.current = true;
-    requestAnimationFrame(() => {
-      followHolds.current = Math.max(0, followHolds.current - 1);
-      if (followHolds.current === 0) followingRef.current = false;
-    });
-  }, []);
   const draft = draftForChat(drafts, activeId);
   // The store keeps characters typed since this state was written. A render
   // that only adopts `drafts` would put the old text back.
@@ -816,176 +805,16 @@ export function MainView() {
   useLayoutEffect(() => {
     const el = composerDockRef.current;
     if (!el) return;
-    const apply = (fromResize: boolean) => {
+    const apply = () => {
       const next = chatBottomPadding(el.getBoundingClientRect().height);
-      if (fromResize) {
-        const scrollerEl = scroller.current;
-        const top = applyComposerPadResize(scrollerEl, next, stickToBottomRef.current);
-        if (scrollerEl && top != null && scrollerEl.scrollTop !== top) {
-          holdFollow();
-          const before = scrollerEl.scrollTop;
-          scrollerEl.scrollTop = top;
-          ownScroll.current = countOwnScroll(ownScroll.current, scrollerEl.scrollTop !== before);
-        }
-      }
       setComposerPad((prev) => (prev === next ? prev : next));
     };
-    apply(false);
+    apply();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => apply(true));
+    const ro = new ResizeObserver(apply);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [editor.focus, showSettings, showUsage, showDocs, showServers, activeId, holdFollow]);
-
-  /** True while a prepend is writing scrollTop. That event is not the user leaving the bottom. */
-  const scrollAdjustRef = useRef(false);
-  const holdScrollForOlder = useCallback(() => {
-    const el = scroller.current;
-    if (!el) return null;
-    // Reveals only happen at the top. A short page is also near the bottom, and the pin would jump.
-    stickToBottomRef.current = false;
-    scrollAdjustRef.current = true;
-    // The prepend's resize pin runs in this frame. Follow again only after that paint.
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        scrollAdjustRef.current = false;
-        const node = scroller.current;
-        const id = activeIdRef.current;
-        if (!node || !id || !transcriptOnScreen(id)) return;
-        const near = isNearBottom(node);
-        stickToBottomRef.current = near;
-        rememberChatScroll(id, node.scrollTop, near);
-      });
-    });
-    return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight };
-  }, []);
-
-  const scrollSettledFor = useRef("");
-  const followFrame = useRef(0);
-  const lastScrollTop = useRef(0);
-  /** Scroll events caused by this view. A scrollbar or key move is not one of these. */
-  const ownScroll = useRef(0);
-  /** True until a newly opened chat has sat at the real end for two frames. */
-  const openingFollow = useRef(false);
-  const openedHeight = useRef(-1);
-  const openStable = useRef(0);
-  const relayout = useRef(false);
-  const pendingRestore = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el && activeId && scrollSettledFor.current !== activeId) {
-      if (!transcriptOnScreen(activeId)) {
-        // The loading shell clamps scrollTop. That is not this chat's position, and it must not pin.
-        stickToBottomRef.current = false;
-      } else {
-        const saved = chatScrollFor(activeId);
-        const atEnd = saved == null || chatScrollNearBottom(activeId);
-        const plan = restoreOpeningScroll(el, saved, atEnd);
-        followingRef.current = true;
-        const before = el.scrollTop;
-        if (before !== plan.scrollTop) ownScroll.current = countOwnScroll(ownScroll.current, true);
-        if (before !== plan.scrollTop) el.scrollTop = plan.scrollTop;
-        lastScrollTop.current = el.scrollTop;
-        stickToBottomRef.current = plan.follow;
-        openingFollow.current = plan.follow;
-        openedHeight.current = -1;
-        openStable.current = 0;
-        pendingRestore.current = plan.pending;
-        scrollSettledFor.current = activeId;
-        if (!plan.follow) {
-          requestAnimationFrame(() => {
-            followingRef.current = false;
-          });
-        }
-      }
-    }
-    const scrollerEl = scroller.current;
-    if (!scrollerEl) return;
-    if (pendingRestore.current != null && scrollSettledFor.current === activeId) {
-      const plan = restoreOpeningScroll(scrollerEl, pendingRestore.current, false);
-      if (plan.pending == null) {
-        followingRef.current = true;
-        const before = scrollerEl.scrollTop;
-        if (before !== plan.scrollTop) ownScroll.current = countOwnScroll(ownScroll.current, true);
-        if (before !== plan.scrollTop) scrollerEl.scrollTop = plan.scrollTop;
-        lastScrollTop.current = scrollerEl.scrollTop;
-        pendingRestore.current = null;
-        stickToBottomRef.current = false;
-        requestAnimationFrame(() => {
-          followingRef.current = false;
-        });
-      }
-    }
-    const tick = () => {
-      followFrame.current = 0;
-      follow();
-    };
-    const follow = () => {
-      if (scrollAdjustRef.current) return;
-      if (!activeId || scrollSettledFor.current !== activeId || !stickToBottomRef.current) return;
-      const node = scroller.current;
-      if (!node) return;
-      // Opening jumps to the end. Easing that distance is the scroll the user sees.
-      // Streaming still eases only when a later growth is large.
-      followingRef.current = true;
-      const opening = openingFollow.current;
-      if (opening || stickToBottomRef.current) ownScroll.current = countOwnScroll(ownScroll.current, node.scrollTop !== chatScrollMax(node));
-      if (opening) scrollChatToEnd(node, true);
-      const more = opening ? false : followChatEnd(node, true);
-      if (!more) {
-        if (openingFollow.current) {
-          const step = nextOpeningStability(openedHeight.current, node.scrollHeight, openStable.current);
-          openedHeight.current = step.height;
-          openStable.current = step.stable;
-          if (!step.settled) {
-            if (!followFrame.current) followFrame.current = requestAnimationFrame(tick);
-            return;
-          }
-        }
-        openingFollow.current = false;
-        if (activeId) rememberChatScroll(activeId, node.scrollTop, isNearBottom(node));
-        // The scroll event from this move is still queued. Keep holding through it.
-        requestAnimationFrame(() => {
-          if (openingFollow.current || followFrame.current) return;
-          followingRef.current = false;
-        });
-        return;
-      }
-      if (followFrame.current) return;
-      followFrame.current = requestAnimationFrame(tick);
-    };
-    const followAfterLayout = () => {
-      if (!stickToBottomRef.current) return;
-      if (followFrame.current) {
-        relayout.current = true;
-        return;
-      }
-      followFrame.current = requestAnimationFrame(() => {
-        followFrame.current = 0;
-        follow();
-        if (!relayout.current) return;
-        relayout.current = false;
-        followAfterLayout();
-      });
-    };
-    follow();
-    // Tokens update an external store and do not render this view. Measuring
-    // scrollHeight on each one forced layout before the new text was even
-    // committed. The content box resizing is the signal that the tail grew.
-    const content = scrollerEl.firstElementChild;
-    const ro =
-      content && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(followAfterLayout)
-        : null;
-    if (content) ro?.observe(content);
-    return () => {
-      followingRef.current = false;
-      if (followFrame.current) cancelAnimationFrame(followFrame.current);
-      followFrame.current = 0;
-      relayout.current = false;
-      ro?.disconnect();
-    };
-  }, [messages, pendingShell, openingId, pendingByChat, activeId, editor.focus, composerPad, holdFollow]);
+  }, [editor.focus, showSettings, showUsage, showDocs, showServers, activeId]);
 
   const onSidebarResizeStart = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
@@ -1046,7 +875,6 @@ export function MainView() {
     hostedChats,
     keepDraftProjectRef,
     runTurn: (ws, id, next, after) => runTurnRef.current(ws, id, next, after),
-    scroller,
     runningWsRef,
     modelRef,
     workspaceRef,
@@ -1062,7 +890,6 @@ export function MainView() {
     subagentsByChatRef,
     planByChatRef,
     onPlanChange: bumpPlan,
-    stickToBottomRef,
     conversationsRef,
     openGeneration,
     sidebarLoadedForRef,
@@ -1733,82 +1560,6 @@ export function MainView() {
     };
   }, []);
 
-  useEffect(() => {
-    if (showLanding || showSettings || showUsage || showDocs || showServers || editor.focus === "file") return;
-    // A split gives the focused chat its own scroller. The window ref is empty then,
-    // and that pane follows itself. This listener is only the single-chat column.
-    const el = scroller.current;
-    if (!el) return;
-    const releaseFollow = () => {
-      stickToBottomRef.current = false;
-      followingRef.current = false;
-      openingFollow.current = false;
-      if (followFrame.current) cancelAnimationFrame(followFrame.current);
-      followFrame.current = 0;
-    };
-    const onScroll = () => {
-      if (scrollAdjustRef.current) return;
-      const id = activeIdRef.current;
-      const top = el.scrollTop;
-      // The shell is shorter than the saved offset. Its clamped scrollTop is not where the user was.
-      // A switch also resets scrollTop before the transcript is restored. That is not a user scroll.
-      if (!id || !transcriptOnScreen(id) || scrollSettledFor.current !== id) {
-        lastScrollTop.current = top;
-        return;
-      }
-      const caused = consumeOwnScroll(ownScroll.current);
-      ownScroll.current = caused.pending;
-      if (caused.own) {
-        lastScrollTop.current = top;
-        // A follow jump stays pinned, so this move is not where the reader stopped.
-        // Once they have let go, keep the place even if an earlier move left a count.
-        if (!stickToBottomRef.current) rememberChatScroll(id, top, isNearBottom(el));
-        return;
-      }
-      // Wheel and keys let go before this event. A thinking row or the composer
-      // shrinking moves scrollTop without the user, and used to drop the pin.
-      if (stickToBottomRef.current) {
-        const max = Math.max(0, el.scrollHeight - el.clientHeight);
-        if (top < max - 1) {
-          const before = el.scrollTop;
-          el.scrollTop = max;
-          ownScroll.current = countOwnScroll(ownScroll.current, el.scrollTop !== before);
-        }
-        lastScrollTop.current = el.scrollTop;
-        rememberChatScroll(id, el.scrollTop, true);
-        return;
-      }
-      const near = isNearBottom(el);
-      const stick = stickAfterUserScroll(lastScrollTop.current, top, near, stickToBottomRef.current);
-      lastScrollTop.current = top;
-      if (!stick) releaseFollow();
-      else stickToBottomRef.current = true;
-      rememberChatScroll(id, top, stick);
-    };
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY >= 0) return;
-      // Stop before the scroll event. A short nudge is still inside the bottom band,
-      // and that event used to turn following back on.
-      openingFollow.current = false;
-      releaseFollow();
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "ArrowUp" && event.key !== "PageUp" && event.key !== "Home") return;
-      const target = event.target;
-      if (target instanceof HTMLElement && target.closest("textarea, input")) return;
-      openingFollow.current = false;
-      releaseFollow();
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    el.addEventListener("wheel", onWheel, { passive: true });
-    el.addEventListener("keydown", onKey);
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("keydown", onKey);
-    };
-  }, [showLanding, showSettings, showUsage, showDocs, showServers, editor.focus, splitChatIds.join("|")]);
-
   const openTodoSig = useMemo(() => todoSignature(messages as ChatMessage[]), [messages]);
   // Same todos keep the same badge object, so a stream token does not rebuild the sidebar.
   const openTodoBadge = useMemo(
@@ -1975,7 +1726,7 @@ export function MainView() {
     collapsedProjects,
     composerDockRef,
     composerPad,
-    holdScrollForOlder,
+    stickToBottom: stickToBottomRef,
     contextWindow,
     conversations,
     deleteProjectFromSidebar,

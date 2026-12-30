@@ -53,7 +53,6 @@ export type LibraryDeps = {
   /** The project whose chat list is on screen. Cleared when the project changes. */
   sidebarLoadedForRef: RefObject<string>;
   runTurn: RunTurn;
-  scroller: RefObject<HTMLDivElement | null>;
   runningWsRef: RefObject<string>;
   /** Live composer model. A turn save must not use the model from the render that started it. */
   modelRef: RefObject<string>;
@@ -87,7 +86,6 @@ export type LibraryDeps = {
   subagentsByChatRef: RefObject<Map<string, SubagentDockState>>;
   planByChatRef: RefObject<Map<string, GrokPlan>>;
   onPlanChange?: () => void;
-  stickToBottomRef: RefObject<boolean>;
   /** Latest sidebar rows, so a turn save does not write a stale archive flag. */
   conversationsRef: RefObject<ConversationSummary[]>;
   /** Bumped when the visible chat or project changes, so a late load cannot overwrite it. */

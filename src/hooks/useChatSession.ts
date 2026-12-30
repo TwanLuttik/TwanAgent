@@ -534,7 +534,6 @@ export function useChatSession(input: SessionInput) {
       warmLater();
       if (!full) return;
       if (!isSameProject(ws, workspaceRef.current)) return;
-      stickToBottomRef.current = true;
       setActiveId(found.id);
       setUnseenFinished((prev) => clearUnseenFinished(prev, found.id));
       const transcript = (full.messages as ChatMessage[]) ?? [];
