@@ -169,7 +169,12 @@ fn store(data_dir: &Path, reading: &Reading, label: impl FnOnce() -> String) {
     store_claude_account_usage(data_dir, CLI, &usage);
     if shared_is_cli(data_dir) {
         let label = usage.label.clone();
-        let shared = merge(cached_account_usage(data_dir).or(Some(usage)), reading, || label);
+        let taken = usage.fetched_at.clone();
+        let mut shared = merge(cached_account_usage(data_dir).or(Some(usage)), reading, || label);
+        // One reading, one time. A second stamp can land in the next second.
+        if reading.whole {
+            shared.fetched_at = taken;
+        }
         store_account_usage(data_dir, &AccountUsage { account_id: None, ..shared });
     }
 }
@@ -355,6 +360,15 @@ mod tests {
         assert_eq!(used(&own), [50.0, 25.0]);
         let shared = cached_account_usage(dir.path()).unwrap();
         assert_eq!(shared, AccountUsage { account_id: None, ..own });
+
+        // An older shared copy takes the time of the new reading too.
+        let stale = Some("2020-01-01T00:00:00Z".to_string());
+        store_account_usage(dir.path(), &AccountUsage { fetched_at: stale.clone(), ..shared });
+        store(dir.path(), &full(0.6, 0.3), String::new);
+        let own = read_claude_account_usage(dir.path(), CLI).unwrap();
+        let shared = cached_account_usage(dir.path()).unwrap();
+        assert_ne!(shared.fetched_at, stale);
+        assert_eq!(shared.fetched_at, own.fetched_at);
     }
 
     #[test]
