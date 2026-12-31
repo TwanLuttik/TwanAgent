@@ -203,7 +203,9 @@ export function CopyBar({ progress, waiting = "Preparing" }: { progress: CopyPro
       ? "Starting TwanAgent"
       : progress?.phase === "reading"
         ? "Reading the program"
-        : total > 0
+        : progress?.phase === "downloading"
+          ? `Downloading ${formatBytes(sent)} of ${formatBytes(total)}`
+          : total > 0
           ? `Copying ${formatBytes(sent)} of ${formatBytes(total)}`
           : waiting;
   const percent = Math.round(ratio * 100);

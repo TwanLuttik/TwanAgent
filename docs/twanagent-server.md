@@ -24,6 +24,8 @@ ssh <user>@<machine>@orb ~/.twanagent/bin/twanagent-server --version
 
 ## Build
 
+You only need a local build to try changes. Without one, or when it is older than the published server, Install and Update download the matching asset from GitHub. On Linux the new program has to run `--version` before it replaces the old one.
+
 Building the app does not build the server. From the repo root:
 
 ```sh
@@ -33,7 +35,7 @@ scripts/build-server.sh linux  # Linux arm64
 
 `npm run build:server` is the same build. Pass `linux` through npm with `npm run build:server -- linux`. Without an argument it builds for this machine. A Mac binary will not run on Windows, and a Windows binary will not run on a Mac.
 
-The script keeps `--target-dir src-tauri/target`. Without that, Cargo writes to `src-tauri/service/target`, and the app copies the newest binary it finds. Rebuild before pressing Update.
+The script keeps `--target-dir src-tauri/target`. Without that, Cargo writes to `src-tauri/service/target`, and the app copies the newest binary it finds.
 
 The binary lands at `src-tauri/target/release/twanagent-server` on macOS, and `twanagent-server.exe` on Windows.
 

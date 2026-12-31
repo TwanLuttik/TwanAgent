@@ -13,6 +13,7 @@ pub mod identity;
 pub mod machine_card;
 pub mod mount;
 pub mod seed;
+pub mod server_release;
 pub mod socket;
 pub mod ssh;
 

@@ -144,7 +144,7 @@ twanagent-server-<server>-aarch64-pc-windows-msvc.exe
 twanagent-server-<server>-x86_64-pc-windows-msvc.exe
 ```
 
-The app still installs a server by copying a binary built on that Mac. The release assets are what a machine without a local Cargo build can download. A server-only fix bumps the service crate, and also bumps the desktop version, then pushes to `main` so the binaries are rebuilt and attached.
+The app installs a server from a local Cargo build when that build is at least the service crate version. Otherwise it downloads the newest matching asset up to that version from GitHub, checks its SHA-256, architecture, and baked version, and keeps it in `server-builds` in the app data folder (`src-tauri/src/remote/server_release.rs`). Keep the asset names as they are, because the app looks for them. A server-only fix bumps the service crate, and also bumps the desktop version, then pushes to `main` so the binaries are rebuilt and attached.
 
 ## Layout
 

@@ -92,8 +92,8 @@ fn status_for(
         Err(err) => return Err(err),
     };
     let mut status = super::super::agent_server::parse_version_check(&stdout);
-    // The offer is the file this Mac would copy, probed from `uname`. A crate that is newer
-    // than its last build must not tell the row an update is ready.
+    // The offer is the program this app would copy, probed from `uname`: a local build or the
+    // one on GitHub. A crate that is newer than both must not tell the row an update is ready.
     if status.installed {
         let probed = super::require_exec(
             work,
@@ -105,8 +105,9 @@ fn status_for(
         let mut lines = probed.lines();
         let arch = lines.next().unwrap_or("").trim();
         let os = lines.next().unwrap_or("").trim();
-        let offer = super::super::agent_server::copyable_version(arch, os);
-        if !offer.is_empty() {
+        if !arch.is_empty() && !os.is_empty() {
+            let offer = super::super::server_release::update_offer(&work.data_dir, arch, os, &status.version)
+                .unwrap_or_default();
             status.update = super::super::agent_server::update_against(&status.version, &offer);
             status.available = if status.update { offer } else { String::new() };
         }
@@ -219,17 +220,10 @@ fn copy_binary(
     let mut lines = probe.lines();
     let arch = lines.next().unwrap_or("").trim();
     let os = lines.next().unwrap_or("").trim();
-    let path = super::super::agent_server::binary_for_target(arch, os)?;
     emit_install(app, server_id, "reading", 0, 0);
-    let bytes = std::fs::read(&path)
-        .map_err(|err| Error::Other(format!("could not read {}: {err}", path.display())))?;
-    let built = super::super::agent_server::binary_version(&bytes);
-    if built.is_empty() {
-        return Err(Error::Other(format!(
-            "{} has no version. Build twanagent-server again, then update.",
-            path.display()
-        )));
-    }
+    let (bytes, built) = super::super::server_release::program(&work.data_dir, arch, os, |got, total| {
+        emit_install(app, server_id, "downloading", got, total)
+    })?;
     let current = super::super::agent_server::parse_version_check(&super::require_exec(
         work,
         machine,
@@ -238,7 +232,7 @@ fn copy_binary(
     )?);
     if current.installed && version_matches(&current.version, &built) {
         return Err(Error::Other(format!(
-            "{built} is already on {}. Build a newer twanagent-server before updating.",
+            "{built} is already on {}, and no newer twanagent-server is available.",
             machine.host
         )));
     }
@@ -254,7 +248,11 @@ fn copy_binary(
     let copied = session.exec_with_stdin(
         &super::super::ssh::ExecRequest {
             cwd: "/".into(),
-            command: super::super::agent_server::binary_install_command(total, &built),
+            command: if super::super::server_release::is_linux(arch, os) {
+                super::super::agent_server::checked_install_command(total, &built)
+            } else {
+                super::super::agent_server::binary_install_command(total, &built)
+            },
             timeout_secs: 180,
         },
         &payload,

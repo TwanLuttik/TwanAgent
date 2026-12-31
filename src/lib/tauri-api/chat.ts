@@ -259,6 +259,9 @@ export type ApiContextInspect = {
   cache_read_tokens: number;
   cache_creation_tokens: number;
   context_window: number;
+  compact_at?: number;
+  compact_for_price?: boolean;
+  compacted?: boolean;
 };
 
 /** What the next turn would send, counted by piece. The panel scales this onto the provider total. */

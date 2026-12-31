@@ -73,7 +73,7 @@ impl Drop for BusyGuard {
     }
 }
 
-fn http_client() -> &'static reqwest::Client {
+pub(crate) fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -325,7 +325,7 @@ pub fn download_url_ok(raw: &str) -> bool {
     url.host_str().is_some_and(download_host_ok)
 }
 
-fn parse_sha256(raw: &str) -> Option<String> {
+pub(crate) fn parse_sha256(raw: &str) -> Option<String> {
     let hex = raw.trim().strip_prefix("sha256:").unwrap_or(raw).trim();
     if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(hex.to_ascii_lowercase())
@@ -335,10 +335,19 @@ fn parse_sha256(raw: &str) -> Option<String> {
 }
 
 pub async fn fetch_update(current: &str) -> Result<Option<AppUpdate>> {
-    let resp = http_client()
+    pick_update(&fetch_releases(None).await?, current)
+}
+
+/// The newest GitHub releases, as the API lists them.
+pub(crate) async fn fetch_releases(timeout: Option<Duration>) -> Result<String> {
+    let mut request = http_client()
         .get(RELEASES_URL)
         .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(limit) = timeout {
+        request = request.timeout(limit);
+    }
+    let resp = request
         .send()
         .await
         .map_err(|_| Error::Other("Could not reach GitHub releases.".into()))?;
@@ -352,7 +361,7 @@ pub async fn fetch_update(current: &str) -> Result<Option<AppUpdate>> {
         .text()
         .await
         .map_err(|_| Error::Other("Could not read GitHub releases.".into()))?;
-    pick_update(&body, current)
+    Ok(body)
 }
 
 fn updates_dir(data_dir: &Path) -> PathBuf {

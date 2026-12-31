@@ -113,7 +113,7 @@ function ServerDoc() {
   return (
     <Page
       title="Server"
-      text="The program on a server is separate from this app. Build a new one here, then send it from Servers in Settings."
+      text="The program on a server is separate from this app. Install and Update in Servers download it from GitHub. To try your own changes, build one here."
     >
       <Group title="Build a version" text="Open Terminal in the TwanAgent folder and run the command that matches the machine.">
         <Command
@@ -144,7 +144,7 @@ function ServerDoc() {
       </Group>
       <Group title="Send it">
         <p className="m-0 px-3.5 py-3 text-[13px] leading-relaxed text-ink">
-          When the build finishes, open Servers in Settings, choose the machine, and press Update. That copies the program you just built. If that version is already on the server, Update has nothing new to send.
+          When the build finishes, open Servers in Settings, choose the machine, and press Update. That copies the program you just built, unless GitHub has a newer one. If that version is already on the server, Update has nothing new to send.
         </p>
       </Group>
     </Page>

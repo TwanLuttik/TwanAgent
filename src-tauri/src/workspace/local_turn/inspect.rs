@@ -46,6 +46,12 @@ pub struct ContextInspect {
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
     pub context_window: u64,
+    /// Prompt size where the turn loop starts summarizing older messages. Zero when unknown.
+    pub compact_at: u64,
+    /// True when that point comes early to stay under the long-context price.
+    pub compact_for_price: bool,
+    /// True when older messages were already replaced by a summary.
+    pub compacted: bool,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -178,6 +184,13 @@ pub(crate) fn inspect_at(
         .as_ref()
         .and_then(|row| row.context_window)
         .unwrap_or(0);
+    let window = if context_window > 0 {
+        context_window
+    } else {
+        stored_window
+    };
+    let (compact_at, compact_for_price) = compact_point(&model, window);
+    let compacted = context.first().is_some_and(is_summary);
     ContextInspect {
         parts: measure_context(&instructions, &skills, &mcp, &tools, &api),
         provider_prompt_tokens: usage.as_ref().map(|row| row.prompt_tokens).unwrap_or(0),
@@ -186,12 +199,37 @@ pub(crate) fn inspect_at(
             .as_ref()
             .map(|row| row.cache_creation_tokens)
             .unwrap_or(0),
-        context_window: if context_window > 0 {
-            context_window
-        } else {
-            stored_window
-        },
+        context_window: window,
+        compact_at,
+        compact_for_price,
+        compacted,
     }
+}
+
+/// The prompt size at which `budget_fit` folds, and whether price sets it.
+/// `budget_fit` adds the output reserve before comparing, so it comes off here.
+fn compact_point(model: &str, window: u64) -> (u64, bool) {
+    use twanagent_service::registry;
+    let window = registry::budget_window(window, model);
+    let at = registry::compact_at(model, window);
+    let prompt = at.saturating_sub(registry::output_reserve(model));
+    if prompt == 0 {
+        return (0, false);
+    }
+    let portion = window.saturating_mul(twanagent_service::compact::AUTO_COMPACT_PERCENT) / 100;
+    let for_price =
+        registry::long_context_from(model) == Some(at) && (portion == 0 || at < portion);
+    (prompt, for_price)
+}
+
+fn is_summary(message: &Value) -> bool {
+    message
+        .get("content")
+        .and_then(Value::as_str)
+        .is_some_and(|text| {
+            text.starts_with("Your conversation was summarized")
+                && text.contains("<compaction_summary>")
+        })
 }
 
 pub(crate) fn measure_context(
@@ -483,6 +521,12 @@ fn split_messages(messages: &[Value]) -> MessageSplit {
         let thinking = estimate_tokens(&thought);
         split.thinking += thinking;
         let rest = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
+        if is_summary(&rest) {
+            let tokens = estimate_tokens(&body);
+            split.messages += tokens;
+            add_item(&mut split.items, "messages", "Earlier summary", tokens, 1);
+            continue;
+        }
         let role = rest.get("role").and_then(Value::as_str).unwrap_or("");
         if role == "user" {
             turn += 1;
@@ -992,6 +1036,40 @@ mod tests {
         assert!(parts
             .iter()
             .all(|part| part.id != "files" || part.detail.is_none()));
+    }
+
+    #[test]
+    fn compact_point_follows_the_turn_budget() {
+        assert_eq!(compact_point("grok-4.7", 500_000), (200_000, true));
+        assert_eq!(compact_point("grok-4.7", 32_000), (25_600, false));
+        let reserve = twanagent_service::registry::output_reserve("claude-sonnet-4-6");
+        assert_eq!(
+            compact_point("claude-sonnet-4-6", 1_000_000),
+            (800_000 - reserve, false)
+        );
+        assert_eq!(compact_point("claude-sonnet-4-6", 10_000), (0, false));
+    }
+
+    #[test]
+    fn a_compaction_summary_is_its_own_item() {
+        let stored = vec![
+            json!({"role": "user", "content": "old"}),
+            json!({"role": "user", "content": "new"}),
+        ];
+        let state = twanagent_service::compact::Compaction {
+            summary: "```\ncode\n```".into(),
+            through: 1,
+        };
+        let context = twanagent_service::compact::messages_for_context(&stored, Some(&state));
+        assert!(is_summary(&context[0]));
+        let api = twanagent_service::compact::api_messages_with(&context, false);
+        let parts = measure_context("system", "", "", &json!([]), &api);
+        let messages = parts.iter().find(|part| part.id == "messages").unwrap();
+        assert!(messages
+            .items
+            .iter()
+            .any(|item| item.label == "Earlier summary"));
+        assert!(parts.iter().all(|part| part.id != "code"));
     }
 
     #[test]

@@ -324,19 +324,12 @@ fn wake(probe: &Probe) {
     }
 }
 
-fn install_offer(facts: &Facts) -> (String, String) {
+fn install_offer(data_dir: &std::path::Path, facts: &Facts) -> (String, String) {
     if facts.os.is_empty() {
         return (String::new(), String::new());
     }
-    match agent_server::binary_for_target(&facts.arch, &facts.os) {
-        Ok(path) => {
-            let version = std::fs::read(path).map(|bytes| agent_server::binary_version(&bytes)).unwrap_or_default();
-            if version.is_empty() {
-                (String::new(), "The server build on this computer has no version. Build twanagent-server again.".into())
-            } else {
-                (version, String::new())
-            }
-        }
+    match crate::remote::server_release::offered_version(data_dir, &facts.arch, &facts.os) {
+        Ok(version) => (version, String::new()),
         Err(err) => (String::new(), err.to_string()),
     }
 }
@@ -387,7 +380,7 @@ fn inspect(work: &ServerWork, login: &ServerLogin, server_id: Option<&str>) -> R
     let login = resolve_login(&conn, &known, login, &presented, moving.as_ref())?;
     let probe = probe(work, &login)?;
     let rows = remembered(&conn, &known)?;
-    let (installable, install_blocker) = install_offer(&probe.facts);
+    let (installable, install_blocker) = install_offer(&work.data_dir, &probe.facts);
 
     let mut status = probe.status.clone();
     let presence = identity::presence(&status, probe.broken, &probe.facts);
@@ -482,12 +475,12 @@ pub struct HostCheck {
     pub failed: bool,
 }
 
-fn preview_of(stdout: &str) -> Result<VersionPreview> {
+fn preview_of(data_dir: &std::path::Path, stdout: &str) -> Result<VersionPreview> {
     if !stdout.lines().any(|line| line.trim().starts_with("status ")) {
         return Err(Error::Other("The machine did not say what is installed.".into()));
     }
     let facts = identity::parse_facts(stdout);
-    let (installable, install_blocker) = install_offer(&facts);
+    let (installable, install_blocker) = install_offer(data_dir, &facts);
     let mut status = agent_server::parse_version_check(stdout);
     status.version = status.version.chars().filter(|c| !c.is_control()).take(80).collect();
     status.token_hashes.clear();
@@ -567,7 +560,7 @@ pub async fn check_agent_host(
                 run(&session, &target.host, &format!("sh -c {}", ssh::shell_single_quote(&script)), 20)
             })
         };
-        match read.and_then(|stdout| preview_of(&stdout)) {
+        match read.and_then(|stdout| preview_of(&work.data_dir, &stdout)) {
             Ok(preview) => out.preview = Some(preview),
             Err(err) => {
                 out.note = err.to_string();

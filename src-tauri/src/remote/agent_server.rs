@@ -266,16 +266,6 @@ pub fn update_against(installed: &str, offer: &str) -> bool {
     version_is_older(installed, offer)
 }
 
-/// The version baked into the newest binary this Mac can copy for that machine. Empty when none is built.
-pub fn copyable_version(arch: &str, os: &str) -> String {
-    let Ok(path) = binary_for_target(arch, os) else {
-        return String::new();
-    };
-    std::fs::read(&path)
-        .map(|bytes| binary_version(&bytes))
-        .unwrap_or_default()
-}
-
 /// Numeric pieces, then the prerelease tag. `1.0.0-beta.1` is older than `1.0.0-beta.2`.
 fn version_is_older(installed: &str, current: &str) -> bool {
     let (installed_num, installed_pre) = split_version(installed);
@@ -458,19 +448,39 @@ pub fn file_version_script() -> String {
 /// this app. A binary built before the crate moved to a newer beta still prints the old one.
 /// Writing the crate version beside that file made the check say the copy had the wrong version.
 pub fn binary_install_command(bytes: u64, version: &str) -> String {
-    let version = version
-        .trim()
-        .trim_end_matches('\0')
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '.' || *ch == '-')
-        .collect::<String>();
+    install_command(bytes, version, false)
+}
+
+/// The same copy, but the new program has to start before it replaces the old one.
+/// A Linux with an older glibc than the build needs keeps the server it has.
+pub fn checked_install_command(bytes: u64, version: &str) -> String {
+    install_command(bytes, version, true)
+}
+
+fn install_command(bytes: u64, version: &str, check: bool) -> String {
+    let stop = "pkill -x twanagent-server >/dev/null 2>&1 || true; ";
+    let (before, swap) = if check {
+        (
+            "",
+            format!(
+                "chmod 755 {BINARY_PATH}.tmp && \
+if ! why=$({BINARY_PATH}.tmp --version 2>&1 >/dev/null); then rm -f {BINARY_PATH}.tmp; \
+echo \"twanagent-server {v} cannot run on this machine, so the server there was left alone. ${{why:-It did not start.}}\" >&2; exit 1; fi && \
+{{ {stop}}} && ",
+                v = clean_version(version)
+            ),
+        )
+    } else {
+        (stop, String::new())
+    };
+    let version = clean_version(version);
     format!(
-        "pkill -x twanagent-server >/dev/null 2>&1 || true; \
+        "{before}\
 mkdir -p \"$HOME/.twanagent\" \"$HOME/.twanagent/bin\" && chmod 700 \"$HOME/.twanagent\" && \
 base64 -d > {BINARY_PATH}.tmp && \
 got=$(wc -c < {BINARY_PATH}.tmp | tr -d '[:space:]') && \
 if [ \"$got\" != '{bytes}' ]; then echo \"copied $got of {bytes} bytes\" >&2; rm -f {BINARY_PATH}.tmp; exit 1; fi && \
-mv {BINARY_PATH}.tmp {BINARY_PATH} && chmod 755 {BINARY_PATH} && \
+{swap}mv {BINARY_PATH}.tmp {BINARY_PATH} && chmod 755 {BINARY_PATH} && \
 printf 'twanagent-server {version}\\n' > {BINARY_PATH}.version && \
 {setup}; \
 nohup {BINARY_PATH} --serve --data \"$HOME/.twanagent\" >/dev/null 2>&1 & \
@@ -479,6 +489,15 @@ echo installed",
         version = version,
         setup = path_setup_script(),
     )
+}
+
+fn clean_version(version: &str) -> String {
+    version
+        .trim()
+        .trim_end_matches('\0')
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '.' || *ch == '-')
+        .collect()
 }
 
 /// Write `~/.twanagent/provider-keys.json` from the chosen providers. Unchecked providers are cleared.
@@ -1004,6 +1023,16 @@ mod tests {
         let read = file_version_script();
         assert!(read.contains(".version"));
         assert!(!read.contains("grep"));
+    }
+
+    #[test]
+    fn checked_install_starts_the_new_program_before_stopping_the_old() {
+        let script = checked_install_command(6171176, "1.0.0-beta.3");
+        let tried = script.find(".tmp --version").unwrap();
+        let stopped = script.find("pkill -x twanagent-server").unwrap();
+        let swapped = script.find("mv ").unwrap();
+        assert!(tried < stopped && stopped < swapped);
+        assert!(script.contains("|| true; } && mv "));
     }
 
     #[test]

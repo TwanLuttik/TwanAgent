@@ -289,7 +289,7 @@ export function probeAgentServer(host: string, port = 22): Promise<ServerInstall
 
 export type InstallProgress = {
   id: string;
-  phase: "reading" | "copying" | "installing" | string;
+  phase: "reading" | "downloading" | "copying" | "installing" | string;
   sent: number;
   total: number;
 };

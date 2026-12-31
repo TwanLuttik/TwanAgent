@@ -22,6 +22,10 @@ export type ContextInspect = {
   cache_read_tokens: number;
   cache_creation_tokens: number;
   context_window: number;
+  /** Prompt size where older messages start being summarized. */
+  compact_at?: number;
+  compact_for_price?: boolean;
+  compacted?: boolean;
 };
 
 export type ContextUsageEvent = {
@@ -29,6 +33,7 @@ export type ContextUsageEvent = {
   completion_tokens?: number;
   total_tokens?: number;
   cache_read_tokens?: number;
+  recorded_at?: string;
 };
 
 export type ContextHistoryPoint = {
@@ -36,6 +41,8 @@ export type ContextHistoryPoint = {
   total: number;
   added: number;
   cache: number;
+  /** When the request was recorded. Absent on a point made from the current size. */
+  at?: string;
 };
 
 export type ContextRow = {
@@ -66,6 +73,16 @@ export type ContextPanelModel = {
   setupTotal: number;
   history: ContextHistoryPoint[];
   peakAdded: number;
+  /** False while `used` is only an estimate. */
+  measured: boolean;
+  /** Tokens of the latest request read from cache. */
+  cached: number;
+  /** Requests in the usage log, without a point made from the current size. */
+  recorded: number;
+  /** Prompt size where summarizing starts. 0 when unknown. */
+  compactAt: number;
+  compactForPrice: boolean;
+  compacted: boolean;
 };
 
 const SESSION_IDS = new Set(["thinking", "files", "images", "code", "shell", "messages"]);
@@ -160,7 +177,13 @@ export function contextHistory(events: ContextUsageEvent[]): ContextHistoryPoint
     }
     const added = previous ? Math.max(0, prompt - count(previous.prompt_tokens)) : prompt;
     const cache = Math.min(prompt, count(event.cache_read_tokens ?? 0));
-    points.push({ index: points.length + 1, total: prompt, added, cache });
+    points.push({
+      index: points.length + 1,
+      total: prompt,
+      added,
+      cache,
+      ...(event.recorded_at ? { at: event.recorded_at } : {}),
+    });
     previous = event;
   }
   return points;
@@ -229,7 +252,9 @@ export function assembleContextPanel(input: {
   const listed = byOrder(rows(parts, used));
   const session = listed.filter((part) => SESSION_IDS.has(part.id));
   const setup = listed.filter((part) => !SESSION_IDS.has(part.id));
-  const history = withCurrent(contextHistory(input.events), used, cache);
+  const recorded = contextHistory(input.events);
+  const history = withCurrent(recorded, used, cache);
+  const compactAt = count(input.inspect.compact_at ?? 0);
   return {
     used,
     window,
@@ -243,6 +268,12 @@ export function assembleContextPanel(input: {
     setupTotal: setup.reduce((total, part) => total + part.tokens, 0),
     history,
     peakAdded: history.reduce((peak, point) => Math.max(peak, point.added), 0),
+    measured: provider > 0,
+    cached: Math.min(used, cache),
+    recorded: recorded.length,
+    compactAt: compactAt < window ? compactAt : 0,
+    compactForPrice: Boolean(input.inspect.compact_for_price),
+    compacted: Boolean(input.inspect.compacted),
   };
 }
 
