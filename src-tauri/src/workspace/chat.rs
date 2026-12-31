@@ -124,7 +124,7 @@ fn scope_slot() -> &'static Mutex<HashMap<String, crate::anthropic::code::Scope>
     SCOPES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn merge_tools(base: serde_json::Value, extra: &[serde_json::Value]) -> serde_json::Value {
+pub(crate) fn merge_tools(base: serde_json::Value, extra: &[serde_json::Value]) -> serde_json::Value {
     let mut tools = base.as_array().cloned().unwrap_or_default();
     for tool in extra {
         let name = tool
@@ -146,6 +146,7 @@ fn merge_tools(base: serde_json::Value, extra: &[serde_json::Value]) -> serde_js
         }
     }
     super::tool_schema::without_captain_denied(&mut tools, extra);
+    super::tool_schema::without_subagent_denied(&mut tools, extra);
     serde_json::Value::Array(tools)
 }
 

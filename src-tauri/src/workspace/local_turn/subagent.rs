@@ -621,25 +621,15 @@ fn parse_subagent_type(raw: Option<&Value>) -> &'static str {
 }
 
 fn child_tool_block(child_type: &str, name: &str) -> Option<String> {
-    let blocked = matches!(
-        name,
-        "spawn_subagent"
-            | "update_journey_knowledge"
-            | "todo_write"
-            | "enter_plan_mode"
-            | "exit_plan_mode"
-    ) || ((child_type == "explore" || child_type == "plan")
-        && matches!(
-            name,
-            "write_file" | "edit_file" | "run_command" | "create_chat" | "send_prompt"
-        ));
-    if blocked {
-        Some(format!(
-            "Error: {name} is not available to this {child_type} subagent."
-        ))
-    } else {
-        None
+    use super::super::tool_schema::subagent_denies;
+    if !subagent_denies(child_type, name) {
+        return None;
     }
+    let mut text = format!("Error: {name} is not available to this {child_type} subagent.");
+    if !subagent_denies("general-purpose", name) {
+        text.push_str(" Do not retry. If the task needs it, say in your summary that it needs a general-purpose subagent.");
+    }
+    Some(text)
 }
 
 fn summarize_subagent(messages: &[Value]) -> String {
@@ -678,9 +668,17 @@ fn subagent_system(
     } else {
         format!("\nJourney knowledge:\n{}", knowledge.trim())
     };
+    // The parent's permission line invites edits and shell commands this child does not have.
+    let access = if super::super::tool_schema::subagent_reads_only(child_type) {
+        "You have no tools for shell commands, file edits, or commits. If the task needs one, do not look for a way around it. Finish what you can and say in your summary that the rest needs a general-purpose subagent.\n".to_string()
+    } else {
+        format!(
+            "{}\nEdit files only with edit_file or write_file. Never change file contents from the shell. ",
+            permission_system_line(permission)
+        )
+    };
     append_app_tools_line(&format!(
-        "{who}\nWorkspace: {workspace}\nTask: {description}\n{limits}\n{}\nEdit files only with edit_file or write_file. Never change file contents from the shell. Be concise. End with a clear summary of findings or work done.{knowledge_block}",
-        permission_system_line(permission)
+        "{who}\nWorkspace: {workspace}\nTask: {description}\n{limits}\n{access}Be concise. End with a clear summary of findings or work done.{knowledge_block}"
     ))
 }
 
@@ -746,7 +744,7 @@ fn with_content_blocks(mut message: Value, blocks: &[Value]) -> Value {
 }
 
 /// The child prompt is its own system text plus its own transcript.
-/// Tools the child must not use are refused in `child_tool_block` before they run.
+/// Tools the child must not use are left out of its list and refused in `child_tool_block`.
 fn build_child_prompt(
     transcript: &[Value],
     compaction: Option<&super::super::types::DevCompaction>,
@@ -1029,20 +1027,36 @@ mod tests {
         );
         assert!(child_tool_block("general-purpose", "read_file").is_none());
         assert!(child_tool_block("general-purpose", "edit_file").is_none());
-        assert_eq!(
-            child_tool_block("explore", "write_file").as_deref(),
-            Some("Error: write_file is not available to this explore subagent.")
-        );
-        assert_eq!(
-            child_tool_block("plan", "run_command").as_deref(),
-            Some("Error: run_command is not available to this plan subagent.")
-        );
+        let edit = child_tool_block("explore", "write_file").unwrap();
+        assert!(edit.starts_with("Error: write_file is not available to this explore subagent."));
+        let shell = child_tool_block("plan", "run_command").unwrap();
+        assert!(shell.starts_with("Error: run_command is not available to this plan subagent."));
+        assert!(shell.contains("general-purpose"));
+        assert!(child_tool_block("explore", "git_commit").is_some());
+        assert!(child_tool_block("general-purpose", "git_commit").is_none());
         assert!(child_tool_block("explore", "grep").is_none());
         assert!(child_tool_block("plan", "web_search").is_none());
         assert!(child_tool_block("explore", "send_prompt").is_some());
         assert!(child_tool_block("plan", "create_chat").is_some());
         assert!(child_tool_block("general-purpose", "send_prompt").is_none());
         assert!(child_tool_block("explore", "update_journey_knowledge").is_some());
+    }
+
+    #[test]
+    fn the_parent_is_told_which_child_can_run_commands() {
+        let tools = super::super::super::tool_schema::tools_json(false);
+        let spawn = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| &tool["function"])
+            .find(|tool| tool["name"] == "spawn_subagent")
+            .unwrap();
+        let kind = &spawn["parameters"]["properties"]["subagent_type"];
+        for text in [&spawn["description"], &kind["description"]] {
+            let text = text.as_str().unwrap();
+            assert!(text.contains("shell command") && text.contains("general-purpose"), "{text}");
+        }
     }
 
     #[test]
@@ -1087,7 +1101,14 @@ mod tests {
         );
         assert!(with_notes.contains("You are Claude (claude-opus-4-8), a plan subagent"));
         assert!(with_notes.contains("Journey knowledge:\n- voice is casual"));
-        assert!(with_notes.contains("without asking"));
+        assert!(with_notes.contains("general-purpose subagent"));
+        for text in [&prompt, &with_notes] {
+            assert!(!text.contains("inspect and edit"), "{text}");
+            assert!(!text.contains("edit_file"), "{text}");
+        }
+        let general = subagent_system("/tmp/app", "general-purpose", "Run tests", "approve-all", "", "grok-4.6");
+        assert!(general.contains("without asking"));
+        assert!(general.contains("edit_file"));
         assert_eq!(
             summarize_subagent(&[json!({ "role": "assistant", "content": "Parser is in dev.ts" })]),
             "Parser is in dev.ts"

@@ -233,7 +233,7 @@ fn base_tools_json() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "spawn_subagent",
-                "description": "Start a child agent with its own context. Explore cannot edit files. Plan writes a plan. General-purpose may edit.",
+                "description": "Start a child agent with its own context. Explore and plan are read-only: they can read and search files, read git history, and search the web, but cannot edit files or run shell commands. Use general-purpose for any task that needs a shell command, such as running a script, tests, or a CLI like gh, even when nothing is changed.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -242,7 +242,7 @@ fn base_tools_json() -> serde_json::Value {
                         "subagent_type": {
                             "type": "string",
                             "enum": ["general-purpose", "explore", "plan"],
-                            "description": "explore investigates, plan writes a plan, general-purpose can edit."
+                            "description": "explore investigates and plan writes a plan, both without shell commands or edits. general-purpose (the default) can run shell commands and edit."
                         }
                     },
                     "required": ["prompt", "description"]
@@ -299,6 +299,49 @@ fn base_tools_json() -> serde_json::Value {
             }
         }
     ])
+}
+
+const SUBAGENT_KEY: &str = "subagent_scope";
+
+/// Marks a round as a subagent's. `without_subagent_denied` reads and drops it.
+pub(crate) fn subagent_scope_marker(child_type: &str) -> serde_json::Value {
+    serde_json::json!({ SUBAGENT_KEY: child_type })
+}
+
+/// The one rule for what a subagent may run. It decides both what is offered and what runs.
+pub(crate) fn subagent_denies(child_type: &str, name: &str) -> bool {
+    matches!(
+        name,
+        "spawn_subagent"
+            | "update_journey_knowledge"
+            | "todo_write"
+            | "enter_plan_mode"
+            | "exit_plan_mode"
+    ) || (subagent_reads_only(child_type)
+        && matches!(
+            name,
+            "write_file"
+                | "edit_file"
+                | "run_command"
+                | "git_commit"
+                | "create_chat"
+                | "send_prompt"
+        ))
+}
+
+pub(crate) fn subagent_reads_only(child_type: &str) -> bool {
+    child_type == "explore" || child_type == "plan"
+}
+
+/// A subagent round only offers the tools its type may run. This has to see the merged
+/// list, because the base tools are added after the turn hands over its extras.
+pub(crate) fn without_subagent_denied(tools: &mut Vec<serde_json::Value>, extra: &[serde_json::Value]) {
+    if let Some(child_type) = extra.iter().find_map(|tool| tool.get(SUBAGENT_KEY)?.as_str()) {
+        tools.retain(|tool| {
+            let name = tool["function"]["name"].as_str().unwrap_or("");
+            !subagent_denies(child_type, name)
+        });
+    }
 }
 
 const SCOPE_KEY: &str = "captain_scope";

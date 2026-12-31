@@ -246,41 +246,16 @@ pub(super) fn turn_tools(workspace: &Path, conversation_id: &str) -> Vec<Value> 
     tools
 }
 
-/// Explore and plan children do not see write, shell, plan, or todo tools.
-/// MCP tools the user enabled stay. The parent list is unchanged.
+/// A child only sees the tools its type may run. The marker makes `chat::merge_tools`
+/// drop the rest from the base tools too. MCP tools the user enabled stay.
 pub(super) fn tools_for_child(
     workspace: &Path,
     conversation_id: &str,
     child_type: &str,
 ) -> Vec<Value> {
-    let tools = turn_tools(workspace, conversation_id);
-    if child_type != "explore" && child_type != "plan" {
-        return tools;
-    }
+    let mut tools = turn_tools(workspace, conversation_id);
+    tools.push(super::super::tool_schema::subagent_scope_marker(child_type));
     tools
-        .into_iter()
-        .filter(|tool| !child_omits(tool_name(tool)))
-        .collect()
-}
-
-fn tool_name(tool: &Value) -> &str {
-    tool.get("function")
-        .and_then(|row| row.get("name"))
-        .and_then(Value::as_str)
-        .or_else(|| tool.get("name").and_then(Value::as_str))
-        .unwrap_or("")
-}
-
-fn child_omits(name: &str) -> bool {
-    matches!(
-        name,
-        "write_file"
-            | "edit_file"
-            | "run_command"
-            | "todo_write"
-            | "enter_plan_mode"
-            | "exit_plan_mode"
-    )
 }
 
 pub(super) fn list_group_chats(
@@ -1297,22 +1272,41 @@ mod tests {
     }
 
     #[test]
-    fn explore_and_plan_drop_write_tools_and_keep_mcp() {
-        let tools = vec![
-            json!({"type":"function","function":{"name":"write_file"}}),
-            json!({"type":"function","function":{"name":"edit_file"}}),
-            json!({"type":"function","function":{"name":"run_command"}}),
-            json!({"type":"function","function":{"name":"todo_write"}}),
-            json!({"type":"function","function":{"name":"enter_plan_mode"}}),
-            json!({"type":"function","function":{"name":"read_file"}}),
-            json!({"name":"mcp__demo__ping"}),
-        ];
-        let kept: Vec<&str> = tools
-            .iter()
-            .filter(|tool| !child_omits(tool_name(tool)))
-            .map(|tool| tool_name(tool))
-            .collect();
-        assert_eq!(kept, vec!["read_file", "mcp__demo__ping"]);
+    fn a_child_is_only_offered_the_tools_it_may_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let offered = |extra: &[Value]| -> Vec<String> {
+            let base = super::super::super::tool_schema::tools_json(false);
+            let merged = super::super::super::chat::merge_tools(base, extra);
+            merged
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["function"]["name"].as_str().expect("marker leaked").to_string())
+                .collect()
+        };
+        let child = |kind: &str| {
+            let mut extra = tools_for_child(dir.path(), "child-tools-test", kind);
+            extra.push(json!({"type":"function","function":{"name":"mcp__demo__ping"}}));
+            offered(&extra)
+        };
+        let writes = ["write_file", "edit_file", "run_command", "git_commit", "create_chat", "send_prompt"];
+        for kind in ["explore", "plan", "general-purpose"] {
+            let names = child(kind);
+            let has = |name: &str| names.iter().any(|row| row == name);
+            for name in ["read_file", "grep", "git_log", "web_search", "list_chats", "mcp__demo__ping"] {
+                assert!(has(name), "{kind} lost {name}");
+            }
+            for name in ["spawn_subagent", "todo_write", "enter_plan_mode", "exit_plan_mode"] {
+                assert!(!has(name), "{kind} was offered {name}");
+            }
+            for name in writes {
+                assert_eq!(has(name), kind == "general-purpose", "{kind}: {name}");
+            }
+        }
+        let parent = offered(&turn_tools(dir.path(), "child-tools-test"));
+        for name in writes.into_iter().chain(["spawn_subagent", "todo_write"]) {
+            assert!(parent.iter().any(|row| row == name), "parent lost {name}");
+        }
     }
 }
 
