@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { appendHostSample, applyLiveSample, mergeHostPull, seriesNote, sparkPoints, usedOf, usedShare } from "../host-stats.ts";
+import { formatUptime, growthLabel, hostRangeSeries, hostTone, nearestPoint, seriesSummary, timeChartPath, appendHostSample, applyLiveSample, mergeHostPull, seriesNote, sparkPoints, usedOf, usedShare } from "../host-stats.ts";
 
 describe("host stats", () => {
   it("clamps a meter to the disk that was recorded", () => {
@@ -62,5 +62,48 @@ describe("host stats", () => {
     assert.equal(merged?.latest?.at, 20);
     assert.deepEqual(merged?.live, [live]);
     assert.equal(merged?.history[0]?.at, 10);
+  });
+
+  it("joins the server's live tail with pushes and keeps details", () => {
+    const merged = mergeHostPull(
+      { latest: { at: 2 }, history: [], live: [{ at: 1 }, { at: 2 }], details: "old" },
+      { latest: { at: 3 }, live: [{ at: 2 }, { at: 3 }], details: "new" },
+    );
+    assert.deepEqual(merged?.live.map((row) => row.at), [1, 2, 3]);
+    assert.equal(merged?.details, "new");
+    assert.equal(applyLiveSample(merged, { at: 4 }).details, "new");
+  });
+
+  it("cuts each range back from the newest reading", () => {
+    const hour = 3_600_000;
+    const history = [{ at: 0 }, { at: 5 * hour }, { at: 5.5 * hour }];
+    const host = { latest: { at: 5.6 * hour }, history, live: [{ at: 5.6 * hour }] };
+    assert.equal(hostRangeSeries(host, "day").length, 4);
+    assert.equal(hostRangeSeries(host, "hour").length, 3);
+    assert.equal(hostRangeSeries(host, "live").length, 1);
+    assert.equal(hostRangeSeries({ ...host, hour: [{ at: 5.5 * hour }] }, "hour").length, 2);
+    const later = applyLiveSample(host, { at: 6 * hour });
+    assert.equal(later.history.length, 4);
+    assert.equal(later.hour.length, 1);
+  });
+
+  it("summarizes and labels readings", () => {
+    assert.deepEqual(seriesSummary([0.2, 0.6]), { avg: 0.4, peak: 0.6 });
+    assert.equal(hostTone(0.5), "ok");
+    assert.equal(hostTone(0.85), "warn");
+    assert.equal(hostTone(0.95), "err");
+    assert.equal(formatUptime(0), "");
+    assert.equal(formatUptime(8 * 60_000), "8m");
+    assert.equal(formatUptime(192 * 60_000), "3h 12m");
+    assert.equal(formatUptime(76 * 3_600_000), "3d 4h");
+    assert.equal(growthLabel(0, 1024), "");
+    assert.equal(growthLabel(0, 1024 ** 3), "+1 GB");
+  });
+
+  it("places chart points by time", () => {
+    const points = [{ at: 0, value: 0 }, { at: 25, value: 1 }, { at: 100, value: 0 }];
+    assert.equal(timeChartPath(points, 100, 12).line, "M0.00 11.00 L25.00 1.00 L100.00 11.00");
+    assert.equal(nearestPoint(points, 0.3), 1);
+    assert.equal(timeChartPath([], 100, 12).line, "");
   });
 });

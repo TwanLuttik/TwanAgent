@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useGuardedEdit, type ReportEdit } from "../../hooks/useServersGuard";
 import { cn } from "../../lib/cn";
 import { formatTokenCount } from "../../lib/context";
-import { sparkSeries } from "../../lib/host-stats";
 import type { DetectedMcpServer } from "../../lib/mcp";
 import { hostLabel, loginLabel, machineKind } from "../../lib/server-add";
 import type { AgentServer, ServerCli, ServerHost, ServerProject, ServerProviderKeys, ServerStorage } from "../../lib/tauri";
@@ -36,7 +35,8 @@ import {
   type LocalKeys,
   type ProviderId,
 } from "./ServerChrome";
-import { HostMeters, HostMetersSkeleton, reachOf, ServerTile, type InstallView } from "./ServerRow";
+import { HostStats, HostStatsSkeleton } from "./HostStats";
+import { reachOf, ServerTile, type InstallView } from "./ServerRow";
 import { McpLoginSelect } from "./ServerSetupFlow";
 import { HeaderBack, InHeader } from "./ServersHeader";
 
@@ -428,13 +428,9 @@ export function ServerDetail({
               </Notice>
             ) : null}
             {host?.latest && !unreachable ? (
-              <div className={cn(surface, "px-4 pt-1.5 pb-3.5")}>
-                <HostMeters sample={host.latest} history={sparkSeries(host)} />
-              </div>
+              <HostStats key={row.id} host={host} sample={host.latest} storage={storage} />
             ) : ready && hostPending ? (
-              <div className={cn(surface, "[&>div]:border-0")}>
-                <HostMetersSkeleton />
-              </div>
+              <HostStatsSkeleton />
             ) : null}
             <ProjectList
               shown={tab === "overview"}

@@ -19,6 +19,8 @@ name: Release
 #   TwanAgent_<version>_x64-setup.exe
 #   twanagent-server-<server>-aarch64-apple-darwin
 #   twanagent-server-<server>-x86_64-apple-darwin
+#   twanagent-server-<server>-aarch64-unknown-linux-gnu
+#   twanagent-server-<server>-aarch64-pc-windows-msvc.exe
 #   twanagent-server-<server>-x86_64-pc-windows-msvc.exe
 on:
   workflow_dispatch:
@@ -171,7 +173,7 @@ jobs:
 
             Windows: download the x64 `TwanAgent_*-setup.exe` installer. Windows builds are unsigned.
 
-            Server: `twanagent-server-<version>-<target>` is the headless program. The version in that name is the service crate, not the desktop tag. Targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-pc-windows-msvc.exe`.
+            Server: `twanagent-server-<version>-<target>` is the headless program. The version in that name is the service crate, not the desktop tag. Targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `aarch64-pc-windows-msvc.exe`, and `x86_64-pc-windows-msvc.exe`.
 
             An ad-hoc signed build still needs to be allowed once in System Settings, Privacy & Security. A Developer ID signature and notarization need the Apple secrets listed in the workflow file.
           releaseDraft: false
@@ -453,10 +455,94 @@ jobs:
           path: server-dist/twanagent-server-*
           if-no-files-found: error
 
+  # Server only. These systems get no desktop app. Each builds on a native
+  # arm64 runner, so the binary is run once before it is uploaded.
+  server-arm:
+    name: twanagent-server ${{ matrix.name }}
+    needs: plan
+    concurrency:
+      group: release-server-${{ matrix.id }}-${{ needs.plan.outputs.publish == 'true' && github.run_id || 'warm' }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux-arm64
+            name: Linux arm64
+            # An older image keeps the glibc the binary needs low.
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            exe: ""
+            rustflags: ""
+          - id: windows-arm64
+            name: Windows arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            exe: .exe
+            # A fresh Windows 11 has no Visual C++ runtime. Link it in.
+            rustflags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri/service
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # ring compiles its C code with Clang on Windows arm64.
+      - name: Find Clang
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command clang -ErrorAction SilentlyContinue) { exit 0 }
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (!(Test-Path (Join-Path $llvm 'clang.exe'))) {
+            throw 'The Windows runner needs LLVM with clang.'
+          }
+          $llvm >> $env:GITHUB_PATH
+
+      - name: Build the server
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path src-tauri/service/Cargo.toml --locked --release --target "$TARGET" --bin twanagent-server
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/service/Cargo.toml | head -n 1 | tr -d '\r')
+          bin="src-tauri/service/target/$TARGET/release/twanagent-server${EXE:-}"
+          reported=$("$bin" --version | tr -d '\r')
+          echo "$reported"
+          if [ "$reported" != "twanagent-server $version" ]; then
+            echo "::error::Expected twanagent-server $version"
+            exit 1
+          fi
+          mkdir -p server-dist
+          cp "$bin" "server-dist/twanagent-server-${version}-${TARGET}${EXE:-}"
+
+      - name: Upload the server
+        if: needs.plan.outputs.publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: twanagent-server-arm-${{ matrix.id }}
+          path: server-dist/twanagent-server-*
+          if-no-files-found: error
+
   publish-windows:
     name: Attach Windows installer and servers
-    needs: [plan, macos, windows, windows-test, server-macos]
-    if: ${{ always() && !cancelled() && needs.plan.outputs.publish == 'true' && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.windows-test.result == 'success' && needs.server-macos.result == 'success' }}
+    needs: [plan, macos, windows, windows-test, server-macos, server-arm]
+    if: ${{ always() && !cancelled() && needs.plan.outputs.publish == 'true' && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.windows-test.result == 'success' && needs.server-macos.result == 'success' && needs.server-arm.result == 'success' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -467,6 +553,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: twanagent-server-macos
+          path: server-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: twanagent-server-arm-linux-arm64
+          path: server-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: twanagent-server-arm-windows-arm64
           path: server-dist
       - uses: actions/download-artifact@v4
         with:

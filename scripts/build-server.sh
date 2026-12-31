@@ -3,6 +3,7 @@
 # See docs/twanagent-server.md.
 #
 #   scripts/build-server.sh            this machine, release
+#   scripts/build-server.sh linux      Linux arm64
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -18,13 +19,14 @@ target_dir=src-tauri/target
 kind=${1:-host}
 
 usage() {
-  echo "usage: scripts/build-server.sh [host]" >&2
+  echo "usage: scripts/build-server.sh [host|linux]" >&2
   exit 2
 }
 
 if [ "$kind" = "-h" ] || [ "$kind" = "--help" ]; then
-  echo "usage: scripts/build-server.sh [host]"
+  echo "usage: scripts/build-server.sh [host|linux]"
   echo "  host       this machine, release (default)"
+  echo "  linux      Linux arm64"
   exit 0
 fi
 
@@ -59,7 +61,26 @@ build_host() {
   echo "The app copies this file onto a server running this same system."
 }
 
+build_linux() {
+  triple=aarch64-unknown-linux-gnu
+  if ! command -v cargo-zigbuild >/dev/null 2>&1; then
+    echo "Linux builds need cargo-zigbuild and Zig." >&2
+    echo "  brew install zig && cargo install cargo-zigbuild" >&2
+    exit 1
+  fi
+  rustup target add "$triple"
+  cargo zigbuild --manifest-path "$manifest" \
+    --target-dir "$target_dir" \
+    --release --target "$triple" --bin twanagent-server
+  bin="$root/$target_dir/$triple/release/twanagent-server"
+  echo ""
+  echo "Built $bin"
+  echo "twanagent-server $TWANAGENT_SERVER_VERSION"
+  echo "The app copies this file when you install or update a Linux arm64 server."
+}
+
 case "$kind" in
   host | mac | macos | darwin) build_host ;;
+  linux | linux-arm | linux-arm64 | aarch64-unknown-linux-gnu) build_linux ;;
   *) usage ;;
 esac

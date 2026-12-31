@@ -351,6 +351,9 @@ impl SshConnector for LiveConnector {
         machine: &Machine,
         secret: Option<&str>,
     ) -> Result<(Box<dyn SshSession>, KnownHost)> {
+        if super::identity::shared_host_key(&machine.host) {
+            return connect_direct(&crate::state::app_data_dir(), machine);
+        }
         let machine = machine.clone();
         let secret = secret.map(str::to_string);
         block_on(async move {
@@ -373,12 +376,14 @@ pub fn connect_once(
     secret: Option<&str>,
     expected: &KnownHost,
 ) -> Result<Box<dyn SshSession>> {
-    let public_key = probed_public_key(machine, expected)
-        .or_else(|| keyscan_public_key(machine, expected))
+    let public_key = raw_public_key(machine, expected)
         .ok_or_else(|| Error::Other(format!("could not read the host key for {}", machine.host)))?;
     let scratch = ScratchDir::new()?;
     ssh::upsert_openssh_host_key(&scratch.0, &machine.host, machine.port, &expected.key_type, &public_key)?;
     let known_path = ssh::ensure_openssh_known_hosts(&scratch.0)?;
+    if super::identity::shared_host_key(&machine.host) {
+        return Ok(Box::new(super::direct::connect(machine, &known_path)?));
+    }
     let machine = machine.clone();
     let secret = secret.map(str::to_string);
     let expected = expected.clone();
@@ -434,31 +439,48 @@ fn probed_public_key(machine: &Machine, expected: &KnownHost) -> Option<String> 
     ssh::matching_keyscan_key(&text, &expected.fingerprint, &expected.key_type)
 }
 
+/// The raw key for a trusted fingerprint. `ssh -v` only prints the fingerprint.
+/// `ssh` goes first because it follows `~/.ssh/config`, which `ssh-keyscan` ignores.
+/// Neither signs in, and a key with another fingerprint is never returned.
+fn raw_public_key(machine: &Machine, expected: &KnownHost) -> Option<String> {
+    if super::identity::shared_host_key(&machine.host) {
+        let text = super::host_check::orb_known_hosts();
+        return ssh::matching_keyscan_key(&text, &expected.fingerprint, &expected.key_type)
+            .or_else(|| probed_public_key(machine, expected));
+    }
+    probed_public_key(machine, expected).or_else(|| keyscan_public_key(machine, expected))
+}
+
+fn trusted_key(data_dir: &Path, machine: &Machine) -> Option<KnownHost> {
+    let known = ssh::KnownHosts::load(data_dir);
+    known
+        .find(&machine.host, machine.port)
+        .filter(|row| known.stored_host_is_trusted(&row.host, row.port))
+        .cloned()
+}
+
+/// OrbStack signs in with its own key, so the login chosen in the app is not used.
+fn connect_direct(data_dir: &Path, machine: &Machine) -> Result<(Box<dyn SshSession>, KnownHost)> {
+    let (_, ssh_host) = ssh_endpoint(machine)?;
+    let refused = || Error::Other(friendly_ssh_error(&ssh_host, "host key verification failed"));
+    let expected = trusted_key(data_dir, machine).ok_or_else(refused)?;
+    pin_openssh_key(data_dir, machine, &expected)?;
+    // `ssh` alone checks the key here, so an older pin must not stand in for this one.
+    ssh::pinned_openssh_key(data_dir, &machine.host, machine.port, &expected).ok_or_else(refused)?;
+    let known_path = ssh::ensure_openssh_known_hosts(data_dir)?;
+    let session = super::direct::connect(machine, &known_path)?;
+    Ok((Box::new(session), expected))
+}
+
 async fn connect_live(
     machine: &Machine,
     auth: AuthUse<'_>,
 ) -> Result<(Box<dyn SshSession>, KnownHost)> {
     let data_dir = crate::state::app_data_dir();
-    let known = ssh::KnownHosts::load(&data_dir);
-    let expected = known
-        .rows
-        .iter()
-        .find(|row| row.host == machine.host && row.port == machine.port)
-        .filter(|row| known.stored_host_is_trusted(&row.host, row.port))
-        .cloned();
+    let expected = trusted_key(&data_dir, machine);
     if let Some(expected) = &expected {
-        // The OpenSSH file needs the raw key. `ssh -v` only prints the fingerprint.
-        // ssh-keyscan does not authenticate; a mismatch is ignored so a changed key
-        // is not written over the pin.
-        if let Some(public_key) = keyscan_public_key(machine, expected) {
-            let _ = ssh::upsert_openssh_host_key(
-                &data_dir,
-                &machine.host,
-                machine.port,
-                &expected.key_type,
-                &public_key,
-            );
-        }
+        // A mismatch is ignored so a changed key is not written over the pin.
+        let _ = pin_openssh_key(&data_dir, machine, expected);
     }
     let known_path = ssh::ensure_openssh_known_hosts(&data_dir)?;
     open_live(machine, auth, expected, &known_path, &[]).await
@@ -487,10 +509,8 @@ async fn open_live(
     // System ssh applies ~/.ssh/config, keys, and ProxyJump. A raw TCP connect does not.
     let mut handle = connect_with_system_ssh(
         config,
-        known_path,
-        &ssh_user,
+        ssh_transport_args(known_path, &machine.host, &ssh_user, &ssh_host, machine.port),
         &ssh_host,
-        machine.port,
         options,
         alive.clone(),
         child.clone(),
@@ -525,8 +545,8 @@ async fn open_live(
     ))
 }
 
-fn ssh_transport_args(known_hosts: &Path, user: &str, host: &str, port: u16) -> Vec<String> {
-    vec![
+fn ssh_transport_args(known_hosts: &Path, saved_host: &str, user: &str, host: &str, port: u16) -> Vec<String> {
+    let mut args: Vec<String> = vec![
         "-W".into(),
         format!("{host}:{port}"),
         "-p".into(),
@@ -546,9 +566,10 @@ fn ssh_transport_args(known_hosts: &Path, user: &str, host: &str, port: u16) -> 
         "GlobalKnownHostsFile=/dev/null".into(),
         "-o".into(),
         "UpdateHostKeys=no".into(),
-        "--".into(),
-        format!("{user}@{host}"),
-    ]
+    ];
+    args.extend(ssh::host_key_alias_args(saved_host, port));
+    args.extend(["--".to_string(), format!("{user}@{host}")]);
+    args
 }
 
 /// Fingerprint only. No password, no agent key, and the key is not written anywhere.
@@ -602,9 +623,11 @@ pub fn probe_host_key(machine: &Machine) -> Result<KnownHost> {
 }
 
 /// Write the raw OpenSSH key for a fingerprint we already trust.
-/// ssh-keyscan does not use ProxyJump and does not authenticate.
 pub fn pin_openssh_key(data_dir: &Path, machine: &Machine, expected: &KnownHost) -> Result<()> {
-    let Some(public_key) = keyscan_public_key(machine, expected) else {
+    if ssh::pinned_openssh_key(data_dir, &machine.host, machine.port, expected).is_some() {
+        return Ok(());
+    }
+    let Some(public_key) = raw_public_key(machine, expected) else {
         return Ok(());
     };
     ssh::upsert_openssh_host_key(
@@ -647,9 +670,8 @@ pub fn scan_host_keys(host: &str, port: u16) -> Vec<KnownHost> {
         .collect()
 }
 
-/// `ssh -v` does not print the raw key, so the OpenSSH known_hosts line comes from
-/// `ssh-keyscan` only after its fingerprint matches the key we already trust.
-/// ssh-keyscan does not use ProxyJump and does not authenticate.
+/// The raw key straight from the address, only when its fingerprint matches the key
+/// we already trust. ssh-keyscan does not use ProxyJump and does not authenticate.
 fn keyscan_public_key(machine: &Machine, expected: &KnownHost) -> Option<String> {
     let host = super::config::validate_host(&machine.host).ok()?;
     if host.starts_with('-') {
@@ -666,10 +688,8 @@ fn keyscan_public_key(machine: &Machine, expected: &KnownHost) -> Option<String>
 /// Use the system `ssh` as the transport so `~/.ssh/config`, keys, and the agent apply.
 async fn connect_with_system_ssh(
     config: Arc<client::Config>,
-    known_hosts: &Path,
-    user: &str,
+    args: Vec<String>,
     host: &str,
-    port: u16,
     options: &[&str],
     alive: Arc<AtomicBool>,
     child_slot: Arc<ChildSlot>,
@@ -679,7 +699,7 @@ async fn connect_with_system_ssh(
     command.hide_console_window();
     command
         .args(options.iter().flat_map(|option| ["-o", *option]))
-        .args(ssh_transport_args(known_hosts, user, host, port))
+        .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -787,7 +807,7 @@ fn host_key_rejected(lower: &str) -> bool {
         || lower.contains("verification failed")
 }
 
-fn friendly_ssh_error(host: &str, raw: &str) -> String {
+pub(super) fn friendly_ssh_error(host: &str, raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     // russh says "disconnected" when ssh exits. A host-key refusal is not the machine being off.
     if host_key_rejected(&lower) {
@@ -923,6 +943,69 @@ mod tests {
         assert!(!host.key_type.is_empty());
     }
 
+    fn orb_machine(user: &str, host: &str) -> Machine {
+        Machine {
+            id: "m1".into(),
+            name: host.into(),
+            user: user.into(),
+            host: host.into(),
+            port: 22,
+            auth: super::super::config::AuthMethod::Agent,
+            key_path: None,
+            secret_account: None,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_untrusted_orbstack_machine_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = connect_direct(dir.path(), &orb_machine("dev", "devbox@orb")).err().unwrap();
+        assert_eq!(err.to_string(), "The host key for orb was not accepted.");
+    }
+
+    /// `TWANAGENT_ORB_LOGIN=<user>@<machine>@orb cargo test --lib live_orbstack -- --ignored`
+    #[test]
+    #[ignore]
+    fn live_orbstack() {
+        let login = std::env::var("TWANAGENT_ORB_LOGIN").expect("TWANAGENT_ORB_LOGIN");
+        let (user, host) = login.split_once('@').unwrap();
+        let machine = orb_machine(user, host);
+        let dir = tempfile::tempdir().unwrap();
+        let presented = probe_host_key(&machine).unwrap();
+        assert!(probed_public_key(&machine, &presented).is_some());
+
+        // Trusted before, with no raw key pinned.
+        let mut known = ssh::KnownHosts::default();
+        known.accept(presented.clone());
+        known.save(dir.path()).unwrap();
+        let (session, seen) = connect_direct(dir.path(), &machine).unwrap();
+        assert_eq!(seen, presented);
+        assert!(crate::remote::commands::machine_reachable(host, 22));
+
+        let ask = |command: &str, timeout_secs| ExecRequest { cwd: "/".into(), command: command.into(), timeout_secs };
+        let made = session.exec_channel(&ask("hostname; id -un; exit 5", 10)).unwrap();
+        let name = host.trim_end_matches("@orb");
+        assert_eq!(made.stdout, format!("{name}\n{user}\n"));
+        assert_eq!(made.exit_code, Some(5));
+        let made = session.exec_channel(&ask(&crate::remote::agent_server::version_check_script(), 20)).unwrap();
+        assert_eq!(made.exit_code, Some(0), "{}", made.stderr);
+        let made = session.exec_channel(&ask(&crate::remote::identity::facts_script(), 15)).unwrap();
+        assert_eq!(made.exit_code, Some(0), "{}", made.stderr);
+        assert!(!crate::remote::identity::parse_facts(&made.stdout).os.is_empty());
+        let body: Vec<u8> = (0..8_000_000u32).map(|n| (n % 251) as u8).collect();
+        let made = session.exec_with_stdin(&ask("cat", 30), &body, &mut |_| {}).unwrap();
+        assert!(made.stdout_bytes == body);
+        assert!(session.exec_channel(&ask("sleep 5", 1)).unwrap().timed_out);
+        assert!(connect_once(&machine, None, &presented).is_ok());
+
+        let wrong = KnownHost { fingerprint: "SHA256:wrong".into(), ..presented };
+        known.accept(wrong);
+        known.save(dir.path()).unwrap();
+        let err = connect_direct(dir.path(), &machine).err().unwrap();
+        assert_eq!(err.to_string(), "The host key for orb was not accepted.");
+    }
+
     #[test]
     fn a_dead_host_is_not_a_login_failure() {
         let message = friendly_ssh_error("100.68.3.112", "connect timed out");
@@ -961,7 +1044,7 @@ mod tests {
         let path = std::path::Path::new(
             "/Users/twanluttik/Library/Application Support/app.twanagent.desktop-dev/ssh_known_hosts",
         );
-        let args = ssh_transport_args(path, "twanluttik", "100.127.137.60", 22);
+        let args = ssh_transport_args(path, "100.127.137.60", "twanluttik", "100.127.137.60", 22);
         let file = args
             .iter()
             .find(|arg| arg.starts_with("UserKnownHostsFile="))

@@ -7,6 +7,7 @@ import type { ProviderId, ProviderProfile } from "./types.ts";
 import { xaiProfile } from "./xai.ts";
 
 export type { ProviderId, ProviderProfile } from "./types.ts";
+export { defaultEffortFor, isGrok5Beta, nearestEffortFor } from "./xai.ts";
 export { customModel, customModelsFor, parseContextWindow, setCustomModels, type CustomModel } from "./custom.ts";
 
 export const isClaudeModel = (modelId: string) => providerFor(modelId) === "anthropic";

@@ -307,6 +307,11 @@ export function customModelAdd(input: {
   );
 }
 
+/** Change the display name. An empty name shows the id again. */
+export function customModelRename(id: string, name: string): Promise<CustomModel[]> {
+  return rememberCustomModels(invoke("custom_model_rename", { id, name }));
+}
+
 export function customModelRemove(id: string): Promise<CustomModel[]> {
   return rememberCustomModels(invoke("custom_model_remove", { id }));
 }

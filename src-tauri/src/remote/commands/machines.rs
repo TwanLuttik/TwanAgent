@@ -499,6 +499,9 @@ pub fn machine_reachable(host: &str, port: u16) -> bool {
     if host.is_empty() || port == 0 {
         return false;
     }
+    if super::super::identity::shared_host_key(host) {
+        return super::super::host_check::orb_reachable(host);
+    }
     let Some(addr) = reach_addr(host, port) else {
         return false;
     };

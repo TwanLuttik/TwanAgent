@@ -119,7 +119,7 @@ pub fn binary_version(bytes: &[u8]) -> String {
     String::new()
 }
 
-/// Pick the server binary that matches `uname`. Linux is not a supported target.
+/// Pick the server binary that matches `uname`. On Linux only arm64 is supported.
 pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
     let os = os.trim().to_ascii_lowercase();
     let arch = arch.trim();
@@ -136,6 +136,17 @@ pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
         ));
     }
     if os.contains("windows") || os.contains("mingw") || os.contains("msys") {
+        if matches!(arch.to_ascii_lowercase().as_str(), "aarch64" | "arm64") {
+            let triple = "aarch64-pc-windows-msvc";
+            let native = newest_binary(&[
+                candidate_path(&["target", triple, "release", "twanagent-server.exe"]),
+                candidate_path(&["service", "target", triple, "release", "twanagent-server.exe"]),
+            ]);
+            // Without a native build, Windows 11 on arm64 runs the x64 one.
+            if let Some(path) = native {
+                return Ok(path);
+            }
+        }
         let found = newest_binary(&[
             candidate_path(&["target", "release", "twanagent-server.exe"]),
             candidate_path(&[
@@ -161,8 +172,29 @@ pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
             "twanagent-server is not built for Windows yet. Build it, then install.".into(),
         ));
     }
+    if os.contains("linux") {
+        if !matches!(arch, "aarch64" | "arm64") {
+            return Err(Error::Other(format!(
+                "this machine is Linux {arch}. Install supports arm64 on Linux."
+            )));
+        }
+        let triple = "aarch64-unknown-linux-gnu";
+        // Cargo only honours `target-dir` from the workspace root. A build that missed that
+        // config wrote the binary under the service crate instead, so check both.
+        let found = newest_binary(&[
+            candidate_path(&["target", triple, "release", "twanagent-server"]),
+            candidate_path(&["service", "target", triple, "release", "twanagent-server"]),
+            candidate_path(&["target", triple, "debug", "twanagent-server"]),
+            candidate_path(&["service", "target", triple, "debug", "twanagent-server"]),
+        ]);
+        return found.ok_or_else(|| {
+            Error::Other(format!(
+                "the Linux server program is not built yet. Build twanagent-server for {triple}, then install."
+            ))
+        });
+    }
     Err(Error::Other(format!(
-        "this machine is {os} {arch}. Install supports macOS and Windows."
+        "this machine is {os} {arch}. Install supports macOS, Windows, and Linux arm64."
     )))
 }
 
@@ -936,16 +968,22 @@ mod tests {
     }
 
     #[test]
-    fn linux_is_not_a_server_target() {
-        let err = binary_for_target("aarch64", "Linux")
+    fn linux_arm_does_not_ask_for_the_mac_binary() {
+        for arch in ["aarch64", "arm64"] {
+            let seen = match binary_for_target(arch, "Linux") {
+                Ok(path) => path.display().to_string(),
+                Err(err) => err.to_string(),
+            };
+            assert!(seen.contains("aarch64-unknown-linux-gnu"), "{seen}");
+        }
+        let err = binary_for_target("x86_64", "Linux")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("macOS and Windows"));
-        assert!(!err.contains("not built"));
+        assert!(err.contains("arm64 on Linux"));
         let other = binary_for_target("aarch64", "FreeBSD")
             .unwrap_err()
             .to_string();
-        assert!(other.contains("macOS and Windows"));
+        assert!(other.contains("macOS, Windows, and Linux arm64"));
     }
 
     #[test]

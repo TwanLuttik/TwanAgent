@@ -3,6 +3,7 @@ import { pendingAsk } from "./captain.ts";
 import { contextWindowChoices, resolveContextWindow } from "./context.ts";
 import { TURN_FAILURE_PREFIX, type ChatImage, type ChatMessage, type ConversationActivity } from "./core.ts";
 import { parsePermissionMode } from "./permission.ts";
+import { defaultEffortFor, nearestEffortFor } from "./provider.ts";
 import { openAssistant } from "./turn-stream.ts";
 
 export { commitPartialReply, messagesShowStream, replyCoversStream } from "./turn-stream.ts";
@@ -957,7 +958,7 @@ export function composerSettingsForChat(
   const modelId = (stored?.model ?? "").trim();
   const model = models.find((row) => row.id === modelId) ?? models.find((row) => row.id === fallback.model) ?? models[0];
   const modelChoice = model?.id || fallback.model;
-  const effort = effortForModel(stored?.effort, model?.efforts, fallback.effort);
+  const effort = effortForModel(stored?.effort, model?.efforts, fallback.effort, modelChoice);
   const choices = contextWindowChoices(model?.context_windows, model?.context_window);
   const contextWindow = resolveContextWindow(
     choices,
@@ -973,16 +974,24 @@ export function composerSettingsForChat(
   };
 }
 
-/** Keep a thinking level only when this model offers it. Otherwise use the model default. */
+/**
+ * Keep a thinking level only when this model offers it. Otherwise use the model default.
+ * With `modelId`, a model that names its own default uses that, and maps a level it calls differently.
+ */
 export function effortForModel(
   effort: string | null | undefined,
   efforts: readonly { id: string }[] | null | undefined,
   fallback = "",
+  modelId = "",
 ): string {
-  const id = (effort ?? "").trim();
-  if (id && efforts?.some((row) => row.id === id)) return id;
-  const next = fallback.trim();
-  if (next && efforts?.some((row) => row.id === next)) return next;
+  const offers = (id: string) => Boolean(id) && Boolean(efforts?.some((row) => row.id === id));
+  for (const wanted of [(effort ?? "").trim(), fallback.trim()]) {
+    if (offers(wanted)) return wanted;
+    const nearest = nearestEffortFor(modelId, wanted);
+    if (offers(nearest)) return nearest;
+  }
+  const own = defaultEffortFor(modelId);
+  if (offers(own)) return own;
   return efforts?.[0]?.id ?? "";
 }
 

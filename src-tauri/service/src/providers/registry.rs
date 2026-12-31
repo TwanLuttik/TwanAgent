@@ -51,10 +51,13 @@ fn catalog_window(model: &str) -> Option<u64> {
 }
 
 /// Catalog window when the chat never picked a size.
-/// Grok 4.5, 4.6, and 4.7 are 500k. Grok 4.3 and Grok 4.20 are 1M. Grok 3 is 131k.
+/// Grok 5 Beta is 576k. Grok 4.5, 4.6, and 4.7 are 500k. Grok 4.3 and Grok 4.20 are 1M.
+/// Grok 3 is 131k.
 fn xai_context_window(model: &str) -> Option<u64> {
     let id = model.trim().to_ascii_lowercase();
-    if id.starts_with("grok-4.20") || id.starts_with("grok-4.3") {
+    if super::xai::is_grok_5_beta(&id) {
+        Some(super::xai::GROK_5_BETA_WINDOW)
+    } else if id.starts_with("grok-4.20") || id.starts_with("grok-4.3") {
         Some(1_000_000)
     } else if id.starts_with("grok-4") {
         Some(500_000)
@@ -66,10 +69,14 @@ fn xai_context_window(model: &str) -> Option<u64> {
 }
 
 /// Prompt size where this model starts billing the long-context rate.
-/// Grok 4 bills that rate from 200k.
+/// Grok 5 Beta bills that rate from 256k, Grok 4 from 200k.
 pub fn long_context_from(model: &str) -> Option<u64> {
     let id = model.trim().to_ascii_lowercase();
-    if find(model) == ProviderId::Xai && id.starts_with("grok-4") {
+    if find(model) != ProviderId::Xai {
+        None
+    } else if super::xai::is_grok_5_beta(&id) {
+        Some(super::xai::GROK_5_BETA_LONG_CONTEXT)
+    } else if id.starts_with("grok-4") {
         Some(200_000)
     } else {
         None
@@ -212,6 +219,9 @@ mod tests {
         assert_eq!(long_context_from("grok-4.3"), Some(200_000));
         assert_eq!(long_context_from("grok-4.20-0309-reasoning"), Some(200_000));
         assert_eq!(long_context_from("grok-3"), None);
+        assert_eq!(budget_window(0, "grok-5-beta"), 576_000);
+        assert_eq!(long_context_from("grok-5-beta"), Some(256_000));
+        assert_eq!(compact_at("grok-5-beta", 576_000), 256_000);
         assert_eq!(compact_at("grok-4.3", 1_000_000), 200_000);
         assert_eq!(long_context_from("claude-haiku-4-5"), None);
         assert_eq!(compact_at("grok-4.7", 500_000), 200_000);

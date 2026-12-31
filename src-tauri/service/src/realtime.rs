@@ -500,8 +500,23 @@ pub fn host_push_text(sample: &crate::host::HostSample) -> String {
     .to_string()
 }
 
-pub fn publish_host(sample: &crate::host::HostSample) {
+/// The same reading with the machine details beside it. Older clients read only the sample.
+pub fn host_push_with_details(
+    sample: &crate::host::HostSample,
+    details: &crate::host::HostDetails,
+) -> String {
     let text = host_push_text(sample);
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return text;
+    };
+    if let Ok(details) = serde_json::to_value(details) {
+        value["details"] = details;
+    }
+    value.to_string()
+}
+
+pub fn publish_host(sample: &crate::host::HostSample, details: &crate::host::HostDetails) {
+    let text = host_push_with_details(sample, details);
     let mut dead = Vec::new();
     if let Ok(hub) = hub().lock() {
         for (id, conn) in &hub.subs {

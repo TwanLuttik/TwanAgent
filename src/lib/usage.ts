@@ -202,10 +202,14 @@ export type ModelRate = {
 
 /**
  * xAI list prices, per million tokens.
- * A request whose prompt reaches 200k is billed at the long-context rate for every token in it.
+ * A request whose prompt reaches 200k (256k on Grok 5 Beta) is billed at the long-context rate
+ * for every token in it.
  * https://docs.x.ai/docs/models
  */
 export const MODEL_RATES: Record<string, ModelRate> = {
+  // Promotional beta price, half of the $2 / $0.20 / $6 list price.
+  // https://docs.grok.com/developers/models/grok-5-beta
+  "grok-5-beta": { input: 1, cachedInput: 0.1, output: 3, longContextFrom: 256_000, longInput: 2, longCachedInput: 0.2, longOutput: 6 },
   "grok-4.7": { input: 2, cachedInput: 0.5, output: 6, longContextFrom: 200_000, longInput: 4, longCachedInput: 1, longOutput: 12 },
   "grok-4.6": { input: 2, cachedInput: 0.5, output: 6, longContextFrom: 200_000, longInput: 4, longCachedInput: 1, longOutput: 12 },
   "grok-4.5": { input: 2, cachedInput: 0.3, output: 6, longContextFrom: 200_000, longInput: 4, longCachedInput: 0.6, longOutput: 12 },

@@ -70,7 +70,7 @@ function WorkspaceShell() {
           <FolderDialog
             onClose={() => setFolderOpen(false)}
             onPick={(path) => {
-              if (newThreadOpen()) assignDraftProject(path);
+              if (newThreadOpen()) assignDraftProject(path, {});
               else applyWorkspace(path);
             }}
             showProjects

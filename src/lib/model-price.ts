@@ -25,6 +25,8 @@ const RULES: PriceRule[] = [
   { test: /gpt-6-luna|6 luna/i, price: { input: 0.1, output: 0.5 } },
   { test: /deepseek[- ]?v4[- ]?pro/i, price: { input: 1.32, output: 3.96 } },
   { test: /deepseek/i, price: { input: 0.3, output: 1.2 } },
+  // Promotional beta price, the same as `MODEL_RATES`.
+  { test: /grok[- ]?5[- ]beta\b/i, price: { input: 1, output: 3 } },
   { test: /grok[- ]?4\.[567]\b/i, price: { input: 2, output: 6 } },
   { test: /grok[- ]?4\.3\b/i, price: { input: 1.25, output: 2.5 } },
 ];

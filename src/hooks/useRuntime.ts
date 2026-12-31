@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { contextWindowChoices, resolveContextWindow } from "../lib/context";
 import { loadContextWindow, loadEffort, loadModel } from "../lib/prefs";
-import { providerReadinessChanged } from "../lib/provider";
+import { defaultEffortFor, providerReadinessChanged } from "../lib/provider";
+import { effortForModel } from "../lib/turn";
 import * as api from "../lib/tauri";
 import type { Runtime } from "../lib/tauri";
 
@@ -73,9 +74,10 @@ export function useRuntime() {
     const nextModel = next.models.some((m) => m.id === savedModel) ? savedModel : next.default_model;
     const chosen = next.models.find((m) => m.id === nextModel) ?? next.models[0];
     const savedEffort = loadEffort();
-    const nextEffort = chosen?.efforts.some((e) => e.id === savedEffort) ? savedEffort : next.default_effort;
+    // A model with its own default level ignores the app-wide one.
+    const ownEffort = defaultEffortFor(chosen?.id ?? "");
     setModel(nextModel);
-    setEffort(chosen?.efforts.some((e) => e.id === nextEffort) ? nextEffort : (chosen?.efforts[0]?.id ?? ""));
+    setEffort(effortForModel(savedEffort, chosen?.efforts, ownEffort || next.default_effort, chosen?.id));
     const choices = contextWindowChoices(chosen?.context_windows, chosen?.context_window);
     setContextWindow(resolveContextWindow(choices, loadContextWindow(), chosen?.context_window, nextModel));
   }, []);

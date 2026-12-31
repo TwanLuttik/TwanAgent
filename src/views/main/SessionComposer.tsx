@@ -264,9 +264,9 @@ export const SessionComposer = memo(function SessionComposer({
       onRunServer={setRunServer}
       worktreeLocked={Boolean(boundId) && !projectOpen}
       showWorkspaceName={workspaceNameVisible(workspace, !projectOpen)}
-      onOpenProject={(path) => {
-        if (drafting) assignDraftProject(path);
-        else applyWorkspace(path);
+      onOpenProject={(path, created) => {
+        if (drafting) assignDraftProject(path, created);
+        else applyWorkspace(path, "", created?.name ?? "", created?.remote ?? false);
       }}
       onOpenWorktree={
         thread || groupMembers || captain

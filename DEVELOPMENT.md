@@ -101,7 +101,7 @@ npm run bundle
 
 The macOS app lands in `src-tauri/target/release/bundle/macos/TwanAgent.app`.
 
-The server binary is separate. `scripts/build-server.sh` (or `npm run build:server`) builds it into the folder the app copies from. The steps are in [docs/twanagent-server.md](docs/twanagent-server.md#build).
+The server binary is separate. `scripts/build-server.sh` (or `npm run build:server`) builds it into the folder the app copies from. A Linux arm64 machine needs `scripts/build-server.sh linux`. `scripts/build-all-servers.sh` builds every CI server target locally for testing. The steps are in [docs/twanagent-server.md](docs/twanagent-server.md#build).
 
 Build an unsigned Windows x64 NSIS installer from the repo root:
 
@@ -134,11 +134,13 @@ The desktop version and the server version are two numbers.
 - Desktop: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the root `version` in `package-lock.json`. This is the GitHub tag, such as `v1.0.0-beta.60`.
 - Server: `src-tauri/service/Cargo.toml`. `twanagent-server --version` prints this. Bump it whenever the server binary changes, even when the desktop version stays put.
 
-One release publishes both. Bump the desktop version and push to `main`. Do not push a tag yourself. `.github/workflows/release.yml` sees the new version, creates the `v*` tag, and publishes the release in a single run. A push to `main` that keeps the same version runs the same compiles without publishing. Either kind of run saves the Rust cache for the next one. To retry a release or publish by hand, run the workflow manually on `main`. The macOS job creates the GitHub release and attaches the universal app and the macOS server binaries. The Windows job attaches the unsigned installer and `twanagent-server` for Windows. The asset names carry the service crate version:
+One release publishes both. Bump the desktop version and push to `main`. Do not push a tag yourself. `.github/workflows/release.yml` sees the new version, creates the `v*` tag, and publishes the release in a single run. A push to `main` that keeps the same version runs the same compiles without publishing. Either kind of run saves the Rust cache for the next one. To retry a release or publish by hand, run the workflow manually on `main`. The macOS job creates the GitHub release and attaches the universal app. The last job attaches the unsigned Windows installer and every `twanagent-server` binary. Linux arm64 and Windows arm64 get only the server, not the desktop app. The Linux binary needs glibc 2.39 or newer, such as Ubuntu 24.04. The asset names carry the service crate version:
 
 ```
 twanagent-server-<server>-aarch64-apple-darwin
 twanagent-server-<server>-x86_64-apple-darwin
+twanagent-server-<server>-aarch64-unknown-linux-gnu
+twanagent-server-<server>-aarch64-pc-windows-msvc.exe
 twanagent-server-<server>-x86_64-pc-windows-msvc.exe
 ```
 

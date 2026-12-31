@@ -258,6 +258,15 @@ describe("estimated cost", () => {
     assert.equal(formatUsd(5), "$5.00");
   });
 
+  it("prices Grok 5 Beta at the beta rate, with long context from 256k", () => {
+    const delta = { prompt: 1000, cached: 400, completion: 100, total: 1100 };
+    const short = (600 * 1 + 400 * 0.1 + 100 * 3) / 1_000_000;
+    assert.equal(usageCostUsd(delta, "grok-5-beta", 200_000), short);
+    assert.equal(usageCostUsd(delta, "grok-5-beta", 255_999), short);
+    assert.equal(usageCostUsd(delta, "grok-5-beta", 256_000), (600 * 2 + 400 * 0.2 + 100 * 6) / 1_000_000);
+    assert.equal(modelRate("grok-5"), null);
+  });
+
   it("uses the long-context rate once the request prompt reaches 200k", () => {
     const short = usageCostUsd({ prompt: 1000, completion: 100, total: 1100 }, "grok-4.5", 199_999);
     const long = usageCostUsd({ prompt: 1000, completion: 100, total: 1100 }, "grok-4.5", 200_000);

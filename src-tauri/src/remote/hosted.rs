@@ -729,7 +729,7 @@ pub(crate) async fn open_live_tunnel(machine: &crate::remote::config::Machine) -
         .arg(format!("{port}:127.0.0.1:{}", twanagent_service::LIVE_PORT))
         .arg("-p")
         .arg(machine.port.to_string())
-        .args(crate::remote::ssh::strict_host_key_args(&known))
+        .args(crate::remote::ssh::strict_host_key_args(&known, &host, machine.port))
         .arg("-o")
         .arg("ExitOnForwardFailure=yes")
         .arg("-o")

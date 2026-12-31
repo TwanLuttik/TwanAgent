@@ -22,7 +22,8 @@ import {
   type PaneState,
   type PaneTab,
 } from "../../lib/pane";
-import { ChromeTab } from "../ChromeTabs";
+import { useTabStrip } from "../../hooks/useTabStrip";
+import { ChromeTab, tabEdgeClass } from "../ChromeTabs";
 import { TabIcon } from "../TabIcon";
 import { MenuItem } from "../ContextMenu";
 import { Symbol } from "../Symbol";
@@ -69,6 +70,7 @@ export function PaneTabs({
   }
 
   const dragging = pane.tabs.find((tab) => tab.id === draggingId) ?? null;
+  const [strip, edges] = useTabStrip(pane.activeId, pane.tabs.map((tab) => tab.id).join("\n"), draggingId !== null);
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-1.5 pr-4" data-tauri-drag-region>
@@ -91,7 +93,12 @@ export function PaneTabs({
         onDragEnd={onDragEnd}
       >
         <SortableContext items={pane.tabs.map((tab) => tab.id)} strategy={horizontalListSortingStrategy}>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" role="tablist" aria-label="Pane">
+          <div
+            ref={strip}
+            className={`chrome-tab-scroll no-scrollbar flex min-w-0 flex-1 items-center gap-1 self-stretch overflow-x-auto overflow-y-hidden px-0.5${tabEdgeClass(edges)}`}
+            role="tablist"
+            aria-label="Pane"
+          >
             {pane.tabs.map((tab) => (
               <PaneTabButton
                 key={tab.id}
@@ -235,12 +242,13 @@ function PaneTabFace({
   return (
     <ChromeTab
       rootRef={rootRef}
+      tabKey={overlay ? undefined : tab.id}
       style={style}
       drag={drag}
       selected={active}
       label={tab.title}
       tip={tab.title}
-      className={`pane-tab${overlay ? " cursor-grabbing" : ""}${className ? ` ${className}` : ""}`}
+      className={`pane-tab${overlay ? " cursor-grabbing!" : ""}${className ? ` ${className}` : ""}`}
       icon={<TabIcon name={meta.icon} />}
       onClick={() => onSelect?.()}
       onClose={canClose ? (onClose ?? (() => undefined)) : undefined}

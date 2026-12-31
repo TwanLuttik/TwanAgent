@@ -192,8 +192,9 @@ pub fn openssh_config_token(value: &str) -> String {
 }
 
 /// Host-key options for a system `ssh` that must not accept a new or changed key.
-pub fn strict_host_key_args(known_hosts: &Path) -> Vec<String> {
-    vec![
+/// `host` and `port` are the ones the machine was saved with.
+pub fn strict_host_key_args(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
+    let mut args: Vec<String> = vec![
         "-o".into(),
         "BatchMode=yes".into(),
         "-o".into(),
@@ -207,7 +208,33 @@ pub fn strict_host_key_args(known_hosts: &Path) -> Vec<String> {
         "GlobalKnownHostsFile=/dev/null".into(),
         "-o".into(),
         "UpdateHostKeys=no".into(),
-    ]
+    ];
+    args.extend(host_key_alias_args(host, port));
+    args
+}
+
+/// Make `ssh` look up the name the key was pinned under. Without this, a host that
+/// `~/.ssh/config` rewrites is looked up under its real address, and two hosts behind
+/// different proxies could share one entry.
+pub fn host_key_alias_args(host: &str, port: u16) -> Vec<String> {
+    let plain = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@'));
+    if !plain {
+        return Vec::new();
+    }
+    vec!["-o".into(), format!("HostKeyAlias={}", openssh_host_token(host, port))]
+}
+
+/// The raw key pinned for this host, when it is the one `expected` names.
+pub fn pinned_openssh_key(data_dir: &Path, host: &str, port: u16, expected: &KnownHost) -> Option<String> {
+    let text = fs::read_to_string(openssh_known_hosts_path(data_dir)).ok()?;
+    let marker = openssh_host_token(host, port);
+    let row = text
+        .lines()
+        .find(|row| row.split_whitespace().next() == Some(marker.as_str()))?;
+    matching_keyscan_key(row, &expected.fingerprint, &expected.key_type)
 }
 
 pub fn ensure_openssh_known_hosts(data_dir: &Path) -> Result<PathBuf> {
@@ -830,6 +857,33 @@ Host key verification failed.\n";
             "{text}"
         );
         assert!(openssh_file_has_host(dir.path(), "example.com", 2222));
+    }
+
+    #[test]
+    fn ssh_looks_up_the_name_the_key_was_pinned_under() {
+        let args = strict_host_key_args(Path::new("/data/ssh_known_hosts"), "devbox@orb", 22);
+        assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
+        assert!(args.contains(&"HostKeyAlias=devbox@orb".to_string()));
+        assert_eq!(host_key_alias_args("example.com", 2222)[1], "HostKeyAlias=[example.com]:2222");
+        assert!(host_key_alias_args("a,b", 22).is_empty());
+    }
+
+    #[test]
+    fn a_pinned_key_only_counts_for_its_own_host_and_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let blob = "AAAAC3NzaC1lZDI1NTE5AAAAIA==";
+        let expected = KnownHost {
+            host: "devbox@orb".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: fingerprint_of_openssh_blob(blob).unwrap(),
+        };
+        assert!(pinned_openssh_key(dir.path(), "devbox@orb", 22, &expected).is_none());
+        upsert_openssh_host_key(dir.path(), "devbox@orb", 22, "ssh-ed25519", blob).unwrap();
+        assert_eq!(pinned_openssh_key(dir.path(), "devbox@orb", 22, &expected).as_deref(), Some(blob));
+        assert!(pinned_openssh_key(dir.path(), "other@orb", 22, &expected).is_none());
+        let other = KnownHost { fingerprint: "SHA256:other".into(), ..expected };
+        assert!(pinned_openssh_key(dir.path(), "devbox@orb", 22, &other).is_none());
     }
 
     #[test]

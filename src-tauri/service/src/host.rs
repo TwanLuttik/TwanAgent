@@ -4,8 +4,9 @@
 //! on the live socket. A row is stored every half minute, and a week is kept,
 //! so a client that just connected can draw the day before the next push.
 
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rusqlite::{params, Connection};
@@ -25,6 +26,10 @@ const THIN_CAP: usize = 48;
 const LIVE_EVERY: Duration = Duration::from_secs(2);
 /// How often a pushed reading is also written down. The chart does not need every tick.
 const STORE_EVERY: Duration = Duration::from_secs(30);
+/// Stored rows this recent are also sent unthinned.
+const HOUR_MS: i64 = 60 * 60 * 1000;
+/// Pushed readings kept in memory, so a client opens on a filled live chart.
+const LIVE_CAP: usize = 150;
 
 /// One stored reading. `cpu_pct` is 0–100.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,6 +40,98 @@ pub struct HostSample {
     pub mem_total: u64,
     pub disk_used: u64,
     pub disk_total: u64,
+}
+
+/// What the machine is, and readings that are not stored.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HostDetails {
+    pub os: String,
+    pub kernel: String,
+    pub arch: String,
+    pub cpu_brand: String,
+    /// Logical cores.
+    pub cores: u32,
+    /// Unix milliseconds. Zero when unknown.
+    pub booted_at: i64,
+    /// Load over 1, 5, and 15 minutes. Empty on Windows, which has none.
+    pub load: Vec<f64>,
+    pub swap_used: u64,
+    pub swap_total: u64,
+}
+
+/// Sent beside the stored day. Older clients ignore it, and older servers leave it out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HostExtra {
+    pub details: Option<HostDetails>,
+    /// Every stored row of the last hour.
+    pub hour: Vec<HostSample>,
+    /// The last few minutes of pushed readings.
+    pub live: Vec<HostSample>,
+}
+
+#[derive(Default)]
+struct Recent {
+    live: VecDeque<HostSample>,
+    details: Option<HostDetails>,
+}
+
+fn recent_state() -> std::sync::MutexGuard<'static, Recent> {
+    static RECENT: OnceLock<Mutex<Recent>> = OnceLock::new();
+    RECENT
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+/// Facts that do not change while the process runs.
+fn fixed_details() -> HostDetails {
+    let mut sys = System::new();
+    sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or_else(|_| sys.cpus().len());
+    HostDetails {
+        os: System::long_os_version()
+            .or_else(System::name)
+            .unwrap_or_default(),
+        kernel: System::kernel_version().unwrap_or_default(),
+        arch: System::cpu_arch(),
+        cpu_brand: sys
+            .cpus()
+            .first()
+            .map(|cpu| cpu.brand().trim().to_string())
+            .unwrap_or_default(),
+        cores: cores as u32,
+        booted_at: as_i64(System::boot_time()).saturating_mul(1000),
+        ..HostDetails::default()
+    }
+}
+
+/// `sys` must have refreshed its memory.
+fn read_details(fixed: &HostDetails, sys: &System) -> HostDetails {
+    let load = if cfg!(windows) {
+        Vec::new()
+    } else {
+        let avg = System::load_average();
+        [avg.one, avg.five, avg.fifteen]
+            .into_iter()
+            .map(|value| {
+                if value.is_finite() {
+                    (value * 100.0).round() / 100.0
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    HostDetails {
+        load,
+        swap_used: sys.used_swap(),
+        swap_total: sys.total_swap(),
+        ..fixed.clone()
+    }
 }
 
 /// Sample on a background thread for as long as this process runs.
@@ -51,6 +148,7 @@ pub fn start(data_dir: &Path) {
         .name("twanagent-host".into())
         .spawn(move || {
             let mut sys = System::new();
+            let fixed = fixed_details();
             sys.refresh_cpu_usage();
             std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
             let mut stored = std::time::Instant::now()
@@ -58,7 +156,16 @@ pub fn start(data_dir: &Path) {
                 .unwrap_or_else(std::time::Instant::now);
             loop {
                 let sample = read_host(&mut sys, &data_dir);
-                crate::realtime::publish_host(&sample);
+                let details = read_details(&fixed, &sys);
+                {
+                    let mut state = recent_state();
+                    if state.live.len() >= LIVE_CAP {
+                        state.live.pop_front();
+                    }
+                    state.live.push_back(sample.clone());
+                    state.details = Some(details.clone());
+                }
+                crate::realtime::publish_host(&sample, &details);
                 if stored.elapsed() >= STORE_EVERY {
                     let _ = save(&data_dir, &sample);
                     stored = std::time::Instant::now();
@@ -77,10 +184,32 @@ pub fn reply(data_dir: &Path) -> ServerFrame {
         let _ = save(data_dir, &sample);
         rows.push(sample);
     }
-    let latest = rows.last().cloned();
+    let (live, details) = {
+        let state = recent_state();
+        (
+            state.live.iter().cloned().collect::<Vec<_>>(),
+            state.details.clone(),
+        )
+    };
+    let details = details.unwrap_or_else(|| {
+        let mut sys = System::new();
+        sys.refresh_memory();
+        read_details(&fixed_details(), &sys)
+    });
+    let stored = rows.last().cloned();
+    let latest = match (stored, live.last()) {
+        (Some(stored), Some(pushed)) if pushed.at > stored.at => Some(pushed.clone()),
+        (stored, _) => stored,
+    };
+    let hour_from = now.saturating_sub(HOUR_MS);
     ServerFrame::HostStats {
         latest,
         history: thin(&rows, THIN_CAP),
+        extra: Some(Box::new(HostExtra {
+            details: Some(details),
+            hour: rows.into_iter().filter(|row| row.at >= hour_from).collect(),
+            live,
+        })),
     }
 }
 
@@ -337,7 +466,12 @@ mod tests {
         save(root.path(), &sample(now - 60_000, 40)).unwrap();
         save(root.path(), &sample(now, 55)).unwrap();
         let frame = reply(root.path());
-        let ServerFrame::HostStats { latest, history } = frame else {
+        let ServerFrame::HostStats {
+            latest,
+            history,
+            extra,
+        } = frame
+        else {
             panic!("expected host stats");
         };
         let latest = latest.expect("latest");
@@ -346,5 +480,10 @@ mod tests {
         assert!(history.iter().all(|row| row.at >= now - WINDOW_MS));
         assert!(history.iter().any(|row| row.cpu_pct == 55));
         assert!(!history.iter().any(|row| row.cpu_pct == 1));
+        let extra = extra.expect("extra");
+        assert_eq!(extra.hour.len(), 2);
+        let details = extra.details.expect("details");
+        assert!(details.cores > 0);
+        assert!(details.booted_at > 0 && details.booted_at <= now);
     }
 }

@@ -14,6 +14,48 @@ pub const DEFAULT_MODEL: &str = "grok-4.7";
 pub const MAX_OUTPUT_TOKENS: u64 = 40_000;
 const OUTPUT_CAP_FIELD: &str = "max_completion_tokens";
 
+/// Grok 5 Beta. Access is limited to selected teams, so it is not in the bundled list.
+/// https://docs.grok.com/developers/models/grok-5-beta
+const GROK_5_BETA: &str = "grok-5-beta";
+/// Levels Grok 5 Beta accepts, lowest first. Its top level is `max`, not `xhigh`.
+pub const GROK_5_BETA_EFFORTS: &[&str] = &["low", "medium", "high", "max"];
+pub const GROK_5_BETA_DEFAULT_EFFORT: &str = "medium";
+pub const GROK_5_BETA_WINDOW: u64 = 576_000;
+/// Prompt size where Grok 5 Beta bills the long-context rate.
+pub const GROK_5_BETA_LONG_CONTEXT: u64 = 256_000;
+
+/// `grok-5-beta`, or a suffixed id of it. A later `grok-5` may differ, so it is left out.
+pub fn is_grok_5_beta(model: &str) -> bool {
+    model
+        .trim()
+        .to_ascii_lowercase()
+        .strip_prefix(GROK_5_BETA)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// Effort to send. A level inherited from another model moves to the nearest one
+/// this model accepts. `None` leaves the model's own default.
+fn wire_effort<'a>(model: &str, effort: Option<&'a str>) -> Option<&'a str> {
+    let effort = effort.map(str::trim).filter(|value| !value.is_empty())?;
+    if is_grok_5_beta(model) {
+        return match effort {
+            "xhigh" => Some("max"),
+            "none" | "minimal" => Some("low"),
+            known => GROK_5_BETA_EFFORTS.contains(&known).then_some(known),
+        };
+    }
+    if effort == "max" {
+        let id = model.trim().to_ascii_lowercase();
+        if id.starts_with("grok-4.6") || id.starts_with("grok-4.7") {
+            return Some("xhigh");
+        }
+        if id.starts_with("grok-4.5") {
+            return Some("high");
+        }
+    }
+    Some(effort)
+}
+
 /// True when a round with no reply and no tool call spent its output budget.
 pub fn hit_output_cap(completion_tokens: u64) -> bool {
     // The provider stops a few tokens short of the cap.
@@ -71,7 +113,7 @@ pub fn chat_body(model: &str, effort: Option<&str>, messages: &Value, tools: &Va
     if model.trim().to_ascii_lowercase().starts_with("grok-4") {
         body[OUTPUT_CAP_FIELD] = Value::from(MAX_OUTPUT_TOKENS);
     }
-    if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(effort) = wire_effort(model, effort) {
         body["reasoning_effort"] = Value::String(effort.to_string());
     }
     body
@@ -788,6 +830,30 @@ mod tests {
             &serde_json::json!([]),
         );
         assert!(bare.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn grok_5_beta_only_gets_efforts_it_accepts() {
+        let empty = serde_json::json!([]);
+        let sent = |model: &str, effort: &str| {
+            chat_body(model, Some(effort), &empty, &empty)
+                .get("reasoning_effort")
+                .and_then(Value::as_str)
+                .map(String::from)
+        };
+        for effort in ["low", "medium", "high", "max"] {
+            assert_eq!(sent("grok-5-beta", effort).as_deref(), Some(effort));
+        }
+        assert_eq!(sent("grok-5-beta", "xhigh").as_deref(), Some("max"));
+        assert_eq!(sent("grok-5-beta", "none").as_deref(), Some("low"));
+        assert_eq!(sent("grok-5-beta", "unknown"), None);
+        assert_eq!(sent("grok-5-beta", ""), None);
+        assert_eq!(sent("grok-4.7", "max").as_deref(), Some("xhigh"));
+        assert_eq!(sent("grok-4.5", "max").as_deref(), Some("high"));
+        assert_eq!(sent("grok-4.7", "xhigh").as_deref(), Some("xhigh"));
+        assert_eq!(sent("grok-5", "xhigh").as_deref(), Some("xhigh"));
+        assert!(is_grok_5_beta(" Grok-5-Beta "));
+        assert!(!is_grok_5_beta("grok-5-betamax"));
     }
 
     #[test]

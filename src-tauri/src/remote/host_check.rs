@@ -94,10 +94,7 @@ fn first_answer(sources: Vec<(&'static str, Vec<Vouched>)>, presented: &KnownHos
 pub fn check_key(machine: &Machine, presented: &KnownHost) -> KeyCheck {
     let home = crate::workspace::paths::home_dir();
     if super::identity::shared_host_key(&machine.host) {
-        let text = home
-            .and_then(|home| std::fs::read_to_string(home.join(".orbstack/ssh/known_hosts")).ok())
-            .unwrap_or_default();
-        return first_answer(vec![("orbstack", parse_keys(&text))], presented);
+        return first_answer(vec![("orbstack", parse_keys(&orb_known_hosts()))], presented);
     }
     let (user, host) = config::ssh_login(&machine.user, &machine.host);
     let port = machine.port.to_string();
@@ -176,6 +173,10 @@ impl Resolved {
         }
     }
 
+    fn address(&self) -> Option<std::net::SocketAddr> {
+        Some(std::net::SocketAddr::new(self.host.parse().ok()?, self.port))
+    }
+
     fn is_this_computer(&self) -> bool {
         !self.proxied
             && self.port == 22
@@ -211,13 +212,43 @@ pub fn orb_output(host: &str, user: &str, script: &str) -> Option<String> {
     if name.starts_with('-') {
         return None;
     }
-    let (program, list) = ["orb", "/usr/local/bin/orb", "/opt/homebrew/bin/orb"]
-        .into_iter()
-        .find_map(|program| Some((program, output(program, &["list"], 5)?)))?;
-    if !super::discover::parse_orb_list(&list).iter().any(|(row, _)| row == host) {
+    let (program, list) = orb_list()?;
+    if !orb_listed(&list, host) {
         return None;
     }
     output(program, &["-m", name, "-u", user, "sh", "-c", script], 20)
+}
+
+/// The host keys OrbStack publishes for its SSH proxy.
+pub fn orb_known_hosts() -> String {
+    crate::workspace::paths::home_dir()
+        .and_then(|home| std::fs::read_to_string(home.join(".orbstack/ssh/known_hosts")).ok())
+        .unwrap_or_default()
+}
+
+/// Whether an OrbStack machine is up, without waking it or starting OrbStack.
+pub fn orb_reachable(host: &str) -> bool {
+    // `orb list` would start OrbStack, so its SSH proxy has to answer first.
+    let Some(text) = output("ssh", &["-G", "--", "orb"], 5) else {
+        return false;
+    };
+    let Some(addr) = Resolved::parse(&text, "orb", 22).address() else {
+        return false;
+    };
+    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(800)).is_err() {
+        return false;
+    }
+    orb_list().is_some_and(|(_, list)| orb_listed(&list, host))
+}
+
+fn orb_list() -> Option<(&'static str, String)> {
+    ["orb", "/usr/local/bin/orb", "/opt/homebrew/bin/orb"]
+        .into_iter()
+        .find_map(|program| Some((program, output(program, &["list"], 5)?)))
+}
+
+fn orb_listed(list: &str, host: &str) -> bool {
+    super::discover::parse_orb_list(list).iter().any(|(row, _)| row == host)
 }
 
 /// Stdout of a command that succeeded in time.
@@ -310,6 +341,16 @@ mod tests {
         assert_eq!(Resolved::parse("hostkeyalias fixed\nport 2222", "box", 22).lookup_name(), "fixed");
         assert!(Resolved::parse("", "localhost", 22).is_this_computer());
         assert!(!Resolved::parse("hostname 127.0.0.1\nproxycommand helper", "x", 22).is_this_computer());
+    }
+
+    #[test]
+    fn only_a_running_orbstack_machine_is_reachable() {
+        let list = "devbox running ubuntu noble arm64 1 GB\nother stopped ubuntu noble arm64 1 GB\n";
+        assert!(orb_listed(list, "devbox@orb"));
+        assert!(!orb_listed(list, "other@orb"));
+        let proxy = Resolved::parse("hostname 127.0.0.1\nport 32222\n", "orb", 22);
+        assert_eq!(proxy.address(), Some("127.0.0.1:32222".parse().unwrap()));
+        assert_eq!(Resolved::parse("hostname orb\nport 22\n", "orb", 22).address(), None);
     }
 
     #[test]

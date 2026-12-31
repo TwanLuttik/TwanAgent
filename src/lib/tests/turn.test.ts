@@ -1323,6 +1323,18 @@ describe("per-conversation pending queue", () => {
     assert.equal(effortForModel("", [], "high"), "");
   });
 
+  it("defaults Grok 5 Beta to medium and carries xhigh over as max", () => {
+    const efforts = ["low", "medium", "high", "max"].map((id) => ({ id }));
+    assert.equal(effortForModel("", efforts, "", "grok-5-beta"), "medium");
+    assert.equal(effortForModel("nope", efforts, "", "grok-5-beta"), "medium");
+    assert.equal(effortForModel("high", efforts, "low", "grok-5-beta"), "high");
+    assert.equal(effortForModel("xhigh", efforts, "xhigh", "grok-5-beta"), "max");
+    assert.equal(effortForModel("none", efforts, "", "grok-5-beta"), "low");
+    assert.equal(effortForModel("", efforts, "", "grok-4.7"), "low");
+    const fallback = { model: "grok-5-beta", effort: "", contextWindow: 0, permission: "ask" };
+    assert.equal(composerSettingsForChat(null, [{ id: "grok-5-beta", efforts }], fallback).effort, "medium");
+  });
+
   it("updates one queued message and keeps its place", () => {
     let pending = enqueuePending({}, "a", "one");
     pending = enqueuePending(pending, "a", "two");

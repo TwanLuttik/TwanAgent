@@ -38,7 +38,7 @@ import { TodoSteps } from "./TodoSteps";
 import { ChipSelect, MicSelect, PlanToggle, VoiceWave } from "./composer/ComposerChips";
 import { MentionField, MentionMenu, type MentionMenuRow } from "./composer/MentionField";
 import { ModelSelect, orderModels } from "./composer/ModelSelect";
-import { ProjectSelect } from "./composer/ProjectSelect";
+import { ProjectSelect, type CreatedProject } from "./composer/ProjectSelect";
 import { ServerSelect } from "./composer/ServerSelect";
 import { WorktreeBar } from "./composer/WorktreeBar";
 
@@ -127,7 +127,8 @@ export function Composer({
   showServer?: boolean;
   runServer?: string;
   onRunServer?: (id: string) => void;
-  onOpenProject?: (path: string) => void;
+  /** `created` is set when the project was just made in this menu. */
+  onOpenProject?: (path: string, created?: CreatedProject) => void;
   /** Switch the open folder to another checkout of the same repo. */
   onOpenWorktree?: (path: string) => void;
   /** A saved chat keeps its checkout. The worktree name stays, without a menu. */

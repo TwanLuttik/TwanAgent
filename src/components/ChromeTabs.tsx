@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type MouseEvent, type ReactNode, type Ref } from "react";
+import type { CSSProperties, HTMLAttributes, MouseEvent, ReactNode, Ref } from "react";
+import { useTabStrip } from "../hooks/useTabStrip";
+import { Symbol } from "./Symbol";
 
 /** Middle-click closes a tab the same way the close button does. */
 function middleClickClose(onClose: (() => void) | undefined) {
@@ -18,37 +20,13 @@ function middleClickClose(onClose: (() => void) | undefined) {
   };
 }
 
-export function ChromeTabStrip({ children }: { children: ReactNode }) {
-  const scroller = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
+export function tabEdgeClass(edges: { left: boolean; right: boolean }): string {
+  return `${edges.left ? " is-scrolled-left" : ""}${edges.right ? " is-scrolled-right" : ""}`;
+}
 
-  const watcher = useRef<ResizeObserver | null>(null);
-
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const read = () => {
-      const left = el.scrollLeft > 1;
-      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-      setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-    };
-    el.addEventListener("scroll", read, { passive: true });
-    watcher.current = new ResizeObserver(read);
-    return () => {
-      el.removeEventListener("scroll", read);
-      watcher.current?.disconnect();
-      watcher.current = null;
-    };
-  }, []);
-
-  // Observing again reports after this frame's layout. Measuring here would force one.
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el || !watcher.current) return;
-    watcher.current.unobserve(el);
-    watcher.current.observe(el);
-  }, [children]);
-
+/** `activeKey` is the `tabKey` of the selected tab. `layout` changes when tabs are added, closed, or moved. */
+export function ChromeTabStrip({ activeKey, layout, children }: { activeKey: string; layout: string; children: ReactNode }) {
+  const [scroller, edges] = useTabStrip(activeKey, layout);
   return (
     <div
       className="relative z-10 flex min-h-11 min-w-0 flex-1 items-center self-stretch"
@@ -58,7 +36,7 @@ export function ChromeTabStrip({ children }: { children: ReactNode }) {
     >
       <div
         ref={scroller}
-        className={`chrome-tab-scroll no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto px-3${edges.left ? " is-scrolled-left" : ""}${edges.right ? " is-scrolled-right" : ""}`}
+        className={`chrome-tab-scroll no-scrollbar flex min-w-0 items-center gap-1 self-stretch overflow-x-auto overflow-y-hidden px-3${tabEdgeClass(edges)}`}
         data-tauri-drag-region="false"
       >
         {children}
@@ -69,6 +47,7 @@ export function ChromeTabStrip({ children }: { children: ReactNode }) {
 }
 
 export function ChromeTab({
+  tabKey,
   selected,
   label,
   icon,
@@ -87,6 +66,8 @@ export function ChromeTab({
   drag,
   rootRef,
 }: {
+  /** Names this tab inside its strip, so the strip can scroll to it. */
+  tabKey?: string;
   selected: boolean;
   label: string;
   icon: ReactNode;
@@ -122,23 +103,19 @@ export function ChromeTab({
       aria-haspopup={expanded === undefined ? undefined : "menu"}
       aria-expanded={expanded}
       title={tip ?? label}
+      data-tab-key={tabKey}
       data-tauri-drag-region="false"
       onClick={onClick}
       onContextMenu={onContextMenu}
       {...middleClickClose(onClose)}
       className={`chrome-tab ${selected ? "chrome-tab-on" : "chrome-tab-off"}${onClose ? " chrome-tab-closable" : ""}${grouped ? " chrome-tab-grouped" : ""}${marked ? " chrome-tab-marked" : ""}${className ? ` ${className}` : ""}`}
     >
-      {grouped ? null : <span className={`chrome-tab-face${selected ? "" : " chrome-tab-face-off"}`} aria-hidden />}
+      <span className="chrome-tab-face" aria-hidden />
       <span className="chrome-tab-inner">
-        {running ? (
-          <span
-            className="size-3.5 shrink-0 animate-spin rounded-full border border-current/40 border-t-transparent"
-            aria-label="Running"
-          />
-        ) : (
-          icon
-        )}
-        <span className="chrome-tab-label max-w-[14rem]">{label}</span>
+        <span className="chrome-tab-icon">
+          {running ? <span className="chrome-tab-spinner animate-spin" aria-label="Running" /> : icon}
+        </span>
+        <span className="chrome-tab-label">{label}</span>
         {accessory}
       </span>
       {onClose ? (
@@ -154,7 +131,7 @@ export function ChromeTab({
           }}
           className="chrome-tab-close"
         >
-          <span aria-hidden>×</span>
+          <Symbol name="xmark" className="size-[11px]" />
         </button>
       ) : null}
     </div>
@@ -175,7 +152,7 @@ export function ChromeTabGroup({
       data-tauri-drag-region="false"
       className={`chrome-tab-group ${selected ? "chrome-tab-on" : "chrome-tab-off"}`}
     >
-      <span className={`chrome-tab-face${selected ? "" : " chrome-tab-face-off"}`} aria-hidden />
+      <span className="chrome-tab-face" aria-hidden />
       <div className="chrome-tab-group-row">{children}</div>
     </div>
   );

@@ -136,6 +136,14 @@ async fn probe_many(targets: Vec<(String, String)>, tx: &mpsc::UnboundedSender<L
 }
 
 async fn probe_host(host: &str, label: &str) -> Option<LanHost> {
+    // `<machine>@orb` is not an address. `orb list` already reported it running.
+    if host.ends_with("@orb") {
+        return Some(LanHost {
+            host: host.to_string(),
+            port: 22,
+            label: label.to_string(),
+        });
+    }
     let addr = resolve_ssh(host)?;
     match tokio::time::timeout(Duration::from_millis(700), TcpStream::connect(addr)).await {
         Ok(Ok(stream)) => {
@@ -154,10 +162,6 @@ fn resolve_ssh(host: &str) -> Option<SocketAddr> {
     let host = host.trim();
     if host.is_empty() || host.contains([' ', '/']) {
         return None;
-    }
-    // `<machine>@orb` is not an IP. Port 22 on this Mac is the OrbStack proxy.
-    if host.ends_with("@orb") {
-        return Some(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 22)));
     }
     let with_port = if host.contains(':') {
         host.to_string()

@@ -336,12 +336,26 @@ pub fn parse_models_cache(src: &str) -> Vec<DevModel> {
             })
             .unwrap_or_default();
         let context_window = info.get("context_window").and_then(json_u64);
+        let id = info
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(id)
+            .to_string();
+        // The CLI lists the highest level first.
+        let efforts = if twanagent_service::xai::is_grok_5_beta(&id) {
+            twanagent_service::xai::GROK_5_BETA_EFFORTS
+                .iter()
+                .rev()
+                .map(|e| DevEffort {
+                    id: (*e).into(),
+                    label: effort_label(e),
+                })
+                .collect()
+        } else {
+            efforts
+        };
         rows.push(DevModel {
-            id: info
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(id)
-                .to_string(),
+            id,
             name,
             efforts,
             context_window,
@@ -454,6 +468,9 @@ fn load_defaults(home: &Path, models: &[DevModel]) -> (String, String) {
         .unwrap_or_else(|| twanagent_service::xai::DEFAULT_MODEL.into());
     let effort = parse_toml_quoted(&src, "models", "default_reasoning_effort")
         .or_else(|| {
+            if twanagent_service::xai::is_grok_5_beta(&model) {
+                return Some(twanagent_service::xai::GROK_5_BETA_DEFAULT_EFFORT.into());
+            }
             models
                 .iter()
                 .find(|m| m.id == model)

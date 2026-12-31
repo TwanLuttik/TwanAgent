@@ -115,12 +115,20 @@ function ServerDoc() {
       title="Server"
       text="The program on a server is separate from this app. Build a new one here, then send it from Servers in Settings."
     >
-      <Group title="Build a version" text="Open Terminal in the TwanAgent folder and build the server for this Mac.">
+      <Group title="Build a version" text="Open Terminal in the TwanAgent folder and run the command that matches the machine.">
         <Command
           label="This Mac"
           text="Use this when the server is a Mac. A Mac build will not run on Windows."
           command="scripts/build-server.sh"
         />
+        <Command
+          label="Linux"
+          text="Use this when the server is Linux on arm64, such as an OrbStack machine."
+          command="scripts/build-server.sh linux"
+        />
+        <p className="m-0 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">
+          The first Linux build may ask you to install a helper. Run the command Terminal prints, then try again.
+        </p>
       </Group>
       <Group title="Check a version" text="This prints the version that machine is running.">
         <Command

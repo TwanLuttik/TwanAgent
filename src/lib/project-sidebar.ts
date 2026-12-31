@@ -312,6 +312,30 @@ export function upsertProjectGroup(
   return next;
 }
 
+/**
+ * Give a row added this session the name and server saved for it. A cloud project's
+ * folder is an id, so the folder name is never what it should be called.
+ * A row removed in the meantime stays removed.
+ */
+export function adoptSavedProject(
+  groups: ProjectChatGroup[],
+  path: string,
+  saved: readonly ProjectRow[],
+  remotes: readonly RemoteMount[],
+  machines: readonly RemoteMachine[],
+): ProjectChatGroup[] {
+  const idx = groups.findIndex((group) => isSameProject(group.path, path));
+  if (idx < 0) return groups;
+  const group = groups[idx];
+  const mount = remotes.find((row) => isSameProject(row.mount_path, path));
+  const name = saved.find((row) => isSameProject(row.path, path))?.name.trim() || mount?.name?.trim() || group.name;
+  const [marked] = withRemoteServers([group], remotes, machines);
+  if (marked === group && name === group.name) return groups;
+  const next = groups.slice();
+  next[idx] = { ...marked, name };
+  return next;
+}
+
 export function isProjectCollapsed(keys: string[], path: string): boolean {
   const key = projectKey(path);
   return keys.some((item) => projectKey(item) === key);

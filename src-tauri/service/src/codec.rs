@@ -107,6 +107,8 @@ pub enum ServerFrame {
     HostStats {
         latest: Option<crate::host::HostSample>,
         history: Vec<crate::host::HostSample>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra: Option<Box<crate::host::HostExtra>>,
     },
     Captain {
         reply: serde_json::Value,
@@ -189,10 +191,13 @@ mod tests {
                 disk_total: 32,
             }),
             history: Vec::new(),
+            extra: None,
         };
         let bytes = encode_frame(&server).unwrap();
         let (decoded, _): (ServerFrame, _) = decode_frame(&bytes).unwrap();
         assert_eq!(decoded, server);
+        // A reply without the extra block is the shape older servers send.
+        assert!(!String::from_utf8_lossy(&bytes).contains("extra"));
     }
 
     #[test]

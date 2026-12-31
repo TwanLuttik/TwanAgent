@@ -480,6 +480,9 @@ pub struct ServerStorage {
 pub struct ServerHost {
     pub latest: Option<twanagent_service::host::HostSample>,
     pub history: Vec<twanagent_service::host::HostSample>,
+    /// Machine details and finer history. Absent from older servers.
+    #[serde(flatten)]
+    pub extra: twanagent_service::host::HostExtra,
 }
 
 impl ServerHost {
@@ -487,6 +490,7 @@ impl ServerHost {
         Self {
             latest: None,
             history: Vec::new(),
+            extra: Default::default(),
         }
     }
 }
@@ -998,9 +1002,15 @@ fn read_host(
         &twanagent_service::ClientFrame::HostStats,
         12,
     )? {
-        twanagent_service::ServerFrame::HostStats { latest, history } => {
-            Ok(super::ServerHost { latest, history })
-        }
+        twanagent_service::ServerFrame::HostStats {
+            latest,
+            history,
+            extra,
+        } => Ok(super::ServerHost {
+            latest,
+            history,
+            extra: extra.map(|extra| *extra).unwrap_or_default(),
+        }),
         _ => Err(Error::Other("the server reply was not host stats".into())),
     }
 }
@@ -1009,6 +1019,7 @@ fn read_host(
 struct ServerHostPush {
     machine_id: String,
     sample: twanagent_service::host::HostSample,
+    details: Option<twanagent_service::host::HostDetails>,
 }
 
 /// One watcher per machine. It stays up while the app does, and forwards each pushed sample.
@@ -1043,6 +1054,7 @@ fn spawn_host_watch(app: AppHandle, machine: Machine, secret: Option<String>, to
                             ServerHostPush {
                                 machine_id: machine.id.clone(),
                                 sample,
+                                details: crate::remote::socket::parse_host_details(&incoming.text),
                             },
                         );
                         let _ = app.emit(

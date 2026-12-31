@@ -28,6 +28,8 @@ const CREATE_HEIGHT = 200;
 const formFieldClass = "h-9 w-full rounded-[10px] bg-wash px-3 text-[13px] text-ink outline-none transition-[background-color,box-shadow] duration-150";
 type CreateKind = "local" | "server" | "clone";
 
+export type CreatedProject = { name: string; remote: boolean };
+
 function menuRows(projects: ProjectRow[], groups: ProjectGroupRow[], favorites: string[], query: string) {
   const sections = projectMenuSections(projectMenuRows(projects, groups, query), favorites);
   return { ...sections, rows: [...sections.pinned, ...sections.rest] };
@@ -42,7 +44,7 @@ export function ProjectSelect({
   workspace: string;
   projects: ProjectRow[];
   groups?: ProjectGroupRow[];
-  onOpen: (path: string) => void;
+  onOpen: (path: string, created?: CreatedProject) => void;
   /** Kept so older callers can still pass it. Creating a project happens in this menu. */
   onNew?: () => void;
 }) {
@@ -161,10 +163,10 @@ export function ProjectSelect({
     if (path && projectKey(path) !== projectKey(workspace)) onOpen(path);
   }
 
-  function created(path: string) {
+  function created(path: string, project: CreatedProject) {
     setOpen(false);
     setCreating(false);
-    onOpen(path);
+    onOpen(path, project);
   }
 
   const room = anchor ? (menuAbove ? anchor.top : window.innerHeight - anchor.bottom) - 16 : MENU_HEIGHT;
@@ -179,7 +181,7 @@ export function ProjectSelect({
       <button
         ref={button}
         type="button"
-        title={workspace || "Project"}
+        title={current?.server?.remotePath || workspace || "Project"}
         aria-expanded={open}
         aria-label="Project"
         onMouseDown={(event) => event.preventDefault()}
@@ -367,7 +369,7 @@ function NewProjectCard({
   projects: ProjectRow[];
   initial: string;
   onBack: () => void;
-  onCreated: (path: string) => void;
+  onCreated: (path: string, project: CreatedProject) => void;
 }) {
   const [kind, setKind] = useState<CreateKind>(looksLikeGitUrl(initial) ? "clone" : "local");
   const [place, setPlace] = useState(LOCAL);
@@ -446,10 +448,12 @@ function NewProjectCard({
           const name = repoNameFromUrl(url);
           if (!name) throw new Error("Could not read a folder name from that URL.");
           const home = await api.remoteHome(server.machine_id);
-          onCreated(await api.cloneRemoteRepo(url, server.machine_id, `${home.replace(/\/$/, "")}/projects/${name}`));
+          const path = await api.cloneRemoteRepo(url, server.machine_id, `${home.replace(/\/$/, "")}/projects/${name}`);
+          onCreated(path, { name, remote: true });
           return;
         }
-        onCreated(await api.cloneRepo(url));
+        const path = await api.cloneRepo(url);
+        onCreated(path, { name: folderName(path), remote: false });
         return;
       }
       const name = sanitizeProjectName(draft);
@@ -469,10 +473,11 @@ function NewProjectCard({
           return;
         }
         const home = await api.remoteHome(server.machine_id);
-        onCreated(await api.createRemoteProject(name, server.machine_id, `${home.replace(/\/$/, "")}/projects/${name}`));
+        const path = await api.createRemoteProject(name, server.machine_id, `${home.replace(/\/$/, "")}/projects/${name}`);
+        onCreated(path, { name, remote: true });
         return;
       }
-      onCreated(await api.createProject(name));
+      onCreated(await api.createProject(name), { name, remote: false });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);

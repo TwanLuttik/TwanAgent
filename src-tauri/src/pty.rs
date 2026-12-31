@@ -307,7 +307,7 @@ fn spawn_remote_pty(
     cmd.arg("-tt");
     cmd.arg("-p");
     cmd.arg(machine.port.to_string());
-    for arg in crate::remote::ssh::strict_host_key_args(&known) {
+    for arg in crate::remote::ssh::strict_host_key_args(&known, &host, machine.port) {
         cmd.arg(arg);
     }
     if let Some(key) = machine

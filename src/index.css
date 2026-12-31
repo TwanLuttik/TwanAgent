@@ -668,35 +668,117 @@ textarea.text-transparent::selection {
   color: transparent;
 }
 
-.chrome-tab {
+/* Header tabs. Idle tabs sit flat on the window. Only the open one is raised. */
+.chrome-tab,
+.chrome-tab-group {
+  --tab-height: calc(28px * var(--ui-text) / 13px);
+  --tab-radius: calc(8px * var(--ui-radius));
+  --tab-ease: 160ms cubic-bezier(0.22, 1, 0.36, 1);
   position: relative;
   z-index: 0;
   display: flex;
-  height: calc(28px * var(--ui-text) / 13px);
-  width: max-content;
-  min-width: 0;
-  max-width: 18rem;
+  height: var(--tab-height);
   flex-shrink: 0;
   align-items: center;
+  border-radius: var(--tab-radius);
+  transition: color var(--tab-ease);
+}
+
+.chrome-tab {
+  width: max-content;
+  min-width: 0;
+  max-width: 16rem;
   font-size: var(--ui-text);
   line-height: calc(16px * var(--ui-text) / 13px);
   cursor: pointer;
+  outline: none;
 }
 
-.chrome-tab + .chrome-tab,
-.chrome-tab + .chrome-tab-group,
-.chrome-tab-group + .chrome-tab,
-.chrome-tab-group + .chrome-tab-group {
-  margin-left: 0;
+.chrome-tab:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--color-accent) 45%, transparent);
 }
 
-.chrome-tab-group {
-  position: relative;
-  z-index: 0;
-  display: flex;
-  height: 28px;
-  flex-shrink: 0;
-  align-items: center;
+.chrome-tab-on {
+  z-index: 2;
+  color: var(--color-ink);
+}
+
+.chrome-tab-off {
+  color: var(--color-muted);
+}
+
+.chrome-tab-off:hover {
+  color: var(--color-ink);
+}
+
+.chrome-tab-face {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  pointer-events: none;
+  transition:
+    background-color var(--tab-ease),
+    box-shadow var(--tab-ease);
+}
+
+.chrome-tab.chrome-tab-off:hover > .chrome-tab-face {
+  background: var(--color-wash);
+}
+
+.chrome-tab.chrome-tab-off:active > .chrome-tab-face {
+  background: var(--color-wash-strong);
+}
+
+.chrome-tab-on:not(.chrome-tab-grouped) > .chrome-tab-face {
+  background-color: color-mix(in srgb, var(--color-ink) 11%, transparent);
+  background-image: linear-gradient(to bottom, rgb(255 255 255 / 0.05), transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 9%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.07),
+    0 1px 2px rgb(0 0 0 / 0.25);
+}
+
+html[data-theme-mode="light"] .chrome-tab-on:not(.chrome-tab-grouped) > .chrome-tab-face {
+  background-color: var(--color-panel);
+  background-image: none;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-ink) 8%, transparent),
+    0 1px 3px rgb(0 0 0 / 0.1);
+}
+
+.chrome-tab.chrome-tab-marked {
+  color: var(--color-ink);
+}
+
+.chrome-tab.chrome-tab-marked > .chrome-tab-face {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+
+/* A hairline between two idle tabs. It steps aside for the open or hovered one. */
+.chrome-tab-off + .chrome-tab-off::before {
+  content: "";
+  position: absolute;
+  top: 25%;
+  bottom: 25%;
+  left: calc(var(--spacing) * -0.5 - 0.5px);
+  width: 1px;
+  background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  pointer-events: none;
+  transition: opacity var(--tab-ease);
+}
+
+.chrome-tab-off:hover::before,
+.chrome-tab-off:hover + .chrome-tab-off::before,
+.chrome-tab-marked::before,
+.chrome-tab-marked + *::before {
+  opacity: 0;
+}
+
+/* Split pair. One outline holds both halves, and the focused half is lit. */
+.chrome-tab-group.chrome-tab-off > .chrome-tab-face {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent);
 }
 
 .chrome-tab-group-row {
@@ -707,86 +789,21 @@ textarea.text-transparent::selection {
   align-items: stretch;
 }
 
-.chrome-tab-grouped {
-  width: max-content;
-  min-width: 0;
+.chrome-tab.chrome-tab-grouped {
   max-width: 13rem;
 }
 
-/* A held tab keeps the width it had when the drag started. A split pair keeps
-   both halves at their own width inside that outer size. */
-.chrome-tab-holding > .chrome-tab {
-  width: 100%;
-  min-width: 0;
-  max-width: none;
+.chrome-tab-grouped > .chrome-tab-face {
+  inset: 2px;
+  border-radius: max(0px, calc(var(--tab-radius) - 2px));
 }
 
-.chrome-tab-grouped + .chrome-tab-grouped {
-  margin-left: 0;
-}
-
-.chrome-tab-marked .chrome-tab-face {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 45%, transparent);
-  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-inset));
+.chrome-tab-grouped.chrome-tab-on > .chrome-tab-face {
+  background: color-mix(in srgb, var(--color-ink) 9%, transparent);
 }
 
 .chrome-tab-grouped + .chrome-tab-grouped::before {
-  content: "";
-  position: absolute;
-  top: 8px;
-  bottom: 8px;
   left: 0;
-  width: 1px;
-  background: color-mix(in srgb, var(--color-line) 70%, transparent);
-}
-
-.chrome-tab-on {
-  z-index: 2;
-  color: var(--color-ink);
-}
-
-.chrome-tab-on .chrome-tab-face {
-  background: var(--color-inset);
-  border-color: transparent;
-}
-
-.chrome-tab-off {
-  color: var(--color-muted);
-}
-
-.chrome-tab-face {
-  position: absolute;
-  inset: 0;
-  border: 0;
-  border-radius: calc(10px * var(--ui-radius));
-  background: var(--color-inset);
-  transition: background-color 150ms ease;
-}
-
-.chrome-tab-face-off {
-  background: var(--color-inset);
-  border-color: transparent;
-}
-
-.chrome-tab-off {
-  transition: color 150ms ease;
-}
-
-.chrome-tab-off:hover {
-  color: var(--color-ink);
-}
-
-.chrome-tab-off:hover .chrome-tab-face-off,
-.chrome-tab-on:hover .chrome-tab-face {
-  background: color-mix(in srgb, var(--color-ink) 8%, var(--color-inset));
-  border-color: transparent;
-}
-
-.chrome-tab:active .chrome-tab-face,
-.chrome-tab-off:active .chrome-tab-face-off,
-.chrome-tab-on:active .chrome-tab-face {
-  background: color-mix(in srgb, var(--color-ink) 14%, var(--color-inset));
-  border-color: transparent;
 }
 
 [data-tab-key],
@@ -801,21 +818,23 @@ textarea.text-transparent::selection {
   app-region: no-drag !important;
 }
 
-.chrome-tab-row .chrome-tab,
-.chrome-tab-row .chrome-tab-group {
-  -webkit-app-region: no-drag !important;
-  app-region: no-drag !important;
+/* Tabs past either end fade out instead of being cut. */
+.chrome-tab-scroll {
+  --tab-fade-left: 0px;
+  --tab-fade-right: 0px;
 }
 
-/* A scrolled header clips through a tab. Round that edge so it matches the pills and the panel corners. */
 .chrome-tab-scroll.is-scrolled-left {
-  border-top-left-radius: 999px;
-  border-bottom-left-radius: 999px;
+  --tab-fade-left: 28px;
 }
 
 .chrome-tab-scroll.is-scrolled-right {
-  border-top-right-radius: 999px;
-  border-bottom-right-radius: 999px;
+  --tab-fade-right: 28px;
+}
+
+.chrome-tab-scroll:is(.is-scrolled-left, .is-scrolled-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--tab-fade-left), #000 calc(100% - var(--tab-fade-right)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--tab-fade-left), #000 calc(100% - var(--tab-fade-right)), transparent);
 }
 
 .chrome-tab-inner {
@@ -825,24 +844,49 @@ textarea.text-transparent::selection {
   min-width: 0;
   flex: 1;
   align-items: center;
-  gap: 5px;
-  overflow: visible;
-  padding: 0 10px 0 8px;
-  line-height: 16px;
+  gap: 6px;
+  padding: 0 10px 0 9px;
   pointer-events: none;
+}
+
+.chrome-tab-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  transition: opacity var(--tab-ease);
+}
+
+.chrome-tab-off:not(:hover, .chrome-tab-marked) .chrome-tab-icon {
+  opacity: 0.75;
+}
+
+.chrome-tab-off .chrome-tab-icon:has(.chrome-tab-spinner) {
+  opacity: 1;
+}
+
+.chrome-tab-spinner {
+  width: 13px;
+  height: 13px;
+  margin: 0.5px;
+  border: 1.5px solid color-mix(in srgb, var(--color-accent) 25%, transparent);
+  border-top-color: var(--color-accent);
+  border-radius: 999px;
 }
 
 .chrome-tab-label {
   min-width: 0;
+  max-width: 12rem;
   overflow: hidden;
   font-weight: 500;
-  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* Every closable tab holds room for its close button, so picking one moves no neighbor
+   and the button never lands on top of the label. */
 .chrome-tab-closable .chrome-tab-inner {
-  padding-right: 22px;
+  padding-right: 24px;
 }
 
 .chrome-tab-close {
@@ -852,49 +896,54 @@ textarea.text-transparent::selection {
   z-index: 2;
   transform: translateY(-50%);
   display: flex;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 4px;
+  border-radius: calc(5px * var(--ui-radius));
   background: transparent;
   padding: 0;
-  color: inherit;
-  font-size: var(--ui-text);
-  line-height: 1;
+  color: var(--color-muted);
+  cursor: pointer;
   opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--tab-ease),
+    background-color var(--tab-ease),
+    color var(--tab-ease);
 }
 
-.chrome-tab-on .chrome-tab-close,
-.chrome-tab:hover .chrome-tab-close {
-  opacity: 0.7;
+.chrome-tab.chrome-tab-on > .chrome-tab-close,
+.chrome-tab:hover > .chrome-tab-close,
+.chrome-tab-close:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .chrome-tab-close:hover {
-  opacity: 1;
-  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  color: var(--color-ink);
 }
 
-/* Pane tabs use the conversation chrome, and shrink to fit the narrow sidebar header. */
+/* Pane tabs use the conversation chrome. The strip scrolls when they do not fit. */
 .pane-tab.chrome-tab {
-  flex-shrink: 1;
   max-width: 11rem;
-  cursor: grab;
   touch-action: none;
-}
-
-.pane-tab.chrome-tab:active {
-  cursor: grabbing;
 }
 
 .pane-tab .chrome-tab-label {
   max-width: none;
 }
 
-.pane-tab .chrome-tab-close {
-  cursor: pointer;
+@media (prefers-reduced-motion: reduce) {
+  .chrome-tab,
+  .chrome-tab-group,
+  .chrome-tab *,
+  .chrome-tab::before,
+  .chrome-tab-face {
+    transition: none;
+  }
 }
 
 /* Collapsed sidebar. A project shows its logo, or its initials without one. */

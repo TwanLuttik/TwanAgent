@@ -243,11 +243,30 @@ export type ServerHost = {
   latest: HostSample | null;
   history: HostSample[];
   live?: HostSample[];
+  /** Every stored row of the last hour. Older servers send none. */
+  hour?: HostSample[];
+  /** Null or absent when the server is too old to report it. */
+  details?: HostDetails | null;
+};
+
+export type HostDetails = {
+  os: string;
+  kernel: string;
+  arch: string;
+  cpu_brand: string;
+  cores: number;
+  /** Unix milliseconds. Zero when unknown. */
+  booted_at: number;
+  /** Load over 1, 5, and 15 minutes. Empty on Windows. */
+  load: number[];
+  swap_used: number;
+  swap_total: number;
 };
 
 export type ServerHostPush = {
   machine_id: string;
   sample: HostSample;
+  details?: HostDetails | null;
 };
 
 export function listAgentServers(): Promise<AgentServer[]> {

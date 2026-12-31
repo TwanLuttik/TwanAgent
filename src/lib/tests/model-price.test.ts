@@ -12,6 +12,8 @@ describe("modelPrice", () => {
     assert.deepEqual(modelPrice("gpt-6.1-sol", "6.1 Sol"), { input: 2, output: 10 });
     assert.deepEqual(modelPrice("gpt-6.1-terra", "6.1 Terra"), { input: 1, output: 5 });
     assert.deepEqual(modelPrice("gpt-6-luna", "6 Luna"), { input: 0.1, output: 0.5 });
+    assert.deepEqual(modelPrice("grok-5-beta", "My model"), { input: 1, output: 3 });
+    assert.equal(modelPrice("grok-5", "Grok 5"), null);
   });
 
   it("does not treat M3.1 as M3", () => {

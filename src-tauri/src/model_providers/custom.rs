@@ -112,6 +112,14 @@ fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::Other(message.into()))
 }
 
+fn checked_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.chars().count() > NAME_MAX {
+        return fail("That display name is too long.");
+    }
+    Ok(name)
+}
+
 fn checked(
     provider: &str,
     id: &str,
@@ -131,10 +139,7 @@ fn checked(
     if id.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         return fail("A model ID can't contain spaces.");
     }
-    let name = name.trim();
-    if name.chars().count() > NAME_MAX {
-        return fail("That display name is too long.");
-    }
+    let name = checked_name(name)?;
     if context_window.is_some_and(|window| !(WINDOW_MIN..=WINDOW_MAX).contains(&window)) {
         return fail("Enter a context window between 8,000 and 100,000,000 tokens.");
     }
@@ -196,24 +201,38 @@ pub fn add(
     })
 }
 
+fn saved<'a>(rows: &'a mut [CustomModel], id: &str) -> Result<&'a mut CustomModel> {
+    match rows
+        .iter_mut()
+        .find(|row| row.id == id.trim() && !row.removed)
+    {
+        Some(row) => Ok(row),
+        None => fail("That model is not saved."),
+    }
+}
+
+/// Change only the display name. An empty name shows the id again.
+pub fn rename(data_dir: &Path, id: &str, name: &str) -> Result<Vec<CustomModel>> {
+    let name = checked_name(name)?;
+    update(data_dir, |rows| {
+        saved(rows, id)?.name = name.into();
+        Ok(())
+    })
+}
+
 pub fn remove(data_dir: &Path, id: &str) -> Result<Vec<CustomModel>> {
     update(data_dir, |rows| {
-        match rows
-            .iter_mut()
-            .find(|row| row.id == id.trim() && !row.removed)
-        {
-            Some(row) => {
-                row.removed = true;
-                Ok(())
-            }
-            None => fail("That model is not saved."),
-        }
+        saved(rows, id)?.removed = true;
+        Ok(())
     })
 }
 
 fn picker_row(row: &CustomModel, provider: routes::ProviderId) -> DevModel {
     use routes::ProviderId::*;
     let (efforts, caps): (&[&str], Vec<&str>) = match provider {
+        Xai if twanagent_service::xai::is_grok_5_beta(&row.id) => {
+            (twanagent_service::xai::GROK_5_BETA_EFFORTS, vec![])
+        }
         Xai => (&["low", "medium", "high"], vec![]),
         Anthropic => (
             &["low", "medium", "high"],
@@ -330,6 +349,15 @@ pub fn custom_model_add(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn custom_model_rename(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<Vec<CustomModel>> {
+    rename(&state.data_dir, &id, &name)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn custom_model_remove(state: State<'_, AppState>, id: String) -> Result<Vec<CustomModel>> {
     remove(&state.data_dir, &id)
 }
@@ -356,6 +384,50 @@ mod tests {
         );
         assert_eq!(row.context_window, Some(200_000));
         assert_eq!(row.efforts.len(), 3);
+    }
+
+    #[test]
+    fn grok_5_beta_gets_its_own_efforts() {
+        let row = |id: &str| CustomModel {
+            id: id.into(),
+            provider: "xai".into(),
+            name: String::new(),
+            context_window: None,
+            removed: false,
+        };
+        let efforts = |model: &DevModel| -> Vec<String> {
+            model.efforts.iter().map(|e| e.id.clone()).collect()
+        };
+        let beta = picker_row(&row("grok-5-beta"), routes::ProviderId::Xai);
+        assert_eq!(efforts(&beta), ["low", "medium", "high", "max"]);
+        assert_eq!(beta.efforts[3].label, "Max");
+        assert_eq!(beta.context_window, Some(576_000));
+        let other = picker_row(&row("grok-desk-other"), routes::ProviderId::Xai);
+        assert_eq!(efforts(&other), ["low", "medium", "high"]);
+    }
+
+    #[test]
+    fn renaming_changes_only_the_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        add(dir.path(), "openai", "desk-rename", "Before", Some(200_000)).unwrap();
+        let before = add(dir.path(), "openai", "desk-rename-other", "Other", None).unwrap();
+        let rows = rename(dir.path(), " desk-rename ", " After ").unwrap();
+        let mut expected = before;
+        expected[0].name = "After".into();
+        assert_eq!(rows, expected);
+        assert_eq!(list(dir.path()).unwrap(), expected);
+        assert_eq!(merge(dir.path(), Vec::new())[0].name, "After");
+        assert_eq!(routes::find("desk-rename"), routes::ProviderId::OpenAi);
+
+        assert!(rename(dir.path(), "desk-rename", &"x".repeat(NAME_MAX + 1)).is_err());
+        assert!(rename(dir.path(), "desk-rename-missing", "Nope").is_err());
+        assert_eq!(list(dir.path()).unwrap(), expected);
+
+        rename(dir.path(), "desk-rename", "  ").unwrap();
+        assert_eq!(merge(dir.path(), Vec::new())[0].name, "desk-rename");
+
+        remove(dir.path(), "desk-rename").unwrap();
+        assert!(rename(dir.path(), "desk-rename", "Gone").is_err());
     }
 
     #[test]

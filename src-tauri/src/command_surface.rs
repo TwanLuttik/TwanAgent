@@ -34,6 +34,7 @@ const REGISTERED: &[&str] = &[
     "provider_account_remove",
     "custom_models",
     "custom_model_add",
+    "custom_model_rename",
     "custom_model_remove",
     "minimax_key_status",
     "set_minimax_key",

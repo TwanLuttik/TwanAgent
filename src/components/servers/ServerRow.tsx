@@ -1,12 +1,10 @@
 import { cn } from "../../lib/cn";
-import { seriesNote, sparkSeries, usedShare } from "../../lib/host-stats";
-import { formatUsage } from "../../lib/machine-card";
 import { loginLabel, machineKind } from "../../lib/server-add";
 import { serverReachView } from "../../lib/server-reach";
-import type { AgentServer, HostSample, ServerHost, ServerInstallStatus } from "../../lib/tauri";
-import { GreenBar, GreenMeter, GreenSpark } from "../GreenMeter";
+import type { AgentServer, ServerHost, ServerInstallStatus } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
 import { Button } from "../ui";
+import { HostMeters } from "./HostStats";
 import { newerVersion, pressable, reachLabel, surface, Tag, Tile, versionLabel } from "./ServerChrome";
 
 export type InstallView = ServerInstallStatus | "checking" | "copying";
@@ -101,9 +99,9 @@ export function ServerRow({
         )}
         <Symbol name="chevron.right" className="size-3.5 text-muted transition-transform group-hover:translate-x-0.5" />
       </div>
-      {canMeter && sample ? (
-        <div className="pointer-events-none relative border-t border-ink/[0.06] px-4 pt-1 pb-3">
-          <HostMeters sample={sample} history={host ? sparkSeries(host) : []} />
+      {canMeter && host && sample ? (
+        <div className="pointer-events-none relative border-t border-ink/[0.06] px-4 pt-2.5 pb-3.5">
+          <HostMeters host={host} sample={sample} />
         </div>
       ) : canMeter && hostPending ? (
         <HostMetersSkeleton />
@@ -113,26 +111,6 @@ export function ServerRow({
         </div>
       ) : null}
     </div>
-  );
-}
-
-export function HostMeters({ sample, history }: { sample: HostSample; history: HostSample[] }) {
-  const series = history.length > 0 ? history : [sample];
-  const cpu = series.map((row) => row.cpu_pct / 100);
-  const memorySeries = series.map((row) => usedShare(row.mem_used, row.mem_total));
-  const disk = usedShare(sample.disk_used, sample.disk_total);
-  return (
-    <span className="grid grid-cols-1 gap-x-6 @md:grid-cols-3">
-      <GreenMeter label="CPU" value={`${Math.round(sample.cpu_pct)}%`} note={seriesNote(series)}>
-        <GreenSpark values={cpu} />
-      </GreenMeter>
-      <GreenMeter label="Memory" value={formatUsage(sample.mem_used, sample.mem_total)}>
-        <GreenSpark dotted values={memorySeries.length ? memorySeries : [usedShare(sample.mem_used, sample.mem_total)]} />
-      </GreenMeter>
-      <GreenMeter label="Disk" value={formatUsage(sample.disk_used, sample.disk_total)}>
-        <GreenBar share={disk} warn={disk >= 0.9} />
-      </GreenMeter>
-    </span>
   );
 }
 

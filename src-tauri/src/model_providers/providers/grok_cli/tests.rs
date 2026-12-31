@@ -64,6 +64,23 @@ fn parses_cli_model_cache_and_drops_non_grok() {
 }
 
 #[test]
+fn grok_5_beta_in_the_cli_cache_gets_its_own_efforts() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("models_cache.json"),
+        r#"{"models":{"grok-5-beta":{"info":{"id":"grok-5-beta","reasoning_efforts":[{"id":"xhigh"}]}}}}"#,
+    )
+    .unwrap();
+    let rows = load_models(dir.path());
+    let ids: Vec<&str> = rows[0].efforts.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["max", "high", "medium", "low"]);
+    assert_eq!(
+        load_defaults(dir.path(), &rows),
+        ("grok-5-beta".to_string(), "medium".to_string())
+    );
+}
+
+#[test]
 fn single_context_window_stays_hidden() {
     let src = r#"{
       "models": {

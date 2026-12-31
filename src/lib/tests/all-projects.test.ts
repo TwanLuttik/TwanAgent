@@ -53,6 +53,7 @@ import {
   EMPTY_SIDEBAR_CHAT_HOLD,
   threadOpenPath,
   withRemoteServers,
+  adoptSavedProject,
   nextTopSort,
   finishedSidebarTime,
   sidebarUpdatedAt,
@@ -1038,6 +1039,26 @@ describe("archived conversations", () => {
     assert.equal(isProjectChat(chat("live")), true);
     assert.equal(isProjectChat({ ...chat("bot"), kind: "bot" }), false);
     assert.equal(isProjectChat({ ...chat("task"), parent_id: "bot" }), false);
+  });
+});
+
+describe("adoptSavedProject", () => {
+  const path = "/data/mounts/8830-id";
+  const groups = [{ name: "8830-id", path, conversations: [], journeys: [] }];
+  const remotes = [{ mount_path: path, remote_path: "/home/dev/projects/demo", machine_id: "m1", name: "demo" }];
+  const machines = [{ id: "m1", name: "box", host: "box.local", user: "dev", port: 22 }];
+
+  it("names a new cloud project and marks its server", () => {
+    const [row] = adoptSavedProject(groups, path, [{ name: "demo", path }], remotes, machines);
+    assert.equal(row.name, "demo");
+    assert.equal(row.remote, true);
+    assert.equal(row.server?.machineName, "box");
+    assert.equal(adoptSavedProject(groups, path, [], remotes, [])[0].name, "demo");
+  });
+
+  it("leaves unchanged and removed rows alone", () => {
+    assert.equal(adoptSavedProject(groups, path, [{ name: "8830-id", path }], [], []), groups);
+    assert.equal(adoptSavedProject(groups, "/gone", [{ name: "x", path: "/gone" }], [], []), groups);
   });
 });
 

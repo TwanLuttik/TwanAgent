@@ -2,6 +2,7 @@ pub mod agent_server;
 pub mod client;
 pub mod commands;
 pub mod config;
+pub mod direct;
 pub mod discover;
 pub mod exec;
 pub mod files;

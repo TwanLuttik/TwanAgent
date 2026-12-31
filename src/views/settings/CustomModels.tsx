@@ -16,6 +16,8 @@ const FALLBACK_PROBE: Record<ProviderId, string> = {
   deepseek: "deepseek-custom",
 };
 
+type OpenDialog = { kind: "add" } | { kind: "rename"; row: CustomModel };
+
 /** Model ids the user added to one provider. */
 export function CustomModels({
   provider,
@@ -28,7 +30,7 @@ export function CustomModels({
 }) {
   const { setFlash } = useApp();
   const [rows, setRows] = useState<CustomModel[]>(() => customModelsFor(provider));
-  const [adding, setAdding] = useState(false);
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [removing, setRemoving] = useState("");
 
   function applied(note: string) {
@@ -55,7 +57,7 @@ export function CustomModels({
         title="Custom models"
         text="Add a model ID that the model menu doesn't list."
         action={
-          <Button size="sm" onClick={() => setAdding(true)}>
+          <Button size="sm" onClick={() => setDialog({ kind: "add" })}>
             Add model
           </Button>
         }
@@ -72,29 +74,147 @@ export function CustomModels({
                 {row.context_window ? "" : " (default)"}
               </p>
             </div>
-            <Button
-              size="sm"
-              aria-label={`Remove ${row.id}`}
-              disabled={removing !== ""}
-              onClick={() => void remove(row)}
-            >
-              {removing === row.id ? "Removing…" : "Remove"}
-            </Button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                size="sm"
+                aria-label={`Rename ${row.id}`}
+                disabled={removing !== ""}
+                onClick={() => setDialog({ kind: "rename", row })}
+              >
+                Rename
+              </Button>
+              <Button
+                size="sm"
+                aria-label={`Remove ${row.id}`}
+                disabled={removing !== ""}
+                onClick={() => void remove(row)}
+              >
+                {removing === row.id ? "Removing…" : "Remove"}
+              </Button>
+            </div>
           </div>
         ))}
       </Group>
-      {adding ? (
+      {dialog?.kind === "add" ? (
         <AddModelDialog
           provider={provider}
           title={title}
-          onClose={() => setAdding(false)}
+          onClose={() => setDialog(null)}
           onAdded={(label) => {
-            setAdding(false);
+            setDialog(null);
             applied(`Added ${label}.`);
           }}
         />
       ) : null}
+      {dialog?.kind === "rename" ? (
+        <RenameModelDialog
+          row={dialog.row}
+          onClose={() => setDialog(null)}
+          onRenamed={(label) => {
+            setDialog(null);
+            applied(`Renamed to ${label}.`);
+          }}
+        />
+      ) : null}
     </>
+  );
+}
+
+function DisplayNameField({
+  value,
+  onChange,
+  placeholder = "Same as the model ID",
+  hint,
+  autoFocus,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  hint?: string;
+  autoFocus?: boolean;
+}) {
+  return (
+    <Field label="Display name (optional)" hint={hint}>
+      <Input
+        value={value}
+        autoFocus={autoFocus}
+        autoComplete="off"
+        maxLength={80}
+        placeholder={placeholder}
+        aria-label="Display name"
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </Field>
+  );
+}
+
+function RenameModelDialog({
+  row,
+  onClose,
+  onRenamed,
+}: {
+  row: CustomModel;
+  onClose: () => void;
+  onRenamed: (label: string) => void;
+}) {
+  const [name, setName] = useState(row.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const label = name.trim();
+  const changed = label !== row.name;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !changed) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.customModelRename(row.id, label);
+    } catch (err) {
+      setError(String(err));
+      setBusy(false);
+      return;
+    }
+    onRenamed(label || row.id);
+  }
+
+  return (
+    <Dialog
+      label="Rename model"
+      width="sm"
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <DialogTitle>Rename model</DialogTitle>
+      <DialogDescription>
+        The model ID <span className="[overflow-wrap:anywhere]">{row.id}</span> stays the same.
+      </DialogDescription>
+      <form onSubmit={(event) => void submit(event)}>
+        <div className="mt-4 grid gap-3">
+          <DisplayNameField
+            value={name}
+            onChange={setName}
+            placeholder={row.id}
+            hint="Leave blank to show the model ID."
+            autoFocus
+          />
+          {error ? (
+            <p role="alert" className="m-0 text-[12px] text-err">
+              {error}
+            </p>
+          ) : null}
+        </div>
+        <DialogFooter>
+          <Button type="button" size="sm" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" variant="primary" disabled={busy || !changed}>
+            {busy ? "Saving…" : "Save"}
+          </Button>
+        </DialogFooter>
+      </form>
+    </Dialog>
   );
 }
 
@@ -164,16 +284,7 @@ function AddModelDialog({
               onChange={(event) => setId(event.target.value)}
             />
           </Field>
-          <Field label="Display name (optional)">
-            <Input
-              value={name}
-              autoComplete="off"
-              maxLength={80}
-              placeholder="Same as the model ID"
-              aria-label="Display name"
-              onChange={(event) => setName(event.target.value)}
-            />
-          </Field>
+          <DisplayNameField value={name} onChange={setName} />
           <Field label="Context window (optional)" hint="Tokens, for example 200k or 1m.">
             <Input
               value={windowText}

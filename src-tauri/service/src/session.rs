@@ -956,7 +956,10 @@ mod tests {
         .unwrap();
         let output = resident(&data, token, serde_json::json!({ "type": "host_stats" }));
         let (decoded, _): (ServerFrame, _) = crate::codec::decode_frame(&output).unwrap();
-        let ServerFrame::HostStats { latest, history } = decoded else {
+        let ServerFrame::HostStats {
+            latest, history, ..
+        } = decoded
+        else {
             panic!("expected stored host stats, got {decoded:?}");
         };
         assert_eq!(latest.unwrap().cpu_pct, 12);

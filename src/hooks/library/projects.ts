@@ -1,5 +1,5 @@
 import { moveById, projectKey } from "../../lib/core";
-import { expandCollapsedProject, isLinkedWorktreePath, isSameProject, moveProjectGroup, expectSidebarChat, relocateProjectGroup, removeProjectGroup, toggleCollapsedProject, upsertProjectGroup } from "../../lib/all-projects";
+import { adoptSavedProject, expandCollapsedProject, isLinkedWorktreePath, isSameProject, moveProjectGroup, expectSidebarChat, relocateProjectGroup, removeProjectGroup, toggleCollapsedProject, upsertProjectGroup } from "../../lib/all-projects";
 import { acceptCreatedChat, rememberChatCheckout } from "../../lib/worktree";
 import { closeEditorTab, emptyEditor, requestCloseEditorTab, selectChatTab } from "../../lib/editor";
 import { isGlobalCaptainHome } from "../../lib/captain-profile";
@@ -219,8 +219,14 @@ export function bindProjectActions(scope: LibraryScope) {
    * A new chat that has not been saved yet. Picking a project only remembers where
    * the first prompt should land. It must not open a chat that project already has.
    */
-  function assignDraftProject(path: string) {
-    if (!path || isSameProject(path, workspace)) return;
+  function assignDraftProject(path: string, opened?: { name?: string; remote?: boolean }) {
+    if (!path) return;
+    // `opened` marks a project just created or picked in a dialog. The list was loaded
+    // before it existed, and without a row the composer shows the bare folder name.
+    if (opened && !isLinkedWorktreePath(path, worktreeListsFor(path))) {
+      rememberOpenedProject(path, opened.name, opened.remote);
+    }
+    if (isSameProject(path, workspace)) return;
     // Remember the project for the first prompt only. Opening the folder, reloading
     // its chats, or swapping the composer would move the empty chat on screen.
     keepDraftProjectRef.current = true;
@@ -476,6 +482,16 @@ export function bindProjectActions(scope: LibraryScope) {
 
   function rememberOpenedProject(path: string, name = "", remote = false) {
     if (!path || isGlobalCaptainHome(path)) return;
+    const known = allProjectGroups.find((group) => isSameProject(group.path, path));
+    if (!known || (remote && !known.server)) {
+      void Promise.all([
+        api.listProjects().catch(() => []),
+        api.listRemoteProjects().catch(() => []),
+        api.listMachines().catch(() => []),
+      ]).then(([saved, remotes, machines]) =>
+        setAllProjectGroups((prev) => adoptSavedProject(prev, path, saved, remotes, machines)),
+      );
+    }
     setAllProjectGroups((prev) => {
       if (prev.some((group) => isSameProject(group.path, path))) {
         if (!remote) return prev;

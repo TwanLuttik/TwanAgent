@@ -892,6 +892,7 @@ function keepServerMark(group: ProjectChatGroup, previous: ProjectChatGroup[]): 
 
 export type { ProjectServerMark } from "./project-sidebar.ts";
 export {
+  adoptSavedProject,
   applyLiveProjectChats,
   applyProjectPresence,
   conversationForOpen,

@@ -211,6 +211,12 @@ pub fn parse_host_push(text: &str) -> Option<twanagent_service::host::HostSample
     serde_json::from_value(value).ok()
 }
 
+/// Machine details sent with a pushed sample. Older servers send none.
+pub fn parse_host_details(text: &str) -> Option<twanagent_service::host::HostDetails> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    serde_json::from_value(value.get_mut("details")?.take()).ok()
+}
+
 pub struct Listen {
     machine_id: String,
     id: u64,

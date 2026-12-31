@@ -98,6 +98,7 @@ pub fn run() {
             workspace::keys::provider_account_remove,
             model_providers::custom::custom_models,
             model_providers::custom::custom_model_add,
+            model_providers::custom::custom_model_rename,
             model_providers::custom::custom_model_remove,
             workspace::keys::minimax_key_status,
             workspace::keys::set_minimax_key,

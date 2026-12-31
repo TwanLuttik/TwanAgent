@@ -195,7 +195,7 @@ export function ServersPane({
         if (gone) return;
         const row = savedRef.current.find((item) => item.machine_id === event.machine_id);
         if (!row) return;
-        setHostById((prev) => ({ ...prev, [row.id]: applyLiveSample(prev[row.id], event.sample) }));
+        setHostById((prev) => ({ ...prev, [row.id]: applyLiveSample(prev[row.id], event.sample, event.details) }));
         setHostPending((prev) => (prev[row.id] === false ? prev : { ...prev, [row.id]: false }));
       })
       .then((stop) => {

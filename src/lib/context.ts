@@ -1,4 +1,4 @@
-import { contextWindowForProvider } from "./provider.ts";
+import { contextWindowForProvider, isGrok5Beta } from "./provider.ts";
 
 export type ChatUsage = {
   /** Whole prompt the next call has to fit, including cached reads and writes. */
@@ -70,6 +70,7 @@ export function contextWindowForModel(modelId: string, windowFromCatalog?: numbe
   const claude = contextWindowForProvider(modelId, null);
   if (claude) return claude;
   const id = modelId.trim().toLowerCase();
+  if (isGrok5Beta(id)) return 576_000;
   if (id.startsWith("grok-4.20") || id.startsWith("grok-4.3")) return 1_000_000;
   if (id.startsWith("grok-3")) return 131_072;
   return 500_000;

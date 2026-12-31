@@ -106,8 +106,27 @@ export function CenterTabs({
     onChat(id);
   }
 
+  const activeKey = pullOn
+    ? `pull:${pulls.activeId}`
+    : browserOn
+      ? `browser:${browser.activeId}`
+      : chatOn
+        ? activeChatId && `chat:${activeChatId}`
+        : `file:${editor.activePath}`;
+  const layout = [
+    ...items.map((item) =>
+      item.kind === "code"
+        ? editor.tabs.map((tab) => tab.path).join("\n")
+        : item.kind === "split"
+          ? item.group.chatIds.join("+")
+          : item.id,
+    ),
+    ...browser.tabs.map((tab) => tab.id),
+    ...pulls.tabs.map((tab) => tab.id),
+  ].join("\n");
+
   return (
-    <ChromeTabStrip>
+    <ChromeTabStrip activeKey={activeKey} layout={layout}>
       {items.map((item) => {
         if (item.kind === "code") {
           if (editor.tabs.length === 0) return null;
@@ -133,6 +152,7 @@ export function CenterTabs({
           return (
             <ChromeTabGroup key={item.group.id} selected={groupOn}>
               <ChatChromeTab
+                id={leftId}
                 chat={byId.get(leftId)}
                 selected={groupOn && leftId === activeChatId}
                 running={Boolean(byId.get(leftId)?.running) || chatHasRunningTurn(runningTurns, leftId)}
@@ -144,6 +164,7 @@ export function CenterTabs({
                 }
               />
               <ChatChromeTab
+                id={rightId}
                 chat={byId.get(rightId)}
                 selected={groupOn && rightId === activeChatId}
                 running={Boolean(byId.get(rightId)?.running) || chatHasRunningTurn(runningTurns, rightId)}
@@ -161,6 +182,7 @@ export function CenterTabs({
         return (
           <ChatChromeTab
             key={id}
+            id={id}
             chat={byId.get(id)}
             selected={chatOn && id === activeChatId}
             marked={picked.includes(id)}
@@ -180,6 +202,7 @@ export function CenterTabs({
       {browser.tabs.map((tab) => (
         <ChromeTab
           key={tab.id}
+          tabKey={`browser:${tab.id}`}
           selected={!pullOn && browserOn && tab.id === browser.activeId}
           label={browserTabLabel(tab)}
           tip={tab.url}
@@ -191,6 +214,7 @@ export function CenterTabs({
       {pulls.tabs.map((tab) => (
         <ChromeTab
           key={tab.id}
+          tabKey={`pull:${tab.id}`}
           selected={pullOn && tab.id === pulls.activeId}
           label={pullTabLabel(tab)}
           tip={`${tab.owner}/${tab.repo} #${tab.number}`}
@@ -229,6 +253,7 @@ export function CenterTabs({
 }
 
 function ChatChromeTab({
+  id,
   chat,
   selected,
   marked = false,
@@ -238,6 +263,7 @@ function ChatChromeTab({
   onClose,
   onMenu,
 }: {
+  id: string;
   chat: CenterChat | undefined;
   selected: boolean;
   marked?: boolean;
@@ -249,6 +275,7 @@ function ChatChromeTab({
 }) {
   return (
     <ChromeTab
+      tabKey={`chat:${id}`}
       selected={selected}
       label={conversationTabLabel(chat?.title)}
       icon={<TabIcon name="chat" />}
@@ -285,6 +312,7 @@ function FileChromeTab({
   const warn = "Unsaved changes — click close again to discard";
   return (
     <ChromeTab
+      tabKey={`file:${path}`}
       selected={selected}
       label={label}
       tip={warnClose ? warn : path}
