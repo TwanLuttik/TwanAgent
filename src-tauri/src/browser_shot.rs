@@ -1,8 +1,9 @@
 //! Screenshots of a page the agent opened.
 //!
 //! A separate Browser window is sized to the requested viewport and snapped
-//! with WKWebView. The in-app page stays where the user left it, and the
-//! picture is what the chat shows.
+//! with WKWebView. That window is never seen: it sits outside every display
+//! and is fully transparent. The in-app page stays where the user left it,
+//! and the picture is what the chat shows.
 
 use serde_json::Value;
 use tauri::AppHandle;
@@ -19,7 +20,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-use tauri::{LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[cfg(target_os = "macos")]
 use crate::browser::{allowed_page, page_url};
@@ -30,9 +31,12 @@ use crate::image::{prepare_image, PreparedImage};
 const WINDOW: &str = "agent-browser";
 #[cfg(target_os = "macos")]
 const LOAD_WAIT: Duration = Duration::from_secs(20);
-/// Kept off the desktop. A window that has never been in the hierarchy does not paint.
+/// Kept off the desktop, so the window cannot catch clicks or file drops.
 #[cfg(target_os = "macos")]
-const OFFSCREEN: (f64, f64) = (-8_000.0, -8_000.0);
+const OFFSCREEN: (f64, f64) = (-10_000.0, -10_000.0);
+/// `_WKMediaAudioMuted` in WebKit's private `_WKMediaMutedState`.
+#[cfg(target_os = "macos")]
+const AUDIO_MUTED: usize = 1;
 
 #[cfg(target_os = "macos")]
 struct LoadWait {
@@ -195,10 +199,35 @@ fn capture_mac(
     let (width, height) = viewport(number_arg(&args, "width"), number_arg(&args, "height"));
     let pause = settle_ms(args.get("settle_ms").and_then(Value::as_u64));
     let app = app.clone();
+    let captured = load_and_snapshot(&app, &raw, width, height, pause);
+    // Ordering the window out pauses the page until the next capture.
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.hide();
+    }
+    let (loaded_url, png) = captured?;
+    let chat = conversation_id.trim();
+    let shown = if raw.is_empty() { loaded_url } else { raw };
+    let stored = prepare_image(
+        data_dir,
+        &png,
+        &format!("{}.png", host_of(&shown)),
+        if chat.is_empty() { None } else { Some(chat) },
+    )?;
+    Ok(shot_message(&shown, &stored))
+}
+
+#[cfg(target_os = "macos")]
+fn load_and_snapshot(
+    app: &AppHandle,
+    raw: &str,
+    width: f64,
+    height: f64,
+    pause: u64,
+) -> Result<(String, Vec<u8>)> {
     let (wait_id, loaded) = listen_load(WINDOW);
-    let opened = on_main(&app, {
+    let opened = on_main(app, {
         let app = app.clone();
-        let raw = raw.clone();
+        let raw = raw.to_string();
         move || open_agent_window(&app, &raw, width, height)
     });
     if let Err(err) = opened {
@@ -215,16 +244,8 @@ fn capture_mac(
     if pause > 0 {
         std::thread::sleep(Duration::from_millis(pause));
     }
-    let png = snapshot_png(&app)?;
-    let chat = conversation_id.trim();
-    let shown = if raw.is_empty() { loaded_url } else { raw };
-    let stored = prepare_image(
-        data_dir,
-        &png,
-        &format!("{}.png", host_of(&shown)),
-        if chat.is_empty() { None } else { Some(chat) },
-    )?;
-    Ok(shot_message(&shown, &stored))
+    let png = snapshot_png(app)?;
+    Ok((loaded_url, png))
 }
 
 #[cfg(target_os = "macos")]
@@ -244,11 +265,7 @@ fn open_agent_window(app: &AppHandle, raw: &str, width: f64, height: f64) -> Res
         .parse()
         .map_err(|_| Error::Other("that link cannot be opened".into()))?;
     if let Some(window) = existing {
-        let _ = window.set_focusable(false);
-        let _ = window.set_position(LogicalPosition::new(OFFSCREEN.0, OFFSCREEN.1));
-        window
-            .set_size(LogicalSize::new(width, height))
-            .map_err(|err| Error::Other(err.to_string()))?;
+        wake(&window, width, height)?;
         let current = window
             .url()
             .ok()
@@ -265,10 +282,12 @@ fn open_agent_window(app: &AppHandle, raw: &str, width: f64, height: f64) -> Res
         }
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(parsed))
+    let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(parsed))
         .title(format!("Browser — {}", host_of(&target)))
         .inner_size(width, height)
-        .position(OFFSCREEN.0, OFFSCREEN.1)
+        // macOS moves a window with a title bar back onto the screen.
+        .decorations(false)
+        .resizable(false)
         .visible(false)
         .focused(false)
         .focusable(false)
@@ -288,7 +307,61 @@ fn open_agent_window(app: &AppHandle, raw: &str, width: f64, height: f64) -> Res
         })
         .build()
         .map_err(|err| Error::Other(err.to_string()))?;
-    Ok(())
+    // Still in the same main-thread turn, before the page can run.
+    wake(&window, width, height)
+}
+
+/// Let WebKit render the page as if it were on screen, without showing it.
+///
+/// WebKit pauses `requestAnimationFrame` and transitions in a window that is
+/// ordered out or covered. The window is ordered in, and occlusion detection
+/// is turned off so being out of sight does not count as covered.
+#[cfg(target_os = "macos")]
+fn wake(window: &WebviewWindow, width: f64, height: f64) -> Result<()> {
+    use objc2::runtime::NSObjectProtocol;
+    use objc2::{msg_send, sel};
+    use objc2_app_kit::{NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_web_kit::WKWebView;
+
+    window
+        .with_webview(move |platform| unsafe {
+            let Some(window) = platform.ns_window().cast::<NSWindow>().as_ref() else {
+                return;
+            };
+            let Some(view) = platform.inner().cast::<WKWebView>().as_ref() else {
+                return;
+            };
+            // Transparent and click-through in case macOS pulls it on screen.
+            window.setAlphaValue(0.0);
+            window.setIgnoresMouseEvents(true);
+            window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            window.setExcludedFromWindowsMenu(true);
+            window.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Transient
+                    | NSWindowCollectionBehavior::IgnoresCycle
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+            window.setFrame_display(
+                NSRect::new(
+                    NSPoint::new(OFFSCREEN.0, OFFSCREEN.1),
+                    NSSize::new(width, height),
+                ),
+                false,
+            );
+            // Private WebKit calls. Without them the page still loads and is
+            // captured, only with animations paused.
+            if view.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
+                let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: false];
+                // A page that counts as visible may autoplay sound.
+                if view.respondsToSelector(sel!(_setPageMuted:)) {
+                    let _: () = msg_send![view, _setPageMuted: AUDIO_MUTED];
+                }
+            }
+            window.orderBack(None);
+        })
+        .map_err(|err| Error::Other(err.to_string()))
 }
 
 #[cfg(target_os = "macos")]
@@ -323,39 +396,15 @@ unsafe fn start_snapshot(platform: tauri::webview::PlatformWebview, tx: Sender<R
         )));
         return;
     };
-    // A hidden window is ordered out, and WebKit will not paint it. Bring it
-    // on screen off the desktop without making it key, then hide it again.
-    let window = platform.ns_window() as usize;
-    order_offscreen(window as *mut std::ffi::c_void);
     let view: &WKWebView = &*platform.inner().cast();
     let config = WKSnapshotConfiguration::new(mtm);
     config.setAfterScreenUpdates(true);
     let handler = block2::RcBlock::new(
         move |image: *mut objc2_app_kit::NSImage, error: *mut NSError| {
-            let result = png_from_snapshot(image, error);
-            order_out(window as *mut std::ffi::c_void);
-            let _ = tx.send(result);
+            let _ = tx.send(png_from_snapshot(image, error));
         },
     );
     view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &handler);
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn order_offscreen(window: *mut std::ffi::c_void) {
-    if window.is_null() {
-        return;
-    }
-    let window: &objc2::runtime::AnyObject = &*window.cast();
-    let _: () = objc2::msg_send![window, orderFrontRegardless];
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn order_out(window: *mut std::ffi::c_void) {
-    if window.is_null() {
-        return;
-    }
-    let window: &objc2::runtime::AnyObject = &*window.cast();
-    let _: () = objc2::msg_send![window, orderOut: None::<&objc2::runtime::AnyObject>];
 }
 
 #[cfg(target_os = "macos")]

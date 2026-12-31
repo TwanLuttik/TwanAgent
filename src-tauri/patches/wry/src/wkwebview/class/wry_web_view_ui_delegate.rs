@@ -150,8 +150,10 @@ define_class!(
         let url = request.URL().unwrap().absoluteString().unwrap();
 
         let current_window = webview.window().unwrap();
-        let screen = current_window.screen().unwrap();
-        let screen_frame = screen.frame();
+        // A window parked outside every display has no screen.
+        let screen_frame = current_window
+          .screen()
+          .map_or_else(|| current_window.frame(), |screen| screen.frame());
 
         match new_window_req_handler(
           url.to_string(),
