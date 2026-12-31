@@ -5,6 +5,7 @@ import {
   allowanceKind,
   allowedPerDay,
   forecastAccount,
+  forecastAccounts,
   forecastHeadline,
   formatForecastWhen,
   formatLocked,
@@ -132,6 +133,26 @@ describe("forecast", () => {
     assert.equal(Math.round(row.runsOut?.hours ?? -1), 1);
     assert.equal(row.lockedHours > 0, true);
     assert.equal(formatPaceRatio(row.pacePerDay, row.allowedPerDay).over, true);
+  });
+
+  it("shows every Claude limit, the session first", () => {
+    const at = (ms: number) => new Date(NOW + ms).toISOString();
+    const usage = claude(0, at(HOUR));
+    usage.windows = [
+      { id: "extra", label: "Extra", usedPercent: 5, resetsAt: null },
+      { id: "seven_day_opus", label: "Opus", usedPercent: 20, resetsAt: at(3 * HOUR) },
+      { id: "seven_day", label: "7d", usedPercent: 95, resetsAt: at(6 * DAY) },
+      { id: "five_hour", label: "5h", usedPercent: 90, resetsAt: at(4 * HOUR) },
+    ];
+    const rows = forecastAccounts(accountFromUsage("anthropic", usage, NOW), [], NOW);
+    assert.deepEqual(rows.map((row) => row.account.name), ["Claude 5h", "Claude Opus week", "Claude Week", "Claude extra usage"]);
+    assert.equal(rows[1].window?.windowMs, 7 * DAY);
+    assert.equal(forecastHeadline(rows, NOW).count, 1);
+
+    const later = forecastAccounts(accountFromUsage("anthropic", usage, NOW + 5 * HOUR), [], NOW + 5 * HOUR);
+    assert.equal(later[0].usedPercent, 0);
+    assert.equal(later[0].window?.resetsAt, null);
+    assert.equal(later[0].runsOut, null);
   });
 
   it("treats a MiniMax remaining percent as used", () => {

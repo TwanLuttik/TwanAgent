@@ -9,6 +9,7 @@ import { isNewChatDialogHotkey, isNewChatHotkey, isSettingsHotkey } from "../lib
 import type { TabItem } from "../lib/split-pane";
 import { createPersistQueue } from "../lib/persist-queue";
 import * as api from "../lib/tauri";
+import { refuseLeavingOverlay } from "../lib/overlay";
 import { noteScreenTranscript } from "../lib/transcript-open";
 import { acceptCreatedChat } from "../lib/worktree";
 import { bindCaptains } from "./library/captains";
@@ -137,6 +138,11 @@ export function useLibrary(deps: LibraryDeps) {
   }, [conversationsRef, setAllProjectGroups, setConversations, workspaceRef]);
   useEffect(() => {
     function onKey(ev: KeyboardEvent) {
+      const mac = isMacOS();
+      if ((isSettingsHotkey(ev, mac) || isNewChatDialogHotkey(ev, mac) || isNewChatHotkey(ev, mac)) && refuseLeavingOverlay()) {
+        ev.preventDefault();
+        return;
+      }
       if (isSettingsHotkey(ev, isMacOS())) {
         ev.preventDefault();
         openSettingsRef.current();

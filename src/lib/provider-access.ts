@@ -45,19 +45,19 @@ export const PROVIDER_ACCESS: readonly ProviderAccess[] = [
   {
     id: "anthropic",
     name: "Claude",
-    summary: "Anthropic allows an API token here. The Claude subscription and Claude Code login are for Claude's own apps.",
+    summary: "An API token is the developer login. A Claude subscription works through your own signed-in Claude Code, and is used when no key is saved.",
     methods: [
       {
         id: "cli",
         label: "CLI",
-        state: "no",
-        detail: "Not for a third-party app.",
+        state: "yes",
+        detail: "Chats run through the Claude Code you signed in to and share the plan's 5-hour and weekly limits. Claude Code handles the sign-in.",
       },
       {
         id: "token",
         label: "Token",
         state: "yes",
-        detail: "Anthropic API key. The sign-in their terms allow.",
+        detail: "Anthropic API key, billed per token, separate from the plan.",
       },
     ],
   },

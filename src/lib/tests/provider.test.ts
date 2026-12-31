@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { agentIdentityLine, agentNameFor, contextWindowForProvider, isClaudeModel, isDeepseekModel, isMinimaxModel, isOpenAiModel, providerFor, providerReadyFor } from "../provider.ts";
+import { agentIdentityLine, agentNameFor, contextWindowForProvider, isClaudeModel, isDeepseekModel, isMinimaxModel, isOpenAiModel, providerFor, providerReadinessChanged, providerReadyFor, providerSetupPrompt } from "../provider.ts";
 
 describe("providerFor", () => {
   it("classifies only the Claude catalog as anthropic", () => {
@@ -88,6 +88,17 @@ describe("providerReadyFor", () => {
     assert.deepEqual(providerReadyFor("grok-4.6", [], false), { ready: false, hint: "" });
     assert.deepEqual(providerReadyFor("grok-4.6", undefined, true), { ready: true, hint: "" });
     assert.deepEqual(providerReadyFor("MiniMax-M3", undefined, false), { ready: true, hint: "" });
+  });
+
+  it("asks for an API key for Claude instead of a sign-in", () => {
+    assert.equal(providerSetupPrompt("claude-sonnet-4-6", "continue"), "Sign in to Claude to continue");
+    assert.equal(providerSetupPrompt("grok-4.6", "start"), "Sign in to Grok to start");
+  });
+
+  it("notices a provider that was signed in elsewhere", () => {
+    assert.equal(providerReadinessChanged(rows, rows.map((row) => ({ ...row, hint: "other" }))), false);
+    assert.equal(providerReadinessChanged(rows, rows.map((row) => ({ ...row, ready: true }))), true);
+    assert.equal(providerReadinessChanged(undefined, rows), true);
   });
 });
 

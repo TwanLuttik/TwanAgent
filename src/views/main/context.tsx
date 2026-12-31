@@ -5,6 +5,7 @@ import type { ConversationSummary } from "../../lib/tauri";
 import type { BrowserState } from "../../lib/browser";
 import type { PullTabsState } from "../../lib/pull-tabs";
 import type { AppOverlay } from "../../lib/overlay";
+import type { SettingsTab } from "../../lib/settings-nav";
 import type { TodoBadge } from "../../lib/todo";
 import type { RunningTurn } from "../../lib/turn";
 
@@ -133,6 +134,7 @@ export type MainModel = {
   reauthMcpServer: MainFn;
   recents: any;
   reloadRuntime: MainFn;
+  recheckRuntime: MainFn;
   remoteWorkspace: any;
   /** True while a cloud project is still opening its server. Send stays off. */
   cloudConnecting: boolean;
@@ -163,7 +165,7 @@ export type MainModel = {
   setFolderOpen: MainFn;
   setPendingDeleteProject: MainFn;
   setProjectMenu: MainFn;
-  settingsTab: any;
+  settingsTab: SettingsTab;
   setSettingsTab: MainFn;
   setSidebarWidth: MainFn;
   bumpFiles: () => void;

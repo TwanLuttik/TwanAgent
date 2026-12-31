@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ClaudeAccountList } from "../claude-accounts.ts";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { ClaudeAccountList, ClaudeCliLogin } from "../claude-accounts.ts";
 import { setCustomModels, type CustomModel } from "../model-providers/custom.ts";
 import type { ProviderAccountList } from "../provider-accounts.ts";
 
@@ -70,6 +71,8 @@ export type ClaudeCliInfo = {
   path: string;
   version: string | null;
   logged_in: boolean;
+  /** Whether chats can run on this login. */
+  login?: ClaudeCliLogin;
   email: string | null;
   /** A newer release than `version`. Empty when this install is current. */
   update?: string;
@@ -130,6 +133,11 @@ export function claudeAccountsUsage(): Promise<unknown[]> {
 /** Stored Claude allowances. This does not call Anthropic. */
 export function claudeAccountsUsageCached(): Promise<unknown[]> {
   return invoke("claude_accounts_usage_cached");
+}
+
+/** A chat through Claude Code reported new limits. They are in the stored allowances. */
+export function onClaudeLimits(fn: () => void): Promise<UnlistenFn> {
+  return listen("claude-limits-changed", () => fn());
 }
 
 /** Token-plan quota, or a pay-as-you-go balance, for the signed-in MiniMax account. */

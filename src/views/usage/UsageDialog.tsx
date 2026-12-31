@@ -1,14 +1,12 @@
 import { useMemo, useState } from "react";
-import { AccountForecastView, forecastTitle } from "../../components/AccountForecast";
-import { Button, OptionSelect, ScreenDialog, ScreenDialogBody, Segmented, useDialogPresence, type ScreenDialogMotion } from "../../components/ui";
-import { useAccountForecasts, useUsageLog } from "../../hooks/useUsage";
+import { AccountForecastView } from "../../components/AccountForecast";
+import { Button, InHeader, OptionSelect, ScreenDialogBody, Segmented } from "../../components/ui";
+import { useUsageLog, type AccountForecasts } from "../../hooks/useUsage";
 import { folderName, projectKey } from "../../lib/core";
 import { usageMix, type UsageRange } from "../../lib/usage";
 import { buildUsageReport, type UsageMetric } from "../../lib/usage-report";
-import { useMain } from "../main/context";
 import { UsageOverview, type CloudContext } from "./UsageOverview";
 
-type Tab = "overview" | "limits";
 type RangeId = "24h" | "7" | "30" | "90";
 
 const RANGES: { id: RangeId; label: string }[] = [
@@ -18,17 +16,17 @@ const RANGES: { id: RangeId; label: string }[] = [
   { id: "90", label: "90d" },
 ];
 
-export function UsageDialog() {
-  const { closeUsage, folderOpen, showUsage } = useMain();
-  const { mounted, motion } = useDialogPresence(showUsage);
-  if (!mounted) return null;
-  return <OpenUsageDialog onClose={folderOpen ? undefined : closeUsage} motion={motion} />;
-}
-
-function OpenUsageDialog({ onClose, motion }: { onClose?: () => void; motion: ScreenDialogMotion }) {
+/** The usage overview and the plan limits, as two pages of Settings. Filters outlive a switch between them. */
+export function UsagePane({
+  tab,
+  forecasts,
+  onLimits,
+}: {
+  tab: "usage" | "limits";
+  forecasts: AccountForecasts;
+  onLimits: () => void;
+}) {
   const log = useUsageLog();
-  const forecasts = useAccountForecasts(log.events);
-  const [tab, setTab] = useState<Tab>("overview");
   const [rangeId, setRangeId] = useState<RangeId>("30");
   const [project, setProject] = useState("");
   const [chosen, setChosen] = useState<UsageMetric>("usd");
@@ -60,43 +58,14 @@ function OpenUsageDialog({ onClose, motion }: { onClose?: () => void; motion: Sc
 
   // A chart of spend says nothing when no model has a price.
   const metric: UsageMetric = chosen === "usd" && report.usd <= 0 && report.tokens > 0 ? "tokens" : chosen;
-  const warnings = forecasts.headline.count;
-
   return (
-    <ScreenDialog
-      title="Usage"
-      motion={motion}
-      onClose={onClose}
-      tabs={
-        <Segmented<Tab>
-          look="tabs"
-          label="Usage sections"
-          value={tab}
-          onChange={setTab}
-          options={[
-            { id: "overview", label: "Overview" },
-            {
-              id: "limits",
-              label: "Limits",
-              badge:
-                warnings > 0 ? (
-                  <span className="font-semibold text-warn tabular-nums" title={forecastTitle(forecasts.headline)}>
-                    {warnings}
-                  </span>
-                ) : null,
-            },
-          ]}
-        />
-      }
-      actions={
-        tab === "overview" ? (
-          <>
-            <OptionSelect flat label="Project" value={project} onValueChange={setProject} options={projects} />
-            <Segmented look="flat" label="Usage range" value={rangeId} options={RANGES} onChange={setRangeId} />
-          </>
-        ) : null
-      }
-    >
+    <>
+      {tab === "usage" ? (
+        <InHeader at="actions">
+          <OptionSelect flat label="Project" value={project} onValueChange={setProject} options={projects} />
+          <Segmented look="flat" label="Usage range" value={rangeId} options={RANGES} onChange={setRangeId} />
+        </InHeader>
+      ) : null}
       <ScreenDialogBody key={tab}>
         {tab === "limits" ? (
           <AccountForecastView {...forecasts} />
@@ -113,10 +82,7 @@ function OpenUsageDialog({ onClose, motion }: { onClose?: () => void; motion: Sc
             {log.phase === "loading" ? (
               <div className="grid gap-8 motion-safe:animate-pulse" role="status" aria-label="Loading usage">
                 <div className="h-[300px] rounded-[10px] bg-ink/[0.04]" />
-                <div className="grid grid-cols-[minmax(0,1fr)_260px] gap-12">
-                  <div className="h-56 rounded-[10px] bg-ink/[0.04]" />
-                  <div className="h-56 rounded-[10px] bg-ink/[0.04]" />
-                </div>
+                <div className="h-56 rounded-[10px] bg-ink/[0.04]" />
               </div>
             ) : log.error && log.events.length === 0 ? null : (
               <UsageOverview
@@ -128,12 +94,12 @@ function OpenUsageDialog({ onClose, motion }: { onClose?: () => void; motion: Sc
                 forecasts={forecasts}
                 filtered={project !== ""}
                 onProject={setProject}
-                onLimits={() => setTab("limits")}
+                onLimits={onLimits}
               />
             )}
           </div>
         )}
       </ScreenDialogBody>
-    </ScreenDialog>
+    </>
   );
 }

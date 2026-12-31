@@ -1,19 +1,23 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
+import { Symbol } from "../../components/Symbol";
 import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui/dialog";
 import { Field, Input } from "../../components/ui/field";
 import {
   accountKindLabel,
   accountTail,
-  activeAccountLabel,
   DEFAULT_CLAUDE_ACCOUNT,
   type ClaudeAccount,
   type ClaudeAccountList,
 } from "../../lib/claude-accounts";
+import { cliSignedIn } from "../../lib/provider-overview";
 import * as api from "../../lib/tauri";
 import { useApp } from "../../state/app-state";
+import { AccountRow, UseAccountButton, type AccountUsageLookup } from "./AccountRow";
+import { claudeCliNote, ClaudeInstallRow, ClaudeKeyNote } from "./ClaudeSetupNote";
 import { CliAccount, type DetectedCli } from "./CliAccount";
 import { Group } from "./SettingsChrome";
+import { RowAction } from "./SettingsList";
 import { SavedKeyAccount } from "./SavedKeyAccount";
 
 /** Extra Claude logins. A detected CLI and a saved key are accounts in the list. */
@@ -32,7 +36,7 @@ export function ClaudeAccounts({
   saving = false,
   onSave,
   onClear,
-  onActiveLabel,
+  usageFor,
   onChange,
 }: {
   cli?: DetectedCli | null;
@@ -49,7 +53,7 @@ export function ClaudeAccounts({
   saving?: boolean;
   onSave?: () => void;
   onClear?: () => void;
-  onActiveLabel: (label: string | null) => void;
+  usageFor?: AccountUsageLookup;
   onChange?: () => void;
 }) {
   const { setFlash } = useApp();
@@ -59,7 +63,6 @@ export function ClaudeAccounts({
 
   function apply(next: ClaudeAccountList, note: string) {
     setList(next);
-    onActiveLabel(activeAccountLabel(next));
     setFlash({ kind: "ok", text: note });
     onChange?.();
   }
@@ -69,9 +72,7 @@ export function ClaudeAccounts({
     void api
       .claudeAccounts()
       .then((next) => {
-        if (gone) return;
-        setList(next);
-        onActiveLabel(activeAccountLabel(next));
+        if (!gone) setList(next);
       })
       .catch((err) => {
         if (!gone) setFlash({ kind: "err", text: String(err) });
@@ -79,7 +80,7 @@ export function ClaudeAccounts({
     return () => {
       gone = true;
     };
-  }, [onActiveLabel]);
+  }, [setFlash]);
 
   async function run(id: string, work: () => Promise<ClaudeAccountList>, note: string) {
     setBusy(id);
@@ -94,34 +95,54 @@ export function ClaudeAccounts({
   }
 
   const active = list?.active ?? DEFAULT_CLAUDE_ACCOUNT;
-  return (
-    <Group
-      title="Accounts"
-      text="A detected CLI and a saved key are accounts. Switch from the model menu."
-      action={
-        <Button size="sm" variant="primary" onClick={() => setDialog({ nickname: "", token: "", useNow: false })}>
-          Add
-        </Button>
-      }
-      scroll={(list?.accounts.length ?? 0) > 6}
-    >
+  const onDefault = active === DEFAULT_CLAUDE_ACCOUNT;
+  const hasKey = savedKey || envKey;
+  const cliReady = cliSignedIn(cli);
+  const hasDefault = hasKey || cliReady;
+  const offer = !hasDefault && onDefault;
+  const several = (hasKey ? 1 : 0) + (cliReady ? 1 : 0) + (list?.accounts.length ?? 0) > 1;
+  const useDefault = onDefault
+    ? undefined
+    : () =>
+        void run(
+          DEFAULT_CLAUDE_ACCOUNT,
+          () => api.claudeAccountUse(DEFAULT_CLAUDE_ACCOUNT),
+          hasKey ? "Claude chats use the default key." : "Claude chats use the CLI login.",
+        );
+  const cliRow =
+    offer && cli && !cli.installed ? (
+      <ClaudeInstallRow onConnected={onChange} />
+    ) : (
       <CliAccount
         cli={cli}
         name="Claude CLI"
+        note={claudeCliNote(cli, offer, hasKey, onChange)}
         revealed={revealed}
         onToggleReveal={onToggleReveal}
         updating={updating}
         onUpdate={onUpdate}
-        active={active === DEFAULT_CLAUDE_ACCOUNT}
+        active={several && onDefault && cliReady && !hasKey}
         busy={busy === DEFAULT_CLAUDE_ACCOUNT}
-        onUse={() =>
-          void run(
-            DEFAULT_CLAUDE_ACCOUNT,
-            () => api.claudeAccountUse(DEFAULT_CLAUDE_ACCOUNT),
-            "Claude chats use the CLI login.",
-          )
-        }
+        usage={usageFor?.(DEFAULT_CLAUDE_ACCOUNT)}
+        onUse={cliReady && !hasKey ? useDefault : undefined}
       />
+    );
+  return (
+    <Group
+      title="Accounts"
+      text="Choose the default for new chats. Any chat can switch from the model menu."
+      action={
+        <Button
+          size="sm"
+          variant={hasDefault || !onDefault ? "primary" : "default"}
+          onClick={() => setDialog({ nickname: "", token: "", useNow: !hasDefault && onDefault })}
+        >
+          <Symbol name="plus" className="size-3" />
+          Add account
+        </Button>
+      }
+    >
+      {offer ? cliRow : null}
       {onDraft && onSave && onClear ? (
         <SavedKeyAccount
           saved={savedKey}
@@ -133,25 +154,47 @@ export function ClaudeAccounts({
           saving={saving}
           onSave={onSave}
           onClear={onClear}
+          offer={offer}
+          offerDetail="An Anthropic API key from the Claude Console."
+          offerNote={<ClaudeKeyNote />}
+          active={several && onDefault}
+          busy={busy === DEFAULT_CLAUDE_ACCOUNT}
+          usage={usageFor?.(savedKey ? "key" : "env")}
+          onUse={useDefault}
         />
       ) : null}
+      {offer ? null : cliRow}
       {list == null ? <p className="m-0 px-3.5 py-2.5 text-[12px] text-muted">Checking accounts…</p> : null}
       {list?.accounts.map((account) => (
-        <AccountLine
+        <AccountRow
           key={account.id}
-          label={account.label}
+          kind="named"
+          title={account.label}
           detail={`${accountKindLabel(account.kind)} · ${accountTail(account.tail)}`}
-          active={account.active}
-          busy={busy === account.id}
-          onUse={() => void run(account.id, () => api.claudeAccountUse(account.id), `Claude chats use ${account.label}.`)}
-          onEdit={() =>
-            setDialog({
-              id: account.id,
-              nickname: account.label,
-              token: "",
-              useNow: account.active,
-              account,
-            })
+          active={several && account.active}
+          usage={usageFor?.(account.id)}
+          actions={
+            <>
+              {account.active ? null : (
+                <UseAccountButton
+                  busy={busy === account.id}
+                  onUse={() => void run(account.id, () => api.claudeAccountUse(account.id), `Claude chats use ${account.label}.`)}
+                />
+              )}
+              <RowAction
+                icon="pencil"
+                label={`Edit ${account.label}`}
+                onClick={() =>
+                  setDialog({
+                    id: account.id,
+                    nickname: account.label,
+                    token: "",
+                    useNow: account.active,
+                    account,
+                  })
+                }
+              />
+            </>
           }
         />
       ))}
@@ -276,38 +319,5 @@ function AccountDialog({
         </>
       )}
     </Dialog>
-  );
-}
-
-function AccountLine({
-  label,
-  detail,
-  active,
-  busy,
-  onUse,
-  onEdit,
-}: {
-  label: string;
-  detail: string;
-  active: boolean;
-  busy: boolean;
-  onUse: () => void;
-  onEdit?: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-3 px-3.5 py-2.5">
-      <button
-        type="button"
-        className="min-w-0 flex-1 text-left disabled:cursor-default"
-        disabled={!onEdit}
-        onClick={onEdit}
-      >
-        <p className="m-0 truncate text-[13px] text-ink">{label}</p>
-        <p className="m-0 truncate text-[12px] text-muted">{detail}</p>
-      </button>
-      <Button size="sm" disabled={busy || active} onClick={onUse}>
-        {active ? "In use" : busy ? "Saving…" : "Use"}
-      </Button>
-    </div>
   );
 }

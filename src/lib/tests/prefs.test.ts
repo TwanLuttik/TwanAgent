@@ -20,8 +20,8 @@ import {
   loadSidebarChatHold,
   saveSidebarChatHold,
   loadPaneCollapsed,
-  loadDesignV2,
   loadExpandEdits,
+  loadExpandToolCalls,
   loadWrapLines,
   loadFileHoverCard,
   loadActiveTab,
@@ -64,8 +64,8 @@ import {
   saveWorkspace,
   saveMarkdownOpenMode,
   saveOpenFileTree,
-  setDesignV2,
   setExpandEdits,
+  setExpandToolCalls,
   setWrapLines,
   setFileHoverCard,
   setLiveSocketDebug,
@@ -252,29 +252,36 @@ describe("file hover card", () => {
   });
 });
 
-describe("design v2", () => {
+describe("expand tool calls", () => {
   beforeEach(() => {
     mockStorage();
   });
 
   it("defaults to off when nothing is stored", () => {
-    assert.equal(loadDesignV2(), false);
+    assert.equal(loadExpandToolCalls(), false);
+  });
+
+  it("ignores the old Design V2 switch", () => {
+    localStorage.setItem("twanagent.designV2", "off");
+    assert.equal(loadExpandToolCalls(), false);
+    localStorage.setItem("twanagent.designV2", "on");
+    assert.equal(loadExpandToolCalls(), false);
   });
 
   it("saves and reloads the preference", () => {
-    setDesignV2(true);
-    assert.equal(loadDesignV2(), true);
-    setDesignV2(false);
-    assert.equal(loadDesignV2(), false);
+    setExpandToolCalls(true);
+    assert.equal(loadExpandToolCalls(), true);
+    setExpandToolCalls(false);
+    assert.equal(loadExpandToolCalls(), false);
   });
 
   it("treats off/false/0 as disabled", () => {
-    localStorage.setItem("twanagent.designV2", "off");
-    assert.equal(loadDesignV2(), false);
-    localStorage.setItem("twanagent.designV2", "false");
-    assert.equal(loadDesignV2(), false);
-    localStorage.setItem("twanagent.designV2", "0");
-    assert.equal(loadDesignV2(), false);
+    localStorage.setItem("twanagent.expandToolCalls", "off");
+    assert.equal(loadExpandToolCalls(), false);
+    localStorage.setItem("twanagent.expandToolCalls", "false");
+    assert.equal(loadExpandToolCalls(), false);
+    localStorage.setItem("twanagent.expandToolCalls", "0");
+    assert.equal(loadExpandToolCalls(), false);
   });
 });
 

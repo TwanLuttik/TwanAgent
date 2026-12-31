@@ -64,7 +64,6 @@ export function startProviderStatusCached() {
     .runtimeCached()
     .then((cached) => {
       if (!cached) return;
-      const claude = cached.providers?.find((row) => row.id === "anthropic");
       const minimax = cached.providers?.find((row) => row.id === "minimax");
       // The snapshot knows the login, not the binary path. Leave "Checking…" until the live probe.
       patch({
@@ -76,9 +75,7 @@ export function startProviderStatusCached() {
           email: cached.email,
           update: "",
         },
-        claudeCli: claude?.ready
-          ? { installed: true, path: "", version: null, logged_in: true, email: null }
-          : null,
+        // A ready Claude may run on a saved key, so the snapshot says nothing about its CLI.
         minimaxCli: minimax?.ready
           ? { installed: true, path: "", version: null, logged_in: true, email: null }
           : null,
@@ -105,6 +102,13 @@ export function refreshProviderStatus() {
   void api.openedWorkspaces().then((folders) => patch({ folders })).catch(() => undefined);
 }
 
+/** Re-read the Claude CLI login after one made in a terminal. */
+export async function refreshClaudeCli(): Promise<ClaudeCliInfo> {
+  const claudeCli = await api.claudeCliInfo();
+  patch({ claudeCli });
+  return claudeCli;
+}
+
 export function setProviderKeyStatus(
   provider: "xai" | "anthropic" | "minimax" | "openai" | "deepseek",
   next: KeyStatus,
@@ -123,7 +127,8 @@ export function setProviderFolders(folders: string[]) {
 /** Replace one CLI row after its updater finishes. The other rows stay as they are. */
 export function setProviderCli(provider: "xai" | "anthropic" | "minimax" | "openai", info: GrokCliInfo) {
   if (provider === "xai") patch({ grokCli: info });
-  else if (provider === "anthropic") patch({ claudeCli: info });
+  // An update leaves the login alone and does not report its kind.
+  else if (provider === "anthropic") patch({ claudeCli: { ...info, login: info.logged_in ? status.claudeCli?.login : "none" } });
   else if (provider === "minimax") patch({ minimaxCli: info });
 }
 

@@ -101,7 +101,7 @@ export function sortUsage<T extends UsageAmount & { name: string }>(rows: readon
 }
 
 /**
- * Everything the usage dialog shows for one range, from a single pass.
+ * Everything the usage overview shows for one range, from a single pass.
  * The buckets, groups, and totals cover the same window, so the bars add up to the headline.
  * 24 hours is 24 one-hour bars ending now. Longer ranges are one bar per calendar day.
  */

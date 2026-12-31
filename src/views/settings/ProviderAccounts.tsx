@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
+import { Symbol } from "../../components/Symbol";
 import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui/dialog";
 import { Field, Input } from "../../components/ui/field";
-import { accountTail } from "../../lib/claude-accounts";
+import { accountKindLabel, accountTail } from "../../lib/claude-accounts";
 import type { ProviderAccount, ProviderAccountList } from "../../lib/provider-accounts";
 import type { ProviderId } from "../../lib/provider";
 import * as api from "../../lib/tauri";
 import { useApp } from "../../state/app-state";
+import { AccountRow, type AccountUsageLookup } from "./AccountRow";
 import { CliAccount, type DetectedCli } from "./CliAccount";
 import { Group } from "./SettingsChrome";
+import { RowAction } from "./SettingsList";
 import { SavedKeyAccount } from "./SavedKeyAccount";
 
 /** Extra logins for one provider. A detected CLI and a saved key are accounts in the list. */
@@ -29,6 +32,8 @@ export function ProviderAccounts({
   saving = false,
   onSave,
   onClear,
+  loginCommand,
+  usageFor,
   onChange,
 }: {
   provider: Exclude<ProviderId, "anthropic">;
@@ -47,6 +52,8 @@ export function ProviderAccounts({
   saving?: boolean;
   onSave: () => void;
   onClear: () => void;
+  loginCommand?: string;
+  usageFor?: AccountUsageLookup;
   onChange?: () => void;
 }) {
   const { setFlash } = useApp();
@@ -87,25 +94,23 @@ export function ProviderAccounts({
     }
   }
 
+  const hasKey = savedKey || envKey;
+  const cliReady = Boolean(cli?.installed && cli.logged_in);
+  const hasDefault = hasKey || cliReady;
+  const several = (hasKey ? 1 : 0) + (cliReady ? 1 : 0) + (list?.accounts.length ?? 0) > 1;
   return (
     <Group
       title="Accounts"
-      text="A detected CLI and a saved key are accounts. A chat picks one from the model menu."
+      text={hasDefault ? "Add another key to pick it per chat from the model menu." : `Connect ${title} to use its models.`}
       action={
-        <Button size="sm" variant="primary" onClick={() => setDialog({ nickname: "", token: "" })}>
-          Add
-        </Button>
+        hasDefault ? (
+          <Button size="sm" variant="primary" onClick={() => setDialog({ nickname: "", token: "" })}>
+            <Symbol name="plus" className="size-3" />
+            Add account
+          </Button>
+        ) : undefined
       }
-      scroll={(list?.accounts.length ?? 0) > 6}
     >
-      <CliAccount
-        cli={cli}
-        name={`${title} CLI`}
-        revealed={revealed}
-        onToggleReveal={onToggleReveal}
-        updating={updating}
-        onUpdate={onUpdate}
-      />
       <SavedKeyAccount
         saved={savedKey}
         env={envKey}
@@ -116,20 +121,41 @@ export function ProviderAccounts({
         saving={saving}
         onSave={onSave}
         onClear={onClear}
+        offer={!hasDefault}
+        active={several}
+        usage={usageFor?.(savedKey ? "key" : "env")}
+      />
+      <CliAccount
+        cli={cli}
+        name={`${title} CLI`}
+        loginCommand={loginCommand}
+        revealed={revealed}
+        onToggleReveal={onToggleReveal}
+        updating={updating}
+        onUpdate={onUpdate}
+        active={several && cliReady && !hasKey}
+        usage={usageFor?.("cli")}
       />
       {list == null ? <p className="m-0 px-3.5 py-2.5 text-[12px] text-muted">Checking accounts…</p> : null}
       {list?.accounts.map((account) => (
-        <AccountLine
+        <AccountRow
           key={account.id}
-          label={account.label}
-          detail={accountTail(account.tail)}
-          onEdit={() =>
-            setDialog({
-              id: account.id,
-              nickname: account.label,
-              token: "",
-              account,
-            })
+          kind="named"
+          title={account.label}
+          detail={`${accountKindLabel(account.kind)} · ${accountTail(account.tail)}`}
+          actions={
+            <RowAction
+              icon="pencil"
+              label={`Edit ${account.label}`}
+              onClick={() =>
+                setDialog({
+                  id: account.id,
+                  nickname: account.label,
+                  token: "",
+                  account,
+                })
+              }
+            />
           }
         />
       ))}
@@ -256,17 +282,5 @@ function AccountDialog({
         </>
       )}
     </Dialog>
-  );
-}
-
-function AccountLine({ label, detail, onEdit }: { label: string; detail: string; onEdit?: () => void }) {
-  return (
-    <div className="flex items-center gap-3 px-3.5 py-2.5">
-      <button type="button" className="min-w-0 flex-1 text-left disabled:cursor-default" disabled={!onEdit} onClick={onEdit}>
-        <p className="m-0 truncate text-[13px] text-ink">{label}</p>
-        <p className="m-0 truncate text-[12px] text-muted">{detail}</p>
-      </button>
-
-    </div>
   );
 }

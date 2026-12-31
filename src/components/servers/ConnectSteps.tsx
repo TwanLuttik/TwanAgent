@@ -1,507 +1,297 @@
-import type { ReactNode } from "react";
-import { Button } from "../Button";
-import { fieldClass } from "../ui/styles";
+import { useEffect, useState, type ReactNode } from "react";
+import type { ServerSetup } from "../../hooks/useServerSetup";
+import { cn } from "../../lib/cn";
+import { foundMachines, hostLabel, loginLabel, machineKind, type FoundMachine } from "../../lib/server-add";
+import type { AgentServer } from "../../lib/tauri";
+import { GridLoader } from "../GridLoader";
 import { Symbol } from "../Symbol";
-import type { DetectedMcpServer } from "../../lib/mcp";
-import type { KeyStatus, LanHost, ServerInstallStatus, ServerProviderKeys } from "../../lib/tauri";
+import { Button, Field, IconButton, Input } from "../ui";
+import { Card, Notice, pressable, rowPress, Section, surface, Tag, thisComputer, Tile } from "./ServerChrome";
 
-export type ProviderId = "xai" | "anthropic" | "minimax" | "openai" | "deepseek";
-
-export const PROVIDERS: { id: ProviderId; label: string; logo: string; mark: string }[] = [
-  { id: "xai", label: "Grok", logo: "logo.grok", mark: "bg-[#1a1a1a] text-white" },
-  { id: "anthropic", label: "Claude", logo: "logo.claude", mark: "bg-[#d97757] text-[#faf9f5]" },
-  { id: "minimax", label: "MiniMax", logo: "logo.minimax", mark: "bg-wash text-ink" },
-  { id: "openai", label: "OpenAI", logo: "logo.openai", mark: "bg-[#10a37f] text-white" },
-  { id: "deepseek", label: "DeepSeek", logo: "logo.deepseek", mark: "bg-[#4d6bfe] text-white" },
-];
-
-export type LocalKeys = Record<ProviderId, KeyStatus | null>;
-
-function versionText(raw: string): string {
-  return raw.replace(/^twanagent-server\s+/, "").replace(/\0/g, "").trim();
-}
-
-export function versionLabel(status: ServerInstallStatus): string {
-  const version = versionText(status.version);
-  if (!version || version === "unknown") return "Installed, version unreadable";
-  return version;
-}
-
-/** A real newer build, not the same version shown twice because of a trailing null. */
-export function newerVersion(status: ServerInstallStatus): string {
-  if (!status.update) return "";
-  const next = versionText(status.available || "");
-  const current = versionText(status.version);
-  if (!next || next === current) return "";
-  return next;
-}
-
-/** Named machines first, then bare addresses. A named VM is the one you meant to pick. */
-function networkOrder(rows: LanHost[]): LanHost[] {
-  return [...rows].sort((a, b) => {
-    const namedA = a.label !== a.host ? 0 : 1;
-    const namedB = b.label !== b.host ? 0 : 1;
-    if (namedA !== namedB) return namedA - namedB;
-    return a.label.localeCompare(b.label);
-  });
-}
-
-function machineKind(row: LanHost): { symbol: string; place: string } {
-  if (row.host.endsWith("@orb") || row.label.includes("OrbStack")) return { symbol: "desktopcomputer", place: "OrbStack" };
-  if (row.label.includes("Tailscale") || row.host.startsWith("100.")) return { symbol: "globe", place: "Tailscale" };
-  if (row.label === "Gateway") return { symbol: "wifi", place: "Gateway" };
-  return { symbol: "server.rack", place: "Local" };
-}
-
-export function ConnectForm({
-  found,
-  scanning,
-  name,
-  host,
-  user,
-  port,
-  password,
-  keyPath,
-  busy,
-  onName,
-  onHost,
-  onUser,
-  onPort,
-  onPassword,
-  onChoose,
-  onBack,
-  onSubmit,
-}: {
-  found: LanHost[];
-  scanning: boolean;
-  name: string;
-  host: string;
-  user: string;
-  port: string;
-  password: string;
-  keyPath: string | null;
-  busy: boolean;
-  onName: (value: string) => void;
-  onHost: (value: string) => void;
-  onUser: (value: string) => void;
-  onPort: (value: string) => void;
-  onPassword: (value: string) => void;
-  onChoose: (row: LanHost) => void;
-  onBack: () => void;
-  onSubmit: () => void;
-}) {
-  const machines = networkOrder(found);
+export function Stepper({ steps, at }: { steps: string[]; at: number }) {
   return (
-    <form
-      className="grid gap-3"
-      onSubmit={(ev) => {
-        ev.preventDefault();
-        onSubmit();
-      }}
-    >
-      <div className="grid gap-1.5">
-        <span className="text-[12px] text-muted">
-          {scanning ? "Looking for SSH, OrbStack, and Tailscale…" : "On this network"}
-        </span>
-        {machines.length === 0 ? (
-          <p className="m-0 text-[12px] text-muted">
-            {scanning ? "Checking machines that answer on SSH." : "Nothing answered on port 22. Type an address below."}
-          </p>
-        ) : (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {machines.map((row) => {
-              const selected = host === row.host;
-              const kind = machineKind(row);
-              const titled = row.label !== row.host;
-              return (
-                <button
-                  key={row.host}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => onChoose(row)}
-                  className={`grid min-h-[76px] content-start gap-1 rounded-xl border px-3 py-2.5 text-left ${
-                    selected ? "border-accent bg-wash" : "border-line bg-panel hover:border-ink/30 hover:bg-wash"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Symbol name={kind.symbol} className={`size-3.5 shrink-0 ${selected ? "text-accent" : "text-muted"}`} />
-                    <span className="truncate text-[11px] text-muted">{kind.place}</span>
+    <ol className="m-0 flex list-none items-center gap-2 p-0" aria-label="Progress">
+      {steps.map((step, index) => (
+        <li key={step} aria-current={index === at ? "step" : undefined} className="flex items-center gap-2">
+          {index > 0 ? <span aria-hidden className={cn("h-px w-5", index <= at ? "bg-ink/30" : "bg-ink/10")} /> : null}
+          <span
+            className={cn(
+              "flex size-[18px] items-center justify-center rounded-full text-[10px] font-semibold tabular-nums",
+              index < at ? "bg-ok/15 text-ok" : index === at ? "bg-ink text-canvas" : "bg-ink/[0.07] text-muted",
+            )}
+          >
+            {index < at ? <Symbol name="checkmark.thick" className="size-2.5" /> : index + 1}
+          </span>
+          <span className={cn("text-[12px]", index === at ? "font-medium text-ink" : "text-muted")}>{step}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function StepFooter({ children }: { children: ReactNode }) {
+  return <div className="flex flex-wrap items-center justify-end gap-2 pt-1">{children}</div>;
+}
+
+export function SetupError({ error }: { error: string | null }) {
+  return error ? (
+    <Notice tone="err" role="alert">
+      {error}
+    </Notice>
+  ) : null;
+}
+
+function keyName(path: string | null | undefined) {
+  return path ? (path.split(/[\\/]/).pop() ?? path) : "";
+}
+
+export function ChooseStep({
+  setup,
+  saved,
+  moving,
+  keyPath,
+}: {
+  setup: ServerSetup;
+  saved: AgentServer[];
+  moving: AgentServer | null;
+  keyPath: string | null | undefined;
+}) {
+  const checking = setup.phase.kind === "choose" && setup.phase.checking;
+  const [open, setOpen] = useState(Boolean(setup.password));
+  const [reveal, setReveal] = useState(false);
+  useEffect(() => {
+    if (setup.error && /password|login|sign in|auth|denied|user|port between/i.test(setup.error)) setOpen(true);
+  }, [setup.error]);
+  const all = foundMachines(setup.found, saved, setup.recognized, moving);
+  const machines = foundMachines(setup.found, saved, setup.recognized, moving, setup.host);
+  // An address that matches nothing nearby should not hide the list.
+  const shown = machines.length ? machines : all;
+  const method = setup.password.trim() ? "password" : moving ? "saved login" : keyPath ? `key ${keyName(keyPath)}` : "SSH key";
+
+  function pick(row: FoundMachine) {
+    if (checking) return;
+    const user = !moving && row.saved ? row.saved.user : undefined;
+    setup.connect({ host: row.host, port: row.port, user });
+  }
+
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
+      {moving ? (
+        <div className={cn(surface, "flex items-center gap-3 px-3.5 py-3")}>
+          <Tile icon={machineKind(moving.host).icon} />
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] text-muted">Current address</div>
+            <div className="truncate font-mono text-[12px] text-ink">{loginLabel(moving)}</div>
+          </div>
+          <Button
+            size="sm"
+            variant="toolbar"
+            disabled={checking}
+            onClick={() => {
+              setup.setHost(moving.host);
+              setup.setPort(String(moving.port));
+              setOpen(true);
+            }}
+          >
+            Edit login only
+          </Button>
+        </div>
+      ) : null}
+
+      <form
+        className="grid gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!checking) setup.connect();
+        }}
+      >
+        <div className={cn(surface, "p-3.5")}>
+          <label htmlFor="server-address" className="mb-2 block text-[13px] font-medium text-ink">
+            {moving ? "New address" : "Address"}
+          </label>
+          <div className="flex gap-2">
+            <div className="min-w-0 flex-1">
+              <Input
+                id="server-address"
+                autoFocus
+                value={setup.host}
+                readOnly={checking}
+                onChange={(event) => setup.setHost(event.target.value)}
+                onBlur={setup.tidyAddress}
+                placeholder="Hostname, IP address, or user@host"
+                spellCheck={false}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+            </div>
+            {checking ? (
+              <Button onClick={setup.back}>Cancel</Button>
+            ) : (
+              <Button type="submit" variant="primary" disabled={!setup.canConnect}>
+                Continue
+              </Button>
+            )}
+          </div>
+          {checking ? (
+            <div className="mt-3 flex items-center gap-2 text-[12px] text-muted" aria-live="polite">
+              <GridLoader size={12} label="Connecting" />
+              <span className="truncate">Connecting to {setup.host} and looking for TwanAgent…</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setOpen((value) => !value)}
+              className={cn("-ml-1.5 mt-2 flex h-7 max-w-full items-center gap-1.5 rounded-[6px] px-1.5 text-[12px] text-muted hover:bg-wash hover:text-ink", pressable)}
+            >
+              <Symbol name="person" className="size-3.5" />
+              <span className="truncate">
+                Sign in as <span className="text-ink">{setup.user || "…"}</span> with {method}
+                {setup.port !== "22" ? ` on port ${setup.port || "…"}` : ""}
+              </span>
+              <Symbol name={open ? "chevron.up" : "chevron.down"} className="size-3" />
+            </button>
+          )}
+          {open && !checking ? (
+            <div className="mt-2 grid gap-3 border-t border-ink/[0.06] pt-3">
+              <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-3">
+                <Field label="SSH user">
+                  <Input value={setup.user} onChange={(event) => setup.setUser(event.target.value)} spellCheck={false} autoComplete="off" autoCapitalize="off" />
+                </Field>
+                <Field label="Port">
+                  <Input value={setup.port} inputMode="numeric" onChange={(event) => setup.setPort(event.target.value)} />
+                </Field>
+              </div>
+              <Field
+                label="SSH password"
+                hint="Only used to sign in over SSH. It is stored in the system keychain and is never the server token."
+              >
+                <span className="relative block">
+                  <Input
+                    type={reveal ? "text" : "password"}
+                    value={setup.password}
+                    onChange={(event) => setup.setPassword(event.target.value)}
+                    placeholder={moving ? "Leave empty to keep the saved login" : keyPath ? "Leave empty to use your SSH key" : "Optional"}
+                    autoComplete="new-password"
+                    className="pr-9! font-normal"
+                  />
+                  <span className="absolute top-0.5 right-0.5">
+                    <IconButton tone="flat" label={reveal ? "Hide password" : "Show password"} onClick={() => setReveal((value) => !value)}>
+                      <Symbol name={reveal ? "eye.slash" : "eye"} className="size-3.5" />
+                    </IconButton>
                   </span>
-                  <span className="truncate text-[13px] font-medium text-ink">{titled ? row.label.replace(/ · OrbStack$/, "") : row.host}</span>
-                  {titled ? <span className="truncate font-mono text-[11px] text-muted">{row.host}</span> : null}
-                </button>
-              );
-            })}
+                </span>
+              </Field>
+            </div>
+          ) : null}
+        </div>
+        <SetupError error={setup.error} />
+      </form>
+
+      <Section
+        title="Nearby machines"
+        aside={
+          setup.scanning ? (
+            <span className="flex items-center gap-2 text-[12px] text-muted">
+              <GridLoader size={12} label="Scanning" />
+              Scanning
+            </span>
+          ) : (
+            <Button size="sm" variant="toolbar" className="text-muted!" onClick={setup.rescan}>
+              <Symbol name="arrow.clockwise" className="size-3" />
+              Scan again
+            </Button>
+          )
+        }
+      >
+        {shown.length ? (
+          <Card className="max-h-[min(420px,50vh)] overflow-y-auto!">
+            {shown.map((row) => (
+              <MachineRow
+                key={row.host}
+                row={row}
+                moving={moving}
+                active={checking && setup.host === row.host}
+                disabled={checking}
+                onPick={() => pick(row)}
+              />
+            ))}
+          </Card>
+        ) : setup.scanning ? (
+          <Card>
+            {[0, 1, 2].map((index) => (
+              <div key={index} aria-hidden className="flex items-center gap-3 px-3.5 py-2.5">
+                <span className="size-8 animate-pulse rounded-[8px] bg-ink/[0.06]" />
+                <span className="grid gap-1.5">
+                  <span className="h-2.5 w-32 animate-pulse rounded-full bg-ink/[0.08]" />
+                  <span className="h-2 w-20 animate-pulse rounded-full bg-ink/[0.05]" />
+                </span>
+              </div>
+            ))}
+          </Card>
+        ) : (
+          <div className={cn(surface, "px-4 py-6 text-center text-[12px] leading-relaxed text-muted")}>
+            No machines answered on SSH. Type an address above.
           </div>
         )}
-      </div>
-      <Field label="Name">
-        <input
-          value={name}
-          onChange={(ev) => onName(ev.target.value)}
-          placeholder="Optional. Office, lab, the Mac mini"
-          maxLength={80}
-          className={fieldClass}
-        />
-      </Field>
-      <Field label="Address">
-        <input
-          autoFocus
-          value={host}
-          onChange={(ev) => onHost(ev.target.value)}
-          placeholder="10.0.0.50"
-          className={fieldClass}
-        />
-      </Field>
-      <div className="grid grid-cols-[1fr_88px] gap-2">
-        <Field label="User">
-          <input
-            value={user}
-            onChange={(ev) => onUser(ev.target.value)}
-            className={fieldClass}
-          />
-        </Field>
-        <Field label="Port">
-          <input
-            value={port}
-            onChange={(ev) => onPort(ev.target.value.replace(/[^\d]/g, "").slice(0, 5))}
-            className={fieldClass}
-          />
-        </Field>
-      </div>
-      <Field label={keyPath ? "Password, if the key needs one" : "Password"}>
-        <input
-          type="password"
-          value={password}
-          onChange={(ev) => onPassword(ev.target.value)}
-          placeholder={keyPath ? "Leave empty to use your key" : "Used once to install"}
-          className={fieldClass}
-        />
-      </Field>
-      <p className="m-0 text-[12px] text-muted">
-        Connects over SSH. The password is not saved as the server token.
-      </p>
-      <div className="flex justify-between gap-2">
-        <Button type="button" onClick={onBack} disabled={busy}>
-          Back
-        </Button>
-        <Button type="submit" variant="primary" disabled={busy || !host.trim() || !user.trim()}>
-          {busy ? "Connecting…" : "Connect"}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-export function InstallStep({
-  host,
-  user,
-  probe,
-  busy,
-  onBack,
-  onInstall,
-  onContinue,
-}: {
-  host: string;
-  user: string;
-  probe: ServerInstallStatus | "checking" | null;
-  busy: boolean;
-  onBack: () => void;
-  onInstall: () => void;
-  onContinue: () => void;
-}) {
-  const known = probe && probe !== "checking" ? probe : null;
-  const checking = !known;
-  const installed = Boolean(known?.installed);
-  const paired = Boolean(known?.paired);
-  const offline = Boolean(known && !known.online);
-  const version = known && installed ? versionLabel(known) : "";
-  const versionText = version && version !== "Installed" ? ` ${version}` : "";
-  const program = installed
-    ? `TwanAgent${versionText} is installed on this machine.`
-    : "TwanAgent is not installed on this machine.";
-  const pairing = !installed && paired
-    ? "A pairing token is already on this machine, but the program is missing."
-    : paired
-      ? "It is already paired. Connecting keeps the token that is on the machine."
-      : installed
-        ? "It is not paired yet."
-        : "";
-  return (
-    <div className="grid gap-3">
-      <div className="rounded-xl border border-line px-3 py-3">
-        <div className="text-[13px] font-medium text-ink">{host}</div>
-        <div className="mt-0.5 text-[12px] text-muted">{user}@{host}</div>
-        <div className="mt-2 text-[12px] text-ink">
-          {checking ? "Checking for the TwanAgent program…" : offline ? "This machine stopped answering." : program}
-        </div>
-        {!checking && !offline && pairing ? <div className="mt-1 text-[12px] text-muted">{pairing}</div> : null}
-      </div>
-      <div className="flex justify-between gap-2">
-        <Button onClick={onBack} disabled={busy}>
-          Back
-        </Button>
-        {installed ? (
-          <Button variant="primary" disabled={busy || checking} onClick={onContinue}>
-            Continue
-          </Button>
-        ) : (
-          <Button variant="primary" disabled={busy || checking || offline} onClick={onInstall}>
-            {busy ? "Installing…" : "Install TwanAgent"}
-          </Button>
-        )}
-      </div>
+        <p className="m-0 px-0.5 text-[12px] leading-relaxed text-muted">
+          {moving
+            ? "Projects, chats, and usage stay with this server. Nothing changes until you confirm."
+            : `Connects over SSH and checks for TwanAgent before anything is saved on ${thisComputer()}.`}
+        </p>
+      </Section>
     </div>
   );
 }
 
-export function KeysStep({
-  copyProviders,
-  localKeys,
-  busy,
-  syncMcp,
-  mcpName,
-  mcpServers,
-  onToggle,
-  onSyncMcp,
-  onMcp,
-  onBack,
-  onSkip,
-  onCopy,
-}: {
-  copyProviders: ProviderId[];
-  localKeys: LocalKeys;
-  busy: boolean;
-  syncMcp: boolean;
-  mcpName: string;
-  mcpServers: DetectedMcpServer[];
-  onToggle: (id: ProviderId) => void;
-  onSyncMcp: (next: boolean) => void;
-  onMcp: (name: string) => void;
-  onBack: () => void;
-  onSkip: () => void;
-  onCopy: () => void;
-}) {
-  return (
-    <div className="grid gap-3">
-      <ProviderKeys
-        keys={null}
-        localKeys={localKeys}
-        selected={copyProviders}
-        onToggle={onToggle}
-        hint="Only a provider with a saved key can be copied. Models without a key stay off for projects on this server."
-      />
-      <CapabilitySync
-        checked={syncMcp}
-        disabled={busy}
-        mcpName={mcpName}
-        mcpServers={mcpServers}
-        onChange={onSyncMcp}
-        onMcp={onMcp}
-      />
-      <div className="flex justify-between gap-2">
-        <Button onClick={onBack} disabled={busy}>
-          Back
-        </Button>
-        <div className="flex gap-2">
-          <Button onClick={onSkip} disabled={busy}>
-            Skip
-          </Button>
-          <Button variant="primary" disabled={busy || copyProviders.length === 0} onClick={onCopy}>
-            {busy ? "Copying…" : "Copy keys"}
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export function CapabilitySync({
-  checked,
+function MachineRow({
+  row,
+  moving,
+  active,
   disabled,
-  mcpName,
-  mcpServers,
-  onChange,
-  onMcp,
+  onPick,
 }: {
-  checked: boolean;
-  disabled?: boolean;
-  mcpName: string;
-  mcpServers: DetectedMcpServer[];
-  onChange: (next: boolean) => void;
-  onMcp: (name: string) => void;
+  row: FoundMachine;
+  moving: AgentServer | null;
+  active: boolean;
+  disabled: boolean;
+  onPick: () => void;
 }) {
-  const http = mcpServers.filter((row) => row.transport === "http");
+  const match = Boolean(moving && row.moved && row.saved?.id === moving.id);
+  const current = Boolean(moving && !row.moved && row.saved?.id === moving.id);
+  const title = row.named ? row.title : (row.saved?.name ?? row.title);
+  const detail = [title !== row.host ? hostLabel(row) : "", row.kind.place === title ? "" : row.kind.place].filter(Boolean).join(" · ");
   return (
-    <div className={`grid gap-2 rounded-xl border px-3 py-3 ${checked ? "border-accent/70 bg-wash" : "border-ink/10 bg-panel"}`}>
-      <button
-        type="button"
-        aria-pressed={checked}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className="grid gap-1 text-left disabled:opacity-50"
-      >
-        <span className="text-[13px] font-medium text-ink">{checked ? "Sync MCP and skills" : "Skip MCP and skills"}</span>
-        <span className="text-[12px] leading-relaxed text-muted">
-          Copies the MCP configs and skills from this Mac. Pick an HTTP server to sign in here first. That login is what gets sent.
-        </span>
-      </button>
-      {checked && http.length ? (
-        <label className="grid gap-1">
-          <span className="text-[12px] text-muted">Sign in on this Mac</span>
-          <select
-            value={mcpName}
-            disabled={disabled}
-            onChange={(event) => onMcp(event.target.value)}
-            className="h-9 rounded-lg border border-line bg-canvas px-2 text-[13px] outline-none"
-          >
-            <option value="">Already signed in</option>
-            {http.map((row) => (
-              <option key={row.name} value={row.name}>
-                {row.name}
-                {row.authed ? " · signed in" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onPick}
+      className={cn(
+        "group flex w-full items-center gap-3 px-3.5 py-2.5",
+        rowPress,
+        active ? "bg-accent/10" : disabled && "opacity-50",
+      )}
+    >
+      <Tile icon={row.kind.icon} tone={match || active ? "accent" : "muted"} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] leading-[1.35] text-ink">{title}</span>
+        <span className="block truncate text-[12px] leading-[1.45] text-muted">{detail}</span>
+      </span>
+      {match ? (
+        <Tag tone="accent">Looks like {moving?.name}</Tag>
+      ) : current ? (
+        <Tag>Current</Tag>
+      ) : row.saved && row.moved ? (
+        <Tag tone="accent" title={`Same SSH host key as ${row.saved.name}, saved at ${hostLabel(row.saved)}`}>
+          {row.named ? `Looks like ${row.saved.name}` : "New address"}
+        </Tag>
+      ) : row.saved ? (
+        <Tag>{moving || (row.named && row.saved.name !== row.title) ? `Saved as ${row.saved.name}` : "Added"}</Tag>
       ) : null}
-    </div>
-  );
-}
-
-function keyHere(status: KeyStatus | null): boolean {
-  return Boolean(status?.saved || status?.env);
-}
-
-function providerStatus(onServer: boolean, here: boolean, known: boolean): { text: string; ok: boolean } {
-  if (!known) return here ? { text: "Key saved", ok: true } : { text: "No key", ok: false };
-  if (onServer) return { text: "On server", ok: true };
-  if (here) return { text: "Not copied", ok: false };
-  return { text: "No key", ok: false };
-}
-
-export function GitSection({
-  git,
-  online,
-  busy,
-  onInstall,
-}: {
-  git: boolean | "checking";
-  online: boolean;
-  busy: boolean;
-  onInstall: () => void;
-}) {
-  const installed = git === true;
-  const checking = git === "checking";
-  return (
-    <div className="grid gap-2">
-      <div className="text-[11px] font-semibold tracking-wide text-muted uppercase">Git</div>
-      <div className="flex items-center gap-3 rounded-xl border border-ink/10 bg-panel px-3 py-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-wash text-ink">
-          <Symbol name="arrow.triangle.branch" className="size-4" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[13px] font-medium text-ink">Git</span>
-          <span className={`block text-[11px] ${installed ? "text-ok" : "text-muted"}`}>
-            {checking ? "Checking…" : installed ? "Installed" : online ? "Not installed" : "Unreachable"}
-          </span>
-        </span>
-        {online && !installed && !checking ? (
-          <Button disabled={busy} onClick={onInstall}>
-            {busy ? "Installing…" : "Install git"}
-          </Button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-export function ProviderKeys({
-  keys,
-  localKeys,
-  selected,
-  onToggle,
-  onSync,
-  busy,
-  hint,
-}: {
-  keys: ServerProviderKeys | null;
-  localKeys: LocalKeys;
-  selected: ProviderId[];
-  onToggle?: (id: ProviderId) => void;
-  onSync?: (id: ProviderId) => void;
-  busy?: boolean;
-  hint?: string;
-}) {
-  return (
-    <div className="grid gap-2">
-      <div className="text-[11px] font-semibold tracking-wide text-muted uppercase">Provider keys</div>
-      <div className="grid grid-cols-2 gap-2">
-        {PROVIDERS.map((provider) => {
-          const here = keyHere(localKeys[provider.id]);
-          const onServer = Boolean(keys?.[provider.id]);
-          const status = providerStatus(onServer, here, keys != null);
-          const on = selected.includes(provider.id);
-          const canSync = Boolean(onSync) && here && !busy;
-          return (
-            <div
-              key={provider.id}
-              className={`relative grid justify-items-center gap-2 rounded-xl border border-ink/10 bg-panel px-2 py-3 text-center ${
-                on && !onSync ? "border-accent/70 bg-wash" : ""
-              }`}
-            >
-              {onSync ? (
-                <button
-                  type="button"
-                  aria-label="Sync key to server"
-                  disabled={!canSync}
-                  onClick={() => onSync(provider.id)}
-                  className="group/sync absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink disabled:opacity-35"
-                >
-                  <Symbol name="arrow.2.circlepath" className="size-3.5" />
-                  <span
-                    role="tooltip"
-                    className="pointer-events-none absolute top-full right-0 z-10 mt-1 hidden w-max rounded-md bg-ink px-2 py-1 text-[11px] font-medium text-canvas group-hover/sync:block"
-                  >
-                    {here ? "Sync key to server" : "No key saved on this Mac"}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  aria-pressed={on}
-                  disabled={!here && !on}
-                  onClick={() => onToggle?.(provider.id)}
-                  className={`absolute top-1.5 right-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                    on ? "bg-accent text-on-accent" : "text-muted hover:bg-wash hover:text-ink"
-                  }`}
-                >
-                  {on ? "Copy" : "Skip"}
-                </button>
-              )}
-              <span className={`flex size-8 items-center justify-center rounded-lg ${provider.mark}`}>
-                <Symbol name={provider.logo} colored className="size-[18px]" />
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate text-[13px] font-medium text-ink">{provider.label}</span>
-                <span className={`block truncate text-[11px] ${status.ok ? "text-ok" : "text-muted"}`}>
-                  {localKeys[provider.id] || keys ? status.text : "Checking…"}
-                </span>
-              </span>
-            </div>
-          );
-        })}
-      </div>
-      {hint ? <p className="m-0 text-[12px] text-muted">{hint}</p> : null}
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="grid gap-1">
-      <span className="text-[12px] text-muted">{label}</span>
-      {children}
-    </label>
+      <span className="flex w-4 shrink-0 justify-center text-muted">
+        {active ? <GridLoader size={12} label="Connecting" /> : <Symbol name="chevron.right" className="size-3.5 transition-transform group-hover:translate-x-0.5" />}
+      </span>
+    </button>
   );
 }

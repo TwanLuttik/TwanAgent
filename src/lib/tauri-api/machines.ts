@@ -304,6 +304,107 @@ export function installAgentServer(input: {
   });
 }
 
+export type ServerLogin = {
+  user: string;
+  host: string;
+  port: number;
+  /** Empty uses the saved login or this computer's SSH key. */
+  secret?: string | null;
+  key_path?: string | null;
+};
+
+export type ServerPresence = "running" | "stopped" | "broken" | "elsewhere" | "leftover" | "missing";
+export type ServerEvidence = "identity" | "pairing" | "host_key";
+
+export type ServerMatch = {
+  server: AgentServer;
+  evidence: ServerEvidence;
+  same_address: boolean;
+  /** The address saved for this server still answers. */
+  saved_online: boolean;
+};
+
+export type ServerCheck = {
+  verdict: "same" | "different" | "unknown";
+  evidence: ServerEvidence | null;
+  needs_confirmation: boolean;
+  paired: boolean;
+};
+
+export type ServerInspection = {
+  status: ServerInstallStatus;
+  presence: ServerPresence;
+  os: string;
+  arch: string;
+  hostname: string;
+  identity: string;
+  fingerprint: string;
+  elsewhere: string;
+  projects: number;
+  providers: string[];
+  clients: number;
+  installable: string;
+  install_blocker: string;
+  known: ServerMatch | null;
+  occupant: AgentServer | null;
+  check: ServerCheck | null;
+};
+
+export type InspectResult = {
+  host_prompt: HostPrompt | null;
+  prompt_known: string | null;
+  inspection: ServerInspection | null;
+};
+
+export type RecognizedHost = { host: string; port: number; server_id: string };
+
+/** Look at an address without saving it. `serverId` is the saved server being moved there. */
+export function inspectAgentServer(login: ServerLogin, serverId?: string | null): Promise<InspectResult> {
+  return invoke("inspect_agent_server", { login, serverId: serverId ?? null, server_id: serverId ?? null });
+}
+
+export type VersionPreview = {
+  status: ServerInstallStatus;
+  presence: "installed" | "broken" | "missing";
+  os: string;
+  arch: string;
+  installable: string;
+  install_blocker: string;
+};
+
+export type HostCheck = {
+  key: { verdict: "verified" | "mismatch" | "unknown"; source: "orbstack" | "known_hosts" | "this_computer" | "" };
+  preview: VersionPreview | null;
+  /** The version can be read before trusting, if the user asks. */
+  can_ask: boolean;
+  note: string;
+  /** Reading was tried and failed. `can_ask` then offers another try. */
+  failed: boolean;
+};
+
+/** Check an untrusted host key and read the installed version. Saves nothing. */
+export function checkAgentHost(login: ServerLogin, prompt: HostPrompt, serverId: string | null, ask = false): Promise<HostCheck> {
+  const { fingerprint, key_type } = prompt;
+  return invoke("check_agent_host", { login, fingerprint, keyType: key_type, key_type, serverId, server_id: serverId, ask });
+}
+
+export function trustAgentHost(login: ServerLogin, fingerprint: string, keyType: string): Promise<void> {
+  return invoke("trust_agent_host", { login, fingerprint, keyType, key_type: keyType });
+}
+
+export function addAgentServer(name: string, login: ServerLogin): Promise<AgentServer> {
+  return invoke("add_agent_server", { name, login });
+}
+
+/** Move a saved server to another address. Its projects and chats stay attached. */
+export function repointAgentServer(id: string, login: ServerLogin, allowMismatch = false): Promise<AgentServer> {
+  return invoke("repoint_agent_server", { id, login, allowMismatch, allow_mismatch: allowMismatch });
+}
+
+export function recognizeAgentHosts(hosts: { host: string; port: number }[]): Promise<RecognizedHost[]> {
+  return invoke("recognize_agent_hosts", { hosts });
+}
+
 export function renameAgentServer(id: string, name: string): Promise<AgentServer> {
   return invoke("rename_agent_server", { id, name });
 }
@@ -355,8 +456,9 @@ export function updateServerCli(id: string, provider: string): Promise<ServerCli
   return invoke("update_server_cli", { id, provider });
 }
 
-export function copyServerProviderKeys(id: string, providers: string[]): Promise<ServerProviderKeys> {
-  return invoke("copy_server_provider_keys", { id, providers });
+/** `keep` leaves keys of the other providers on the server. */
+export function copyServerProviderKeys(id: string, providers: string[], keep = false): Promise<ServerProviderKeys> {
+  return invoke("copy_server_provider_keys", { id, providers, keep });
 }
 
 export type RemoteSkillFile = {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { forecastKey, LimitRow, urgentLimits } from "../../components/AccountForecast";
+import { forecastKey, LimitRow, spreadLimits } from "../../components/AccountForecast";
 import { Symbol } from "../../components/Symbol";
 import { Button } from "../../components/ui/button";
 import { controlTransition, focusRing } from "../../components/ui/styles";
@@ -37,9 +37,9 @@ export function UsageOverview({
 }) {
   const [focus, setFocus] = useState<UsageFocus | null>(null);
   const active = report.buckets.filter((bucket) => bucket.tokens > 0).length;
-  const limits = urgentLimits(forecasts.rows).slice(0, 2);
+  const limits = spreadLimits(forecasts.rows).slice(0, 2);
   const side = (
-    <div className="grid min-w-0 content-start gap-8">
+    <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(220px,1fr))] content-start gap-8 @3xl:grid-cols-1">
       {limits.length ? (
         <UsageSection
           title="Plan limits"
@@ -74,7 +74,7 @@ export function UsageOverview({
 
   if (report.tokens <= 0) {
     return (
-      <div className="grid gap-6">
+      <div className="@container grid gap-6">
         <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
           <span className="mb-1 text-muted">
             <Symbol name="chart.bars" className="size-6" />
@@ -95,7 +95,7 @@ export function UsageOverview({
   }
 
   return (
-    <div className="grid gap-9">
+    <div className="@container grid gap-9 px-1.5">
       <section className="min-w-0" aria-label="Summary">
         <div className="relative -mx-3 grid grid-cols-4">
           <span
@@ -158,7 +158,7 @@ export function UsageOverview({
           </div>
         </div>
       </section>
-      <div className="grid grid-cols-[minmax(0,1fr)_250px] items-start gap-12">
+      <div className="grid grid-cols-1 items-start gap-9 @3xl:grid-cols-[minmax(0,1fr)_250px] @3xl:gap-12">
         <UsageBreakdown report={report} metric={metric} onFocus={setFocus} filtered={filtered} onProject={onProject} />
         {side}
       </div>
@@ -172,7 +172,7 @@ function Figure({ label, value, hint }: { label: string; value: React.ReactNode;
   return (
     <>
       <span className="block truncate text-[12px] text-muted">{label}</span>
-      <span className="mt-1.5 block truncate text-[24px] leading-none font-semibold tracking-tight text-ink tabular-nums">{value}</span>
+      <span className="mt-1.5 block truncate text-[20px] leading-none @3xl:text-[24px] font-semibold tracking-tight text-ink tabular-nums">{value}</span>
       <span className="mt-2 block truncate text-[11px] text-muted" title={hint}>
         {hint}
       </span>

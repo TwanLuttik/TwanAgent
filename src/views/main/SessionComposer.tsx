@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Composer } from "../../components/Composer";
+import { ProviderSetupNotice } from "../../components/composer/ProviderSetupNotice";
 import { useChatUsage } from "../../hooks/useLiveTurns";
 import { bumpFileRefresh } from "../../lib/file-structure";
 import * as api from "../../lib/tauri";
@@ -14,7 +15,8 @@ import {
   worktreeNameRevision,
 } from "../../lib/worktree";
 import { contextWindowForModel } from "../../lib/context";
-import { providerProfile, providerReadyFor } from "../../lib/provider";
+import { providerProfile, providerReadyFor, providerSetupPrompt } from "../../lib/provider";
+import { requestProviderSetup } from "../../lib/provider-setup";
 import { fileToBase64, imagesForChat, setImagesForChat } from "../../lib/image";
 import { folderName, projectKey, type ChatImage } from "../../lib/core";
 import { dictationFilename, insertTranscript } from "../../lib/speech";
@@ -65,6 +67,9 @@ export const SessionComposer = memo(function SessionComposer({
     planMode,
     draftPlanPending,
     reloadRuntime,
+    recheckRuntime,
+    openSettings,
+    setSettingsTab,
     remoteWorkspace,
     runtime,
     runningTurns,
@@ -186,10 +191,17 @@ export const SessionComposer = memo(function SessionComposer({
     setRunServer("");
   }, [workspace, boundId]);
   const profile = providerProfile(settings.model);
-  const providerReady = providerReadyFor(settings.model, runtime?.providers, runtime?.ready).ready;
+  const { ready: providerReady, hint } = providerReadyFor(settings.model, runtime?.providers, runtime?.ready);
+  const blocked = Boolean(runtime) && !providerReady;
+  // A CLI login happens in a terminal. Look again when this window comes back.
+  useEffect(() => {
+    if (!blocked) return;
+    const onFocus = () => recheckRuntime();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [blocked, recheckRuntime]);
   const ask = `Ask ${profile.agentName}…`;
   const message = captain ? `Message ${captainName}` : `Message ${profile.agentName}…`;
-  const signIn = `Sign in to ${profile.agentName}`;
   return (
     <Composer
       onDictate={async (blob, mime) => {
@@ -222,9 +234,23 @@ export const SessionComposer = memo(function SessionComposer({
       onStop={() => stop(boundId)}
       busy={chatHasRunningTurn(runningTurns, boundId)}
       ready={providerReady}
+      notice={
+        blocked ? (
+          <ProviderSetupNotice
+            text={hint || (profile.id === "xai" && runtime?.hint) || `${profile.agentName} isn’t connected yet.`}
+            action={`Connect ${profile.agentName}`}
+            onAction={() => {
+              if (thread) setNewThreadOpen(false);
+              requestProviderSetup(profile.id);
+              setSettingsTab("providers");
+              openSettings();
+            }}
+          />
+        ) : null
+      }
       placeholder={
         !providerReady
-          ? `${signIn} to ${landing || drafting ? "start" : "continue"}`
+          ? providerSetupPrompt(settings.model, landing || drafting ? "start" : "continue")
           : landing
             ? ask
             : message

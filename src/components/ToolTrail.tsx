@@ -10,7 +10,7 @@ import {
   type ToolFileChange,
   type ToolTrailRow,
 } from "../lib/core";
-import { loadDesignV2, loadExpandEdits, subscribePrefs } from "../lib/prefs";
+import { loadExpandEdits, loadExpandToolCalls, subscribePrefs } from "../lib/prefs";
 import {
   collapsedToolRows,
   finishedCountLine,
@@ -70,9 +70,9 @@ export function forgetSeenToolSignature(conversationId: string): void {
   if (conversationId) seenToolSignatures.delete(conversationId);
 }
 
-function useDesignV2(): boolean {
-  const [on, setOn] = useState(() => loadDesignV2());
-  useEffect(() => subscribePrefs(() => setOn(loadDesignV2())), []);
+function useExpandToolCalls(): boolean {
+  const [on, setOn] = useState(() => loadExpandToolCalls());
+  useEffect(() => subscribePrefs(() => setOn(loadExpandToolCalls())), []);
   return on;
 }
 
@@ -180,7 +180,7 @@ export const ToolTrail = memo(function ToolTrail({
   runningOpenIds,
   runs,
   onOpen,
-  designV2: designOverride,
+  expanded,
 }: {
   labels: string[];
   /** Kept for callers. Line counts now render on the edit row itself. */
@@ -198,8 +198,8 @@ export const ToolTrail = memo(function ToolTrail({
   /** Live tool label and start time, keyed by the subagent conversation id. */
   runs?: Readonly<Record<string, SubagentRun>>;
   onOpen?: (id: string) => void;
-  /** When set, ignore the Appearance switch. The component screen pins the live look. */
-  designV2?: boolean;
+  /** When set, ignore the Appearance switch. The component screen pins the folded look. */
+  expanded?: boolean;
 }) {
   const rows = foldToolTrailRows(labels, details, commands, openIds);
   const signature = rows.map((row) => row.label).join("\n");
@@ -212,7 +212,7 @@ export const ToolTrail = memo(function ToolTrail({
     // History renders before the live trail. Writing its labels here made opening
     // a running chat look like a new batch, so every call already finished staggered in.
     return (
-      <ToolTrailRows rows={rows} summary={summary} counts={counts} diff={diff} trail={trail} designV2={designOverride} />
+      <ToolTrailRows rows={rows} summary={summary} counts={counts} diff={diff} trail={trail} expanded={expanded} />
     );
   }
   return (
@@ -225,7 +225,7 @@ export const ToolTrail = memo(function ToolTrail({
       counts={counts}
       diff={diff}
       trail={trail}
-      designV2={designOverride}
+      expanded={expanded}
     />
   );
 }, (prev, next) =>
@@ -234,7 +234,7 @@ export const ToolTrail = memo(function ToolTrail({
   prev.model === next.model &&
   prev.modelName === next.modelName &&
   prev.onOpen === next.onOpen &&
-  prev.designV2 === next.designV2 &&
+  prev.expanded === next.expanded &&
   prev.runningOpenIds === next.runningOpenIds &&
   prev.runs === next.runs &&
   sameStrings(prev.labels, next.labels) &&
@@ -259,7 +259,7 @@ function LiveToolTrail({
   counts,
   diff,
   trail,
-  designV2,
+  expanded,
 }: {
   rows: ReturnType<typeof foldToolTrailRows>;
   signature: string;
@@ -268,7 +268,7 @@ function LiveToolTrail({
   counts: FinishedToolCount[];
   diff: LineChange;
   trail: SubagentTrail;
-  designV2?: boolean;
+  expanded?: boolean;
 }) {
   // Read before this paint records itself, so a remount can tell new rows from ones already shown.
   // No signature means we just opened this chat: calls that already ran stay still.
@@ -289,7 +289,7 @@ function LiveToolTrail({
       spinningLast
       animateFrom={settledOnMount}
       trail={trail}
-      designV2={designV2}
+      expanded={expanded}
     />
   );
 }
@@ -727,10 +727,10 @@ function ToolTrailRows({
   spinningLast = false,
   animateFrom = rows.length,
   trail,
-  designV2: designOverride,
+  expanded: expandedOverride,
 }: {
   rows: ReturnType<typeof foldToolTrailRows>;
-  /** Design V2 summary once this batch is done. Empty while the line is still changing. */
+  /** Folded summary once this batch is done. Empty while the line is still changing. */
   summary?: string;
   counts?: FinishedToolCount[];
   diff?: LineChange;
@@ -738,24 +738,24 @@ function ToolTrailRows({
   /** First row index that should fade in. Earlier rows render in place. */
   animateFrom?: number;
   trail: SubagentTrail;
-  /** Pins the folded live look. Omit to follow Appearance. */
-  designV2?: boolean;
+  /** Pins the full or folded look. Omit to follow Appearance. */
+  expanded?: boolean;
 }) {
-  const designPref = useDesignV2();
-  const designV2 = designOverride ?? designPref;
+  const expandedPref = useExpandToolCalls();
+  const folded = !(expandedOverride ?? expandedPref);
   const reduceMotion = useReducedMotion() ?? prefersReducedMotion();
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState<string[] | null>(null);
   useEffect(() => {
     if (!open) setFocus(null);
   }, [open]);
-  const doneSummary = designV2 && !spinningLast ? summary : "";
-  const running = designV2 && !doneSummary;
+  const doneSummary = folded && !spinningLast ? summary : "";
+  const running = folded && !doneSummary;
   // Only the live window moves. Finished history already has its own open animation.
   const smooth = running && !reduceMotion;
   const preview = collapsedToolRows(rows);
   const hiddenEarlier = running ? Math.max(0, plainToolCount(rows) - plainToolCount(preview)) : 0;
-  const shown = !designV2
+  const shown = !folded
     ? rows
     : doneSummary
       ? preview.filter((row) => isSubagentLabel(row.label))
@@ -768,7 +768,7 @@ function ToolTrailRows({
   const mountedRows = useRef(false);
   const shownKeys = useRef(new Set<string>());
   const toolRows = shown.map((row, i) => {
-    const lineOnly = designV2 && !isSubagentLabel(row.label);
+    const lineOnly = folded && !isSubagentLabel(row.label);
     const key = rowKey(row, i, lineOnly);
     return (
       <ToolRowSlot
@@ -798,7 +798,7 @@ function ToolTrailRows({
     smooth && !open && hiddenEarlier > 0 && shown.every((row) => !isSubagentLabel(row.label));
   useEffect(() => {
     shownKeys.current = new Set(
-      shown.map((row, i) => rowKey(row, i, designV2 && !isSubagentLabel(row.label))),
+      shown.map((row, i) => rowKey(row, i, folded && !isSubagentLabel(row.label))),
     );
     earlierSeen.current = hiddenEarlier > 0;
     mountedRows.current = true;
@@ -892,11 +892,11 @@ function ToolRowSlot({
   fade,
   children,
 }: {
-  /** Design V2 line while the turn is running. Enter and exit change height. */
+  /** Folded line while the turn is running. Enter and exit change height. */
   collapse: boolean;
   /** False for rows already on screen, including the first paint of a chat. */
   appear: boolean;
-  /** Subagent cards and the older trail fade instead of growing. */
+  /** Subagent cards and the expanded trail fade instead of growing. */
   fade: boolean;
   children: ReactNode;
 }) {
@@ -1076,7 +1076,7 @@ function ToolCallBlock({
   children?: ToolTrailRow[];
   /** Child calls keep their own diff, but the parent already shows the total. */
   counts?: boolean;
-  /** Design V2. One line, no diff or command body. */
+  /** Folded live trail. One line, no diff or command body. */
   lineOnly?: boolean;
   /** A row under an expanded call. Its hover hugs the label instead of the column. */
   child?: boolean;

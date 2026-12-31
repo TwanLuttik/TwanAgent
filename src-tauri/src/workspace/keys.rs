@@ -77,7 +77,8 @@ pub async fn runtime(
             minimax_auth.as_ref(),
         ));
         status.models = models;
-        let claude_ready = claude_auth.is_some();
+        let claude_code = claude_auth.is_none() && crate::anthropic::code::signed_in_bin(true).is_some();
+        let claude_ready = claude_auth.is_some() || claude_code;
         let minimax_ready = minimax_auth.is_some();
         let openai_ready = crate::openai::resolve_openai_auth(&data_dir).is_some();
         let deepseek_ready = crate::deepseek::resolve_deepseek_auth(&data_dir).is_some();
@@ -90,7 +91,9 @@ pub async fn runtime(
             grok_cli::ProviderStatus {
                 id: "anthropic".into(),
                 ready: claude_ready,
-                hint: if claude_ready {
+                hint: if claude_code {
+                    "Using your Claude Code login".into()
+                } else if claude_ready {
                     "Using Claude".into()
                 } else {
                     crate::anthropic::SIGN_IN_ERROR.into()
@@ -152,6 +155,8 @@ pub async fn claude_cli_info(
     state: State<'_, AppState>,
 ) -> Result<crate::anthropic::ClaudeCliInfo> {
     let data_dir = state.data_dir.clone();
+    // Renew an old Console login first, as a send would, so it is not shown as signed out.
+    let _ = crate::anthropic::refresh_claude_cli_login().await;
     let mut info = crate::state::run_blocking(|| Ok(crate::anthropic::claude_cli_info())).await?;
     info.update = cli_update_version(crate::model_providers::cli_update::claude_update(
         &data_dir,

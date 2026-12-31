@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ProjectGroupRow } from "../lib/all-projects";
 import { isGlobalCaptainHome } from "../lib/captain-profile";
@@ -55,6 +55,7 @@ export function Composer({
   onStop,
   busy,
   ready,
+  notice,
   placeholder,
   workspace,
   projects = [],
@@ -112,6 +113,8 @@ export function Composer({
   onStop?: () => void;
   busy: boolean;
   ready: boolean;
+  /** Sits above the input, such as why this model cannot send. */
+  notice?: ReactNode;
   placeholder: string;
   workspace: string;
   /** Known projects. When present, the folder chip opens this list instead of the new-project dialog. */
@@ -759,6 +762,7 @@ export function Composer({
             </motion.div>
           ) : null}
         </AnimatePresence>
+        {notice}
         {usage && usageWindow ? (
           <ContextUsageChip usage={usage} windowSize={usageWindow} />
         ) : null}

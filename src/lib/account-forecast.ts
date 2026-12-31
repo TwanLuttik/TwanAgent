@@ -155,7 +155,8 @@ export function accountFromUsage(id: ForecastAccountId, usage: AccountUsage | nu
       id: row.id,
       label: row.label,
       usedPercent: usedPercentOf(row.usedPercent, meta.remaining),
-      windowMs: windowDurationMs(row.label, resetsAt, nowMs),
+      // Claude names a model's weekly allowance after the model alone.
+      windowMs: row.id.startsWith("seven_day_") || row.id.startsWith("weekly_scoped") ? 7 * DAY : windowDurationMs(row.label, resetsAt, nowMs),
       resetsAt,
       remaining: meta.remaining,
     };
@@ -448,9 +449,17 @@ export function forecastDays(
   return days;
 }
 
-/** One forecast row per live window. MiniMax keeps the 5-hour limit and the week. */
+/** One forecast row per live window. Claude and MiniMax keep the 5-hour limit and the week. */
 export function forecastWindows(account: ForecastAccount, nowMs = Date.now()): ForecastWindow[] {
   if (account.reconnect || account.windows.length === 0) return [];
+  if (account.id === "anthropic") {
+    const rows = account.windows.map((row) =>
+      // A window that has reset since the last reading starts over empty.
+      row.resetsAt != null && row.resetsAt <= nowMs ? { ...row, usedPercent: 0, resetsAt: null } : row,
+    );
+    const rank = (row: ForecastWindow) => (row.id === "extra" ? Infinity : (row.windowMs ?? Infinity));
+    return rows.sort((a, b) => rank(a) - rank(b) || 0);
+  }
   if (account.id !== "minimax") {
     const primary = primaryWindow(account.windows, nowMs);
     return primary ? [primary] : [];
@@ -496,7 +505,7 @@ export function forecastAccount(
   };
 }
 
-/** Every allowance worth its own row. Claude stays one row. MiniMax gets the 5-hour and the week. */
+/** Every allowance worth its own row. Claude and MiniMax get the 5-hour and the week. */
 export function forecastAccounts(
   account: ForecastAccount,
   events: UsageEvent[],
@@ -513,7 +522,9 @@ export function forecastAccounts(
 function windowLabel(window: ForecastWindow): string {
   const text = window.label.trim();
   if (/^5h$/i.test(text) || text.toLowerCase().includes("5h")) return "5h";
-  if (/week/i.test(text)) return "Week";
+  if (/week/i.test(text) || /^7d$/i.test(text)) return "Week";
+  if (window.id === "extra") return "extra usage";
+  if (window.id.startsWith("seven_day_") || window.id.startsWith("weekly_scoped")) return `${text} week`;
   return text || "window";
 }
 
@@ -524,7 +535,8 @@ export function forecastHeadline(rows: AccountForecast[], nowMs = Date.now()): F
     .sort((a, b) => (a.runsOut?.atMs ?? 0) - (b.runsOut?.atMs ?? 0));
   const first = soon[0] ?? null;
   return {
-    count: soon.length,
+    // Two limits of one login are still one account.
+    count: new Set(soon.map((row) => row.account.slot)).size,
     first,
     lockedHours: first ? Math.round(first.lockedHours) : 0,
   };

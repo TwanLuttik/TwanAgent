@@ -213,6 +213,24 @@ impl RoundWait {
         attach_stored_image_bytes(&app, &mut messages);
         let clock = Arc::new(Mutex::new(RoundClock::start(std::time::Instant::now())));
         let clock_progress = clock.clone();
+        let scope = {
+            use crate::anthropic::code::{Keep, Scope};
+            Scope {
+                key: stream_id.clone(),
+                workspace: super::live(&conversation_id)
+                    .or_else(|| super::member_turns().lock().ok()?.get(&conversation_id).cloned())
+                    .map(|turn| turn.workspace.clone())
+                    .unwrap_or_default(),
+                turn: cancel.clone(),
+                keep: if quiet {
+                    Keep::Once
+                } else if subagent_id.is_some() {
+                    Keep::Turn
+                } else {
+                    Keep::Chat
+                },
+            }
+        };
         let collected = tauri::async_runtime::block_on(super::super::chat::collect_chat_round(
             app.clone(),
             state,
@@ -249,6 +267,7 @@ impl RoundWait {
                     Some(account.to_string())
                 }
             }),
+            scope,
             move |progress| {
                 if let Ok(mut clock) = clock_progress.lock() {
                     clock.note(progress.kind, &progress.text, std::time::Instant::now());

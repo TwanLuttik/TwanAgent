@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { ThemePicker } from "../../components/ThemePicker";
 import {
-  loadDesignV2,
   loadDitherBackground,
   loadExpandEdits,
+  loadExpandToolCalls,
   loadFileHoverCard,
   loadLiveSocketDebug,
   loadMarkdownOpenMode,
@@ -16,9 +16,9 @@ import {
   saveMarkdownOpenMode,
   saveSidebarAccountUsage,
   saveSidebarRecentDays,
-  setDesignV2,
   setDitherBackground,
   setExpandEdits,
+  setExpandToolCalls,
   setFileHoverCard,
   setLiveSocketDebug,
   setPerfOverlay,
@@ -34,7 +34,7 @@ import { Block, Choice, flatFieldClass, Group, Page, Row, Toggle } from "./Setti
 export function AppearancePane() {
   const [theme, setThemeSel] = useState<ThemeSelection>(() => loadTheme());
   const [dither, setDitherOn] = useState(() => loadDitherBackground());
-  const [designV2, setDesignV2On] = useState(() => loadDesignV2());
+  const [expandToolCalls, setExpandToolCallsOn] = useState(() => loadExpandToolCalls());
   const [fileHoverCard, setFileHoverCardOn] = useState(() => loadFileHoverCard());
   const [perfOverlay, setPerfOverlayOn] = useState(() => loadPerfOverlay());
   const [liveSocketDebug, setLiveSocketDebugOn] = useState(() => loadLiveSocketDebug());
@@ -119,21 +119,21 @@ export function AppearancePane() {
           }}
         />
         <Toggle
-          title="Design V2"
-          text="Choice buttons on A, B, C replies. Tool calls stay on one line, then a short summary when they finish."
-          checked={designV2}
-          onChange={(next) => {
-            setDesignV2On(next);
-            setDesignV2(next);
-          }}
-        />
-        <Toggle
           title="File hover cards"
           text="Show a small preview when you hover a file name."
           checked={fileHoverCard}
           onChange={(next) => {
             setFileHoverCardOn(next);
             setFileHoverCard(next);
+          }}
+        />
+        <Toggle
+          title="Keep tool calls expanded"
+          text="List every tool call in full instead of folding them into a short summary."
+          checked={expandToolCalls}
+          onChange={(next) => {
+            setExpandToolCallsOn(next);
+            setExpandToolCalls(next);
           }}
         />
         <Toggle

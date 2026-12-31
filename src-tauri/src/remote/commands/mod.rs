@@ -1,6 +1,7 @@
 mod capabilities;
 mod machines;
 mod servers;
+mod setup;
 
 use super::config::{self, Machine};
 use crate::error::{Error, Result};
@@ -144,6 +145,16 @@ pub use servers::{
     rename_agent_server, server_clis, server_git, server_host, server_projects,
     server_provider_keys, server_storage, update_server_cli, InstallProgress, ServerGit,
     ServerHost, ServerKeyReplaced, ServerProject, ServerProviderKeys, ServerStorage,
+};
+
+pub use setup::{
+    __cmd__add_agent_server, __cmd__check_agent_host, __cmd__inspect_agent_server, __cmd__recognize_agent_hosts,
+    __cmd__repoint_agent_server, __cmd__trust_agent_host,
+    __tauri_command_name_add_agent_server, __tauri_command_name_check_agent_host,
+    __tauri_command_name_inspect_agent_server,
+    __tauri_command_name_recognize_agent_hosts, __tauri_command_name_repoint_agent_server,
+    __tauri_command_name_trust_agent_host, add_agent_server, check_agent_host, inspect_agent_server,
+    recognize_agent_hosts, repoint_agent_server, trust_agent_host,
 };
 
 pub(crate) use servers::server_projects_from;

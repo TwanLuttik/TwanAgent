@@ -57,6 +57,26 @@ function parseClaudeLogins(raw: unknown): AccountUsage[] {
   });
 }
 
+/** Bumped by each live report, so a poll that started earlier cannot undo it. */
+let liveReports = 0;
+
+/** Show the limits a running chat just reported. */
+function readLiveClaudeLimits() {
+  const report = ++liveReports;
+  void Promise.all([api.claudeAccountsUsageCached(), api.accountUsageCached()])
+    .then(([rows, row]) => {
+      if (report !== liveReports) return;
+      const usages = parseClaudeLogins(rows);
+      if (usages.length > 0) {
+        claudeLogins = { usages, loading: false };
+        emit();
+      }
+      const usage = row ? parseAccountUsage(row) : null;
+      if (usage?.connected) publish("anthropic", { usage, loading: false });
+    })
+    .catch(() => undefined);
+}
+
 function reloadClaudeLogins() {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   void api
@@ -68,9 +88,11 @@ function reloadClaudeLogins() {
       emit();
     })
     .catch(() => undefined);
+  const report = liveReports;
   void api
     .claudeAccountsUsage()
     .then((rows) => {
+      if (report !== liveReports) return readLiveClaudeLimits();
       const usages = parseClaudeLogins(rows);
       if (usages.length === 0 && claudeLogins.usages.length > 0) return;
       if (usages === claudeLogins.usages && !claudeLogins.loading) return;
@@ -88,8 +110,10 @@ function reload(id: ProviderId, load: () => Promise<api.ApiAccountUsage>) {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   const previous = current(id);
   if (!previous.usage) publish(id, { usage: null, loading: true });
+  const report = liveReports;
   void load()
     .then((row) => {
+      if (id === "anthropic" && report !== liveReports) return readLiveClaudeLimits();
       const next = parseAccountUsage(row);
       const shown = current(id).usage;
       // One failed poll must not hide an account we already showed.
@@ -127,6 +151,7 @@ export function startAccountUsage() {
     reload(provider.id, provider.load);
   }
   reloadClaudeLogins();
+  void api.onClaudeLimits(readLiveClaudeLimits).catch(() => undefined);
   pollTimer = window.setInterval(() => {
     for (const provider of PROVIDERS) reload(provider.id, provider.load);
     reloadClaudeLogins();

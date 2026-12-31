@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -53,6 +54,20 @@ struct Listener {
 
 struct Link {
     cmd: async_mpsc::UnboundedSender<Cmd>,
+    target: Arc<Mutex<Target>>,
+    /// Bumped on each retarget, so a connection opened for the old address is not used.
+    moved: Arc<AtomicU64>,
+}
+
+/// Send this machine's live socket to a new address. Listeners and subscriptions stay.
+pub fn retarget(target: &Target) {
+    let map = links().lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(link) = map.get(&target.machine.id) {
+        *link.target.lock().unwrap_or_else(|err| err.into_inner()) = target.clone();
+        link.moved.fetch_add(1, Ordering::SeqCst);
+    }
+    drop(map);
+    drop_live_tunnel(&target.machine.id);
 }
 
 enum Cmd {
@@ -83,14 +98,18 @@ fn ensure_link(target: &Target) -> async_mpsc::UnboundedSender<Cmd> {
         return link.cmd.clone();
     }
     let (cmd_tx, cmd_rx) = async_mpsc::unbounded_channel();
-    let started = target.clone();
+    let slot = Arc::new(Mutex::new(target.clone()));
+    let moved = Arc::new(AtomicU64::new(0));
+    let (started, seen) = (slot.clone(), moved.clone());
     let _ = std::thread::Builder::new()
         .name("twanagent-live-link".into())
-        .spawn(move || link_thread(started, cmd_rx));
+        .spawn(move || link_thread(started, seen, cmd_rx));
     map.insert(
         target.machine.id.clone(),
         Link {
             cmd: cmd_tx.clone(),
+            target: slot,
+            moved,
         },
     );
     cmd_tx
@@ -266,7 +285,11 @@ fn deliver(machine_id: &str, port: u16, text: &str) {
     }
 }
 
-fn link_thread(target: Target, mut cmds: async_mpsc::UnboundedReceiver<Cmd>) {
+fn link_thread(
+    slot: Arc<Mutex<Target>>,
+    moved: Arc<AtomicU64>,
+    mut cmds: async_mpsc::UnboundedReceiver<Cmd>,
+) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -274,7 +297,17 @@ fn link_thread(target: Target, mut cmds: async_mpsc::UnboundedReceiver<Cmd>) {
     runtime.block_on(async move {
         let mut wanted: HashSet<String> = HashSet::new();
         loop {
+            let generation = moved.load(Ordering::SeqCst);
+            let target = slot.lock().unwrap_or_else(|err| err.into_inner()).clone();
             let opened = open_socket(&target).await;
+            if moved.load(Ordering::SeqCst) != generation {
+                // The address changed while this was opening. Drop what the old one left behind.
+                drop_live_tunnel(&target.machine.id);
+                if let Ok(pool) = pool() {
+                    pool.drop_machine(&target.machine.id);
+                }
+                continue;
+            }
             let Ok((socket, port)) = opened else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;

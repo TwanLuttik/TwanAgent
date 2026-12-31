@@ -127,6 +127,7 @@ pub(super) fn spawn_subagent(
             live,
         )
     }));
+    crate::anthropic::code::end_turn(&cancel);
     if let Ok(mut children) = live.children.lock() {
         children.retain(|child| !Arc::ptr_eq(child, &cancel));
     }

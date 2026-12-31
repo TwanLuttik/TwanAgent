@@ -298,6 +298,21 @@ if [ -f \"$HOME/.zshrc\" ] && ! grep -Fqs '.local/bin' \"$HOME/.zshrc\"; then pr
 /// the marker cannot be read, because a file next to the program can be changed without replacing it.
 /// Pairing is reported as a hash of each token. `paired yes` only means a token-shaped file exists.
 pub fn version_check_script() -> String {
+    version_script(
+        "if [ -z \"$ver\" ] && [ -x \"$bin\" ]; then ver=$(\"$bin\" --version 2>/dev/null | tr -d '\\n' || true); fi; ",
+        token_hash_script(),
+    )
+}
+
+/// The same read for a machine that is not trusted yet. It runs nothing found there and reads no token.
+pub fn version_preview_script() -> String {
+    format!(
+        "printf 'os %s\\narch %s\\n' \"$(uname -s 2>/dev/null)\" \"$(uname -m 2>/dev/null)\"; {}",
+        version_script("", "true")
+    )
+}
+
+fn version_script(run_binary: &str, hash: &str) -> String {
     format!(
         "bin={BINARY_PATH}; \
 if [ -f \"$bin\" ] || [ -x \"$bin\" ]; then \
@@ -308,7 +323,7 @@ if [ -f \"$bin\" ] || [ -x \"$bin\" ]; then \
   else \
     ver=$(tr -d '\\000' < \"$bin\" | grep -a -o -m 1 'twanagent-server [0-9][0-9A-Za-z.-]*' | head -n 1); \
     if [ -z \"$ver\" ]; then ver=$(tr -cd '0-9A-Za-z.-\\n' < \"$bin.version\" 2>/dev/null | head -n 1 | tr -d '[:space:]'); fi; \
-    if [ -z \"$ver\" ] && [ -x \"$bin\" ]; then ver=$(\"$bin\" --version 2>/dev/null | tr -d '\\n' || true); fi; \
+    {run_binary}\
     case \"$ver\" in \
       twanagent-server*) printf 'status installed %s\\n' \"$ver\" ;; \
       '') printf 'status installed unknown\\n' ;; \
@@ -320,7 +335,6 @@ if [ -f \"$bin\" ] || [ -x \"$bin\" ]; then \
 else printf 'status missing\\n'; fi; \
 {hash}; \
 exit 0",
-        hash = token_hash_script(),
     )
 }
 
@@ -445,9 +459,18 @@ base64 -d < \"$f.b64\" > \"$f.py\" && python3 \"$f.py\" < \"$f.json\"; s=$?; rm 
 }
 
 /// The stdin for `provider_keys_script`: the program on the first line, a blank line, then the keys.
+#[cfg(test)]
 pub fn provider_keys_payload(keys: &twanagent_service::ProviderKeys) -> Result<Vec<u8>> {
+    provider_keys_payload_with(keys, false)
+}
+
+/// `keep` leaves the keys of providers that were not chosen on the server.
+pub fn provider_keys_payload_with(
+    keys: &twanagent_service::ProviderKeys,
+    keep: bool,
+) -> Result<Vec<u8>> {
     let trimmed = keys.trimmed();
-    let program = provider_keys_program(&trimmed);
+    let program = provider_keys_program(&trimmed, keep);
     let program_b64 = base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
         program.as_bytes(),
@@ -460,8 +483,9 @@ pub fn provider_keys_payload(keys: &twanagent_service::ProviderKeys) -> Result<V
     Ok(out)
 }
 
-fn provider_keys_program(keys: &twanagent_service::ProviderKeys) -> String {
+fn provider_keys_program(keys: &twanagent_service::ProviderKeys, keep: bool) -> String {
     let fingerprints = provider_key_fingerprints(keys);
+    let keep = if keep { "True" } else { "False" };
     format!(
         r#"import hashlib, json, os, sys
 path = os.path.expanduser("~/.twanagent/provider-keys.json")
@@ -481,6 +505,11 @@ for name, digest in want.items():
     old = old.strip() if isinstance(old, str) else ""
     if old and hashlib.sha256(old.encode()).hexdigest() != digest:
         replaced.append(name)
+if {keep}:
+    for name, old in previous.items():
+        if isinstance(old, str) and old.strip() and name not in want:
+            fresh[name] = old
+kept = [name for name, value in fresh.items() if isinstance(value, str) and value.strip()]
 os.makedirs(os.path.dirname(path), exist_ok=True)
 os.chmod(os.path.dirname(path), 0o700)
 tmp = path + ".tmp"
@@ -492,6 +521,8 @@ os.replace(tmp, path)
 print("copied")
 for name in replaced:
     print("replaced " + name)
+for name in kept:
+    print("kept " + name)
 "#
     )
 }
@@ -559,7 +590,9 @@ case \"$tok\" in ''|*[!0-9A-Fa-f]*) echo 'agent token is invalid' >&2; exit 1 ;;
 if [ ${{#tok}} -lt 32 ]; then echo 'agent token is invalid' >&2; exit 1; fi && \
 file=\"$HOME/.twanagent/auth-token\" && \
 if [ {keep} = 1 ] && [ -s \"$file\" ]; then \
-  if ! grep -Fqx \"$tok\" \"$file\"; then printf '%s\\n' \"$tok\" >> \"$file\"; fi; \
+  if ! grep -Fqx \"$tok\" \"$file\"; then \
+    if [ -n \"$(tail -c 1 \"$file\")\" ]; then printf '\\n' >> \"$file\"; fi; \
+    printf '%s\\n' \"$tok\" >> \"$file\"; fi; \
 else printf '%s\\n' \"$tok\" > \"$file\"; fi && \
 chmod 600 \"$file\" && echo installed"
     ))
@@ -816,6 +849,7 @@ pub fn delete_server(conn: &Connection, id: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     conn.execute("DELETE FROM agent_servers WHERE id = ?1", [&id])?;
+    conn.execute("DELETE FROM agent_server_identity WHERE server_id = ?1", [&id])?;
     Ok(Some(token_account(&id)))
 }
 

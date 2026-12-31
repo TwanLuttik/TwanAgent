@@ -1,6 +1,6 @@
 export { Button, IconButton } from "./button";
 export { Dialog, DialogDescription, DialogFooter, DialogTitle, useDialogPresence } from "./dialog";
-export { ScreenDialog, ScreenDialogBody, type ScreenDialogMotion } from "./screen-dialog";
+export { InHeader, ScreenDialog, ScreenDialogBody, type ScreenDialogMotion } from "./screen-dialog";
 export { Popup, type PopupPoint, type PopupRect } from "./popup";
 export { Field, Input, Select, Textarea, fieldClass, searchFieldClass } from "./field";
 export { OptionSelect, type OptionItem } from "./option-select";

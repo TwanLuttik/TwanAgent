@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import { accountFromUsage, forecastAccounts } from "../account-forecast.ts";
 import {
   accountUsageIsFresh,
-  accountUsageMeter,
   accountUsageMiniSummary,
   formatAccountBalance,
   formatAccountReset,
@@ -51,7 +50,6 @@ describe("parseAccountUsage", () => {
       credit_status: "api",
     });
     assert.equal(apiOrg?.creditStatus, "api");
-    assert.deepEqual(accountUsageMeter(apiOrg, false), { used: null, label: "No cap" });
     assert.equal(accountUsageMiniSummary(apiOrg!, false), "No cap");
     assert.equal(
       formatAccountBalance(1250, "USD"),
@@ -106,50 +104,6 @@ describe("parseAccountUsage", () => {
     assert.equal(accountUsageIsFresh(parsed!, now), true);
     assert.equal(accountUsageIsFresh({ ...parsed!, fetchedAt: "2026-07-20T11:00:00Z" }, now), false);
     assert.equal(accountUsageIsFresh({ ...parsed!, fetchedAt: null }, now), true);
-  });
-});
-
-describe("accountUsageMeter", () => {
-  it("uses the tightest window, or the last credit reading", () => {
-    const plan = parseAccountUsage({
-      provider: "anthropic",
-      connected: true,
-      label: "Claude",
-      account_id: "default",
-      windows: [
-        { id: "five_hour", label: "5h", used_percent: 20, resets_at: null },
-        { id: "seven_day", label: "7d", used_percent: 80, resets_at: null },
-      ],
-    });
-    assert.deepEqual(accountUsageMeter(plan, false), { used: 80, label: "7d 80%" });
-    const left = parseAccountUsage({
-      provider: "minimax",
-      connected: true,
-      label: "MiniMax",
-      windows: [{ id: "week", label: "Week", used_percent: 40, resets_at: null }],
-    });
-    assert.deepEqual(accountUsageMeter(left, true), { used: 60, label: "60%" });
-    const credits = parseAccountUsage({
-      provider: "openai",
-      connected: true,
-      label: "OpenAI",
-      windows: [],
-      balance_cents: 1250,
-      balance_currency: "USD",
-    });
-    assert.equal(accountUsageMeter(credits, false)?.used, null);
-    assert.match(accountUsageMeter(credits, false)?.label ?? "", /left/);
-    assert.equal(accountUsageMeter(null, false), null);
-    const apiOrg = parseAccountUsage({
-      provider: "anthropic",
-      connected: true,
-      label: "ada@example.com",
-      windows: [],
-      credit_status: "api",
-    });
-    assert.equal(apiOrg?.creditStatus, "api");
-    assert.deepEqual(accountUsageMeter(apiOrg, false), { used: null, label: "No cap" });
-    assert.equal(accountUsageMiniSummary(apiOrg!, false), "No cap");
   });
 });
 
@@ -235,7 +189,7 @@ describe("forecastAccounts", () => {
     assert.equal(rows[0]?.usedPercent, 42.5);
   });
 
-  it("keeps Claude on one row", () => {
+  it("keeps Claude 5-hour and weekly allowances as separate rows", () => {
     const now = Date.parse("2026-07-20T12:00:00Z");
     const account = accountFromUsage(
       "anthropic",
@@ -251,9 +205,12 @@ describe("forecastAccounts", () => {
       now,
     );
     const rows = forecastAccounts(account, [], now);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0]?.account.name, "Claude");
+    assert.deepEqual(
+      rows.map((row) => row.account.name),
+      ["Claude 5h", "Claude Week"],
+    );
     assert.equal(rows[0]?.window?.label, "5h");
+    assert.equal(rows[1]?.usedPercent, 10);
   });
 });
 

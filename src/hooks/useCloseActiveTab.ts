@@ -30,8 +30,9 @@ export function useCloseActiveTab(surface: ActiveTabSurface, close: (target: Clo
       // there is no tab, so a repeat cannot fall through to that.
       ev.preventDefault();
       ev.stopPropagation();
-      if (modalCoversTabs()) return;
       const target = activeTabToClose(surfaceRef.current);
+      // The servers dialog decides for itself whether it may close.
+      if (target?.kind !== "servers" && modalCoversTabs()) return;
       if (!target) return;
       closeRef.current(target);
     }

@@ -119,6 +119,11 @@ fn take_extra_tools(stream_id: &str) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
+fn scope_slot() -> &'static Mutex<HashMap<String, crate::anthropic::code::Scope>> {
+    static SCOPES: OnceLock<Mutex<HashMap<String, crate::anthropic::code::Scope>>> = OnceLock::new();
+    SCOPES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn merge_tools(base: serde_json::Value, extra: &[serde_json::Value]) -> serde_json::Value {
     let mut tools = base.as_array().cloned().unwrap_or_default();
     for tool in extra {
@@ -223,6 +228,7 @@ pub async fn collect_chat_round(
     extra_tools: Vec<serde_json::Value>,
     service_tier: Option<String>,
     provider_account: Option<String>,
+    scope: crate::anthropic::code::Scope,
     on_progress: impl Fn(RoundProgress) + Send + 'static,
 ) -> Result<CollectedRound> {
     let stream_id = {
@@ -245,6 +251,9 @@ pub async fn collect_chat_round(
     }
     if let Ok(mut map) = extra_tool_slot().lock() {
         map.insert(stream_id.clone(), extra_tools);
+    }
+    if let Ok(mut map) = scope_slot().lock() {
+        map.insert(stream_id.clone(), scope);
     }
     let started = chat_start(
         app,
@@ -536,6 +545,7 @@ pub async fn chat_start(
     provider_account: Option<String>,
 ) -> Result<()> {
     let extra_tools = take_extra_tools(&stream_id);
+    let scope = scope_slot().lock().ok().and_then(|mut map| map.remove(&stream_id));
     let model = model
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| twanagent_service::xai::DEFAULT_MODEL.into());
@@ -551,8 +561,9 @@ pub async fn chat_start(
     } else {
         None
     };
+    let mut claude_code = None;
     let anthropic_auth = if provider == crate::model_providers::registry::ProviderId::Anthropic {
-        let Some(auth) = crate::anthropic::resolve_claude_for_chat_fresh(
+        let auth = crate::anthropic::resolve_claude_for_chat_fresh(
             &state.data_dir,
             crate::model_providers::accounts::login_id(
                 stored_account,
@@ -560,13 +571,17 @@ pub async fn chat_start(
             )
             .as_deref(),
         )
-        .await
-        else {
-            return Err(Error::Other(
-                crate::model_providers::registry::sign_in_error(provider).into(),
-            ));
-        };
-        Some(auth)
+        .await;
+        // Without a key, a Claude subscription runs through Claude Code itself.
+        if auth.is_none() {
+            claude_code = crate::anthropic::code::signed_in().await;
+            if claude_code.is_none() {
+                return Err(Error::Other(
+                    crate::model_providers::registry::sign_in_error(provider).into(),
+                ));
+            }
+        }
+        auth
     } else {
         None
     };
@@ -638,7 +653,28 @@ pub async fn chat_start(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .is_some();
-        let result = if provider == crate::model_providers::registry::ProviderId::Anthropic {
+        let result = if let Some(bin) = claude_code {
+            let tools = merge_tools(
+                super::tool_schema::tools_json_for(
+                    include_journey,
+                    crate::model_providers::registry::plan_mode(provider),
+                ),
+                &extra_tools,
+            );
+            let scope = scope.unwrap_or_else(|| crate::anthropic::code::Scope::once(cancel.clone()));
+            crate::anthropic::code::stream(
+                &app2,
+                &sid,
+                bin,
+                scope,
+                &messages,
+                &model,
+                effort.as_deref(),
+                &tools,
+                &cancel,
+            )
+            .await
+        } else if provider == crate::model_providers::registry::ProviderId::Anthropic {
             stream_anthropic(
                 &app2,
                 &sid,

@@ -66,7 +66,7 @@ export function useUsageLog() {
 }
 
 /** Plan limits of every signed-in account and where the current pace leads. */
-export function useAccountForecasts(events: UsageEvent[]) {
+export function useAccountForecasts(events: UsageEvent[] = NO_EVENTS) {
   const grok = useAccountUsage("xai");
   const claude = useAccountUsage("anthropic");
   const claudeLogins = useClaudeAccountUsages();

@@ -1,14 +1,14 @@
 export type ClosableTab =
   | { kind: "settings" }
+  | { kind: "servers" }
   | { kind: "pull"; id: string }
   | { kind: "browser"; id: string }
   | { kind: "file"; path: string }
   | { kind: "chat"; id: string };
 
 export type ActiveTabSurface = {
-  /** Servers hide the tab bar. */
-  tabBarHidden: boolean;
   settingsOpen: boolean;
+  serversOpen: boolean;
   pullFocused: boolean;
   pullActiveId: string | null;
   browserFocused: boolean;
@@ -20,7 +20,7 @@ export type ActiveTabSurface = {
 
 /** Which chrome tab ⌘W should close. Matches the tab that is drawn selected. */
 export function activeTabToClose(input: ActiveTabSurface): ClosableTab | null {
-  if (input.tabBarHidden) return null;
+  if (input.serversOpen) return { kind: "servers" };
   if (input.settingsOpen) return { kind: "settings" };
   if (input.pullFocused) {
     const id = input.pullActiveId?.trim() ?? "";

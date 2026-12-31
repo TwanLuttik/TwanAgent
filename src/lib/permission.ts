@@ -12,15 +12,15 @@ export const PERMISSION_MODES = [
   {
     id: "read-only",
     label: "Read only",
-    detail: "Grok can read this folder, but not edit files or run commands.",
+    detail: "The agent can read this folder, but not edit files or run commands.",
   },
 ] as const;
 
 /** What each mode does to a tool. The settings screen shows this instead of one sentence. */
 export const PERMISSION_ACTIONS = [
-  { id: "read", label: "Read files" },
-  { id: "edit", label: "Edit files" },
-  { id: "shell", label: "Run commands" },
+  { id: "read", label: "Read files", detail: "Open and search project files" },
+  { id: "edit", label: "Edit files", detail: "Create and change files" },
+  { id: "shell", label: "Run commands", detail: "Use the terminal" },
 ] as const;
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number]["id"];

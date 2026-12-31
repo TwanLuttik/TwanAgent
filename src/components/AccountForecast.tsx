@@ -12,7 +12,7 @@ import { ProviderAccessNote } from "./ProviderAccessNote";
 import { Symbol } from "./Symbol";
 
 const DAY = 24 * 60 * 60 * 1000;
-const columns = "grid grid-cols-2 gap-x-12 gap-y-8";
+const columns = "grid grid-cols-1 gap-x-12 gap-y-8 @xl:grid-cols-2";
 
 export function forecastKey(row: AccountForecast): string {
   return `${row.account.slot}:${row.window?.id ?? "none"}`;
@@ -32,6 +32,18 @@ export function urgentLimits(rows: readonly AccountForecast[]): AccountForecast[
         Number(runsOutEarly(b)) - Number(runsOutEarly(a)) ||
         (runsOutEarly(a) ? (a.runsOut?.atMs ?? 0) - (b.runsOut?.atMs ?? 0) : b.usedPercent - a.usedPercent),
     );
+}
+
+/** The most urgent limit of each account, then the rest. */
+export function spreadLimits(rows: readonly AccountForecast[]): AccountForecast[] {
+  const seen = new Set<string>();
+  const first: AccountForecast[] = [];
+  const rest: AccountForecast[] = [];
+  for (const row of urgentLimits(rows)) {
+    (seen.has(row.account.slot) ? rest : first).push(row);
+    seen.add(row.account.slot);
+  }
+  return [...first, ...rest];
 }
 
 export function forecastTitle(headline: ForecastHeadline): string {
@@ -56,7 +68,7 @@ export function AccountForecastView({
   const offline = rows.filter((row) => row.account.reconnect);
   const first = headline.first;
   return (
-    <div className="grid gap-8">
+    <div className="@container grid gap-8">
       <header className="relative flex items-start gap-3">
         {checking ? (
           <p className="m-0 flex-1 text-[12px] text-muted">Checking signed-in accounts…</p>
@@ -140,7 +152,7 @@ export function AccountForecastView({
 
 function PlanLimit({ row, nowMs }: { row: AccountForecast; nowMs: number }) {
   const summary = rowSummary(row, nowMs);
-  const early = runsOutEarly(row);
+  const early = runsOutEarly(row) || row.usedPercent >= 100;
   return (
     <div className="grid min-w-0 content-between gap-4">
       <div className="flex items-center gap-3">
@@ -264,6 +276,10 @@ function rowSummary(row: AccountForecast, nowMs: number): { title: string; detai
       title: `~${Math.round(atReset(row, reset, nowMs))}% at reset`,
       detail: formatResetWhen(reset, nowMs),
     };
+  }
+  if (row.usedPercent >= 100) return { title: "Limit reached", detail: "Usage plan" };
+  if (row.account.id === "anthropic" && row.usedPercent <= 0 && row.window?.windowMs != null) {
+    return { title: "Full allowance", detail: "No reset scheduled" };
   }
   return { title: `${Math.round(row.usedPercent)}% used`, detail: "Usage plan" };
 }

@@ -144,15 +144,26 @@ export function SideTabs<T extends string>({
   value,
   options,
   onChange,
+  collapsed = false,
 }: {
   label: string;
   value: T;
-  options: readonly { id: T; label: string; group?: string; icon?: ReactNode; badge?: ReactNode }[];
+  /** `name` is the tooltip while collapsed, when the label needs its group to make sense. */
+  options: readonly { id: T; label: string; name?: string; group?: string; icon?: ReactNode; badge?: ReactNode }[];
   onChange: (id: T) => void;
+  /** Icons only, with the label in a tooltip. */
+  collapsed?: boolean;
 }) {
-  const [ref, box] = useSlidingHighlight(value, options.map((opt) => opt.id).join("|"));
+  const [ref, box] = useSlidingHighlight(value, `${collapsed}|${options.map((opt) => opt.id).join("|")}`);
   return (
-    <div ref={ref} className="relative flex shrink-0 flex-col" role="tablist" aria-orientation="vertical" aria-label={label}>
+    <div
+      ref={ref}
+      className="relative flex shrink-0 flex-col"
+      role="tablist"
+      aria-orientation="vertical"
+      aria-label={label}
+      data-tip-group={collapsed ? "right" : undefined}
+    >
       <span
         aria-hidden
         className={cn(
@@ -167,8 +178,10 @@ export function SideTabs<T extends string>({
         const groupStart = opt.group && options[index - 1]?.group !== opt.group;
         return (
           <Fragment key={opt.id}>
-            {groupStart ? (
-              <div aria-hidden className={cn("px-2.5 pb-1.5 text-[11px] text-muted/80", index > 0 && "pt-5")}>
+            {groupStart && collapsed ? (
+              index > 0 ? <div aria-hidden className="mx-2 my-2.5 h-px shrink-0 bg-ink/10" /> : null
+            ) : groupStart ? (
+              <div aria-hidden className={cn("truncate px-2.5 pb-1.5 text-[11px] text-muted/80", index > 0 && "pt-5")}>
                 {opt.group}
               </div>
             ) : null}
@@ -176,18 +189,30 @@ export function SideTabs<T extends string>({
               type="button"
               role="tab"
               aria-selected={on}
+              aria-label={collapsed ? (opt.name ?? opt.label) : undefined}
+              data-tip={collapsed ? (opt.name ?? opt.label) : undefined}
               data-on={on || undefined}
               onClick={() => onChange(opt.id)}
               className={cn(
-                "relative flex h-8 shrink-0 cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[13px]",
+                "relative flex h-8 shrink-0 cursor-pointer items-center gap-2.5 rounded-[8px] text-left text-[13px]",
+                collapsed ? "justify-center" : "px-2.5",
                 controlTransition,
                 focusRing,
                 on ? "font-medium text-ink" : "text-muted hover:text-ink",
               )}
             >
               {opt.icon}
-              <span className="min-w-0 truncate">{opt.label}</span>
-              {opt.badge ? <span className="ml-auto shrink-0 text-[11px] font-normal text-muted tabular-nums">{opt.badge}</span> : null}
+              {collapsed ? null : <span className="min-w-0 truncate">{opt.label}</span>}
+              {opt.badge ? (
+                <span
+                  className={cn(
+                    "shrink-0 font-normal text-muted tabular-nums",
+                    collapsed ? "absolute top-0 right-0.5 text-[9px] leading-3" : "ml-auto text-[11px]",
+                  )}
+                >
+                  {opt.badge}
+                </span>
+              ) : null}
             </button>
           </Fragment>
         );

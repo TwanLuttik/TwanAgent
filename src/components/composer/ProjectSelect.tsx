@@ -540,7 +540,7 @@ function NewProjectCard({
               {servers.length ? (
                 <Symbol name="chevron.down" className={`size-3 shrink-0 text-muted transition-transform ${placesOpen ? "rotate-180" : ""}`} />
               ) : (
-                <span className="shrink-0 text-[11px] text-muted">Pair one in Servers</span>
+                <span className="shrink-0 text-[11px] text-muted">Pair one in Settings</span>
               )}
             </button>
             {placesOpen ? (

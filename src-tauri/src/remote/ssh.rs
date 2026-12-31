@@ -101,7 +101,7 @@ impl KnownHosts {
         }
     }
 
-    fn find(&self, host: &str, port: u16) -> Option<&KnownHost> {
+    pub fn find(&self, host: &str, port: u16) -> Option<&KnownHost> {
         self.rows
             .iter()
             .find(|row| row.host == host && row.port == port)

@@ -480,6 +480,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
     let key_hook = workspace_key.clone();
     let parent_hook = parent_id.clone();
     let round_cancel = cancel.clone();
+    let ended = cancel.clone();
     let round_child = child.id.clone();
     let complete = move |brief: &str, messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
         let summary = summary_request(messages);
@@ -533,6 +534,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
         },
     );
     done.store(true, Ordering::Relaxed);
+    crate::anthropic::code::end_turn(&ended);
     drop(caps);
     if let Ok(mut map) = super::member_turns().lock() {
         map.remove(&child.id);

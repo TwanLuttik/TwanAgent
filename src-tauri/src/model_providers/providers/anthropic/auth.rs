@@ -23,6 +23,36 @@ pub fn read_claude_account(home: &Path) -> Option<(bool, Option<String>)> {
     read_claude_account_with(home, read_managed_cli_api_key().as_deref())
 }
 
+/// What the CLI login on this computer means for chats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeCliLogin {
+    #[default]
+    None,
+    /// A Console login billed per token. Chats call the API with it.
+    Console,
+    /// Claude Code's own login. Chats run through the `claude` binary.
+    Subscription,
+}
+
+/// The CLI login and its email, read the way `default_claude_sources` reads it.
+pub fn claude_cli_login(home: &Path) -> (ClaudeCliLogin, Option<String>) {
+    claude_cli_login_with(home, read_managed_cli_api_key().as_deref())
+}
+
+fn claude_cli_login_with(home: &Path, managed: Option<&str>) -> (ClaudeCliLogin, Option<String>) {
+    let account = read_claude_account_with(home, managed);
+    let console = managed_cli_api_key(managed).is_some() || read_cli_access_token(home).is_some();
+    match account {
+        // A leftover subscription entry must not name the Console login chats use.
+        Some((_, email)) if console => {
+            (ClaudeCliLogin::Console, cli_account_email(home).or(email))
+        }
+        Some((_, email)) => (ClaudeCliLogin::Subscription, email),
+        None => (ClaudeCliLogin::None, None),
+    }
+}
+
 fn read_claude_account_with(home: &Path, managed: Option<&str>) -> Option<(bool, Option<String>)> {
     let claude = home.join(".claude");
     let creds = claude.join(".credentials.json");
@@ -247,7 +277,7 @@ pub struct ClaudeAuth {
     pub via_cli: bool,
 }
 
-/// Saved API key first, then the same Claude CLI login the settings screen shows as signed in.
+/// Saved API key first, then a Console login from the CLI.
 /// The token is not returned to the UI. An expired CLI token is not refreshed here.
 pub fn resolve_claude_auth() -> Option<ClaudeAuth> {
     resolve_claude_auth_in(&crate::state::app_data_dir())
@@ -306,7 +336,7 @@ fn resolve_claude_auth_with(
 /// Saved app key, then the `/login` managed API key, then the `ant auth login` profile.
 /// The managed key is an `sk-ant-` API key, so it uses `x-api-key`, not a bearer token.
 /// Claude Code's subscription login (`~/.claude/.credentials.json`) is not used for
-/// model calls: that token is for Claude Code itself, not for other apps.
+/// model calls: that token is for Claude Code itself. `code` runs those chats through it.
 /// Login for one chat. A named id uses that account. Empty and `default` use the
 /// saved key, then the environment, then the CLI, and do not follow the account
 /// currently marked in use. A deleted id falls back the same way so an old chat
@@ -404,6 +434,9 @@ pub fn read_cli_access_token(home: &Path) -> Option<String> {
 /// The Claude CLI login. A token inside the refresh window is renewed and written back.
 /// A token that is still fresh is returned as-is, so callers can always try a refresh.
 pub async fn read_cli_access_token_fresh(home: &Path) -> Option<String> {
+    // The refresh token rotates. A second caller waits and reads what the first one wrote.
+    static REFRESHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = REFRESHING.lock().await;
     let path = cli_credentials_path(home);
     let raw = fs::read_to_string(&path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -441,13 +474,53 @@ pub(super) fn cli_access_token(home: &Path, allow_expired: bool) -> Option<(Stri
 }
 
 fn cli_credentials_path(home: &Path) -> PathBuf {
-    let root = home.join(".config").join("anthropic");
-    let name = fs::read_to_string(root.join("active_config"))
-        .ok()
-        .map(|raw| raw.trim().to_string())
+    let root = cli_config_dir(
+        home,
+        profile_env("ANTHROPIC_CONFIG_DIR").map(PathBuf::from),
+        if cfg!(windows) {
+            Some(
+                profile_env("APPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join("AppData").join("Roaming")),
+            )
+        } else {
+            None
+        },
+    );
+    let name = profile_env("ANTHROPIC_PROFILE")
         .filter(|name| profile_name_ok(name))
+        .or_else(|| {
+            fs::read_to_string(root.join("active_config"))
+                .ok()
+                .map(|raw| raw.trim().to_string())
+                .filter(|name| profile_name_ok(name))
+        })
         .unwrap_or_else(|| "default".into());
     root.join("credentials").join(format!("{name}.json"))
+}
+
+/// `None` in tests, so a developer's environment cannot change fixture results.
+fn profile_env(name: &str) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Where Anthropic profiles live. `appdata` is set on Windows only.
+fn cli_config_dir(home: &Path, custom: Option<PathBuf>, appdata: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = custom {
+        return dir;
+    }
+    let unix = home.join(".config").join("anthropic");
+    match appdata.map(|dir| dir.join("Anthropic")) {
+        // A profile put under `.config` by hand on Windows keeps working.
+        Some(dir) if dir.is_dir() || !unix.is_dir() => dir,
+        _ => unix,
+    }
 }
 
 /// Profile names Claude Code accepts: letters, digits, `_`, `.`, `-`.
@@ -878,6 +951,14 @@ mod tests {
         )
         .unwrap();
         assert!(resolve_claude_sources(dir.path(), false, Some(home), None).is_none());
+        assert_eq!(
+            claude_cli_login_with(home, None).0,
+            ClaudeCliLogin::Subscription
+        );
+        assert_eq!(
+            claude_cli_login_with(home, Some("sk-ant-from-cli")).0,
+            ClaudeCliLogin::Console
+        );
         let profiles = home.join(".config").join("anthropic").join("credentials");
         fs::create_dir_all(&profiles).unwrap();
         fs::write(
@@ -888,6 +969,62 @@ mod tests {
         let auth = resolve_claude_sources(dir.path(), false, Some(home), None).expect("profile");
         assert_eq!(auth.token, "profile-token");
         assert!(auth.via_cli);
+        assert_eq!(claude_cli_login_with(home, None).0, ClaudeCliLogin::Console);
+    }
+
+    #[test]
+    fn a_console_login_keeps_its_own_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(
+            claude_cli_login_with(home, None),
+            (ClaudeCliLogin::None, None)
+        );
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"plan@example.com"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude_cli_login_with(home, None),
+            (
+                ClaudeCliLogin::Subscription,
+                Some("plan@example.com".into())
+            )
+        );
+        let profiles = home.join(".config").join("anthropic").join("credentials");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::write(
+            profiles.join("default.json"),
+            r#"{"access_token":"profile-token","account_email":"api@example.com"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude_cli_login_with(home, None),
+            (ClaudeCliLogin::Console, Some("api@example.com".into()))
+        );
+    }
+
+    #[test]
+    fn profiles_are_found_where_anthropic_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let unix = home.join(".config").join("anthropic");
+        let appdata = home.join("AppData").join("Roaming");
+        let custom = home.join("custom");
+        assert_eq!(cli_config_dir(home, None, None), unix);
+        assert_eq!(cli_config_dir(home, Some(custom.clone()), None), custom);
+        assert_eq!(
+            cli_config_dir(home, None, Some(appdata.clone())),
+            appdata.join("Anthropic")
+        );
+        fs::create_dir_all(&unix).unwrap();
+        assert_eq!(cli_config_dir(home, None, Some(appdata.clone())), unix);
+        fs::create_dir_all(appdata.join("Anthropic")).unwrap();
+        assert_eq!(
+            cli_config_dir(home, None, Some(appdata.clone())),
+            appdata.join("Anthropic")
+        );
     }
 
     #[test]

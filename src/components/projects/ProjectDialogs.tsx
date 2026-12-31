@@ -24,6 +24,8 @@ export function ProjectContextMenu({
   addTargets,
   onAddTo,
   removeLabel = "Remove project",
+  removeDanger = true,
+  zIndex,
 }: {
   x: number;
   y: number;
@@ -42,12 +44,15 @@ export function ProjectContextMenu({
   addTargets?: { path: string; name: string }[];
   onAddTo?: (groupPath: string) => void;
   removeLabel?: string;
+  removeDanger?: boolean;
+  /** Raises the menu over a dialog. Escape then closes only the menu. */
+  zIndex?: number;
 }) {
   const hasActions = Boolean(onNewChat || onCaptain || onFavorite || onSettings);
   const hasPlace = Boolean(onReveal || onLocate || path);
   const hasOrganize = Boolean(onGroup || (addTargets && addTargets.length > 0));
   return (
-    <AnchoredMenu x={x} y={y} label={name}>
+    <AnchoredMenu x={x} y={y} label={name} zIndex={zIndex} escapeLayer={zIndex != null}>
       {onNewChat ? <MenuItem onClick={onNewChat}>New chat</MenuItem> : null}
       {onCaptain ? <MenuItem onClick={onCaptain}>Captain</MenuItem> : null}
       {onFavorite ? <MenuItem onClick={onFavorite}>{favorite ? "Unfavorite" : "Favorite"}</MenuItem> : null}
@@ -77,7 +82,7 @@ export function ProjectContextMenu({
         </MenuSubmenu>
       ) : null}
       {hasActions || hasPlace || hasOrganize ? <MenuSeparator /> : null}
-      <MenuItem danger onClick={onDelete}>
+      <MenuItem danger={removeDanger} onClick={onDelete}>
         {removeLabel}
       </MenuItem>
     </AnchoredMenu>
@@ -90,9 +95,11 @@ export function DeleteProjectDialog({
   name,
   path,
   appManaged,
+  zClass = "z-50",
   onCancel,
   onConfirm,
 }: {
+  zClass?: string;
   name: string;
   path: string;
   appManaged: boolean;
@@ -119,7 +126,7 @@ export function DeleteProjectDialog({
   const [mode, setMode] = useState<ProjectDeleteMode | null>(null);
   const chosen = mode === "worktrees" && !hasWorktrees ? null : mode;
   return (
-    <Dialog label={`Remove ${name}`} onClose={onCancel} width="sm" zClass="z-50">
+    <Dialog label={`Remove ${name}`} onClose={onCancel} width="sm" zClass={zClass}>
       <div
         onKeyDown={(ev) => {
           if (ev.key === "Enter" && chosen) onConfirm(chosen);
@@ -218,9 +225,11 @@ function locateError(err: unknown): string {
 export function LocateFolderDialog({
   name,
   path,
+  zClass = "z-50",
   onCancel,
   onConfirm,
 }: {
+  zClass?: string;
   name: string;
   path: string;
   onCancel: () => void;
@@ -249,7 +258,7 @@ export function LocateFolderDialog({
   }
 
   return (
-    <Dialog label={`Locate ${name}`} onClose={busy ? undefined : onCancel} width="md" zClass="z-50">
+    <Dialog label={`Locate ${name}`} onClose={busy ? undefined : onCancel} width="md" zClass={zClass}>
       <div
         onKeyDown={(ev) => {
           if (ev.key === "Enter" && chosen && !busy) void confirm();

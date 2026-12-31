@@ -44,7 +44,7 @@ import { bumpFileRefresh, fileStructureFiles, fileStructureSignature, publishFil
 import { attachmentPathsFromDrop, imagesForChat } from "../lib/image";
 import { isSameProject } from "../lib/all-projects";
 import { githubLink } from "../lib/github-link";
-import { overlayCoversChat } from "../lib/overlay";
+import { refuseLeavingOverlay } from "../lib/overlay";
 
 import {
   blurBrowser,
@@ -176,7 +176,7 @@ function stripToStored(items: TabItem[], homes: Record<string, string>): StoredT
 export function MainView() {
   const { setFlash } = useApp();
   const [workspace, setWorkspace] = useState(loadWorkspace);
-  const { runtime, model, setModel, effort, setEffort, contextWindow, setContextWindow, reloadRuntime } = useRuntime();
+  const { runtime, model, setModel, effort, setEffort, contextWindow, setContextWindow, reloadRuntime, recheckRuntime } = useRuntime();
   const [permission, setPermission] = useState<PermissionMode>(() => parsePermissionMode(loadPermission()));
   const {
     speechModelId,
@@ -1375,8 +1375,8 @@ export function MainView() {
 
   useCloseActiveTab(
     {
-      tabBarHidden: overlayCoversChat(overlay),
       settingsOpen: showSettings,
+      serversOpen: showServers,
       pullFocused: pulls.focused,
       pullActiveId: pulls.activeId,
       browserFocused: browser.focused,
@@ -1387,6 +1387,9 @@ export function MainView() {
     },
     (target) => {
       if (target.kind === "settings") closeSettings();
+      else if (target.kind === "servers") {
+        if (!refuseLeavingOverlay()) closeServers();
+      }
       else if (target.kind === "pull") closePullTab(target.id);
       else if (target.kind === "browser") closeBrowserTab(target.id);
       else if (target.kind === "file") closeFileTab(target.path);
@@ -1810,6 +1813,7 @@ export function MainView() {
     reauthMcpServer,
     recents,
     reloadRuntime,
+    recheckRuntime,
     remoteWorkspace,
     cloudConnecting: cloudSendWaiting(Boolean(workspace), remoteKnown, remoteWorkspace, linkReady),
     archiveChat,

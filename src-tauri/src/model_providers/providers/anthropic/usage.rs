@@ -9,6 +9,8 @@ use super::auth::{
 use super::cli::home_dir;
 use super::PROVIDER_ANTHROPIC;
 
+pub(super) mod live;
+
 fn account_usage_cache_key() -> &'static str {
     PROVIDER_ANTHROPIC
 }
@@ -99,7 +101,11 @@ pub async fn refresh_account_usage(
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<AccountUsage, String> {
     let data_dir = state.data_dir.clone();
-    let usage = account_usage().await;
+    let usage = if live::shared_is_cli(&data_dir) {
+        live::fetch(&data_dir).await
+    } else {
+        account_usage().await
+    };
     store_account_usage(&data_dir, &usage);
     Ok(usage)
 }
@@ -472,13 +478,14 @@ pub async fn account_usage() -> AccountUsage {
 }
 
 /// The CLI login, then every saved Pro account. A snapshot under 15 minutes old is reused.
+/// Chats through Claude Code keep the CLI login's snapshot current.
 pub async fn all_claude_account_usage() -> Vec<AccountUsage> {
     let data_dir = crate::state::app_data_dir();
     let saved = super::accounts::stored_oauth_accounts(&data_dir);
     let home_tokens = home_dir()
         .map(|home| claude_usage_tokens(&home))
         .unwrap_or_default();
-    let mut rows = vec![claude_account_usage_row(&data_dir, "default", None).await];
+    let mut rows = vec![cli_usage_row(&data_dir).await];
     let mut client = None;
     for account in saved {
         if home_tokens.iter().any(|token| token == &account.token) {
@@ -494,7 +501,7 @@ pub async fn all_claude_account_usage() -> Vec<AccountUsage> {
             claude_account_usage_row(
                 &data_dir,
                 &account.id,
-                Some((http, account.token, account.label)),
+                (http, account.token, account.label),
             )
             .await,
         );
@@ -516,12 +523,25 @@ pub fn cached_claude_accounts_usage(data_dir: &Path) -> Vec<AccountUsage> {
     rows
 }
 
+async fn cli_usage_row(data_dir: &Path) -> AccountUsage {
+    if let Some(cached) = live::cached(data_dir) {
+        return cached;
+    }
+    let mut usage = live::fetch(data_dir).await;
+    if !usage.connected {
+        if let Some(previous) = read_claude_account_usage(data_dir, "default").filter(|row| row.connected) {
+            return previous;
+        }
+    }
+    usage.account_id = Some("default".into());
+    usage
+}
+
 /// `fetch` is the token to read when the stored snapshot is missing or old.
-/// `None` reads the CLI login.
 async fn claude_account_usage_row(
     data_dir: &Path,
     account_id: &str,
-    fetch: Option<(&reqwest::Client, String, String)>,
+    (client, token, label): (&reqwest::Client, String, String),
 ) -> AccountUsage {
     // A disconnected snapshot is not kept. The next poll should notice a login
     // that was missing a moment ago, instead of hiding it for the cache window.
@@ -530,16 +550,10 @@ async fn claude_account_usage_row(
     {
         return cached;
     }
-    let mut usage = match fetch {
-        None => read_account_usage(false).await,
-        Some((client, token, label)) => {
-            let (mut usage, status) = usage_from_token(client, &token, label).await;
-            if matches!(status, OauthGet::Unauthorized) {
-                usage.connected = false;
-            }
-            usage
-        }
-    };
+    let (mut usage, status) = usage_from_token(client, &token, label).await;
+    if matches!(status, OauthGet::Unauthorized) {
+        usage.connected = false;
+    }
     if !usage.connected {
         if let Some(previous) = read_claude_account_usage(data_dir, account_id) {
             if previous.connected {

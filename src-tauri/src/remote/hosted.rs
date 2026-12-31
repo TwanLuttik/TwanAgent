@@ -354,6 +354,30 @@ fn remember_hosted_job(id: &str, job: HostedJob) {
     }
 }
 
+/// Follow a machine that moved to another address, including chats that are already open.
+pub(crate) fn retarget_machine(
+    machine: &crate::remote::config::Machine,
+    secret: Option<&str>,
+    token: Option<&str>,
+) {
+    let Some(token) = token else {
+        drop_live_tunnel(&machine.id);
+        return;
+    };
+    if let Ok(mut map) = hosted_jobs().lock() {
+        for job in map.values_mut().filter(|job| job.machine.id == machine.id) {
+            job.machine = machine.clone();
+            job.secret = secret.map(str::to_string);
+            job.token = token.to_string();
+        }
+    }
+    crate::remote::socket::retarget(&crate::remote::socket::Target {
+        machine: machine.clone(),
+        secret: secret.map(str::to_string),
+        token: token.to_string(),
+    });
+}
+
 fn hosted_job(id: &str) -> Option<HostedJob> {
     hosted_jobs().lock().ok().and_then(|map| {
         map.get(id).map(|job| HostedJob {

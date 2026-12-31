@@ -424,6 +424,16 @@ export function saveSidebarWidth(width: number): void {
   localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clampSidebarWidth(width)));
 }
 
+const SETTINGS_SIDEBAR_KEY = "twanagent.settingsSidebarCollapsed";
+
+export function loadSettingsSidebar(): string | null {
+  return localStorage.getItem(SETTINGS_SIDEBAR_KEY);
+}
+
+export function saveSettingsSidebar(value: string): void {
+  localStorage.setItem(SETTINGS_SIDEBAR_KEY, value);
+}
+
 const SIDEBAR_COLLAPSED_KEY = "twanagent.sidebarCollapsed";
 const SIDEBAR_FOCUS_KEY = "twanagent.sidebarFocus";
 const SIDEBAR_CHAT_ORDER_KEY = "twanagent.sidebarChatOrder";
@@ -760,16 +770,16 @@ export function setScreenshotSize(size: ScreenshotSize): void {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_EVENT));
 }
 
-const DESIGN_V2_KEY = "twanagent.designV2";
+const EXPAND_TOOL_CALLS_KEY = "twanagent.expandToolCalls";
 
-/** Choice buttons on a reply that ends in A, B, C. Off until turned on in Appearance. */
-export function loadDesignV2(): boolean {
-  const raw = localStorage.getItem(DESIGN_V2_KEY);
+/** List every tool call in full instead of folding them into a summary. Off until turned on in Appearance. */
+export function loadExpandToolCalls(): boolean {
+  const raw = localStorage.getItem(EXPAND_TOOL_CALLS_KEY);
   return raw === "on" || raw === "1" || raw === "true";
 }
 
-export function setDesignV2(on: boolean): void {
-  localStorage.setItem(DESIGN_V2_KEY, on ? "on" : "off");
+export function setExpandToolCalls(on: boolean): void {
+  localStorage.setItem(EXPAND_TOOL_CALLS_KEY, on ? "on" : "off");
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_EVENT));
 }
 

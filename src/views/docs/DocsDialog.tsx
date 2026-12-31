@@ -113,7 +113,7 @@ function ServerDoc() {
   return (
     <Page
       title="Server"
-      text="The program on a server is separate from this app. Build a new one here, then send it from the Servers screen."
+      text="The program on a server is separate from this app. Build a new one here, then send it from Servers in Settings."
     >
       <Group title="Build a version" text="Open Terminal in the TwanAgent folder and build the server for this Mac.">
         <Command
@@ -136,7 +136,7 @@ function ServerDoc() {
       </Group>
       <Group title="Send it">
         <p className="m-0 px-3.5 py-3 text-[13px] leading-relaxed text-ink">
-          When the build finishes, open Servers, choose the machine, and press Update. That copies the program you just built. If that version is already on the server, Update has nothing new to send.
+          When the build finishes, open Servers in Settings, choose the machine, and press Update. That copies the program you just built. If that version is already on the server, Update has nothing new to send.
         </p>
       </Group>
     </Page>

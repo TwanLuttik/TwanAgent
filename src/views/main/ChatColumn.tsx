@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { DitherBackground } from "../../components/DitherBackground";
 import { McpDock } from "../../components/McpDock";
@@ -14,7 +14,7 @@ import { holdTranscript } from "../../lib/chat-window";
 import { useTurnActivity, useTurnStepAt } from "../../hooks/useLiveTurns";
 import { useChatScroller } from "../../hooks/useChatScroller";
 import { clearTranscriptPreview, useTranscriptPreview } from "../../lib/transcript-open";
-import { composerDockPlace } from "../../lib/composer-dock";
+import { useComposerDock } from "../../hooks/useComposerDock";
 import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage, type RunningTurn } from "../../lib/turn";
 import { providerProfile } from "../../lib/provider";
 import { rememberSplitPane } from "../../lib/split-pane";
@@ -125,7 +125,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const centeredWithoutStream =
     // A captain is an ongoing conversation, so its composer always stays docked.
     !captain && !transcriptPending && showingTranscript && transcriptMessages.length === 0 && !activeRunning && queued.length === 0;
-  const dock = useRef({ id: activeId, centered: centeredWithoutStream, sliding: false });
   const reduceMotion = useReducedMotion();
     return (
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -281,7 +280,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         ) : null}
         <StreamComposerDock
           dockRef={composerDockRef}
-          dock={dock}
           activeId={activeId}
           centeredWithoutStream={centeredWithoutStream}
         >
@@ -336,40 +334,20 @@ function clearClippedAncestorScroll(start: HTMLElement | null) {
  */
 function StreamComposerDock({
   dockRef,
-  dock,
   activeId,
   centeredWithoutStream,
   children,
 }: {
   dockRef: RefObject<HTMLDivElement | null>;
-  dock: RefObject<{ id: string; centered: boolean; sliding: boolean }>;
   activeId: string;
   centeredWithoutStream: boolean;
   children: ReactNode;
 }) {
   const composerCentered = useComposerCentered(centeredWithoutStream);
-  const [placed, setPlaced] = useState(0);
-  if (dock.current.id !== activeId) {
-    // Opening a chat puts the composer in its place immediately. Sliding it
-    // moves the transcript underneath.
-    dock.current = { id: activeId, centered: composerCentered, sliding: false };
-  } else if (dock.current.centered && !composerCentered) {
-    dock.current.sliding = true;
-  }
-  dock.current.centered = composerCentered;
-  const place = composerDockPlace(composerCentered, dock.current.sliding);
-  const docked = place.y == null;
+  useComposerDock(dockRef, composerCentered, { slideId: activeId });
   useLayoutEffect(() => {
-    const el = dockRef.current;
-    if (!el) return;
-    if (docked) {
-      el.style.top = "auto";
-      el.style.bottom = "0px";
-      el.style.transform = "none";
-    }
-    // Centered still uses a translate, so Enter can scroll this clip to chase the caret.
-    clearClippedAncestorScroll(el);
-  }, [dockRef, docked, placed, composerCentered]);
+    clearClippedAncestorScroll(dockRef.current);
+  }, [dockRef, composerCentered]);
   useEffect(() => {
     const el = dockRef.current;
     if (!el) return;
@@ -388,23 +366,11 @@ function StreamComposerDock({
     return () => {
       for (const node of clipped) node.removeEventListener("scroll", fix);
     };
-  }, [dockRef, placed, composerCentered]);
+  }, [dockRef, composerCentered]);
   return (
-    <motion.div
-      ref={dockRef}
-      data-composer-dock=""
-      initial={false}
-      animate={{ top: place.top, bottom: place.bottom, y: place.y ?? 0 }}
-      transition={dock.current.sliding ? { duration: 0.42, ease: [0.22, 1, 0.36, 1] } : { duration: 0 }}
-      onAnimationComplete={() => {
-        if (!dock.current.sliding) return;
-        dock.current.sliding = false;
-        setPlaced((n) => n + 1);
-      }}
-      className="pointer-events-none absolute inset-x-0 z-10"
-    >
+    <div ref={dockRef} data-composer-dock="" className="pointer-events-none absolute inset-x-0 z-10">
       <ComposerDockChrome>{children}</ComposerDockChrome>
-    </motion.div>
+    </div>
   );
 }
 

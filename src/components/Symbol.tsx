@@ -79,6 +79,29 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M12 17v3.6" {...stroke} />
     </>
   ),
+  "settings.usage": (
+    <>
+      <path d="M4 4.4v13.4a2.2 2.2 0 0 0 2.2 2.2H20" {...stroke} />
+      <path d="m8 14.6 3.6-4.2 3 2.6 5-6" {...stroke} />
+    </>
+  ),
+  "settings.limits": (
+    <>
+      <path d="M5.6 18.4a8.6 8.6 0 1 1 12.8 0" {...stroke} />
+      <path d="m12 13.6 3.6-4.2" {...stroke} />
+      <circle cx="12" cy="13.6" r="1.4" fill="currentColor" />
+    </>
+  ),
+  "settings.servers": (
+    <>
+      <rect x="3.8" y="4.2" width="16.4" height="6.4" rx="2" {...stroke} />
+      <rect x="3.8" y="13.4" width="16.4" height="6.4" rx="2" {...stroke} />
+      <g fill="currentColor">
+        <circle cx="7.6" cy="7.4" r="1.15" />
+        <circle cx="7.6" cy="16.6" r="1.15" />
+      </g>
+    </>
+  ),
   "settings.storage": (
     <>
       <ellipse cx="12" cy="6.6" rx="7.4" ry="2.8" {...stroke} />

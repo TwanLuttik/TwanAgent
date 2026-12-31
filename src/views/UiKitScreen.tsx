@@ -584,18 +584,18 @@ function FinishedWorkSamples() {
   return (
     <div className="grid max-w-md gap-3">
       <WorkSample label="Finished turn">
-        <ToolTrail labels={FINISHED_LABELS} details={busyDetails} live={false} designV2 />
+        <ToolTrail labels={FINISHED_LABELS} details={busyDetails} live={false} expanded={false} />
       </WorkSample>
       <WorkSample label="Edits, with lines removed">
         <ToolTrail
           labels={["Edit src/App.tsx", "Read src/main.tsx"]}
           details={[fileChange("src/App.tsx", 12, 4), null]}
           live={false}
-          designV2
+          expanded={false}
         />
       </WorkSample>
       <WorkSample label="One file">
-        <ToolTrail labels={["Read README.md"]} live={false} designV2 />
+        <ToolTrail labels={["Read README.md"]} live={false} expanded={false} />
       </WorkSample>
     </div>
   );
@@ -626,7 +626,7 @@ function RunningActivitySample() {
   const labels = extra === 0 ? RUNNING_TOOL_LABELS : [...RUNNING_TOOL_LABELS, ...INCOMING_TOOLS.slice(0, extra)];
   return (
     <div className="max-w-md rounded-[12px] bg-sidebar px-3 py-3">
-      <ToolTrail labels={labels} live designV2 conversationId={conversationId} />
+      <ToolTrail labels={labels} live expanded={false} conversationId={conversationId} />
       <ActivityStatus label="Waiting for the model" startedAt={startedAt} stepAt={startedAt + 170_000} />
     </div>
   );

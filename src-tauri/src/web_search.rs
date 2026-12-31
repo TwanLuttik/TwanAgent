@@ -458,6 +458,10 @@ pub async fn search(
 ) -> Result<String> {
     let req = resolve_request(arguments).map_err(Error::Other)?;
     let Some(auth) = grok_cli::resolve_auth(data_dir) else {
+        if let Some(bin) = crate::anthropic::code::signed_in().await {
+            emit_scope(app, stream_id, &req);
+            return Ok(format_output(&execute_claude(app, stream_id, &bin, &req, cancel).await?));
+        }
         return Err(Error::Other(
             "Grok isn’t signed in. Run grok login, or add an xAI API key in Settings.".into(),
         ));
@@ -465,6 +469,43 @@ pub async fn search(
     emit_scope(app, stream_id, &req);
     let output = execute(app, stream_id, &auth, &req, cancel).await?;
     Ok(format_output(&output))
+}
+
+async fn execute_claude(
+    app: &AppHandle,
+    stream_id: &str,
+    bin: &std::path::Path,
+    req: &WebSearchRequest,
+    cancel: &AtomicBool,
+) -> Result<WebSearchOutput> {
+    let mut hosts: Vec<String> = Vec::new();
+    crate::anthropic::code::watch_limits(app);
+    let found = crate::anthropic::code::web_search(
+        bin,
+        &req.query,
+        &req.allowed_domains,
+        &req.excluded_domains,
+        cancel,
+        |url| {
+            if let Some(host) = host_of(url) {
+                if hosts.len() < 12 && !hosts.contains(&host) {
+                    emit_host(app, stream_id, &host);
+                    hosts.push(host);
+                }
+            }
+        },
+    )
+    .await?;
+    let mut citations = Vec::new();
+    for (url, title) in &found.sources {
+        push_citation(&mut citations, url, title);
+    }
+    Ok(WebSearchOutput {
+        query: req.query.clone(),
+        answer: found.answer.chars().take(ANSWER_CAP).collect(),
+        citations,
+        allowed_domains: req.allowed_domains.clone(),
+    })
 }
 
 fn emit_scope(app: &AppHandle, stream_id: &str, req: &WebSearchRequest) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/cn";
 import { useDialogMotion, useDialogPop } from "./dialog-motion";
@@ -28,6 +28,34 @@ function coveredByModal(overlay: HTMLElement | null): boolean {
   return false;
 }
 
+const INNER_ESCAPE = "dialog-inner-escape";
+
+/** The handler for this Escape. One nested inside another goes first. */
+function innerEscape(overlay: HTMLElement | null): Element | null {
+  const selector = `[data-${INNER_ESCAPE}]`;
+  const focused = document.activeElement?.closest(selector);
+  let inner = focused && overlay?.contains(focused) ? focused : (overlay?.querySelector(selector) ?? null);
+  for (let deeper = inner?.querySelector(selector); deeper; deeper = deeper.querySelector(selector)) inner = deeper;
+  return inner;
+}
+
+/** While `active`, Escape inside the surrounding dialog calls `onEscape` instead of closing it. */
+export function useInnerEscape(ref: RefObject<HTMLElement | null>, active: boolean, onEscape: () => void) {
+  const latest = useRef(onEscape);
+  latest.current = onEscape;
+  useEffect(() => {
+    const node = ref.current;
+    if (!active || !node) return;
+    const run = () => latest.current();
+    node.setAttribute(`data-${INNER_ESCAPE}`, "");
+    node.addEventListener(INNER_ESCAPE, run);
+    return () => {
+      node.removeAttribute(`data-${INNER_ESCAPE}`);
+      node.removeEventListener(INNER_ESCAPE, run);
+    };
+  }, [ref, active]);
+}
+
 /**
  * Centered modal. Escape and a click on the scrim both call onClose.
  * Large animated shells (docs, folder picker) share dialogPanelClass instead.
@@ -35,6 +63,7 @@ function coveredByModal(overlay: HTMLElement | null): boolean {
 export function Dialog({
   label,
   onClose,
+  onBackdrop,
   children,
   width = "md",
   className = "",
@@ -45,6 +74,8 @@ export function Dialog({
 }: {
   label: string;
   onClose?: () => void;
+  /** Replaces onClose for a click on the scrim. */
+  onBackdrop?: (event: MouseEvent<HTMLDivElement>) => void;
   children: ReactNode;
   width?: keyof typeof widths;
   className?: string;
@@ -74,12 +105,16 @@ export function Dialog({
   useEffect(() => {
     if (!close) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing) return;
       // An open menu, popover, or dialog on top takes this Escape. The dialog closes on the next one.
       if (document.querySelector('[data-escape-layer]:not([aria-hidden="true"])') || coveredByModal(overlayRef.current)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      close?.();
+      // Holding the key must not walk out through every layer.
+      if (event.repeat) return;
+      const inner = innerEscape(overlayRef.current);
+      if (inner) inner.dispatchEvent(new Event(INNER_ESCAPE));
+      else close?.();
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -90,7 +125,12 @@ export function Dialog({
       ref={overlayRef}
       className={cn(dialogOverlayClass, zClass, !shown && "pointer-events-none")}
       inert={!shown}
-      onMouseDown={() => close?.()}
+      onMouseDown={(event) => {
+        // A dialog stacked on this one from inside it bubbles here through React.
+        if (event.target !== event.currentTarget || !close) return;
+        if (onBackdrop) onBackdrop(event);
+        else close();
+      }}
     >
       <div
         ref={panelRef}

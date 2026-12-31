@@ -5,7 +5,6 @@ import { Workspace } from "../../components/Workspace";
 import { BrowserPane } from "./BrowserPane";
 import { afterInput } from "../../lib/after-input";
 import { isSameProject } from "../../lib/all-projects";
-import { overlayCoversChat } from "../../lib/overlay";
 import { holdPaneSelection, paneProjectFollow } from "../../lib/pane-follow";
 import { filePanePending } from "../../lib/pane-sessions";
 import {
@@ -21,7 +20,6 @@ import { peekComposerDraft, publishComposerDraft } from "../../lib/composer-draf
 import { appendSelectionToDraft } from "../../lib/editor-selection";
 import { PANE_DEFAULT, PANE_MAX, PANE_MIN, loadMarkdownOpenMode, loadPaneWidth, saveComposerDraft, savePaneWidth } from "../../lib/prefs";
 import { markPaneResizing, markPaneSliding, requestPaneFit } from "../../lib/terminal-fit";
-import { ServersDialog } from "../../components/ServersDialog";
 import { ProjectSettingsView } from "../ProjectSettingsView";
 import { PullRequestView } from "../PullRequestView";
 import { Symbol } from "../../components/Symbol";
@@ -40,11 +38,9 @@ export function ChatStage() {
     messages,
     openingId,
     allProjectGroups,
-    applyWorkspace,
     closeFileTab,
     closeOverlays,
     closeProjectSettings,
-    closeServers,
     dirtyFiles,
     editor,
     folderOpen,
@@ -83,10 +79,9 @@ export function ChatStage() {
     notePullTitle,
   } = useMain();
   const { openProjectFromSidebar, rememberOpenedProject } = useSidebar();
-  const fullPage = overlayCoversChat(overlay);
   const pullTab = pulls.tabs.find((tab) => tab.id === pulls.activeId) ?? null;
-  const pullOpen = pulls.focused && pullTab != null && !fullPage;
-  const chatHidden = fullPage || pullOpen;
+  const pullOpen = pulls.focused && pullTab != null;
+  const chatHidden = pullOpen;
   // A new chat has no transcript yet. The files pane stays with a real conversation.
   const newChat = !activeId && messages.length === 0 && !openingId;
   const [paneWorkspace, setPaneWorkspace] = useState(workspace);
@@ -194,7 +189,6 @@ export function ChatStage() {
             <Symbol name="sidebar.left" className="size-3.5" />
           </button>
         ) : null}
-        {!fullPage ? (
           <CenterTabs
             editor={editor}
             chats={chatTabs}
@@ -233,9 +227,6 @@ export function ChatStage() {
             onUnsplit={unsplitChat}
             onCloseMenu={() => setTabMenu(null)}
           />
-        ) : (
-          <div className="min-h-11 min-w-0 flex-1 self-stretch" data-tauri-drag-region />
-        )}
         {isWindows() && !paneShown ? <WindowButtons /> : null}
       </div>
       <div
@@ -256,12 +247,6 @@ export function ChatStage() {
               onClose={folderOpen ? undefined : closeProjectSettings}
             />
           ) : null}
-          {overlay.kind === "servers" ? (
-            <ServersDialog
-              onClose={folderOpen ? () => undefined : closeServers}
-              onOpenProject={(path, name) => applyWorkspace(path, "", name, true)}
-            />
-          ) : null}
           {pullTab ? (
             <div className={pullOpen ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
               <PullRequestView
@@ -274,7 +259,7 @@ export function ChatStage() {
               />
             </div>
           ) : null}
-          {/* Chat and the file editor stay mounted under a full-page screen. */}
+          {/* Chat and the file editor stay mounted under a pull request. */}
           <div
             className="flex min-h-0 min-w-0 flex-1 flex-col"
             style={chatHidden ? { display: "none" } : undefined}

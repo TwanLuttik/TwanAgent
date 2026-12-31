@@ -81,6 +81,21 @@ export function providerReadyFor(
   return { ready: true, hint: "" };
 }
 
+/** The empty composer's text while the provider cannot send. */
+export function providerSetupPrompt(modelId: string, goal: "start" | "continue"): string {
+  return `Sign in to ${providerProfile(modelId).agentName} to ${goal}`;
+}
+
+/** Whether a later probe found a provider signed in or out. */
+export function providerReadinessChanged(
+  before: readonly ProviderReadyRow[] | null | undefined,
+  after: readonly ProviderReadyRow[] | null | undefined,
+): boolean {
+  const was = before ?? [];
+  const now = after ?? [];
+  return was.length !== now.length || now.some((row) => was.find((item) => item.id === row.id)?.ready !== row.ready);
+}
+
 export function contextWindowForProvider(modelId: string, windowFromCatalog?: number | null): number | null {
   if (windowFromCatalog && windowFromCatalog > 0) return windowFromCatalog;
   const id = modelId.trim();

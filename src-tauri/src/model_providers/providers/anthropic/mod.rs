@@ -10,6 +10,7 @@ use crate::model_providers::event::{
 pub mod accounts;
 mod auth;
 mod cli;
+pub mod code;
 mod usage;
 
 pub use auth::{
@@ -443,7 +444,7 @@ pub const MESSAGES_URL: &str = twanagent_service::anthropic::MESSAGES_URL;
 pub const MODELS_URL: &str = "https://api.anthropic.com/v1/models";
 pub const ANTHROPIC_VERSION: &str = twanagent_service::anthropic::ANTHROPIC_VERSION;
 pub const SIGN_IN_ERROR: &str =
-    "Claude isn’t set up. Add an Anthropic API key in Settings, or run ant auth login.";
+    "Claude isn’t signed in. Run claude auth login, or add an Anthropic API key in Settings.";
 /// Required next to an OAuth bearer token on the Messages and Models APIs.
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 pub const KEY_REJECTED: &str = twanagent_service::anthropic::KEY_REJECTED;

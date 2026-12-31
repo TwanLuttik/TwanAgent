@@ -16,6 +16,22 @@ export type ClaudeAccountList = {
 
 export const DEFAULT_CLAUDE_ACCOUNT = "default";
 
+/** `console` is billed per token through the API. `subscription` is Claude Code's own login, and chats run through Claude Code. */
+export type ClaudeCliLogin = "none" | "console" | "subscription";
+
+export const CLAUDE_KEYS_URL = "https://platform.claude.com/settings/keys";
+export const CLAUDE_CODE_URL = "https://code.claude.com/docs/en/setup";
+export const CLAUDE_LOGIN = "claude auth login";
+
+/** Claude Code 2.1.41 added `claude auth login`. Older versions sign in when `claude` starts. */
+export function claudeLoginCommand(version: string | null | undefined): string {
+  const parts = (version ?? "").split(".").map((part) => Number.parseInt(part, 10));
+  if (parts.length < 3 || parts.some((part) => !Number.isFinite(part))) return CLAUDE_LOGIN;
+  const least = [2, 1, 41];
+  const differs = least.findIndex((min, index) => parts[index] !== min);
+  return differs === -1 || parts[differs] > least[differs] ? CLAUDE_LOGIN : "claude";
+}
+
 /** The named account in use, or null when Default is selected. */
 export function activeAccountLabel(list: ClaudeAccountList | null | undefined): string | null {
   if (!list || list.active === DEFAULT_CLAUDE_ACCOUNT) return null;

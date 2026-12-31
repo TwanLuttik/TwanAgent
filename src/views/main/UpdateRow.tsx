@@ -110,13 +110,14 @@ export function UpdateNotice() {
 }
 
 /** The installed version. A click asks GitHub again, unless a release is already on screen. */
-export function UpdateCheckButton() {
+export function UpdateCheckButton({ compact = false }: { compact?: boolean }) {
   const { setFlash } = useApp();
   const { update, phase } = useAppUpdate();
   const checking = phase === "checking";
   const installing = phase === "downloading" || phase === "installing" || phase === "ready";
   const version = versionCore(__APP_VERSION_LABEL__);
   if (update || installing) {
+    if (compact) return null;
     return (
       <span className="px-2 text-[12px] text-muted tabular-nums" title={`TwanAgent ${__APP_VERSION_LABEL__}`}>
         {version}
@@ -145,7 +146,7 @@ export function UpdateCheckButton() {
         name="arrow.clockwise"
         className={`size-3.5 shrink-0 ${checking ? "animate-spin motion-reduce:animate-none" : ""}`}
       />
-      {checking ? "Checking…" : version}
+      {compact ? null : checking ? "Checking…" : version}
     </button>
   );
 }

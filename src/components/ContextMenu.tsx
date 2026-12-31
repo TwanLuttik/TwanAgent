@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MODEL_MENU_EASE } from "./composer/menuEase";
 import { menuMotionOrigin, placeMenu } from "../lib/menu-place";
@@ -23,12 +23,16 @@ function shiftY(originY: MenuPos["originY"]) {
   return originY === "bottom" ? 6 : -6;
 }
 
+/** A submenu stacks with the menu it opened from. */
+const MenuLayer = createContext<number | undefined>(undefined);
+
 export function AnchoredMenu({
   x,
   y,
   label,
   className = "",
-  zIndex,
+  zIndex: zIndexProp,
+  escapeLayer = false,
   onMouseEnter,
   onMouseLeave,
   children,
@@ -38,10 +42,14 @@ export function AnchoredMenu({
   label?: string;
   className?: string;
   zIndex?: number;
+  /** The dialog underneath leaves Escape to this menu. The owner closes it. */
+  escapeLayer?: boolean;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
   children: ReactNode;
 }) {
+  const inherited = useContext(MenuLayer);
+  const zIndex = zIndexProp ?? inherited;
   const ref = useRef<HTMLDivElement>(null);
   const alive = useRef(false);
   const [pos, setPos] = useState<MenuPos | null>(null);
@@ -118,6 +126,7 @@ export function AnchoredMenu({
       ref={ref}
       role="menu"
       aria-label={label}
+      data-escape-layer={escapeLayer ? "" : undefined}
       className={`fixed z-50 min-w-[180px] overflow-hidden ${menuPanelClass} ${className}`}
       style={{
         left: pos?.left ?? x,
@@ -130,7 +139,7 @@ export function AnchoredMenu({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
     >
-      {children}
+      <MenuLayer value={zIndex}>{children}</MenuLayer>
     </div>,
     document.body,
   );

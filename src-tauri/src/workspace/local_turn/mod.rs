@@ -353,6 +353,7 @@ pub(crate) fn spawn_local_turn(
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             service_turn::run(&app_for_turn, &data_dir, &workspace, &request, &live_turn)
         }));
+        crate::anthropic::code::end_turn(&live_turn.cancel);
         if let Err(panic) = outcome {
             let text = panic
                 .downcast_ref::<String>()

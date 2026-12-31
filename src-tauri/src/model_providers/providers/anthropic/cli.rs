@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::grok_cli::parse_cli_version;
 use crate::process::WindowlessCommand;
 
-use super::auth::read_claude_account;
+use super::auth::ClaudeCliLogin;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClaudeCliInfo {
@@ -17,6 +17,9 @@ pub struct ClaudeCliInfo {
     pub path: String,
     pub version: Option<String>,
     pub logged_in: bool,
+    /// How chats use this login.
+    #[serde(default)]
+    pub login: ClaudeCliLogin,
     pub email: Option<String>,
     /// A newer release than `version`. Empty when this install is current or the check has not run.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -63,7 +66,12 @@ fn which_in(name: &str, path: &str) -> Option<PathBuf> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let path = text.lines().next()?.trim();
+    // `where` lists npm's extensionless shell script before the `.cmd` Windows can run.
+    let runnable = |line: &&str| {
+        let line = line.trim().to_ascii_lowercase();
+        cfg!(windows) && (line.ends_with(".exe") || line.ends_with(".cmd"))
+    };
+    let path = text.lines().find(runnable).or_else(|| text.lines().next())?.trim();
     if path.is_empty() {
         return None;
     }
@@ -134,15 +142,16 @@ pub fn forget_claude_version() {
 pub fn claude_cli_info() -> ClaudeCliInfo {
     let bin = claude_bin();
     let version = cached_claude_version(bin.as_deref());
-    let account = home_dir().and_then(|home| read_claude_account(&home));
+    let (login, email) = super::code::current_login();
     ClaudeCliInfo {
         installed: bin.is_some(),
         path: bin
             .map(|path| path.display().to_string())
             .unwrap_or_default(),
         version,
-        logged_in: account.as_ref().map(|row| row.0).unwrap_or(false),
-        email: account.and_then(|row| row.1),
+        logged_in: login != ClaudeCliLogin::None,
+        login,
+        email,
         update: String::new(),
     }
 }

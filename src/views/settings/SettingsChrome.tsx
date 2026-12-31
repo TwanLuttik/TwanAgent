@@ -21,7 +21,7 @@ export const detailClass = "mt-px text-[12px] leading-[1.4] text-muted";
 
 const FlatChrome = createContext(false);
 
-/** Pages inside take the open look of the usage dialog. Outside, as in Docs, rows stay in a card. */
+/** Pages inside take the open look of the Settings dialog. Outside, as in Docs, rows stay in a card. */
 export function FlatChromeProvider({ children }: { children: ReactNode }) {
   return <FlatChrome value>{children}</FlatChrome>;
 }

@@ -4,6 +4,7 @@ import {
   accountKindLabel,
   accountTail,
   activeAccountLabel,
+  claudeLoginCommand,
   defaultAccountLabel,
   defaultAccountNote,
   type ClaudeAccountList,
@@ -41,5 +42,10 @@ describe("claude accounts", () => {
     assert.equal(defaultAccountLabel("", true), "Saved key");
     assert.equal(defaultAccountLabel(null, false), "Default");
     assert.equal(defaultAccountNote(false, "ada@example.com"), "CLI login");
+  });
+
+  it("picks the login command this CLI supports", () => {
+    for (const version of ["2.1.41", "2.1.300", "2.2.0", "3.0.0", "", null]) assert.equal(claudeLoginCommand(version), "claude auth login");
+    for (const version of ["2.1.40", "2.0.999", "1.9.999"]) assert.equal(claudeLoginCommand(version), "claude");
   });
 });

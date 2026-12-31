@@ -13,6 +13,8 @@ export {
   isOpenAiModel,
   providerFor,
   providerProfile,
+  providerReadinessChanged,
   providerReadyFor,
+  providerSetupPrompt,
 } from "./model-providers/index.ts";
 export type { CustomModel, ProviderId, ProviderProfile, ProviderReadyRow } from "./model-providers/index.ts";

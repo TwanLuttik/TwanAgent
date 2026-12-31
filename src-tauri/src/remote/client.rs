@@ -366,15 +366,78 @@ fn ssh_endpoint(machine: &Machine) -> Result<(String, String)> {
     Ok(super::config::ssh_login(&user, &host))
 }
 
+/// One connection to a host key that is not saved as trusted. Only `expected` is accepted,
+/// and nothing is written to the app's known hosts.
+pub fn connect_once(
+    machine: &Machine,
+    secret: Option<&str>,
+    expected: &KnownHost,
+) -> Result<Box<dyn SshSession>> {
+    let public_key = probed_public_key(machine, expected)
+        .or_else(|| keyscan_public_key(machine, expected))
+        .ok_or_else(|| Error::Other(format!("could not read the host key for {}", machine.host)))?;
+    let scratch = ScratchDir::new()?;
+    ssh::upsert_openssh_host_key(&scratch.0, &machine.host, machine.port, &expected.key_type, &public_key)?;
+    let known_path = ssh::ensure_openssh_known_hosts(&scratch.0)?;
+    let machine = machine.clone();
+    let secret = secret.map(str::to_string);
+    let expected = expected.clone();
+    let (session, _) = block_on(async move {
+        let auth = ssh::auth_material(&machine, secret.as_deref())?;
+        open_live(&machine, auth, Some(expected), &known_path, &ONCE_OPTIONS).await
+    })?;
+    Ok(session)
+}
+
+/// A fresh connection that lends the host nothing from `~/.ssh/config`.
+const ONCE_OPTIONS: [&str; 3] = ["ForwardAgent=no", "ForwardX11=no", "ControlPath=none"];
+
+/// A private folder that goes away with this value.
+struct ScratchDir(std::path::PathBuf);
+
+impl ScratchDir {
+    fn new() -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("twanagent-ssh-{}", uuid::Uuid::new_v4().simple()));
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The raw key through `ssh` itself, in one connection and the way `~/.ssh/config` routes it.
+/// No login is attempted.
+fn probed_public_key(machine: &Machine, expected: &KnownHost) -> Option<String> {
+    let (user, host) = ssh_endpoint(machine).ok()?;
+    let scratch = ScratchDir::new().ok()?;
+    let path = scratch.0.join("seen");
+    let mut args = ssh_probe_args(&user, &host, machine.port);
+    for arg in &mut args {
+        if arg == "UserKnownHostsFile=/dev/null" {
+            *arg = format!("UserKnownHostsFile={}", ssh::openssh_config_token(&path.display().to_string()));
+        }
+    }
+    std::process::Command::new("ssh")
+        .hide_console_window()
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    ssh::matching_keyscan_key(&text, &expected.fingerprint, &expected.key_type)
+}
+
 async fn connect_live(
     machine: &Machine,
     auth: AuthUse<'_>,
 ) -> Result<(Box<dyn SshSession>, KnownHost)> {
-    let config = Arc::new(client::Config {
-        inactivity_timeout: Some(Duration::from_secs(60)),
-        keepalive_interval: Some(Duration::from_secs(30)),
-        ..client::Config::default()
-    });
     let data_dir = crate::state::app_data_dir();
     let known = ssh::KnownHosts::load(&data_dir);
     let expected = known
@@ -398,6 +461,21 @@ async fn connect_live(
         }
     }
     let known_path = ssh::ensure_openssh_known_hosts(&data_dir)?;
+    open_live(machine, auth, expected, &known_path, &[]).await
+}
+
+async fn open_live(
+    machine: &Machine,
+    auth: AuthUse<'_>,
+    expected: Option<KnownHost>,
+    known_path: &Path,
+    options: &[&str],
+) -> Result<(Box<dyn SshSession>, KnownHost)> {
+    let config = Arc::new(client::Config {
+        inactivity_timeout: Some(Duration::from_secs(60)),
+        keepalive_interval: Some(Duration::from_secs(30)),
+        ..client::Config::default()
+    });
     let (ssh_user, ssh_host) = ssh_endpoint(machine)?;
     let presented_slot = Arc::new(Mutex::new(None));
     let alive = Arc::new(AtomicBool::new(true));
@@ -409,10 +487,11 @@ async fn connect_live(
     // System ssh applies ~/.ssh/config, keys, and ProxyJump. A raw TCP connect does not.
     let mut handle = connect_with_system_ssh(
         config,
-        &known_path,
+        known_path,
         &ssh_user,
         &ssh_host,
         machine.port,
+        options,
         alive.clone(),
         child.clone(),
         handler,
@@ -537,6 +616,37 @@ pub fn pin_openssh_key(data_dir: &Path, machine: &Machine, expected: &KnownHost)
     )
 }
 
+/// Fingerprints of every host key at an address. No login is attempted.
+pub fn scan_host_keys(host: &str, port: u16) -> Vec<KnownHost> {
+    let Ok(host) = super::config::validate_host(host) else {
+        return Vec::new();
+    };
+    if host.starts_with('-') {
+        return Vec::new();
+    }
+    let Ok(output) = std::process::Command::new("ssh-keyscan")
+        .hide_console_window()
+        .args(["-T", "3", "-p", &port.to_string(), "--", &host])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace().skip(1);
+            let key_type = parts.next()?;
+            Some(KnownHost {
+                host: host.clone(),
+                port,
+                key_type: key_type.to_string(),
+                fingerprint: ssh::fingerprint_of_openssh_blob(parts.next()?)?,
+            })
+        })
+        .collect()
+}
+
 /// `ssh -v` does not print the raw key, so the OpenSSH known_hosts line comes from
 /// `ssh-keyscan` only after its fingerprint matches the key we already trust.
 /// ssh-keyscan does not use ProxyJump and does not authenticate.
@@ -560,6 +670,7 @@ async fn connect_with_system_ssh(
     user: &str,
     host: &str,
     port: u16,
+    options: &[&str],
     alive: Arc<AtomicBool>,
     child_slot: Arc<ChildSlot>,
     handler: AcceptHandler,
@@ -567,6 +678,7 @@ async fn connect_with_system_ssh(
     let mut command = tokio::process::Command::new("ssh");
     command.hide_console_window();
     command
+        .args(options.iter().flat_map(|option| ["-o", *option]))
         .args(ssh_transport_args(known_hosts, user, host, port))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

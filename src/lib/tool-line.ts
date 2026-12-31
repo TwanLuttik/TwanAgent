@@ -299,7 +299,7 @@ export function fitSummaryVisible(
 export const LIVE_TOOL_PREVIEW = 3;
 
 /**
- * Design V2 keeps the latest few tool lines while a turn is running, so the
+ * The folded trail keeps the latest few tool lines while a turn is running, so the
  * call in progress stays on screen without the whole trail. Subagent cards stay.
  * Each one opens a chat.
  */

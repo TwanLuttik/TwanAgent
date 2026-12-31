@@ -9,7 +9,7 @@ TwanAgent is a [Tauri](https://tauri.app) 2 app. The interface is React and Type
 - Rust stable (`rustup` toolchain)
 - A C toolchain and the system packages Tauri needs for your OS ([Tauri prerequisites](https://tauri.app/start/prerequisites/))
 - [Grok CLI](https://x.ai/cli) signed in (`grok login`), or an xAI API key in Settings
-- Optional: Claude CLI signed in (`claude login`), or an Anthropic API key in Settings
+- Optional: an Anthropic API key in Settings, or Claude Code signed in with `claude auth login`. Without a key, chats run through the `claude` binary (`src-tauri/src/model_providers/providers/anthropic/code/`). The plan limits it reports feed the Limits page (`anthropic/usage/live.rs`). `cargo test --lib live_claude_code -- --ignored` in `src-tauri` checks that path against your own login.
 
 On Windows, use the `x86_64-pc-windows-msvc` Rust toolchain and Visual Studio 2022
 Build Tools with **Desktop development with C++**, MSVC x64 tools, and the Windows

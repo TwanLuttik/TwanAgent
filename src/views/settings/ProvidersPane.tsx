@@ -1,16 +1,27 @@
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
 import { Symbol } from "../../components/Symbol";
+import { IconButton } from "../../components/ui/button";
 import { Dialog, DialogDescription, DialogTitle } from "../../components/ui/dialog";
-import { USAGE_PROVIDER_COLORS } from "../../lib/usage-report";
-import { accountUsageMeter, type AccountUsage } from "../../lib/account-usage";
-import { useAccountUsage, useClaudeAccountUsages } from "../../lib/account-usage-store";
-import { DEFAULT_CLAUDE_ACCOUNT, type ClaudeAccountList } from "../../lib/claude-accounts";
+import { useProviderAccounts } from "../../hooks/useProviderAccounts";
+import {
+  cliUpdate,
+  offlineHint,
+  providerOverview,
+  usageView,
+  type DetectedCli,
+  type ProviderKey,
+  type ProviderOverview,
+} from "../../lib/provider-overview";
+import { subscribeProviderSetup, takeProviderSetup } from "../../lib/provider-setup";
 import * as api from "../../lib/tauri";
+import type { AccountUsageLookup } from "./AccountRow";
 import { CustomModels } from "./CustomModels";
 import { ClaudeAccounts } from "./ClaudeAccounts";
 import { ProviderAccounts } from "./ProviderAccounts";
-import { Page } from "./SettingsChrome";
+import { ProviderOverviewCard, ProviderTile } from "./ProviderOverview";
+import { Group, Page } from "./SettingsChrome";
+import { Tag } from "./SettingsList";
 
 export type ProviderCardId = "xai" | "anthropic" | "minimax" | "openai" | "deepseek";
 
@@ -18,10 +29,11 @@ export type ProviderCard = {
   id: ProviderCardId;
   /** Absent for a key-only provider. Those cards must not show a CLI row. */
   cli?: "grokCli" | "claudeCli" | "minimaxCli";
+  /** The command that signs the CLI in. */
+  login?: string;
   title: string;
   text: string;
   logo: string;
-  keyLabel: string;
   keyName: string;
   envName: string;
   placeholder: string;
@@ -34,10 +46,10 @@ export const PROVIDER_CARDS: ProviderCard[] = [
   {
     id: "xai",
     cli: "grokCli",
+    login: "grok login",
     title: "Grok",
-    text: "xAI models. A detected CLI is an account, and so is a saved key.",
+    text: "xAI models",
     logo: "logo.grok",
-    keyLabel: "xAI API key",
     keyName: "xAI",
     envName: "XAI_API_KEY",
     placeholder: "xai-…",
@@ -47,10 +59,10 @@ export const PROVIDER_CARDS: ProviderCard[] = [
   {
     id: "anthropic",
     cli: "claudeCli",
+    login: "claude auth login",
     title: "Claude",
-    text: "Anthropic models. A detected CLI is an account, and so is a saved key.",
+    text: "Claude Code login or API key",
     logo: "logo.claude",
-    keyLabel: "Anthropic API key",
     keyName: "Anthropic",
     envName: "ANTHROPIC_API_KEY",
     placeholder: "sk-ant-…",
@@ -60,10 +72,10 @@ export const PROVIDER_CARDS: ProviderCard[] = [
   {
     id: "minimax",
     cli: "minimaxCli",
+    login: "mmx auth login",
     title: "MiniMax",
-    text: "MiniMax models. A detected CLI is an account, and so is a saved key.",
+    text: "CLI login or API key",
     logo: "logo.minimax",
-    keyLabel: "MiniMax API key",
     keyName: "MiniMax",
     envName: "MINIMAX_API_KEY",
     placeholder: "sk-…",
@@ -73,9 +85,8 @@ export const PROVIDER_CARDS: ProviderCard[] = [
   {
     id: "openai",
     title: "OpenAI",
-    text: "OpenAI models. A saved key is an account. Add another for a different login.",
+    text: "Connects with an API key",
     logo: "logo.openai",
-    keyLabel: "OpenAI API key",
     keyName: "OpenAI",
     envName: "OPENAI_API_KEY",
     placeholder: "sk-…",
@@ -85,9 +96,8 @@ export const PROVIDER_CARDS: ProviderCard[] = [
   {
     id: "deepseek",
     title: "DeepSeek",
-    text: "DeepSeek models. A saved key is an account. Add another for a different login.",
+    text: "Connects with an API key",
     logo: "logo.deepseek",
-    keyLabel: "DeepSeek API key",
     keyName: "DeepSeek",
     envName: "DEEPSEEK_API_KEY",
     placeholder: "sk-…",
@@ -95,159 +105,6 @@ export const PROVIDER_CARDS: ProviderCard[] = [
     clear: api.clearDeepSeekKey,
   },
 ];
-
-type CliRow = {
-  installed: boolean;
-  path: string;
-  version: string | null;
-  logged_in: boolean;
-  email: string | null;
-  update?: string;
-};
-
-function cliCanUpdate(cli: CliRow | null): boolean {
-  return Boolean(cli?.installed && cli.update && cli.update !== cli.version);
-}
-
-function providerStatusLine(cli: CliRow | null, key: { saved: boolean; env: boolean } | null): string {
-  if (!cli && !key) return "Checking…";
-  if (cli?.logged_in) {
-    return cli.email ? "Authenticated" : "Authenticated · CLI";
-  }
-  if (key?.saved) return "Authenticated · saved key";
-  if (key?.env) return "Authenticated · environment";
-  if (cli && !cli.installed) return "CLI not found";
-  return "Not signed in";
-}
-
-function signedIn(cli: CliRow | null, key: { saved: boolean; env: boolean } | null): boolean {
-  return Boolean(cli?.logged_in || key?.saved || key?.env);
-}
-
-type AccountItem = {
-  id: string;
-  label: string;
-  active: boolean;
-};
-
-function cliAccountLabel(cli: CliRow): string {
-  if (cli.logged_in && cli.email) return cli.email;
-  return "CLI";
-}
-
-/** Logins nested under a provider. A detected CLI and a saved key are both entries. */
-function accountItems(
-  card: ProviderCard,
-  cli: CliRow | null,
-  key: { saved: boolean; env: boolean } | null,
-  claude: ClaudeAccountList | null,
-): AccountItem[] {
-  const items: AccountItem[] = [];
-  const cliReady = Boolean(cli?.installed && cli.logged_in);
-  if (card.id === "anthropic") {
-    const defaultActive = (claude?.active ?? DEFAULT_CLAUDE_ACCOUNT) === DEFAULT_CLAUDE_ACCOUNT;
-    if (cli?.installed) {
-      items.push({
-        id: DEFAULT_CLAUDE_ACCOUNT,
-        label: cliAccountLabel(cli),
-        active: defaultActive,
-      });
-    }
-    if (key?.saved) {
-      items.push({
-        id: cli?.installed ? "saved-key" : DEFAULT_CLAUDE_ACCOUNT,
-        label: "Saved key",
-        active: !cli?.installed && defaultActive,
-      });
-    } else if (key?.env && !cli?.installed) {
-      items.push({ id: "env", label: "Environment", active: defaultActive });
-    }
-    for (const account of claude?.accounts ?? []) {
-      const label = account.label.trim();
-      if (!label) continue;
-      items.push({ id: account.id, label, active: account.active });
-    }
-    return items;
-  }
-  if (cli?.installed) items.push({ id: "cli", label: cliAccountLabel(cli), active: cliReady });
-  if (key?.saved) items.push({ id: "key", label: "Saved key", active: !cliReady });
-  else if (key?.env) items.push({ id: "env", label: "Environment", active: !cliReady });
-  return items;
-}
-
-/** The same bare, colored mark the usage dialog shows. */
-function CardMark({ card, large = false }: { card: ProviderCard; large?: boolean }) {
-  return (
-    <span
-      className={`flex shrink-0 items-center justify-center ${large ? "size-7" : "size-4"}`}
-      style={{ color: USAGE_PROVIDER_COLORS[card.id] }}
-    >
-      <Symbol name={card.logo} colored className={large ? "size-6" : "size-3.5"} />
-    </span>
-  );
-}
-
-const providerRow = `cursor-pointer [&>*]:transition-colors [&>*]:duration-200 [&:hover>*]:bg-wash motion-reduce:[&>*]:transition-none [&>:first-child]:rounded-l-[8px] [&>:last-child]:rounded-r-[8px]`;
-
-function usageForAccount(
-  provider: ProviderCardId,
-  accountId: string,
-  sources: {
-    xai: AccountUsage | null;
-    anthropic: AccountUsage | null;
-    minimax: AccountUsage | null;
-    openai: AccountUsage | null;
-    claude: AccountUsage[];
-  },
-): AccountUsage | null {
-  if (provider === "xai") return sources.xai;
-  if (provider === "minimax") return sources.minimax;
-  if (provider === "openai") return sources.openai;
-  if (provider !== "anthropic") return null;
-  return (
-    sources.claude.find((row) => row.accountId === accountId) ??
-    (accountId === DEFAULT_CLAUDE_ACCOUNT ? sources.anthropic : null)
-  );
-}
-
-/** A short allowance bar, or the last credit reading when the plan has no window. */
-function AccountUsageMeter({ usage, remaining, color }: { usage: AccountUsage | null; remaining: boolean; color: string }) {
-  const meter = accountUsageMeter(usage, remaining);
-  if (!meter) return null;
-  if (meter.used == null) {
-    return <span className="truncate text-[11px] tabular-nums text-muted">{meter.label}</span>;
-  }
-  const used = Math.round(meter.used);
-  return (
-    <span className="inline-flex min-w-0 items-center gap-1.5" title={meter.label}>
-      <span
-        className="relative h-1.5 w-14 overflow-hidden rounded-full bg-wash"
-        role="meter"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={used}
-        aria-label={meter.label}
-      >
-        <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${used}%`, background: color }} />
-      </span>
-      <span className="shrink-0 text-[11px] tabular-nums text-muted">{meter.label}</span>
-    </span>
-  );
-}
-
-function keyLine(key: { saved: boolean; env: boolean } | null): string {
-  if (!key) return "Checking…";
-  if (key.saved) return "Saved";
-  if (key.env) return "Environment";
-  return "None";
-}
-
-function cliLine(card: ProviderCard, cli: CliRow | null): string {
-  if (!card.cli) return "—";
-  if (!cli) return "Checking…";
-  if (!cli.installed) return "Not found";
-  return cli.version || "Installed";
-}
 
 export function ProvidersPane({
   cards,
@@ -271,8 +128,8 @@ export function ProvidersPane({
   cards: ProviderCard[];
   selectedId: ProviderCardId;
   onSelect: (id: ProviderCardId) => void;
-  statusFor: (card: ProviderCard) => { saved: boolean; env: boolean } | null;
-  cliFor: (card: ProviderCard) => CliRow | null;
+  statusFor: (card: ProviderCard) => ProviderKey | null;
+  cliFor: (card: ProviderCard) => DetectedCli | null;
   draftFor: (card: ProviderCard) => string;
   onDraft: (card: ProviderCard, value: string) => void;
   savingId: ProviderCardId | null;
@@ -286,191 +143,134 @@ export function ProvidersPane({
   onAccountsChange?: () => void;
   onModelsChange?: () => void;
 }) {
-  const [claudeList, setClaudeList] = useState<ClaudeAccountList | null>(null);
   const [open, setOpen] = useState(false);
-  const grokUsage = useAccountUsage("xai").usage;
-  const claudeUsage = useAccountUsage("anthropic").usage;
-  const minimaxUsage = useAccountUsage("minimax").usage;
-  const openaiUsage = useAccountUsage("openai").usage;
-  const claudeLogins = useClaudeAccountUsages().usages;
-  function refreshClaudeAccounts() {
-    void api.claudeAccounts().then(setClaudeList).catch(() => undefined);
-  }
+  const logins = useProviderAccounts();
   useEffect(() => {
-    refreshClaudeAccounts();
-  }, []);
-  const selected = cards.find((card) => card.id === selectedId) ?? cards[0];
-  const due = cards.filter((card) => card.cli && cliCanUpdate(cliFor(card))).length;
+    const take = () => {
+      const id = takeProviderSetup();
+      if (!id) return;
+      onSelect(id);
+      setOpen(true);
+    };
+    take();
+    return subscribeProviderSetup(take);
+  }, [onSelect]);
+  const rows = cards.map((card) => ({
+    card,
+    cli: cliFor(card),
+    overview: providerOverview({
+      provider: card.id,
+      hasCli: Boolean(card.cli),
+      cli: cliFor(card),
+      key: statusFor(card),
+      envName: card.envName,
+      claude: logins.claude,
+      named: logins.named[card.id],
+      usage: logins.usage[card.id] ?? null,
+      claudeUsage: logins.claudeUsage,
+    }),
+  }));
+  const selected = rows.find((row) => row.card.id === selectedId) ?? rows[0];
+  // Rows still being checked stay on top, so the usual ones do not jump between groups.
+  const connected = rows.filter((row) => row.overview.state !== "offline");
+  const offline = rows.filter((row) => row.overview.state === "offline");
+  const ready = rows.filter((row) => row.overview.state === "connected").length;
+  const due = rows.filter((row) => row.card.cli && cliUpdate(row.cli)).length;
   const updatingAll = updatingId === "all";
-  function openCard(card: ProviderCard) {
-    onSelect(card.id);
-    setOpen(true);
+
+  function render({ card, cli, overview }: (typeof rows)[number]) {
+    return (
+      <ProviderOverviewCard
+        key={card.id}
+        id={card.id}
+        title={card.title}
+        logo={card.logo}
+        cli={cli}
+        overview={overview}
+        hint={offlineHint(card.id, card.title, cli, card.login ?? "", overview.accounts.filter((row) => row.kind === "named").length)}
+        loadingUsage={Boolean(logins.loading[card.id])}
+        nowMs={logins.nowMs}
+        updating={updatingId === card.id || updatingAll}
+        updateLocked={updatingId != null}
+        onUpdate={() => onUpdate(card)}
+        onOpen={() => {
+          onSelect(card.id);
+          setOpen(true);
+        }}
+      />
+    );
   }
+
+  const usageFor = (id: ProviderCardId, overview: ProviderOverview): AccountUsageLookup => (accountId) => ({
+    provider: id,
+    view: usageView(id, overview.accounts.find((row) => row.id === accountId)?.usage, logins.nowMs),
+  });
+
   return (
     <Page
       title="Providers"
-      text="A detected CLI and a saved key are accounts. Manage opens the list."
+      text="The accounts your chats run on, and how much of each plan is used."
       action={
-        <Button
-          size="sm"
-          disabled={due === 0 || updatingId != null}
-          title={due === 0 ? "Every CLI is current" : `Update ${due} ${due === 1 ? "CLI" : "CLIs"}`}
-          onClick={onUpdateAll}
-        >
-          {updatingAll ? "Updating…" : "Update all"}
-        </Button>
+        due > 1 || updatingAll ? (
+          <Button size="sm" disabled={updatingId != null} onClick={onUpdateAll}>
+            <Symbol name="arrow.up" className="size-3" />
+            {updatingAll ? "Updating…" : `Update ${due} CLIs`}
+          </Button>
+        ) : undefined
       }
     >
-      <div className="-mx-3 overflow-x-auto">
-        <table className="w-full border-separate border-spacing-0 text-left">
-          <caption className="sr-only">Model providers</caption>
-          <thead>
-            <tr className="text-[11px] text-muted">
-              <th scope="col" className="px-3 pb-1 font-normal">Provider</th>
-              <th scope="col" className="px-3 pb-1 font-normal">Status</th>
-              <th scope="col" className="px-3 pb-1 font-normal">CLI</th>
-              <th scope="col" className="px-3 pb-1 font-normal">Key</th>
-              <th scope="col" className="px-3 pb-1 font-normal">
-                <span className="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {cards.map((card) => {
-              const cli = cliFor(card);
-              const status = statusFor(card);
-              const accounts = accountItems(card, cli, status, card.id === "anthropic" ? claudeList : null);
-              const rawStatus = providerStatusLine(cli, status);
-              const statusText = accounts.length > 0 && rawStatus === "Not signed in" ? "Authenticated" : rawStatus;
-              const ready = accounts.length > 0 || signedIn(cli, status);
-              return (
-                <Fragment key={card.id}>
-                <tr
-                  className={providerRow}
-                  onClick={() => openCard(card)}
-                >
-                  <th scope="row" className="px-3 py-3 font-medium">
-                    <span className="flex items-center gap-2">
-                      <CardMark card={card} />
-                      <span className="truncate text-[13px] text-ink">{card.title}</span>
-                    </span>
-                  </th>
-                  <td className={`px-3 py-2.5 text-[12px] ${ready ? "text-ok" : "text-muted"}`}>{statusText}</td>
-                  <td className="px-3 py-2.5 text-[12px] text-muted">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className={cli && card.cli && !cli.installed ? "text-err" : undefined}>{cliLine(card, cli)}</span>
-                      {cliCanUpdate(cli) ? (
-                        <button
-                          type="button"
-                          disabled={updatingId != null}
-                          title={`Install ${cli?.update}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onUpdate(card);
-                          }}
-                          className="inline-flex items-center gap-0.5 rounded-full bg-ok/15 px-1.5 py-0.5 text-[11px] font-medium text-ok hover:bg-ok/25 disabled:opacity-60"
-                        >
-                          <Symbol name="arrow.up" className={`size-2.5 ${updatingId === card.id || updatingAll ? "animate-pulse" : ""}`} />
-                          {cli?.update}
-                        </button>
-                      ) : null}
-                    </span>
-                  </td>
-                  <td className={`px-3 py-2.5 text-[12px] ${status?.saved || status?.env ? "text-ink" : "text-muted"}`}>
-                    {keyLine(status)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right">
-                    <Button
-                      variant="toolbar"
-                      aria-label={`Manage ${card.title}`}
-                      className="text-muted hover:text-ink"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openCard(card);
-                      }}
-                    >
-                      Manage
-                      <Symbol name="chevron.right" className="size-3" />
-                    </Button>
-                  </td>
-                </tr>
-                {accounts.map((account) => (
-                  <tr
-                    key={account.id}
-                    className={providerRow}
-                    onClick={() => openCard(card)}
-                  >
-                    <th scope="row" className="max-w-64 py-1.5 pr-3 pl-9 font-normal">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className={`size-1 shrink-0 rounded-full ${account.active ? "bg-ok" : "bg-muted/50"}`} />
-                        <span className="truncate text-[12px] text-ink/80" title={account.label}>
-                          {account.label}
-                        </span>
-                      </span>
-                    </th>
-                    <td className="px-3 py-1.5">
-                      <span className="flex min-w-0 items-center gap-2">
-                        {accounts.length > 1 && account.active ? (
-                          <span className="shrink-0 text-[12px] text-ok">In use</span>
-                        ) : null}
-                        {account.active || accounts.length === 1 ? (
-                          <AccountUsageMeter
-                            usage={usageForAccount(card.id, account.id, {
-                              xai: grokUsage,
-                              anthropic: claudeUsage,
-                              minimax: minimaxUsage,
-                              openai: openaiUsage,
-                              claude: claudeLogins,
-                            })}
-                            remaining={card.id === "minimax"}
-                            color={USAGE_PROVIDER_COLORS[card.id]}
-                          />
-                        ) : null}
-                      </span>
-                    </td>
-                    <td />
-                    <td />
-                    <td />
-                  </tr>
-                ))}
-                </Fragment>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      {connected.length > 0 ? (
+        <Group title="Connected" note={ready ? `${ready} of ${rows.length}` : undefined}>
+          <ul className="m-0 grid list-none grid-cols-[minmax(0,1fr)] gap-2 p-0">{connected.map(render)}</ul>
+        </Group>
+      ) : null}
+      {offline.length > 0 ? (
+        <Group title="Not connected">
+          <ul className="m-0 grid list-none grid-cols-[minmax(0,1fr)] p-0">{offline.map(render)}</ul>
+        </Group>
+      ) : null}
       {open && selected ? (
         <Dialog
-          label={`Manage ${selected.title}`}
+          label={`Manage ${selected.card.title}`}
           onClose={() => setOpen(false)}
           width="lg"
           className="max-h-[min(720px,calc(100%-3rem))] overflow-y-auto p-6"
         >
           <div className="mb-6 flex items-center gap-3">
-            <CardMark card={selected} large />
-            <div className="min-w-0">
-              <DialogTitle>{selected.title}</DialogTitle>
-              <DialogDescription>{selected.text}</DialogDescription>
+            <ProviderTile id={selected.card.id} logo={selected.card.logo} large />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <DialogTitle>{selected.card.title}</DialogTitle>
+                {selected.overview.state === "connected" ? <Tag tone="ok">Connected</Tag> : null}
+                {selected.overview.state === "offline" ? <Tag>Not connected</Tag> : null}
+              </div>
+              <DialogDescription>{selected.card.text}</DialogDescription>
             </div>
+            <IconButton tone="flat" label="Close" className="-mt-1 -mr-1.5 self-start" onClick={() => setOpen(false)}>
+              <Symbol name="xmark" className="size-3" />
+            </IconButton>
           </div>
-          <div className="grid gap-5">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
             <ProviderDetail
-              card={selected}
-              cli={cliFor(selected)}
-              status={statusFor(selected)}
-              draft={draftFor(selected)}
-              onDraft={(value) => onDraft(selected, value)}
-              saving={savingId === selected.id}
-              updating={updatingId === selected.id || updatingAll}
+              card={selected.card}
+              cli={selected.cli}
+              status={statusFor(selected.card)}
+              usageFor={usageFor(selected.card.id, selected.overview)}
+              draft={draftFor(selected.card)}
+              onDraft={(value) => onDraft(selected.card, value)}
+              saving={savingId === selected.card.id}
+              updating={updatingId === selected.card.id || updatingAll}
               revealed={revealed}
               onToggleReveal={onToggleReveal}
-              onUpdate={() => onUpdate(selected)}
-              onClear={() => onClear(selected)}
-              onSave={() => onSave(selected)}
-              onClaudeAccount={() => refreshClaudeAccounts()}
-              onAccountsChange={onAccountsChange}
+              onUpdate={() => onUpdate(selected.card)}
+              onClear={() => onClear(selected.card)}
+              onSave={() => onSave(selected.card)}
+              onAccountsChange={() => {
+                logins.changed(selected.card.id);
+                onAccountsChange?.();
+              }}
             />
-            <CustomModels key={selected.id} provider={selected.id} title={selected.title} onChange={onModelsChange} />
+            <CustomModels key={selected.card.id} provider={selected.card.id} title={selected.card.title} onChange={onModelsChange} />
           </div>
         </Dialog>
       ) : null}
@@ -482,6 +282,7 @@ function ProviderDetail({
   card,
   cli,
   status,
+  usageFor,
   draft,
   onDraft,
   saving,
@@ -491,12 +292,12 @@ function ProviderDetail({
   onUpdate,
   onClear,
   onSave,
-  onClaudeAccount,
   onAccountsChange,
 }: {
   card: ProviderCard;
-  cli: CliRow | null;
-  status: { saved: boolean; env: boolean } | null;
+  cli: DetectedCli | null;
+  status: ProviderKey | null;
+  usageFor: AccountUsageLookup;
   draft: string;
   onDraft: (value: string) => void;
   saving: boolean;
@@ -506,12 +307,17 @@ function ProviderDetail({
   onUpdate: () => void;
   onClear: () => void;
   onSave: () => void;
-  onClaudeAccount: (label: string | null) => void;
   onAccountsChange?: () => void;
 }) {
-  const key = {
-    saved: Boolean(status?.saved),
-    env: Boolean(status?.env) && !status?.saved,
+  const shared = {
+    loginCommand: card.login,
+    usageFor,
+    revealed,
+    onToggleReveal,
+    updating,
+    onUpdate,
+    savedKey: Boolean(status?.saved),
+    envKey: Boolean(status?.env) && !status?.saved,
     envName: card.envName,
     placeholder: card.placeholder,
     draft,
@@ -519,45 +325,11 @@ function ProviderDetail({
     saving,
     onSave,
     onClear,
+    onChange: onAccountsChange,
   };
   return card.id === "anthropic" ? (
-    <ClaudeAccounts
-      cli={cli}
-      revealed={revealed}
-      onToggleReveal={onToggleReveal}
-      updating={updating}
-      onUpdate={onUpdate}
-      savedKey={key.saved}
-      envKey={key.env}
-      envName={key.envName}
-      placeholder={key.placeholder}
-      draft={key.draft}
-      onDraft={key.onDraft}
-      saving={key.saving}
-      onSave={key.onSave}
-      onClear={key.onClear}
-      onActiveLabel={onClaudeAccount}
-      onChange={onAccountsChange}
-    />
+    <ClaudeAccounts {...shared} cli={cli} />
   ) : (
-    <ProviderAccounts
-      provider={card.id}
-      title={card.title}
-      cli={card.cli ? cli : null}
-      revealed={revealed}
-      onToggleReveal={onToggleReveal}
-      updating={updating}
-      onUpdate={onUpdate}
-      placeholder={key.placeholder}
-      savedKey={key.saved}
-      envKey={key.env}
-      envName={key.envName}
-      draft={key.draft}
-      onDraft={key.onDraft}
-      saving={key.saving}
-      onSave={key.onSave}
-      onClear={key.onClear}
-      onChange={onAccountsChange}
-    />
+    <ProviderAccounts {...shared} provider={card.id} title={card.title} cli={card.cli ? cli : null} />
   );
 }

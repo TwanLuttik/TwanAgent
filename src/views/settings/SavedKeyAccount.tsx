@@ -1,7 +1,10 @@
-import { useState } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "../../components/Button";
 import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui/dialog";
 import { Field, Input } from "../../components/ui/field";
+import { AccountRow, UseAccountButton, type RowUsage } from "./AccountRow";
+import { flatFieldClass } from "./SettingsChrome";
+import { thisComputer } from "./SettingsList";
 
 /** A saved API key, shown as one account. An environment variable is the same row, read-only. */
 export function SavedKeyAccount({
@@ -14,6 +17,13 @@ export function SavedKeyAccount({
   saving,
   onSave,
   onClear,
+  offer = false,
+  offerDetail = "Chats use this key by default.",
+  offerNote,
+  active = false,
+  busy = false,
+  usage,
+  onUse,
 }: {
   saved: boolean;
   env?: boolean;
@@ -24,22 +34,63 @@ export function SavedKeyAccount({
   saving: boolean;
   onSave: () => void;
   onClear: () => void;
+  /** Ask for a key in place. A provider without any default login cannot be used. */
+  offer?: boolean;
+  offerDetail?: string;
+  /** Shown under the field, such as where to get a key. */
+  offerNote?: ReactNode;
+  active?: boolean;
+  busy?: boolean;
+  usage?: RowUsage;
+  onUse?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  if (!saved && !env) return null;
+  if (!saved && !env) {
+    if (!offer) return null;
+    const submit = (event: FormEvent) => {
+      event.preventDefault();
+      if (draft.trim() && !saving) onSave();
+    };
+    return (
+      <AccountRow kind="key" title="API key" detail={offerDetail}>
+        <form className="flex items-center gap-2" onSubmit={submit}>
+          <input
+            type="password"
+            value={draft}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={placeholder}
+            aria-label="API key"
+            onChange={(event) => onDraft(event.target.value)}
+            className={`${flatFieldClass} min-w-0 flex-1 placeholder:text-muted`}
+          />
+          <Button type="submit" variant="primary" disabled={saving || !draft.trim()}>
+            {saving ? "Saving…" : "Save key"}
+          </Button>
+        </form>
+        {offerNote ? <div className="mt-2 text-[12px] leading-relaxed text-muted">{offerNote}</div> : null}
+      </AccountRow>
+    );
+  }
   return (
     <>
-      <div className="flex items-center gap-3 px-3.5 py-2.5">
-        <button
-          type="button"
-          className="min-w-0 flex-1 text-left disabled:cursor-default"
-          disabled={!saved}
-          onClick={() => setOpen(true)}
-        >
-          <p className="m-0 truncate text-[13px] text-ink">{saved ? "Saved key" : "Environment"}</p>
-          <p className="m-0 truncate text-[12px] text-muted">{saved ? "API key" : envName}</p>
-        </button>
-      </div>
+      <AccountRow
+        kind={saved ? "key" : "env"}
+        title={saved ? "Saved API key" : "Environment key"}
+        detail={saved ? `Stored on ${thisComputer()}` : envName}
+        active={active}
+        usage={usage}
+        actions={
+          <>
+            {onUse ? <UseAccountButton busy={busy} onUse={onUse} /> : null}
+            {saved ? (
+              <Button size="sm" disabled={saving} onClick={() => setOpen(true)}>
+                Edit
+              </Button>
+            ) : null}
+          </>
+        }
+      />
       {open ? (
         <Dialog label="Saved key" onClose={() => { if (!saving) setOpen(false); }} width="sm">
           <DialogTitle>Saved key</DialogTitle>

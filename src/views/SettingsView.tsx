@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import { Button } from "../components/Button";
+import type { SettingsTab } from "../lib/settings-nav";
 import { formatBytes } from "../lib/usage";
-import { folderName } from "../lib/core";
 import { parsePermissionMode, type PermissionMode } from "../lib/permission";
 import * as api from "../lib/tauri";
 import {
   setProviderCli,
   setProviderDb,
-  setProviderFolders,
   setProviderKeyStatus,
   startProviderStatusCached,
   useProviderStatus,
@@ -23,17 +22,6 @@ import { PermissionsPane } from "./settings/PermissionsPane";
 import { McpPane } from "./settings/McpPane";
 import { ProjectsPane } from "./settings/ProjectsPane";
 
-export type SettingsTab = "appearance" | "providers" | "voice" | "storage" | "permissions" | "mcp" | "projects";
-
-export const SETTINGS_TABS: { id: SettingsTab; label: string; icon: string; group: string }[] = [
-  { id: "appearance", label: "Appearance", icon: "settings.appearance", group: "General" },
-  { id: "providers", label: "Providers", icon: "settings.providers", group: "Models" },
-  { id: "voice", label: "Voice", icon: "settings.voice", group: "Models" },
-  { id: "projects", label: "Projects", icon: "settings.projects", group: "System" },
-  { id: "permissions", label: "Permissions", icon: "settings.permissions", group: "System" },
-  { id: "mcp", label: "MCP", icon: "settings.mcp", group: "System" },
-  { id: "storage", label: "Storage", icon: "settings.storage", group: "System" },
-];
 
 export function SettingsView({
   tab: tabProp,
@@ -78,8 +66,6 @@ export function SettingsView({
   const [resettingDb, setResettingDb] = useState(false);
   const [openingDb, setOpeningDb] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const folders = providerStatus.folders;
-  const [addingFolder, setAddingFolder] = useState(false);
   const [permissionLocal, setPermissionLocal] = useState<PermissionMode>(() => parsePermissionMode(permissionProp));
   const permission = permissionProp ?? permissionLocal;
   const tab: SettingsTab = tabProp ?? "providers";
@@ -286,33 +272,9 @@ export function SettingsView({
           {tab === "permissions" && (
             <PermissionsPane
               mode={permission}
-              folders={folders}
-              adding={addingFolder}
               onMode={(id) => {
                 if (onPermission) onPermission(id);
                 else setPermissionLocal(id);
-              }}
-              onAdd={() => {
-                setAddingFolder(true);
-                void api
-                  .pickDir()
-                  .then(async (path) => {
-                    if (!path) return;
-                    const opened = await api.openFolder(path);
-                    setProviderFolders(folders.includes(opened) ? folders : [...folders, opened].sort());
-                    setFlash({ kind: "ok", text: `Allowed ${folderName(opened)}. macOS will not ask for this folder again.` });
-                  })
-                  .catch((e) => setFlash({ kind: "err", text: String(e) }))
-                  .finally(() => setAddingFolder(false));
-              }}
-              onRemove={(path) => {
-                void api
-                  .forgetWorkspace(path)
-                  .then(() => {
-                    setProviderFolders(folders.filter((row) => row !== path));
-                    setFlash({ kind: "ok", text: `Removed access to ${folderName(path)}.` });
-                  })
-                  .catch((e) => setFlash({ kind: "err", text: String(e) }));
               }}
             />
           )}

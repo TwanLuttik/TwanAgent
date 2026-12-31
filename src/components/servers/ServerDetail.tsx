@@ -1,35 +1,46 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button } from "../Button";
-import { searchFieldClass } from "../ui/styles";
-import { Symbol } from "../Symbol";
+import { useGuardedEdit, type ReportEdit } from "../../hooks/useServersGuard";
+import { cn } from "../../lib/cn";
 import { formatTokenCount } from "../../lib/context";
+import { sparkSeries } from "../../lib/host-stats";
 import type { DetectedMcpServer } from "../../lib/mcp";
+import { hostLabel, loginLabel, machineKind } from "../../lib/server-add";
 import type { AgentServer, ServerCli, ServerHost, ServerProject, ServerProviderKeys, ServerStorage } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
-import { sparkSeries } from "../../lib/host-stats";
 import { formatBytes, formatUsd, rangeStartMs, serverUsage, type UsageEvent, type UsageRange } from "../../lib/usage";
-import { PROVIDERS, newerVersion, versionLabel, type LocalKeys, type ProviderId } from "./ConnectSteps";
-import { HostMeters, reachOf, type InstallView } from "./ServerRow";
+import { GridLoader } from "../GridLoader";
+import { Symbol } from "../Symbol";
+import { Button, IconButton, searchFieldClass, Segmented } from "../ui";
+import { useInnerEscape } from "../ui/dialog";
+import {
+  Card,
+  CopyBar,
+  Item,
+  keyHere,
+  Line,
+  newerVersion,
+  Notice,
+  PROVIDERS,
+  ProviderMark,
+  rowPress,
+  Section,
+  Status,
+  surface,
+  Tag,
+  ThisComputer,
+  thisComputer,
+  Tile,
+  toneText,
+  versionLabel,
+  type CopyProgress,
+  type LocalKeys,
+  type ProviderId,
+} from "./ServerChrome";
+import { HostMeters, HostMetersSkeleton, reachOf, ServerTile, type InstallView } from "./ServerRow";
+import { McpLoginSelect } from "./ServerSetupFlow";
+import { HeaderBack, InHeader } from "./ServersHeader";
 
-export type { InstallView } from "./ServerRow";
-export { ServerRow } from "./ServerRow";
-
-export type CopyProgress = { phase: string; sent: number; total: number };
-
-function StatusDot({ online, title }: { online: boolean | null; title: string }) {
-  return (
-    <span
-      className={`size-2 shrink-0 rounded-full ${online == null ? "bg-muted" : online ? "bg-ok" : "bg-err"}`}
-      title={title}
-    />
-  );
-}
-
-function placeOf(host: string): string | null {
-  if (host.endsWith("@orb")) return "OrbStack";
-  if (host.startsWith("100.")) return "Tailscale";
-  return null;
-}
+type Tab = "overview" | "tools" | "connection";
 
 function addedOn(iso: string | undefined): string {
   if (!iso) return "Not recorded";
@@ -43,175 +54,107 @@ function addedOn(iso: string | undefined): string {
   });
 }
 
-function savedLocally(keys: LocalKeys, id: ProviderId): boolean {
-  const status = keys[id];
-  return Boolean(status?.saved || status?.env);
-}
-
 function rangePhrase(range: UsageRange): string {
   if (range === "24h") return "the last 24 hours";
   return `the last ${range} days`;
 }
 
-/** Keys that exist on this Mac but were never sent, plus a missing git install. */
-function setupHint(keys: ServerProviderKeys | null, localKeys: LocalKeys, git: boolean | "checking"): string {
-  const parts: string[] = [];
-  if (keys) {
-    const waiting = PROVIDERS.filter((provider) => savedLocally(localKeys, provider.id) && !keys[provider.id]).map(
-      (provider) => provider.label,
-    );
-    if (waiting.length === 1) parts.push(`${waiting[0]} is on this Mac, not on this server.`);
-    else if (waiting.length === 2) parts.push(`${waiting[0]} and ${waiting[1]} are on this Mac, not on this server.`);
-    else if (waiting.length > 2) {
-      parts.push(`${waiting.slice(0, -1).join(", ")}, and ${waiting[waiting.length - 1]} are on this Mac, not on this server.`);
-    }
-  }
-  if (git === false) parts.push("Git is not installed.");
-  return parts.join(" ");
-}
-
-function Panel({ children, className = "", scroll = false }: { children: ReactNode; className?: string; scroll?: boolean }) {
-  return (
-    <div
-      className={`divide-y divide-line/50 rounded-xl border border-line/45 bg-panel ${
-        scroll ? "max-h-80 overflow-y-auto" : "overflow-hidden"
-      } ${className}`}
-    >
-      {children}
-    </div>
-  );
-}
-
-function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="grid gap-1.5">
-      <div className="flex items-center justify-between gap-3 px-0.5">
-        <h3 className="m-0 text-[11px] font-semibold tracking-[0.08em] text-muted uppercase">{title}</h3>
-        {aside}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function Chip({ children, tone = "muted" }: { children: ReactNode; tone?: "ok" | "warn" | "muted" }) {
-  const color = tone === "ok" ? "text-ok" : tone === "warn" ? "text-warn" : "text-muted";
-  return (
-    <span className={`inline-flex items-center gap-1 rounded-full bg-inset px-2 py-0.5 text-[11px] ${color}`}>{children}</span>
-  );
-}
-
-function Banner({
-  tone,
-  title,
-  text,
-  action,
-}: {
-  tone: "accent" | "warn" | "err";
-  title: string;
-  text: string;
-  action?: ReactNode;
-}) {
-  const wash = tone === "err" ? "bg-err/10" : tone === "warn" ? "bg-warn/10" : "bg-accent/10";
-  return (
-    <div className={`flex items-center gap-3 border-t border-line/40 px-3.5 py-2.5 ${wash}`}>
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-ink">{title}</div>
-        <div className="text-[12px] leading-relaxed text-muted">{text}</div>
-      </div>
-      {action}
-    </div>
-  );
-}
-
-function CopyBar({ progress }: { progress: CopyProgress | null }) {
-  const total = progress?.total ?? 0;
-  const sent = progress?.sent ?? 0;
-  const ratio = total > 0 ? Math.min(1, sent / total) : progress?.phase === "installing" ? 1 : 0;
-  const label =
-    progress?.phase === "installing"
-      ? "Installing"
-      : progress?.phase === "reading"
-        ? "Reading the program"
-        : total > 0
-          ? `Copying ${formatBytes(sent)} of ${formatBytes(total)}`
-          : "Copying";
-  return (
-    <div className="grid gap-1.5">
-      <div className="flex items-center justify-between text-[12px] text-muted">
-        <span>{label}</span>
-        <span>{total > 0 ? `${Math.round(ratio * 100)}%` : ""}</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-ink/10" role="progressbar" aria-valuenow={Math.round(ratio * 100)} aria-valuemin={0} aria-valuemax={100}>
-        <div className="h-full rounded-full bg-accent transition-[width] duration-150" style={{ width: `${Math.round(ratio * 100)}%` }} />
-      </div>
-    </div>
-  );
+function listOf(labels: string[]): string {
+  if (labels.length <= 2) return labels.join(" and ");
+  return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
 }
 
 function ServerName({
   name,
   disabled,
+  guard,
   onRename,
 }: {
   name: string;
   disabled: boolean;
+  guard: ReportEdit;
   onRename: (name: string) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(name);
-  const skip = useRef(false);
+  const [editing, setEditing] = useState(false);
+  // Set while the dialog asks whether to drop the draft. Losing focus then saves nothing.
+  const parked = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => setDraft(name), [name]);
+  const next = draft.trim();
+  function discard() {
+    parked.current = true;
+    setDraft(name);
+    setEditing(false);
+    input.current?.blur();
+    parked.current = false;
+  }
+  useInnerEscape(input, editing, discard);
+  useGuardedEdit(
+    guard,
+    editing
+      ? {
+          hold: { kind: "rename", name, changed: next !== "" && next !== name },
+          step: discard,
+          park: () => {
+            parked.current = true;
+          },
+          discard,
+        }
+      : null,
+  );
   function commit() {
-    if (skip.current) {
-      skip.current = false;
-      return;
-    }
-    const next = draft.trim();
+    if (parked.current) return;
+    setEditing(false);
     if (!next || next === name) {
       setDraft(name);
       return;
     }
     void onRename(next).catch(() => setDraft(name));
   }
+  const face = "text-[20px] leading-7 font-semibold tracking-[-0.02em]";
   return (
-    <div className="flex min-w-0 items-center gap-1">
-      <input
-        ref={input}
-        aria-label="Server name"
-        value={draft}
+    <div className="group/name flex min-w-0 items-center gap-1">
+      {/* The hidden copy sizes the field, so the pencil sits right after the name. */}
+      <span className={cn("-ml-1.5 inline-grid min-w-0", face)}>
+        <span aria-hidden className="invisible col-start-1 row-start-1 truncate px-1.5 whitespace-pre">
+          {draft || " "}
+        </span>
+        <input
+          ref={input}
+          aria-label="Server name"
+          size={1}
+          value={draft}
+          disabled={disabled}
+          maxLength={80}
+          spellCheck={false}
+          onChange={(ev) => setDraft(ev.target.value)}
+          onFocus={() => {
+            parked.current = false;
+            setEditing(true);
+          }}
+          onBlur={commit}
+          onKeyDown={(ev) => {
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              ev.currentTarget.blur();
+            }
+          }}
+          className="col-start-1 row-start-1 m-0 w-full min-w-0 truncate rounded-[6px] bg-transparent px-1.5 text-ink outline-none hover:bg-ink/[0.05] focus:bg-ink/[0.06] focus:ring-2 focus:ring-accent/30"
+        />
+      </span>
+      <IconButton
+        tone="flat"
+        label="Rename server"
         disabled={disabled}
-        maxLength={80}
-        onChange={(ev) => setDraft(ev.target.value)}
-        onBlur={commit}
-        onKeyDown={(ev) => {
-          if (ev.key === "Enter") {
-            ev.preventDefault();
-            ev.currentTarget.blur();
-          }
-          if (ev.key === "Escape") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            skip.current = true;
-            setDraft(name);
-            ev.currentTarget.blur();
-          }
-        }}
-        className="m-0 min-w-0 flex-1 truncate bg-transparent text-[16px] font-semibold tracking-[-0.01em] text-ink outline-none placeholder:text-muted focus:underline"
-      />
-      <button
-        type="button"
-        aria-label="Rename server"
-        title="Rename"
-        disabled={disabled}
+        className="opacity-0 group-hover/name:opacity-100 focus-visible:opacity-100"
         onClick={() => {
           input.current?.focus();
           input.current?.select();
         }}
-        className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-wash hover:text-ink disabled:opacity-40"
       >
-        <Symbol name="pencil" className="size-3" />
-      </button>
+        <Symbol name="pencil" className="size-3.5" />
+      </IconButton>
     </div>
   );
 }
@@ -228,6 +171,8 @@ export function ServerDetail({
   keys,
   localKeys,
   busy,
+  error,
+  guard,
   onBack,
   onInstall,
   onPair,
@@ -235,6 +180,7 @@ export function ServerDetail({
   onWipe,
   onRotate,
   onRecheck,
+  onMove,
   onOpenProject,
   onCopyKeys,
   onInstallGit,
@@ -249,6 +195,7 @@ export function ServerDetail({
   onRename,
   reach = null,
   host = undefined,
+  hostPending = false,
 }: {
   row: AgentServer;
   status: InstallView | undefined;
@@ -261,15 +208,18 @@ export function ServerDetail({
   keys: ServerProviderKeys | null;
   localKeys: LocalKeys;
   busy: boolean;
+  error: string | null;
+  guard: ReportEdit;
   onBack: () => void;
   onInstall: () => void;
   onPair: () => void;
   onRemove: () => void;
   onWipe: () => void;
   onRotate: () => void;
-  onRecheck: () => void;
+  onRecheck: () => Promise<void>;
+  onMove: () => void;
   onOpenProject: (project: ServerProject) => void;
-  onCopyKeys: (id: ProviderId) => void;
+  onCopyKeys: (ids: ProviderId[]) => void;
   onInstallGit: () => void;
   onSyncCapabilities: () => void;
   clis: ServerCli[] | null;
@@ -285,189 +235,399 @@ export function ServerDetail({
   reach?: boolean | null;
   /** Stored CPU, memory, and disk. Null when this server has none yet. */
   host?: ServerHost | null;
+  hostPending?: boolean;
 }) {
-  const { label, online } = reachOf(status, reach);
+  const [tab, setTab] = useState<Tab>("overview");
+  const [rechecking, setRechecking] = useState(false);
+  // Which control started the shared `busy`, so only that one says it is working.
+  const [doing, setDoing] = useState("");
+  const act = (what: string, run: () => void) => () => {
+    setDoing(what);
+    run();
+  };
+  const working = (what: string) => busy && doing === what;
+
+  const { online } = reachOf(status, reach);
   const copying = status === "copying";
   const known = status && typeof status !== "string" ? status : null;
   const installed = Boolean(known?.installed);
   const needsToken = Boolean(known && online && installed && !row.paired);
-  const named = row.name.trim() !== "" && row.name.trim() !== row.host;
-  const who = named ? `${row.user}@${row.host}${row.port === 22 ? "" : `:${row.port}`}` : row.user;
-  const version =
-    online === false
-      ? "Unreachable"
-      : !known || online == null
-        ? "Checking…"
-        : installed
-          ? versionLabel(known)
-          : "Not installed";
+  const unreachable = online === false;
+  const version = unreachable
+    ? known?.installed
+      ? versionLabel(known)
+      : "Unknown"
+    : !known?.online || online == null
+      ? "Checking…"
+      : installed
+        ? versionLabel(known)
+        : "Not installed";
   const nextVersion = known && installed && online ? newerVersion(known) : "";
-  const update = Boolean(online && nextVersion);
   const protocolBehind = Boolean(
     online && installed && known?.protocol && known.desktop_protocol && known.protocol < known.desktop_protocol,
   );
-  const place = placeOf(row.host);
-  const unreachable = online === false;
-  const hint = online && installed && !needsToken && !update && !protocolBehind ? setupHint(keys, localKeys, git) : "";
-  const recheck = (
-    <Button size="sm" className="shrink-0" disabled={busy || copying} onClick={onRecheck}>
-      {copying ? "Installing…" : status === "checking" ? "Checking…" : "Check again"}
+  const waiting = keys ? PROVIDERS.filter((provider) => keyHere(localKeys, provider.id) && !keys[provider.id]) : [];
+  const cliUpdates = clis?.filter((cli) => cli.update).length ?? 0;
+  const ready = Boolean(online && installed && !needsToken);
+  const todo = ready ? waiting.length + (git === false ? 1 : 0) + cliUpdates : 0;
+  const checking = rechecking || status === "checking";
+
+  function recheck() {
+    setRechecking(true);
+    void onRecheck().finally(() => setRechecking(false));
+  }
+
+  const recheckButton = (
+    <Button size="sm" disabled={busy || copying || checking} onClick={recheck}>
+      {checking ? "Checking…" : "Try again"}
     </Button>
   );
   const updateButton = (
-    <Button size="sm" className="shrink-0" variant="primary" disabled={busy || copying} onClick={onInstall}>
-      {copying ? "Updating…" : "Update"}
+    <Button size="sm" variant="primary" disabled={busy || copying} onClick={onInstall}>
+      Update
     </Button>
   );
 
   let banner: ReactNode = null;
-  if (!copying && unreachable) {
+  if (copying) {
     banner = (
-      <Banner
-        tone="err"
-        title="This server did not answer"
-        text="Check that the machine is on, then try again."
-        action={recheck}
-      />
+      <div className={cn(surface, "px-3.5 py-3")}>
+        <CopyBar progress={copy} />
+      </div>
     );
-  } else if (!copying && known?.online && !installed) {
+  } else if (unreachable) {
     banner = (
-      <Banner
-        tone="accent"
-        title="TwanAgent is not installed here"
-        text="Install it to open projects on this machine."
+      <Notice
+        tone="err"
+        title={`${hostLabel(row)} did not answer`}
         action={
-          <Button size="sm" className="shrink-0" variant="primary" disabled={busy} onClick={onInstall}>
+          <>
+            {recheckButton}
+            <Button size="sm" variant="primary" disabled={busy} onClick={onMove}>
+              Change address
+            </Button>
+          </>
+        }
+      >
+        Check that the machine is on. If its IP address changed, point this server to the new one.
+      </Notice>
+    );
+  } else if (known?.online && !installed) {
+    banner = (
+      <Notice
+        tone="accent"
+        icon="arrow.down.to.line"
+        title="TwanAgent is not installed here"
+        action={
+          <Button size="sm" variant="primary" disabled={busy} onClick={onInstall}>
             Install
           </Button>
         }
-      />
+      >
+        Install it to open projects on this machine.
+      </Notice>
     );
-  } else if (!copying && protocolBehind) {
+  } else if (protocolBehind) {
     banner = (
-      <Banner
+      <Notice tone="warn" title="This server is too old to open a chat" action={updateButton}>
+        Update it before starting a conversation.
+      </Notice>
+    );
+  } else if (needsToken) {
+    banner = (
+      <Notice
         tone="warn"
-        title="This server is too old to open a chat"
-        text="Update it before starting a conversation."
-        action={updateButton}
-      />
-    );
-  } else if (!copying && update && nextVersion) {
-    banner = (
-      <Banner
-        tone="accent"
-        title={`${nextVersion} is ready`}
-        text={`This server is running ${version}.`}
-        action={updateButton}
-      />
-    );
-  } else if (!copying && needsToken) {
-    banner = (
-      <Banner
-        tone="warn"
-        title="This Mac is not paired"
-        text="Pair it before opening a chat on this server."
+        icon="link"
+        title={`${ThisComputer()} is not paired`}
         action={
-          <Button size="sm" className="shrink-0" variant="primary" disabled={busy} onClick={onPair}>
-            Pair
+          <Button size="sm" variant="primary" disabled={busy} onClick={act("pair", onPair)}>
+            {working("pair") ? "Pairing…" : "Pair"}
           </Button>
         }
-      />
+      >
+        Pair it before opening a chat on this server.
+      </Notice>
+    );
+  } else if (nextVersion) {
+    banner = (
+      <Notice tone="accent" icon="arrow.down.to.line" title={`${nextVersion} is ready`} action={updateButton}>
+        This server is running {version}.
+      </Notice>
     );
   }
 
+  const tabs: { id: Tab; label: string; badge?: ReactNode }[] = [
+    { id: "overview", label: "Overview" },
+    {
+      id: "tools",
+      label: "Keys & tools",
+      badge: todo ? <span className="size-1.5 rounded-full bg-warn" role="img" aria-label={`${todo} to review`} /> : undefined,
+    },
+    { id: "connection", label: "Connection" },
+  ];
+
   return (
-    <div className="grid gap-5">
-      <div className="flex items-center justify-between gap-3">
-        <button type="button" onClick={onBack} className="flex items-center gap-1 text-[12px] text-muted hover:text-ink">
-          <Symbol name="chevron.left" className="size-3.5" />
-          Servers
-        </button>
-        {banner && unreachable ? null : recheck}
-      </div>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
+      <HeaderBack label="Servers" onClick={onBack} />
+      <InHeader at="actions">
+        <IconButton tone="flat" label="Check again" disabled={busy || copying || checking} onClick={recheck}>
+          {checking ? <GridLoader size={12} label="Checking" /> : <Symbol name="arrow.clockwise" className="size-3.5" />}
+        </IconButton>
+      </InHeader>
 
-      <div className="overflow-hidden rounded-xl border border-line/45 bg-panel">
-        <div className="flex items-start gap-3 px-3.5 py-3.5">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-inset text-accent">
-            <Symbol name="server.rack" className="size-5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <ServerName name={row.name} disabled={busy} onRename={onRename} />
-            <p className="mt-0.5 mb-0 flex items-center gap-1.5 text-[12px] text-muted">
-              <StatusDot online={online} title={label} />
-              <span className={online ? "text-ok" : online == null ? "text-muted" : "text-err"}>{label}</span>
-              <span aria-hidden>·</span>
-              <span className="truncate">{who}</span>
-            </p>
+      <header className="flex flex-wrap items-center gap-3.5">
+        <ServerTile host={row.host} online={online} size="lg" />
+        <div className="min-w-48 flex-1">
+          <ServerName name={row.name} disabled={busy} guard={guard} onRename={onRename} />
+          <div className="flex min-w-0 items-center gap-2 text-[12px] text-muted">
+            <Status online={online} />
+            <span aria-hidden>·</span>
+            <span className="truncate font-mono">{loginLabel(row)}</span>
           </div>
         </div>
-        {host?.latest ? (
-          <div className="border-t border-line/40 px-3.5 py-3">
-            <HostMeters sample={host.latest} history={sparkSeries(host)} />
-          </div>
-        ) : null}
-        <div className="flex flex-wrap gap-1.5 border-t border-line/40 px-3.5 py-2.5">
-          <Chip tone={row.paired ? "ok" : needsToken ? "warn" : "muted"}>{row.paired ? "Paired" : "Not paired"}</Chip>
-          <Chip tone={installed ? "muted" : online ? "warn" : "muted"}>{installed ? version : online ? "Not installed" : version}</Chip>
-          {place ? <Chip>{place}</Chip> : null}
-          <Chip tone={git === true ? "ok" : git === false ? "warn" : "muted"}>
-            {git === "checking" ? "Checking git" : git ? "Git installed" : "Git missing"}
-          </Chip>
-          {storage ? <Chip>{formatBytes(storage.bytes)} stored</Chip> : null}
-        </div>
-        {copying ? (
-          <div className="border-t border-line/40 px-3.5 py-3">
-            <CopyBar progress={copy} />
-          </div>
-        ) : null}
-        {banner}
-        {hint ? <p className="m-0 border-t border-line/40 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">{hint}</p> : null}
+        {unreachable && !copying ? null : (
+          <Button disabled={busy || copying} onClick={onMove}>
+            <Symbol name="link" className="size-3.5" />
+            Change address
+          </Button>
+        )}
+      </header>
+
+      {banner}
+      {error ? (
+        <Notice tone="err" role="alert">
+          {error}
+        </Notice>
+      ) : null}
+
+      <div className="-ml-2.5 flex">
+        <Segmented label="Server sections" look="tabs" value={tab} options={tabs} onChange={setTab} />
       </div>
 
-      <ProjectList
-        projects={projects}
-        loading={projectsLoading}
-        openingPath={openingPath}
-        busy={busy}
-        onOpen={onOpenProject}
-      />
-      <ServerUsage serverId={row.id} mountPaths={mountPaths} />
-      <SetupSection
-        keys={keys}
-        localKeys={localKeys}
-        git={git}
-        online={online === true}
-        busy={busy}
-        mcpName={mcpName}
-        localMcp={localMcp}
-        onMcpName={onMcpName}
-        onCopyKeys={onCopyKeys}
-        onInstallGit={onInstallGit}
-        onSync={onSyncCapabilities}
-        clis={clis}
-        updatingCli={updatingCli}
-        onUpdateCli={onUpdateCli}
-      />
-      <Details row={row} knownPath={known?.path} storage={storage} />
-      <DangerZone busy={busy} unreachable={unreachable} onRotate={onRotate} onWipe={onWipe} onRemove={onRemove} />
+      <div role="tabpanel" className="grid grid-cols-[minmax(0,1fr)] gap-6">
+        {/* Stays mounted so switching tabs does not sync usage again. */}
+        <div className={tab === "overview" ? "contents" : "hidden"}>
+            {ready && (waiting.length > 0 || git === false) ? (
+              <Notice
+                tone="muted"
+                action={
+                  waiting.length ? (
+                    <Button size="sm" disabled={busy} onClick={act("all", () => onCopyKeys(waiting.map((row) => row.id)))}>
+                      {working("all") ? "Copying…" : waiting.length === 1 ? "Copy key" : "Copy keys"}
+                    </Button>
+                  ) : (
+                    <Button size="sm" disabled={busy} onClick={act("git", onInstallGit)}>
+                      {working("git") ? "Installing…" : "Install git"}
+                    </Button>
+                  )
+                }
+              >
+                {waiting.length
+                  ? `${listOf(waiting.map((row) => row.label))} ${waiting.length === 1 ? "is" : "are"} set up on ${thisComputer()}, but not here.`
+                  : "Git is not installed on this server."}
+              </Notice>
+            ) : null}
+            {host?.latest && !unreachable ? (
+              <div className={cn(surface, "px-4 pt-1.5 pb-3.5")}>
+                <HostMeters sample={host.latest} history={sparkSeries(host)} />
+              </div>
+            ) : ready && hostPending ? (
+              <div className={cn(surface, "[&>div]:border-0")}>
+                <HostMetersSkeleton />
+              </div>
+            ) : null}
+            <ProjectList
+              shown={tab === "overview"}
+              projects={projects}
+              loading={projectsLoading && !unreachable}
+              unreachable={unreachable}
+              openingPath={openingPath}
+              busy={busy}
+              onOpen={onOpenProject}
+            />
+            <ServerUsage serverId={row.id} mountPaths={mountPaths} />
+        </div>
+
+        {tab === "tools" ? (
+          <>
+            <Section
+              title="Provider keys"
+              aside={
+                online && waiting.length > 1 ? (
+                  <Button size="sm" disabled={busy} onClick={act("all", () => onCopyKeys(waiting.map((row) => row.id)))}>
+                    {working("all") ? "Copying…" : "Copy all missing"}
+                  </Button>
+                ) : null
+              }
+            >
+              <Card>
+                {PROVIDERS.map((provider) => {
+                  const state = keyState(Boolean(keys?.[provider.id]), keyHere(localKeys, provider.id), keys != null, localKeys[provider.id] != null);
+                  const action = online ? state.action : null;
+                  const cli = clis?.find((item) => item.id === provider.id) ?? null;
+                  const updating = updatingCli === provider.id;
+                  const extra = cliLine(cli);
+                  return (
+                    <Item
+                      key={provider.id}
+                      icon={<ProviderMark provider={provider} />}
+                      title={provider.label}
+                      detail={
+                        <>
+                          <span className={toneText(state.tone)}>{state.text}</span>
+                          {extra ? ` · ${extra}` : ""}
+                        </>
+                      }
+                    >
+                      {online && cli?.update ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          className="shrink-0"
+                          disabled={busy || Boolean(updatingCli)}
+                          title={`Install ${cli.update} on this server`}
+                          onClick={() => onUpdateCli(provider.id)}
+                        >
+                          {updating ? "Updating…" : "Update CLI"}
+                        </Button>
+                      ) : null}
+                      {action ? (
+                        <Button
+                          size="sm"
+                          variant={action === "replace" ? "toolbar" : "default"}
+                          className={cn("shrink-0", action === "replace" && "text-muted!")}
+                          disabled={busy}
+                          title={`Send the key saved on ${thisComputer()}`}
+                          onClick={act(provider.id, () => onCopyKeys([provider.id]))}
+                        >
+                          {working(provider.id) ? "Copying…" : action === "replace" ? "Replace" : "Copy"}
+                        </Button>
+                      ) : null}
+                    </Item>
+                  );
+                })}
+              </Card>
+            </Section>
+            <Section title="Tools">
+              <Card>
+                <Item
+                  icon={<Tile icon="arrow.triangle.branch" />}
+                  title="Git"
+                  detail={
+                    unreachable ? (
+                      "Unavailable while offline"
+                    ) : git === "checking" ? (
+                      "Checking…"
+                    ) : git ? (
+                      <span className="text-ok">Installed</span>
+                    ) : (
+                      "Needed to clone and commit on this server."
+                    )
+                  }
+                >
+                  {online && git === false ? (
+                    <Button size="sm" className="shrink-0" disabled={busy} onClick={act("git", onInstallGit)}>
+                      {working("git") ? "Installing…" : "Install git"}
+                    </Button>
+                  ) : null}
+                </Item>
+                <div>
+                  <Item
+                    icon={<Tile icon="rectangle.stack" />}
+                    title="MCP servers and skills"
+                    detail={`Sends the ones set up on ${thisComputer()}.`}
+                  >
+                    <Button size="sm" className="shrink-0" disabled={busy || !online} onClick={act("sync", onSyncCapabilities)}>
+                      {working("sync") ? "Syncing…" : "Sync"}
+                    </Button>
+                  </Item>
+                  {online && localMcp.some((item) => item.transport === "http") ? (
+                    <div className="pr-3.5 pb-3 pl-[58px]">
+                      <McpLoginSelect value={mcpName} servers={localMcp} disabled={busy} onChange={onMcpName} />
+                    </div>
+                  ) : null}
+                </div>
+              </Card>
+            </Section>
+          </>
+        ) : null}
+
+        {tab === "connection" ? (
+          <>
+            <Section
+              title="Connection"
+              aside={
+                <Button size="sm" disabled={busy || copying} onClick={onMove}>
+                  Change address or login
+                </Button>
+              }
+            >
+              <Card>
+                <Line label="Address">
+                  <span className="truncate font-mono select-text">{hostLabel(row)}</span>
+                  <Tag>{machineKind(row.host).place}</Tag>
+                </Line>
+                <Line label="SSH user" mono>
+                  {row.user}
+                </Line>
+                <Line label="Pairing">
+                  <Tag tone={row.paired ? "ok" : "warn"}>{row.paired ? "Paired" : "Not paired"}</Tag>
+                </Line>
+              </Card>
+              <p className="m-0 px-0.5 text-[12px] leading-relaxed text-muted">
+                Changing the address keeps every project and chat attached to this server.
+              </p>
+            </Section>
+            <Section title="About">
+              <Card>
+                <Line label="Version">{version}</Line>
+                <Line label="Program" mono>
+                  <span className="truncate select-text" title={known?.path || undefined}>
+                    {known?.path || "~/.twanagent/bin/twanagent-server"}
+                  </span>
+                </Line>
+                <Line label="Storage">
+                  {storage
+                    ? `${formatBytes(storage.bytes)}, ${formatBytes(storage.conversation_bytes)} in conversations`
+                    : unreachable
+                      ? "Unavailable"
+                      : "Checking…"}
+                </Line>
+                <Line label="Added">{addedOn(row.installed_at)}</Line>
+              </Card>
+            </Section>
+            <DangerZone busy={busy || copying} unreachable={unreachable} onRotate={onRotate} onWipe={onWipe} onRemove={onRemove} />
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }
 
+function Empty({ children }: { children: ReactNode }) {
+  return <p className="m-0 px-3.5 py-5 text-center text-[12px] leading-relaxed text-muted">{children}</p>;
+}
+
 function ProjectList({
+  shown: visible,
   projects,
   loading,
+  unreachable,
   openingPath,
   busy,
   onOpen,
 }: {
+  shown: boolean;
   projects: ServerProject[];
   loading: boolean;
+  unreachable: boolean;
   openingPath: string | null;
   busy: boolean;
   onOpen: (project: ServerProject) => void;
 }) {
   const [query, setQuery] = useState("");
+  const filter = useRef<HTMLInputElement>(null);
+  useInnerEscape(filter, visible && Boolean(query) && projects.length > 5, () => setQuery(""));
   const needle = query.trim().toLowerCase();
   const shown = needle
     ? projects.filter(
@@ -476,37 +636,40 @@ function ProjectList({
     : projects;
   return (
     <Section
-      title="Projects"
+      title={projects.length ? `Projects · ${projects.length}` : "Projects"}
       aside={
-        <span className="text-[11px] text-muted tabular-nums">
-          {loading && projects.length === 0 ? "" : projects.length}
-        </span>
+        projects.length > 5 ? (
+          <div className="relative w-48">
+            <Symbol
+              name="magnifyingglass"
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted"
+            />
+            <input
+              ref={filter}
+              value={query}
+              onChange={(ev) => setQuery(ev.target.value)}
+              placeholder="Filter projects"
+              aria-label="Filter projects"
+              className={searchFieldClass}
+            />
+          </div>
+        ) : null
       }
     >
-      {projects.length > 5 ? (
-        <div className="relative">
-          <Symbol
-            name="magnifyingglass"
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted"
-          />
-          <input
-            value={query}
-            onChange={(ev) => setQuery(ev.target.value)}
-            placeholder="Filter projects"
-            aria-label="Filter projects"
-            className={searchFieldClass}
-          />
-        </div>
-      ) : null}
-      <Panel scroll={shown.length > 6}>
+      <Card className={shown.length > 6 ? "max-h-96 overflow-y-auto!" : undefined}>
         {loading && projects.length === 0 ? (
-          <p className="m-0 px-3.5 py-4 text-[12px] text-muted">Looking on the server…</p>
+          <div className="flex items-center justify-center gap-2 px-3.5 py-5 text-[12px] text-muted">
+            <GridLoader size={12} label="Loading projects" />
+            Looking on the server…
+          </div>
         ) : projects.length === 0 ? (
-          <p className="m-0 px-3.5 py-4 text-[12px] leading-relaxed text-muted">
-            No projects on this server yet. Add one from the folder picker and choose this server.
-          </p>
+          <Empty>
+            {unreachable
+              ? "Projects show up once the server is back online."
+              : "No projects on this server yet. Add one from the folder picker and choose this server."}
+          </Empty>
         ) : shown.length === 0 ? (
-          <p className="m-0 px-3.5 py-4 text-[12px] text-muted">No project matches “{query.trim()}”.</p>
+          <Empty>No project matches “{query.trim()}”.</Empty>
         ) : (
           shown.map((project) => {
             const opening = openingPath === project.remote_path;
@@ -516,33 +679,35 @@ function ProjectList({
                 type="button"
                 disabled={busy || Boolean(openingPath)}
                 onClick={() => onOpen(project)}
-                className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-wash disabled:opacity-60"
+                className={cn("group flex w-full items-center gap-3 px-3.5 py-2.5", rowPress, !opening && "disabled:opacity-60")}
               >
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-inset text-muted">
-                  <Symbol name="folder.fill" className="size-3.5" />
-                </span>
+                <Tile icon="folder.fill" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-ink">{project.name}</span>
-                  <span className="block truncate font-mono text-[11px] text-muted" title={project.remote_path}>
+                  <span className="block truncate text-[13px] leading-[1.35] text-ink">{project.name}</span>
+                  <span className="block truncate font-mono text-[11px] leading-[1.6] text-muted" title={project.remote_path}>
                     {project.remote_path}
                   </span>
                 </span>
-                {project.saved ? <span className="shrink-0 text-[11px] text-ok">On this Mac</span> : null}
-                <span className="shrink-0 text-[12px] text-muted">{opening ? "Opening…" : "Open"}</span>
+                {project.saved ? <Tag>On {thisComputer()}</Tag> : null}
+                {opening ? (
+                  <GridLoader size={12} label="Opening" />
+                ) : (
+                  <Symbol name="chevron.right" className="size-3.5 text-muted transition-transform group-hover:translate-x-0.5" />
+                )}
               </button>
             );
           })
         )}
-      </Panel>
+      </Card>
     </Section>
   );
 }
 
-const USAGE_RANGES: { id: UsageRange; label: string }[] = [
-  { id: "24h", label: "24h" },
-  { id: 7, label: "7d" },
-  { id: 30, label: "30d" },
-  { id: 90, label: "90d" },
+const USAGE_RANGES: { id: string; range: UsageRange; label: string }[] = [
+  { id: "24h", range: "24h", label: "24h" },
+  { id: "7", range: 7, label: "7d" },
+  { id: "30", range: 30, label: "30d" },
+  { id: "90", range: 90, label: "90d" },
 ];
 
 function ServerUsage({ serverId, mountPaths }: { serverId: string; mountPaths: string[] }) {
@@ -575,274 +740,66 @@ function ServerUsage({ serverId, mountPaths }: { serverId: string; mountPaths: s
     <Section
       title="Usage"
       aside={
-        <div className="flex items-center rounded-lg bg-inset p-0.5" role="group" aria-label="Usage range">
-          {USAGE_RANGES.map((item) => {
-            const on = item.id === range;
-            return (
-              <button
-                key={item.label}
-                type="button"
-                aria-pressed={on}
-                onClick={() => setRange(item.id)}
-                className={`rounded-md px-2 py-0.5 text-[11px] ${on ? "bg-canvas text-ink shadow-sm" : "text-muted hover:text-ink"}`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
+        mountPaths.length ? (
+          <Segmented
+            label="Usage range"
+            look="flat"
+            value={String(range)}
+            options={USAGE_RANGES}
+            onChange={(id) => setRange(USAGE_RANGES.find((item) => item.id === id)?.range ?? 30)}
+          />
+        ) : null
       }
     >
-      <Panel>
-        <div className="grid grid-cols-2 divide-x divide-line/50">
-          <Stat label="Tokens" value={totals ? formatTokenCount(totals.tokens) : "Checking…"} />
-          <Stat label="Estimated spend" value={totals ? formatUsd(totals.usd) : "Checking…"} />
-        </div>
-        {empty ? (
-          <p className="m-0 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">
-            {mountPaths.length === 0
-              ? "Open a project on this server and its usage will show up here."
-              : `No usage in ${rangePhrase(range)}.`}
-          </p>
+      <Card>
+        {mountPaths.length ? (
+          <div className="grid grid-cols-2 divide-x divide-ink/[0.06]">
+            <Stat label="Tokens" value={totals ? formatTokenCount(totals.tokens) : null} />
+            <Stat label="Estimated spend" value={totals ? formatUsd(totals.usd) : null} />
+          </div>
         ) : null}
-      </Panel>
+        {mountPaths.length === 0 ? (
+          <Empty>Open a project on this server and its usage will show up here.</Empty>
+        ) : empty ? (
+          <p className="m-0 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">No usage in {rangePhrase(range)}.</p>
+        ) : null}
+      </Card>
     </Section>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value }: { label: string; value: string | null }) {
   return (
-    <div className="px-3.5 py-3">
-      <div className="text-[18px] font-semibold tracking-[-0.02em] text-ink tabular-nums">{value}</div>
-      <div className="mt-0.5 text-[12px] text-muted">{label}</div>
+    <div className="px-4 py-3.5">
+      <div className="text-[12px] text-muted">{label}</div>
+      {value == null ? (
+        <div className="my-1.5 h-5 w-20 animate-pulse rounded-[6px] bg-ink/[0.07]" />
+      ) : (
+        <div className="mt-1 text-[20px] leading-7 font-semibold tracking-[-0.02em] text-ink tabular-nums">{value}</div>
+      )}
     </div>
   );
 }
-
-type KeyTone = "ok" | "warn" | "muted";
 
 function keyState(
   onServer: boolean,
   here: boolean,
   serverKnown: boolean,
   localKnown: boolean,
-): { text: string; tone: KeyTone; action: "copy" | "replace" | null } {
+): { text: string; tone: "ok" | "warn" | "muted"; action: "copy" | "replace" | null } {
+  const local = thisComputer();
   if (!serverKnown && !localKnown) return { text: "Checking…", tone: "muted", action: null };
-  if (!serverKnown) {
-    return here
-      ? { text: "Saved on this Mac", tone: "muted", action: null }
-      : { text: "No key on this Mac", tone: "muted", action: null };
-  }
-  if (onServer && here) return { text: "On this server", tone: "ok", action: "replace" };
-  if (onServer) return { text: "On this server", tone: "ok", action: null };
-  if (here) return { text: "Only on this Mac", tone: "warn", action: "copy" };
-  return { text: "No key on this Mac", tone: "muted", action: null };
+  if (!serverKnown) return { text: here ? `Saved on ${local}` : `No key on ${local}`, tone: "muted", action: null };
+  if (onServer) return { text: "On this server", tone: "ok", action: here ? "replace" : null };
+  if (here) return { text: `Only on ${local}`, tone: "warn", action: "copy" };
+  return { text: `No key on ${local}`, tone: "muted", action: null };
 }
 
-function cliLine(text: string, cli: ServerCli | null): string {
-  if (!cli) return text;
-  if (!cli.installed) return `${text} · CLI not installed`;
-  if (cli.update) return `${text} · CLI ${cli.version} · ${cli.update} is ready`;
-  if (cli.version) return `${text} · CLI ${cli.version}`;
-  return `${text} · CLI installed`;
-}
-
-function SetupSection({
-  keys,
-  localKeys,
-  git,
-  online,
-  busy,
-  mcpName,
-  localMcp,
-  onMcpName,
-  onCopyKeys,
-  onInstallGit,
-  onSync,
-  clis,
-  updatingCli,
-  onUpdateCli,
-}: {
-  keys: ServerProviderKeys | null;
-  localKeys: LocalKeys;
-  git: boolean | "checking";
-  online: boolean;
-  busy: boolean;
-  mcpName: string;
-  localMcp: DetectedMcpServer[];
-  onMcpName: (name: string) => void;
-  onCopyKeys: (id: ProviderId) => void;
-  onInstallGit: () => void;
-  onSync: () => void;
-  clis: ServerCli[] | null;
-  updatingCli: string;
-  onUpdateCli: (id: ProviderId) => void;
-}) {
-  return (
-    <Section title="Keys and tools">
-      <Panel>
-        {PROVIDERS.map((provider) => {
-          const here = savedLocally(localKeys, provider.id);
-          const state = keyState(Boolean(keys?.[provider.id]), here, keys != null, localKeys[provider.id] != null);
-          const action = online ? state.action : null;
-          const tone = state.tone === "ok" ? "text-ok" : state.tone === "warn" ? "text-warn" : "text-muted";
-          const cli = clis?.find((row) => row.id === provider.id) ?? null;
-          const updating = updatingCli === provider.id;
-          return (
-            <div key={provider.id} className="flex items-center gap-3 px-3.5 py-2.5">
-              <span className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${provider.mark}`}>
-                <Symbol name={provider.logo} colored className="size-[18px]" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] font-medium text-ink">{provider.label}</span>
-                <span className={`block truncate text-[12px] ${tone}`}>{cliLine(state.text, cli)}</span>
-              </span>
-              {online && cli?.update ? (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  className="shrink-0"
-                  disabled={busy || updating}
-                  title={`Install ${cli.update} on this server`}
-                  onClick={() => onUpdateCli(provider.id)}
-                >
-                  {updating ? "Updating…" : "Update"}
-                </Button>
-              ) : null}
-              {action ? (
-                <Button
-                  size="sm"
-                  variant={action === "replace" ? "toolbar" : "default"}
-                  className="shrink-0"
-                  disabled={busy}
-                  title="Send the key saved on this Mac"
-                  onClick={() => onCopyKeys(provider.id)}
-                >
-                  {action === "replace" ? "Replace" : "Copy"}
-                </Button>
-              ) : null}
-            </div>
-          );
-        })}
-        {online ? (
-          <ToolsRow busy={busy} mcpName={mcpName} localMcp={localMcp} onMcpName={onMcpName} onSync={onSync} />
-        ) : null}
-        {online && git === false ? (
-          <div className="flex items-center gap-3 px-3.5 py-2.5">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-wash text-ink">
-              <Symbol name="arrow.triangle.branch" className="size-4" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[13px] font-medium text-ink">Git</span>
-              <span className="block text-[12px] text-muted">Needed to clone and commit on this server.</span>
-            </span>
-            <Button size="sm" className="shrink-0" disabled={busy} onClick={onInstallGit}>
-              {busy ? "Installing…" : "Install git"}
-            </Button>
-          </div>
-        ) : null}
-      </Panel>
-    </Section>
-  );
-}
-
-function ToolsRow({
-  busy,
-  mcpName,
-  localMcp,
-  onMcpName,
-  onSync,
-}: {
-  busy: boolean;
-  mcpName: string;
-  localMcp: DetectedMcpServer[];
-  onMcpName: (name: string) => void;
-  onSync: () => void;
-}) {
-  const http = localMcp.filter((row) => row.transport === "http");
-  return (
-    <div className="px-3.5 py-2.5">
-      <div className="flex items-center gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-wash text-ink">
-          <Symbol name="rectangle.stack" className="size-4" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[13px] font-medium text-ink">Tools and skills</span>
-          <span className="block text-[12px] leading-relaxed text-muted">
-            Sends the MCP servers and skills from this Mac.
-          </span>
-        </span>
-        <Button size="sm" className="shrink-0" disabled={busy} onClick={onSync}>
-          {busy ? "Syncing…" : "Sync"}
-        </Button>
-      </div>
-      {http.length ? (
-        <label className="mt-2.5 grid gap-1 pl-11">
-          <span className="text-[12px] text-muted">Login to send</span>
-          <select
-            value={mcpName}
-            disabled={busy}
-            onChange={(event) => onMcpName(event.target.value)}
-            className="h-8 rounded-lg border border-line bg-canvas px-2 text-[13px] text-ink outline-none focus:border-accent"
-          >
-            <option value="">Keep the logins already on this Mac</option>
-            {http.map((row) => (
-              <option key={row.name} value={row.name}>
-                {row.name}
-                {row.authed ? " · signed in" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
-    </div>
-  );
-}
-
-function Details({
-  row,
-  knownPath,
-  storage,
-}: {
-  row: AgentServer;
-  knownPath: string | undefined;
-  storage: ServerStorage | null;
-}) {
-  const [open, setOpen] = useState(false);
-  const database = storage
-    ? `${formatBytes(storage.bytes)} on disk, ${formatBytes(storage.conversation_bytes)} in conversations`
-    : "Checking…";
-  return (
-    <section className="grid gap-1.5">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className="flex items-center gap-1 px-0.5 text-[12px] text-muted hover:text-ink"
-      >
-        <Symbol name={open ? "chevron.down" : "chevron.right"} className="size-3" />
-        Details
-      </button>
-      {open ? (
-        <Panel>
-          <DetailLine label="Program" value={knownPath || "~/.twanagent/bin/twanagent-server"} mono />
-          <DetailLine label="Added" value={addedOn(row.installed_at)} />
-          <DetailLine label="Database" value={database} />
-        </Panel>
-      ) : null}
-    </section>
-  );
-}
-
-function DetailLine({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="flex items-baseline gap-3 px-3.5 py-2">
-      <span className="w-16 shrink-0 text-[12px] text-muted">{label}</span>
-      <span title={value} className={`min-w-0 flex-1 truncate text-[12px] text-ink ${mono ? "font-mono" : ""}`}>
-        {value}
-      </span>
-    </div>
-  );
+function cliLine(cli: ServerCli | null): string {
+  if (!cli) return "";
+  if (!cli.installed) return "CLI not installed";
+  if (cli.update) return `CLI ${cli.version}, ${cli.update} is ready`;
+  return cli.version ? `CLI ${cli.version}` : "CLI installed";
 }
 
 function DangerZone({
@@ -858,93 +815,44 @@ function DangerZone({
   onWipe: () => void;
   onRemove: () => void;
 }) {
-  const [armed, setArmed] = useState<null | "rotate" | "wipe" | "remove">(null);
+  const [armed, setArmed] = useState<string | null>(null);
+  const choice = useRef<HTMLSpanElement>(null);
+  useInnerEscape(choice, armed != null, () => setArmed(null));
+  const rows = [
+    { id: "rotate", title: "Rotate token", text: `Signs every other computer out. ${ThisComputer()} stays paired.`, confirm: "Rotate", off: unreachable, run: onRotate },
+    { id: "wipe", title: "Sign everyone out", text: `Deletes the login on the machine and removes this server from ${thisComputer()}.`, confirm: "Sign out", off: unreachable, run: onWipe },
+    { id: "remove", title: "Remove server", text: `Forgets this server on ${thisComputer()}. The machine and its login stay.`, confirm: "Remove", off: false, run: onRemove },
+  ];
   return (
     <Section title="Danger zone">
-      <Panel>
-        <DangerRow
-          title="Rotate token"
-          text="Signs every other computer out. This Mac stays paired."
-          confirm="Rotate"
-          armed={armed === "rotate"}
-          disabled={busy || unreachable}
-          onArm={() => setArmed("rotate")}
-          onCancel={() => setArmed(null)}
-          onConfirm={() => {
-            setArmed(null);
-            onRotate();
-          }}
-        />
-        <DangerRow
-          title="Sign everyone out"
-          text="Deletes the login on the machine and removes this server from this Mac."
-          confirm="Sign out"
-          armed={armed === "wipe"}
-          disabled={busy || unreachable}
-          onArm={() => setArmed("wipe")}
-          onCancel={() => setArmed(null)}
-          onConfirm={() => {
-            setArmed(null);
-            onWipe();
-          }}
-        />
-        <DangerRow
-          title="Remove"
-          text="Forgets this server on this Mac. The machine and its login stay."
-          confirm="Remove"
-          armed={armed === "remove"}
-          disabled={busy}
-          onArm={() => setArmed("remove")}
-          onCancel={() => setArmed(null)}
-          onConfirm={() => {
-            setArmed(null);
-            onRemove();
-          }}
-        />
-      </Panel>
+      <Card>
+        {rows.map((row) => (
+          <Item key={row.id} title={row.title} detail={armed === row.id ? "This takes effect immediately." : row.text}>
+            {armed === row.id ? (
+              <span ref={choice} className="flex shrink-0 items-center gap-1.5">
+                <Button size="sm" autoFocus disabled={busy} onClick={() => setArmed(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger-fill"
+                  disabled={busy || row.off}
+                  onClick={() => {
+                    setArmed(null);
+                    row.run();
+                  }}
+                >
+                  {row.confirm}
+                </Button>
+              </span>
+            ) : (
+              <Button size="sm" className="shrink-0" variant="danger" disabled={busy || row.off} onClick={() => setArmed(row.id)}>
+                {row.confirm}
+              </Button>
+            )}
+          </Item>
+        ))}
+      </Card>
     </Section>
-  );
-}
-
-function DangerRow({
-  title,
-  text,
-  confirm,
-  armed,
-  disabled,
-  onArm,
-  onCancel,
-  onConfirm,
-}: {
-  title: string;
-  text: string;
-  confirm: string;
-  armed: boolean;
-  disabled: boolean;
-  onArm: () => void;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-3 px-3.5 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-ink">{title}</div>
-        <div className="text-[12px] leading-relaxed text-muted">{armed ? "This takes effect immediately." : text}</div>
-      </div>
-      {armed ? (
-        <span className="flex shrink-0 items-center gap-1.5">
-          <Button size="sm" disabled={disabled} onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button size="sm" variant="danger" disabled={disabled} onClick={onConfirm}>
-            {confirm}
-          </Button>
-        </span>
-      ) : (
-        <Button size="sm" className="shrink-0" variant="danger" disabled={disabled} onClick={onArm}>
-          {confirm}
-        </Button>
-      )}
-    </div>
   );
 }

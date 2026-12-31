@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { contextWindowChoices, resolveContextWindow } from "../lib/context";
 import { loadContextWindow, loadEffort, loadModel } from "../lib/prefs";
+import { providerReadinessChanged } from "../lib/provider";
 import * as api from "../lib/tauri";
 import type { Runtime } from "../lib/tauri";
 
@@ -89,6 +90,24 @@ export function useRuntime() {
       });
   }, [applyRuntime]);
 
+  const latest = useRef(runtime);
+  latest.current = runtime;
+  const rechecking = useRef(false);
+  /** Look for a login made outside the app. The chosen model and effort stay as they are. */
+  const recheckRuntime = useCallback(() => {
+    if (rechecking.current) return;
+    rechecking.current = true;
+    void api
+      .runtime(false)
+      .then((next) => {
+        if (providerReadinessChanged(latest.current?.providers, next.providers)) setRuntime(next);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        rechecking.current = false;
+      });
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     // Paint the last snapshot before the CLI and model probes, so the composer
@@ -102,5 +121,5 @@ export function useRuntime() {
     };
   }, [reloadRuntime, applyRuntime]);
 
-  return { runtime, model, setModel, effort, setEffort, contextWindow, setContextWindow, reloadRuntime };
+  return { runtime, model, setModel, effort, setEffort, contextWindow, setContextWindow, reloadRuntime, recheckRuntime };
 }

@@ -81,37 +81,6 @@ export function parseAccountUsage(raw: unknown): AccountUsage | null {
   };
 }
 
-export type AccountUsageMeter = {
-  /** 0–100 already spent. Null when this is a credit balance, not a window. */
-  used: number | null;
-  label: string;
-};
-
-/**
- * The tightest window, or the credit balance when the login has no window.
- * Empty when nothing has been stored yet.
- */
-export function accountUsageMeter(usage: AccountUsage | null | undefined, remaining: boolean): AccountUsageMeter | null {
-  if (!usage?.connected) return null;
-  if (usage.windows.length > 0) {
-    const window = usage.windows.reduce((best, next) => {
-      if (remaining) return next.usedPercent < best.usedPercent ? next : best;
-      return next.usedPercent > best.usedPercent ? next : best;
-    });
-    const raw = remaining ? 100 - window.usedPercent : window.usedPercent;
-    const used = Math.max(0, Math.min(100, raw));
-    const pct = formatAccountUsed(used);
-    const label = usage.windows.length > 1 ? `${window.label} ${pct}` : pct;
-    return { used, label };
-  }
-  const amount = formatAccountBalance(usage.balanceCents, usage.balanceCurrency ?? "USD");
-  if (amount) return { used: null, label: `${amount} left` };
-  if (usage.creditStatus === "api") return { used: null, label: "No cap" };
-  if (usage.creditStatus === "available") return { used: null, label: "Credits" };
-  if (usage.creditStatus === "exhausted") return { used: null, label: "Used up" };
-  return null;
-}
-
 /** "$12.50" from cents. Empty when there is no balance. */
 export function formatAccountBalance(cents: number | null, currency = "USD"): string {
   if (cents == null || !Number.isFinite(cents) || cents < 0) return "";

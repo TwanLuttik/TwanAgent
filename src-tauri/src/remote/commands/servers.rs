@@ -115,6 +115,13 @@ fn status_for(
     // when one of its hashes is that token. The row can show this before any chat is opened.
     let conn = super::work_db(work)?;
     let ours = stored_token(&conn, &server.id).ok();
+    if ours
+        .as_deref()
+        .is_some_and(|token| token_hash_matches(&status.token_hashes, token))
+    {
+        // Only a machine holding our token is surely this server, so only then is its id recorded.
+        let _ = super::setup::record_identity(&work, &conn, &machine, &server.id);
+    }
     status.paired = match ours {
         Some(token) => token_hash_matches(&status.token_hashes, &token),
         None => false,
@@ -122,7 +129,7 @@ fn status_for(
     Ok(status)
 }
 
-fn stored_token(conn: &rusqlite::Connection, server_id: &str) -> Result<String> {
+pub(super) fn stored_token(conn: &rusqlite::Connection, server_id: &str) -> Result<String> {
     if let Some(token) = keychain_pairing_token(server_id) {
         let _ = super::super::agent_server::clear_server_token(conn, server_id);
         return Ok(token);
@@ -321,7 +328,7 @@ fn write_token(work: &ServerWork, machine: &Machine, server_id: &str) -> Result<
 }
 
 /// `replace` is a first pairing or a rotation. `add` keeps the tokens already on the machine.
-fn write_token_mode(
+pub(super) fn write_token_mode(
     work: &ServerWork,
     machine: &Machine,
     server_id: &str,
@@ -811,7 +818,8 @@ fn install_agent_on_host(
         20,
     )?);
     if present.paired {
-        if !server.paired {
+        // A row just inserted reports paired before any token exists.
+        if created || !server.paired {
             // The machine already has clients. Add this desktop instead of replacing them,
             // and keep a copy of one existing token so a later call still matches.
             if let Err(err) = write_token_mode(work, &machine, &server.id, "add") {
@@ -1097,13 +1105,14 @@ pub async fn copy_server_provider_keys(
     state: State<'_, AppState>,
     id: String,
     providers: Vec<String>,
+    keep: Option<bool>,
 ) -> Result<super::ServerProviderKeys> {
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
         let conn = super::work_db(&work)?;
         let server = agent_server_by_id(&conn, &id)?;
         let machine = super::machine_for_server(&work, &server)?;
-        copy_provider_keys(&work, &conn, &machine, &id, &providers)
+        copy_provider_keys(&work, &conn, &machine, &id, &providers, keep.unwrap_or(false))
     })
     .await
 }
@@ -1114,9 +1123,10 @@ fn copy_provider_keys(
     machine: &Machine,
     id: &str,
     providers: &[String],
+    keep: bool,
 ) -> Result<super::ServerProviderKeys> {
     let keys = provider_keys_for(work, providers);
-    let payload = super::super::agent_server::provider_keys_payload(&keys)?;
+    let payload = super::super::agent_server::provider_keys_payload_with(&keys, keep)?;
     let stdout = require_stdin(
         work,
         machine,
@@ -1137,7 +1147,16 @@ fn copy_provider_keys(
         }));
     }
     let replaced = super::super::agent_server::parse_replaced_providers(&stdout);
-    let names = super::super::agent_server::set_server_provider_keys(&conn, &id, &providers)?;
+    let mut stored = providers.to_vec();
+    if keep {
+        stored.extend(
+            stdout
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("kept "))
+                .map(str::to_string),
+        );
+    }
+    let names = super::super::agent_server::set_server_provider_keys(&conn, &id, &stored)?;
     Ok(keys_view_with(&names, &replaced))
 }
 

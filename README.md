@@ -13,16 +13,18 @@ It runs on macOS and Windows.
 - **Work across projects.** The sidebar holds local folders and archived chats.
 - **Open a project on another machine.** Connect over SSH, browse the remote folder, and run the agent's commands there.
 - **Queue the next message.** Send a follow-up while a reply is still streaming. Dictate into the composer, attach images, and mention files with `@`.
-- **See what the turn cost.** Usage is estimated per model, including Claude and Grok rates.
+- **See what the turn cost.** Usage is estimated per model, including Claude and Grok rates. The usage overview and plan limits are in Settings.
 
 ## Models
 
 | Provider | How you sign in | Models |
 | --- | --- | --- |
 | xAI Grok | [Grok CLI](https://x.ai/cli) (`grok login`) or an xAI API key in Settings | The Grok models reported by the CLI |
-| Anthropic Claude | `claude login` or an Anthropic API key in Settings | The Claude models that account can use |
+| Anthropic Claude | [Claude Code](https://code.claude.com/docs/en/setup) (`claude auth login`) with your Claude subscription, an Anthropic API key in Settings, or a Claude Console login | The Claude models that account can use |
 
 Keys stay in the system keychain. A chat uses the provider of the model you picked.
+
+With a Claude subscription, TwanAgent runs the Claude Code installed on your computer and gives it TwanAgent's tools, so your permissions, skills, and MCP servers still apply. Usage counts toward your Claude plan, and Settings → Limits shows your 5-hour and weekly limits as you chat. A saved API key takes priority. This works for chats on your computer; servers still need an API key. When Grok isn't signed in, web search also goes through Claude Code.
 
 ## What the agent can use
 

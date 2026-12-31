@@ -22,9 +22,9 @@ describe("provider access", () => {
       const token = access.methods.find((method) => method.id === "token");
       assert.equal(token?.state, "yes");
     }
-    assert.equal(PROVIDER_ACCESS.find((access) => access.id === "anthropic")?.methods[0]?.state, "no");
+    assert.equal(PROVIDER_ACCESS.find((access) => access.id === "anthropic")?.methods[0]?.state, "yes");
     assert.equal(PROVIDER_ACCESS.find((access) => access.id === "openai")?.methods[0]?.state, "no");
     assert.equal(PROVIDER_ACCESS.find((access) => access.id === "deepseek")?.methods[0]?.state, "no");
-    assert.match(providerAccessLine(PROVIDER_ACCESS[1]), /CLI No · Token Yes/);
+    assert.match(providerAccessLine(PROVIDER_ACCESS[3]), /CLI No · Token Yes/);
   });
 });

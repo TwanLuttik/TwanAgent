@@ -546,6 +546,10 @@ fn migrate_remote_tables(conn: &Connection) -> Result<()> {
             token TEXT,
             provider_keys TEXT
         );
+        CREATE TABLE IF NOT EXISTS agent_server_identity (
+            server_id TEXT PRIMARY KEY,
+            identity TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS provider_keys (
             provider TEXT PRIMARY KEY,
             value TEXT NOT NULL

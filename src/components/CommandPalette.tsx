@@ -12,6 +12,7 @@ import {
 } from "../lib/command-palette";
 import { fileStructureFiles, fileStructureSignature, publishFileStructure } from "../lib/file-structure";
 import { isCommandPaletteHotkey, OPEN_COMMAND_PALETTE_EVENT } from "../lib/hotkeys";
+import { refuseLeavingOverlay } from "../lib/overlay";
 import { folderName } from "../lib/project-rows";
 import { formatRelativeAge } from "../lib/relative-time";
 import { isSameProject } from "../lib/all-projects";
@@ -80,6 +81,7 @@ export function CommandPalette() {
       show();
     }
     function show() {
+      if (refuseLeavingOverlay()) return;
       setQuery("");
       setMode("browse");
       setActive(0);

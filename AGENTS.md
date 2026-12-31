@@ -24,7 +24,7 @@ Command names do not use a `dev_` prefix. `list_conversations` is the invoke nam
 
 A phase is one value. Do not add a second boolean for the same lifecycle.
 
-- Screens are one overlay: settings, docs, usage, servers, or one project's settings. Open and close that. Do not set the flags yourself.
+- Screens are one overlay: settings, docs, or one project's settings. Usage and servers are sections of settings (`src/lib/settings-nav.ts`). Open and close that. Do not set the flags yourself.
 - A cloud folder is one link phase in `src/lib/hosted.ts`. Send, the sidebar, and whether a turn stays on the server all read that phase.
 - A speech download names the model it is fetching. A missing id is idle, not every row.
 - A shell command the agent is running is one command phase. A background command is still running.

@@ -2,7 +2,6 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExt
 import type { ThoughtSource } from "../lib/live-stream";
 import { shareTranscriptTurns, thoughtLayout } from "../lib/transcript";
 import { letteredChoice, type LetteredChoice } from "../lib/lettered-choice";
-import { loadDesignV2, subscribePrefs } from "../lib/prefs";
 import { ChatMarkdown, PlainLinks } from "./ChatMarkdown";
 import { OptionSelector } from "./OptionSelector";
 import { FilePathTip, PromptImages } from "./PromptImages";
@@ -101,12 +100,6 @@ const ModelMark = memo(function ModelMark({ model, name }: { model: string; name
     </span>
   );
 });
-
-function useDesignV2(): boolean {
-  const [on, setOn] = useState(() => loadDesignV2());
-  useEffect(() => subscribePrefs(() => setOn(loadDesignV2())), []);
-  return on;
-}
 
 /** The reply the user would answer. Narration that is still followed by tool calls is not it. */
 function concludingAssistantText(items: TranscriptItem[]): string {
@@ -369,7 +362,7 @@ export function ChatTranscript({
   /** Latest tool and start time, keyed by subagent conversation id. */
   subagentRuns?: Readonly<Record<string, SubagentRun>>;
   onOpenConversation?: (id: string) => void;
-  /** Sends the letter of a Design V2 choice. Absent until that setting is wired. */
+  /** Sends the letter of a choice picked from a reply. Absent where choices can't be sent. */
   onChooseOption?: (letter: string) => void;
 }) {
   // splitLiveTranscript parses messages once and returns the same settled turns
@@ -497,13 +490,12 @@ export function ChatTranscript({
     });
     return () => cancelAnimationFrame(frame);
   }, [scrollerRef, messages, hasOlder, limit, conversationId]);
-  const designV2 = useDesignV2();
   const streamingModel = visibleReplyModel(liveModel, model, true);
   const streamingName = markName(streamingModel, liveModel, model, modelName, models);
   const choice = useMemo(() => {
-    if (!designV2 || busy || streamText.trim() || !onChooseOption) return null;
+    if (busy || streamText.trim() || !onChooseOption) return null;
     return letteredChoice(concludingAssistantText(visible.tail));
-  }, [designV2, busy, streamText, onChooseOption, visible.tail]);
+  }, [busy, streamText, onChooseOption, visible.tail]);
   const showTail = visible.tail.length > 0;
   const tailKeyStart = split.tail.length - visible.tail.length;
   return (

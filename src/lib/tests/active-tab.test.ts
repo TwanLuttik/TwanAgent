@@ -4,8 +4,8 @@ import { activeTabToClose, type ActiveTabSurface } from "../active-tab.ts";
 
 function input(partial: Partial<ActiveTabSurface> = {}): ActiveTabSurface {
   return {
-    tabBarHidden: false,
     settingsOpen: false,
+    serversOpen: false,
     pullFocused: false,
     pullActiveId: null,
     browserFocused: false,
@@ -49,9 +49,11 @@ describe("activeTabToClose", () => {
     assert.deepEqual(activeTabToClose(input()), { kind: "chat", id: "chat-1" });
   });
 
-  it("does nothing when the tab bar is hidden or nothing is selected", () => {
-    assert.equal(activeTabToClose(input({ tabBarHidden: true })), null);
-    assert.equal(activeTabToClose(input({ settingsOpen: true, tabBarHidden: true })), null);
+  it("asks the servers dialog to close instead of closing a tab behind it", () => {
+    assert.deepEqual(activeTabToClose(input({ serversOpen: true, pullFocused: true, pullActiveId: "a/b#1" })), { kind: "servers" });
+  });
+
+  it("does nothing when nothing is selected", () => {
     assert.equal(activeTabToClose(input({ browserFocused: true, browserActiveId: null })), null);
     assert.equal(activeTabToClose(input({ editorFocus: "file", editorActivePath: null, activeChatId: "" })), null);
     assert.equal(activeTabToClose(input({ activeChatId: "  " })), null);

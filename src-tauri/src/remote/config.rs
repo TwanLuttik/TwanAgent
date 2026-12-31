@@ -310,7 +310,7 @@ pub fn upsert_machine_keeping_secret(
     insert_machine(conn, draft)
 }
 
-fn update_machine(
+pub fn update_machine(
     conn: &Connection,
     existing: &Machine,
     draft: NewMachine,

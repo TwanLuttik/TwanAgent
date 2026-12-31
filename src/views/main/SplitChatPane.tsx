@@ -8,6 +8,8 @@ import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCru
 import { rememberSubagentParent } from "../../lib/subagent-parent";
 import { subagentRunInfo } from "../../lib/subagent";
 import { useChatScroller } from "../../hooks/useChatScroller";
+import { useComposerDock } from "../../hooks/useComposerDock";
+import { SPLIT_COMPOSER_DOCK_CENTER } from "../../lib/composer-dock";
 import { holdTranscript } from "../../lib/chat-window";
 import { screenHasTranscript } from "../../lib/transcript-open";
 import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnStartedAt, type PendingMessage } from "../../lib/turn";
@@ -167,6 +169,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   const captainRow = conversations.find((row: { id: string; title?: string; kind?: string | null }) => row.id === chatId);
   const captain = captainRow?.kind === "captain";
   const centered = !captain && !loading && messages.length === 0 && !activeRunning && queued.length === 0 && streamEmpty;
+  useComposerDock(dockRef, centered, { at: SPLIT_COMPOSER_DOCK_CENTER });
   const paneModel = active
     ? model
     : conversations.find((row: { id: string; model?: string | null }) => row.id === chatId)?.model?.trim() || model;
@@ -371,7 +374,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
         </div>
       </div>
       <PinnedPromptHost />
-      <div ref={dockRef} data-composer-dock="" className={`pointer-events-none absolute inset-x-0 z-10 ${centered ? "top-[42%] -translate-y-1/2" : "bottom-0"}`}>
+      <div ref={dockRef} data-composer-dock="" className="pointer-events-none absolute inset-x-0 z-10">
         <ComposerDockChrome>
           <SessionComposer placement="chat" chatId={chatId} />
         </ComposerDockChrome>
