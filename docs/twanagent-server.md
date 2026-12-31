@@ -6,7 +6,7 @@ Pairing writes `~/.twanagent/auth-token` on the machine. That token is not an SS
 
 The server version is the `twanagent-service` crate version, not the app version. `scripts/build-server.sh` stamps `1.0.0-beta.<unix time>` onto that build, so Update sees a newer server without editing `Cargo.toml`. The manifest version stays the release number. A build that calls Cargo directly, including a GitHub release, keeps the version in the manifest. An unchanged version counts as already installed.
 
-A desktop release also publishes the server. Pushing a new app version to `main` creates the release and its GitHub tag (`v1.0.0-beta.62`). The same release carries `twanagent-server-<server>-<target>` assets for macOS arm64 and x86_64, Linux arm64, and Windows arm64 and x64. See [DEVELOPMENT.md](../DEVELOPMENT.md#release).
+A desktop release also publishes the server. Pushing a new app version to `main` creates the release and its GitHub tag (`v1.0.0-beta.63`). The same release carries `twanagent-server-<server>-<target>` assets for macOS arm64 and x86_64, Linux arm64, and Windows arm64 and x64. See [DEVELOPMENT.md](../DEVELOPMENT.md#release).
 
 ## Check
 
