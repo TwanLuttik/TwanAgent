@@ -452,6 +452,7 @@ fn record_round_usage(
     conversation_id: &str,
     model: &str,
     usage: Option<&super::types::DevChatUsage>,
+    duration_ms: Option<i64>,
 ) {
     let Some(usage) = usage else {
         return;
@@ -478,7 +479,7 @@ fn record_round_usage(
             completion_tokens: usage.completion_tokens,
             total_tokens: usage.total_tokens,
             cache_read_tokens: usage.cache_read_tokens,
-            duration_ms: None,
+            duration_ms,
         },
     );
 }
@@ -1002,6 +1003,7 @@ mod tests {
                 cache_read_tokens: 0,
                 cache_creation_tokens: 0,
             }),
+            Some(1500),
         );
         let rows = crate::usage::list_since(dir.path(), None).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1009,11 +1011,13 @@ mod tests {
         assert_eq!(rows[0].prompt_tokens, 1200);
         assert_eq!(rows[0].completion_tokens, 80);
         assert_eq!(rows[0].workspace_name, "billing");
+        assert_eq!(rows[0].duration_ms, Some(1500));
         record_round_usage(
             dir.path(),
             workspace.to_str().unwrap(),
             "c1",
             "MiniMax-M3",
+            None,
             None,
         );
         assert_eq!(crate::usage::list_since(dir.path(), None).unwrap().len(), 1);
@@ -1039,6 +1043,7 @@ mod tests {
             error: None,
             streamed_text: false,
             streamed_reasoning: false,
+            duration_ms: None,
         };
         assert!(round_is_empty(&round));
         round.text = "done".into();

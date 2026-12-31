@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::paths::resolve_in_workspace;
-use crate::env_path::command_path;
+use crate::env_path::apply_shell_env;
 use crate::error::{Error, Result};
 use crate::process::WindowlessCommand;
 
@@ -765,7 +765,8 @@ fn run_command_traced_with_timeout(
             });
         }
     }
-    cmd.env("PATH", command_path());
+    apply_shell_env(&mut cmd);
+    twanagent_service::tool_paths::apply_scratch_env(&mut cmd);
     let mut child = cmd
         .current_dir(&root)
         .stdout(Stdio::piped())

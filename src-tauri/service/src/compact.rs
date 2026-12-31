@@ -368,7 +368,7 @@ fn elide_write_args(name: &str, arguments: &str) -> String {
     // into the next call. Drop both. The path stays so the file is still named.
     // A copied path-only call has no contents and is refused.
     let mut changed = false;
-    for key in ["contents", "old_string", "new_string", "omitted"] {
+    for key in ["contents", "old_string", "new_string", "replace_all", "edits", "omitted"] {
         if obj.remove(key).is_some() {
             changed = true;
         }

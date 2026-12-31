@@ -1,3 +1,5 @@
+import { fileEdits } from "./file-edits.ts";
+
 export const PLAN_MODE_STATES = ["Inactive", "Pending", "Active", "ExitPending"] as const;
 
 export type PlanModeState = (typeof PLAN_MODE_STATES)[number];
@@ -141,9 +143,10 @@ export function planTextFromMessages(messages: { role: string; tool_calls?: { na
       if (!isSessionPlanPath(String(args.path ?? ""))) continue;
       if (call.name === "write_file") found = String(args.contents ?? "");
       else if (found) {
-        const old = String(args.old_string ?? args.oldString ?? "");
-        const next = String(args.new_string ?? args.newString ?? "");
-        if (old && found.includes(old)) found = found.replace(old, next);
+        for (const { old, next, replaceAll } of fileEdits(args)) {
+          if (!old || !found.includes(old)) continue;
+          found = replaceAll ? found.split(old).join(next) : found.replace(old, () => next);
+        }
       }
     }
   }

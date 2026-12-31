@@ -1,10 +1,70 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::edit::{self, FileEdit};
 use crate::error::{Error, Result};
 use crate::files;
+use crate::tool_paths::{self, Target};
 use crate::search::{self, GlobQuery, GrepQuery};
+
+/// Description of a file tool's `path`, shared by the server and desktop schemas.
+pub const PATH_HELP: &str = "Path relative to the workspace, or an absolute path inside it. Use scratch://<name> for a temporary file in this chat's scratch folder.";
+
+/// Schema for `edit_file`, shared by the server and the desktop.
+pub fn edit_file_def() -> Value {
+    let replace_all = serde_json::json!({ "type": "boolean", "description": "Replace every occurrence of old_string. Defaults to false, where old_string must match once." });
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": "Replace exact text in a file. Send old_string and new_string for one change, or edits for several changes to the same file. old_string must match once unless replace_all is true.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": PATH_HELP },
+                    "old_string": { "type": "string", "description": "Exact text to replace. Required unless edits is set." },
+                    "new_string": { "type": "string", "description": "Replacement text. Required unless edits is set." },
+                    "replace_all": replace_all,
+                    "edits": {
+                        "type": "array",
+                        "description": "Several changes, applied in order instead of old_string and new_string. If one fails, none are applied.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_string": { "type": "string" },
+                                "new_string": { "type": "string" },
+                                "replace_all": replace_all
+                            },
+                            "required": ["old_string", "new_string"]
+                        }
+                    }
+                },
+                "required": ["path"]
+            }
+        }
+    })
+}
+
+/// Schema for `load_skill`, shared by the server and the desktop.
+pub fn load_skill_def() -> Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "load_skill",
+            "description": "Read one enabled skill's instructions. Call this before following a skill named in the system prompt. Pass file to read a companion file the skill refers to.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Skill name from the system prompt." },
+                    "file": { "type": "string", "description": "Optional companion file, relative to the skill folder, such as references/api.md." },
+                    "offset": { "type": "integer", "description": "Optional 1-based line to continue a long file from." }
+                },
+                "required": ["name"]
+            }
+        }
+    })
+}
 
 pub fn tool_status(name: &str, arguments: &str) -> String {
     let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
@@ -133,6 +193,16 @@ pub trait Workspace: Sync {
     fn read(&self, path: &str) -> Result<String>;
     fn write(&self, path: &str, contents: &str) -> Result<()>;
     fn edit(&self, path: &str, old: &str, new: &str) -> Result<()>;
+    /// Several edits, or `replace_all`, in one write. Returns the number of replacements.
+    fn edit_many(&self, path: &str, edits: &[FileEdit]) -> Result<usize> {
+        let (next, count) = edit::apply_edits(&self.read(path)?, edits)?;
+        self.write(path, &next)?;
+        Ok(count)
+    }
+    /// The folder on this machine. `None` leaves absolute paths to the workspace itself.
+    fn root(&self) -> Option<&Path> {
+        None
+    }
     fn list(&self, path: &str) -> Result<String>;
     fn grep(&self, pattern: &str, path: &str, glob: &str) -> Result<String>;
     fn glob(&self, pattern: &str, path: &str) -> Result<String>;
@@ -150,6 +220,10 @@ pub trait ToolHost: Sync {
     fn extra(&self, _name: &str, _arguments: &str) -> Option<String> {
         None
     }
+    /// The chat these tools run for. It owns a scratch folder.
+    fn conversation(&self) -> Option<&str> {
+        None
+    }
 }
 
 pub struct LocalWorkspace {
@@ -164,7 +238,13 @@ impl Workspace for LocalWorkspace {
         files::write_file(&self.root, path, contents)
     }
     fn edit(&self, path: &str, old: &str, new: &str) -> Result<()> {
-        files::edit_file(&self.root, path, old, new)
+        edit::edit_file(&self.root, path, old, new)
+    }
+    fn edit_many(&self, path: &str, edits: &[FileEdit]) -> Result<usize> {
+        edit::edit_file_many(&self.root, path, edits)
+    }
+    fn root(&self) -> Option<&Path> {
+        Some(&self.root)
     }
     fn list(&self, path: &str) -> Result<String> {
         Ok(files::list_dir(&self.root, path)?
@@ -207,11 +287,71 @@ fn replayed_write(args: &Value) -> bool {
 /// even when it also carries text.
 fn replayed_edit(args: &Value) -> bool {
     args.get("omitted").is_some()
-        || args
-            .get("old_string")
-            .and_then(Value::as_str)
-            .map(str::is_empty)
-            .unwrap_or(true)
+        || (arg(args, "old_string").is_empty() && edit_list(args).is_none())
+}
+
+fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
+    args.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn flag(args: &Value, key: &str) -> bool {
+    match args.get(key) {
+        Some(Value::Bool(on)) => *on,
+        Some(Value::String(text)) => text.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// The `edits` argument. Some models send an array as a JSON string.
+fn edit_list(args: &Value) -> Option<Value> {
+    let list = match args.get("edits")? {
+        Value::Null => return None,
+        Value::String(text) if text.trim().is_empty() => return None,
+        Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Bool(false)),
+        other => other.clone(),
+    };
+    match &list {
+        Value::Array(rows) if rows.is_empty() => None,
+        _ => Some(list),
+    }
+}
+
+fn one_edit(args: &Value) -> FileEdit {
+    FileEdit {
+        old: arg(args, "old_string").into(),
+        new: arg(args, "new_string").into(),
+        replace_all: flag(args, "replace_all"),
+    }
+}
+
+fn parse_edits(args: &Value) -> Result<Vec<FileEdit>> {
+    let mut edits = Vec::new();
+    if !arg(args, "old_string").is_empty() {
+        edits.push(one_edit(args));
+    }
+    if let Some(list) = edit_list(args) {
+        let Value::Array(rows) = list else {
+            return Err(Error::Other(
+                "edits must be an array of {old_string, new_string} objects".into(),
+            ));
+        };
+        for (i, row) in rows.iter().enumerate() {
+            if row.get("new_string").and_then(Value::as_str).is_none() {
+                return Err(Error::Other(format!(
+                    "edits[{i}] has no new_string. Send \"\" to delete the text."
+                )));
+            }
+            edits.push(one_edit(row));
+        }
+    }
+    Ok(edits)
+}
+
+fn is_file_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file" | "list_dir" | "grep" | "glob" | "write_file" | "edit_file"
+    )
 }
 
 pub fn dispatch(
@@ -222,46 +362,34 @@ pub fn dispatch(
     arguments: &str,
 ) -> Result<String> {
     let args: Value = serde_json::from_str(arguments).unwrap_or_else(|_| serde_json::json!({}));
-    let text = |key: &str| {
-        args.get(key)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
+    let text = |key: &str| arg(&args, key).to_string();
+    let chat = host.conversation().filter(|id| !id.trim().is_empty());
     if let Some(text) = host.extra(name, arguments) {
         return Ok(text);
     }
     if permission == "read-only" && matches!(name, "write_file" | "edit_file" | "run_command") {
         return Ok(format!("Error: {name} is blocked in read-only mode."));
     }
+    if is_file_tool(name) {
+        let given = arg(&args, "path");
+        if let Some(root) = workspace.root().filter(|_| tool_paths::needs_route(given)) {
+            return match tool_paths::route(root, chat, name, given)? {
+                Target::Workspace(rel) => file_tool(workspace, name, &args, &rel, &rel),
+                Target::Outside { root, rel } => {
+                    let shown = tool_paths::shown(&root, &rel);
+                    let outside = LocalWorkspace { root };
+                    let out = file_tool(&outside, name, &args, &rel, &shown)?;
+                    Ok(if matches!(name, "grep" | "glob") {
+                        tool_paths::prefix_hits(&out, &outside.root)
+                    } else {
+                        out
+                    })
+                }
+            };
+        }
+        return file_tool(workspace, name, &args, given, given);
+    }
     match name {
-        "read_file" => {
-            let text = workspace.read(&text("path"))?;
-            files::numbered_lines(&text, read_int(&args, "offset"), read_int(&args, "limit"))
-        }
-        "list_dir" => workspace.list(&text("path")),
-        "grep" => workspace.grep(&text("pattern"), &text("path"), &text("glob")),
-        "glob" => workspace.glob(&text("pattern"), &text("path")),
-        "write_file" => {
-            if replayed_write(&args) {
-                return Err(Error::Other(
-                    "This write_file call has no file text. Send the full contents. Do not copy a previous write_file call.".into(),
-                ));
-            }
-            let path = text("path");
-            workspace.write(&path, &text("contents"))?;
-            Ok(format!("Wrote {path}"))
-        }
-        "edit_file" => {
-            if replayed_edit(&args) {
-                return Err(Error::Other(
-                    "This edit_file call has no file text. Read the file and send old_string and new_string. Do not copy a previous edit_file call.".into(),
-                ));
-            }
-            let path = text("path");
-            workspace.edit(&path, &text("old_string"), &text("new_string"))?;
-            Ok(format!("Edited {path}"))
-        }
         "run_command" => {
             let command = text("command");
             if command.trim().is_empty() {
@@ -270,7 +398,58 @@ pub fn dispatch(
             if permission == "ask" && !host.allow_shell(&command) {
                 return Ok("User skipped this command.".into());
             }
-            workspace.run_described(&command, &text("description"))
+            let run = || workspace.run_described(&command, &text("description"));
+            match chat {
+                Some(id) => tool_paths::with_scratch(id, run),
+                None => run(),
+            }
+        }
+        other => Ok(format!("Unknown tool: {other}")),
+    }
+}
+
+/// `path` is relative to `workspace`. `shown` is how the result names it.
+fn file_tool(
+    workspace: &dyn Workspace,
+    name: &str,
+    args: &Value,
+    path: &str,
+    shown: &str,
+) -> Result<String> {
+    let text = |key: &str| arg(args, key);
+    match name {
+        "read_file" => {
+            let body = workspace.read(path)?;
+            files::numbered_lines(&body, read_int(args, "offset"), read_int(args, "limit"))
+        }
+        "list_dir" => workspace.list(path),
+        "grep" => workspace.grep(text("pattern"), path, text("glob")),
+        "glob" => workspace.glob(text("pattern"), path),
+        "write_file" => {
+            if replayed_write(args) {
+                return Err(Error::Other(
+                    "This write_file call has no file text. Send the full contents. Do not copy a previous write_file call.".into(),
+                ));
+            }
+            workspace.write(path, text("contents"))?;
+            Ok(format!("Wrote {shown}"))
+        }
+        "edit_file" => {
+            if replayed_edit(args) {
+                return Err(Error::Other(
+                    "This edit_file call has no file text. Read the file and send old_string and new_string. Do not copy a previous edit_file call.".into(),
+                ));
+            }
+            let edits = parse_edits(args)?;
+            if let [only] = edits.as_slice() {
+                if !only.replace_all {
+                    workspace.edit(path, &only.old, &only.new)?;
+                    return Ok(format!("Edited {shown}"));
+                }
+            }
+            let count = workspace.edit_many(path, &edits)?;
+            let noun = if count == 1 { "replacement" } else { "replacements" };
+            Ok(format!("Edited {shown} ({count} {noun})"))
         }
         other => Ok(format!("Unknown tool: {other}")),
     }
@@ -279,6 +458,65 @@ pub fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    struct Chat(String);
+    impl ToolHost for Chat {
+        fn allow_shell(&self, _command: &str) -> bool {
+            true
+        }
+        fn conversation(&self) -> Option<&str> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn file_tools_take_absolute_and_scratch_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = LocalWorkspace { root: dir.path().to_path_buf() };
+        let host = Chat(uuid::Uuid::new_v4().to_string());
+        let call = |name: &str, args: Value| dispatch(&workspace, &host, "approve-all", name, &args.to_string());
+        let abs = dir.path().join("a.txt").to_string_lossy().into_owned();
+        assert_eq!(call("write_file", json!({ "path": abs, "contents": "hi" })).unwrap(), "Wrote a.txt");
+        assert_eq!(call("read_file", json!({ "path": abs })).unwrap(), "hi");
+
+        let wrote = call("write_file", json!({ "path": "scratch://n.md", "contents": "note" })).unwrap();
+        let shown = wrote.strip_prefix("Wrote ").unwrap().to_string();
+        assert!(!dir.path().join("n.md").exists());
+        assert_eq!(call("read_file", json!({ "path": shown })).unwrap(), "note");
+        let hit = call("grep", json!({ "pattern": "note", "path": "scratch://" })).unwrap();
+        let hit_path = hit.split(":1:").next().unwrap();
+        assert_eq!(call("read_file", json!({ "path": hit_path })).unwrap(), "note");
+        let blocked = dispatch(&workspace, &host, "read-only", "write_file", r#"{"path":"scratch://n.md","contents":"x"}"#).unwrap();
+        assert!(blocked.contains("read-only"));
+        #[cfg(unix)]
+        {
+            let out = call("run_command", json!({ "command": "echo shell > \"$SCRATCH/n.md\"; cat \"$SCRATCH/n.md\"" })).unwrap();
+            assert!(out.contains("shell"), "{out}");
+        }
+        let _ = std::fs::remove_dir_all(tool_paths::scratch_dir(&host.0));
+    }
+
+    #[test]
+    fn edit_file_takes_several_edits_and_replace_all() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a b b c").unwrap();
+        let workspace = LocalWorkspace { root: dir.path().to_path_buf() };
+        let host = Chat(String::new());
+        let call = |args: Value| dispatch(&workspace, &host, "approve-all", "edit_file", &args.to_string());
+        let edits = json!([
+            { "old_string": "a", "new_string": "A" },
+            { "old_string": "b", "new_string": "B", "replace_all": true }
+        ]);
+        let out = call(json!({ "path": "a.txt", "edits": edits })).unwrap();
+        assert_eq!(out, "Edited a.txt (3 replacements)");
+        let as_text = json!([{ "old_string": "c", "new_string": "C" }]).to_string();
+        assert_eq!(call(json!({ "path": "a.txt", "edits": as_text })).unwrap(), "Edited a.txt");
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "A B B C");
+        assert!(call(json!({ "path": "a.txt", "edits": "nope" })).is_err());
+        assert!(call(json!({ "path": "a.txt", "edits": [{ "old_string": "A" }] })).is_err());
+        assert!(call(json!({ "path": "a.txt", "edits": [] })).unwrap_err().to_string().contains("no file text"));
+    }
 
     #[test]
     fn ask_mode_does_not_run_a_skipped_command() {

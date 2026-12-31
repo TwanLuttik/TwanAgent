@@ -1,3 +1,4 @@
+import { fileEdits } from "./file-edits.ts";
 import { fileBaseName } from "./file-icon.ts";
 import { normalizeGitPath } from "./git-changes.ts";
 import type { ChatMessage, ChatToolCall } from "./chat-types.ts";
@@ -183,6 +184,8 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
   }
   if (name === "load_skill") {
     const skill = String(args.name ?? "").trim();
+    const file = String(args.file ?? "").trim();
+    if (skill && file) return `Skill ${skill}: ${fileBaseName(file) || file}`;
     return skill ? `Skill ${skill}` : "Skill";
   }
   if (name.startsWith("mcp__")) return mcpToolLabel(name);
@@ -335,7 +338,9 @@ export function toolDetail(call: ChatToolCall): string {
     const where = String(args.path ?? "").trim();
     return [pattern, where].filter(Boolean).join(" ");
   }
-  if (call.name === "load_skill") return String(args.name ?? "").trim();
+  if (call.name === "load_skill") {
+    return [args.name, args.file].map((part) => String(part ?? "").trim()).filter(Boolean).join(" ");
+  }
   if (call.name === "list_chats") return String(args.alias ?? "").trim();
   if (call.name === "read_chat") return String(args.id ?? "").trim();
   if (call.name === "create_chat" || call.name === "send_prompt") {
@@ -401,8 +406,9 @@ export function toolFileChange(call: ChatToolCall): ToolFileChange | null {
       removed: [],
     };
   }
-  const added = splitLines(String(args.new_string ?? args.newString ?? ""));
-  const removed = splitLines(String(args.old_string ?? args.oldString ?? ""));
+  const edits = fileEdits(args);
+  const added = edits.flatMap((edit) => splitLines(edit.next));
+  const removed = edits.flatMap((edit) => splitLines(edit.old));
   return {
     path,
     name: fileBaseName(path),

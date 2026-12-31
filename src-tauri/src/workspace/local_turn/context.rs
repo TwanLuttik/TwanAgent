@@ -52,7 +52,16 @@ pub(super) fn agent_instructions(
         given.to_string()
     };
     let base = format!("{base}{}", group_prompt(workspace));
-    let base = strip_capability_lines(&base);
+    let mut base = strip_capability_lines(&base);
+    if permission != "read-only" && !conversation_id.trim().is_empty() {
+        use twanagent_service::tool_paths::{scratch_prompt, SCRATCH_PROMPT_START};
+        if !base.contains(SCRATCH_PROMPT_START) {
+            if !base.is_empty() {
+                base.push('\n');
+            }
+            base.push_str(&scratch_prompt(conversation_id));
+        }
+    }
     let block = twanagent_service::capabilities::prompt_block(conversation_id);
     let base = if block.is_empty() {
         base
@@ -278,7 +287,7 @@ fn fold_once(
             };
         }
     };
-    record_round_usage(data_dir, workspace_key, id, model, round.usage.as_ref());
+    record_round_usage(data_dir, workspace_key, id, model, round.usage.as_ref(), round.duration_ms);
     if stopped(live) || stopped_flag(cancel) || round.error.as_deref() == Some("Stopped.") {
         return FoldStep::Stopped;
     }
@@ -368,6 +377,7 @@ mod tests {
             "chat",
         );
         assert!(text.contains("edit_file"), "{text}");
+        assert!(text.contains(&twanagent_service::tool_paths::scratch_label("chat")), "{text}");
         assert!(text.contains("write_file"), "{text}");
         assert!(
             text.contains("Never change file contents from the shell"),

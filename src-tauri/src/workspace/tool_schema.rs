@@ -114,7 +114,7 @@ fn base_tools_json() -> serde_json::Value {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string" },
+                        "path": { "type": "string", "description": twanagent_service::tools::PATH_HELP },
                         "offset": { "type": "integer", "description": "1-based starting line. Omit to start at line 1." },
                         "limit": { "type": "integer", "description": "Max number of lines to return. Omit to read to the end." }
                     },
@@ -130,29 +130,14 @@ fn base_tools_json() -> serde_json::Value {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string" },
+                        "path": { "type": "string", "description": twanagent_service::tools::PATH_HELP },
                         "contents": { "type": "string" }
                     },
                     "required": ["path", "contents"]
                 }
             }
         },
-        {
-            "type": "function",
-            "function": {
-                "name": "edit_file",
-                "description": "Replace one unique occurrence of old_string with new_string in a file. Send the exact text.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "old_string": { "type": "string" },
-                        "new_string": { "type": "string" }
-                    },
-                    "required": ["path", "old_string", "new_string"]
-                }
-            }
-        },
+        twanagent_service::tools::edit_file_def(),
         {
             "type": "function",
             "function": {
@@ -280,20 +265,7 @@ fn base_tools_json() -> serde_json::Value {
                 "parameters": { "type": "object", "properties": {}, "required": [] }
             }
         },
-        {
-            "type": "function",
-            "function": {
-                "name": "load_skill",
-                "description": "Read one enabled skill's instructions. Call this before following a skill named in the system prompt.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "description": "Skill name from the system prompt." }
-                    },
-                    "required": ["name"]
-                }
-            }
-        },
+        twanagent_service::tools::load_skill_def(),
         {
             "type": "function",
             "function": {

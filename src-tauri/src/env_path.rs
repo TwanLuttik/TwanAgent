@@ -1,11 +1,40 @@
 use std::path::PathBuf;
 
 /// GUI apps start with a short PATH, so developer tools are missing even when a shell can see them.
+/// This does not wait for the login shell. Agent commands use `apply_shell_env`.
 pub(crate) fn command_path() -> String {
-    merge_command_path(
+    with_shell_path(
+        twanagent_service::shell_env::path_now(),
         &std::env::var("PATH").unwrap_or_default(),
         &installed_path_prefixes(),
     )
+}
+
+/// Give an agent command the PATH and variables of the user's login shell.
+pub(crate) fn apply_shell_env(cmd: &mut std::process::Command) {
+    twanagent_service::shell_env::apply_vars(cmd);
+    cmd.env(
+        "PATH",
+        with_shell_path(
+            twanagent_service::shell_env::path(),
+            &std::env::var("PATH").unwrap_or_default(),
+            &installed_path_prefixes(),
+        ),
+    );
+}
+
+/// The user's own order wins. Known install folders only fill gaps after it.
+fn with_shell_path(shell: Option<&str>, current: &str, prefixes: &[String]) -> String {
+    let Some(shell) = shell else {
+        return merge_command_path(current, prefixes);
+    };
+    let first: Vec<String> = [shell, current]
+        .iter()
+        .flat_map(|list| std::env::split_paths(list))
+        .map(|part| part.to_string_lossy().into_owned())
+        .chain(prefixes.iter().cloned())
+        .collect();
+    merge_command_path("", &first)
 }
 
 pub(crate) fn merge_command_path(current: &str, prefixes: &[String]) -> String {
@@ -56,12 +85,22 @@ fn installed_path_prefixes() -> Vec<String> {
     #[cfg(not(windows))]
     {
         if let Some(home) = home_dir() {
-            for rel in [".local/share/pnpm", "Library/pnpm", ".local/bin"] {
+            for rel in [
+                ".local/share/pnpm",
+                "Library/pnpm",
+                "Library/pnpm/bin",
+                ".local/bin",
+            ] {
                 push_dir(&mut prefixes, home.join(rel));
             }
         }
         for extra in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
             push_dir(&mut prefixes, PathBuf::from(extra));
+        }
+        if let Some(home) = home_dir() {
+            for rel in [".cargo/bin", ".local/share/mise/shims", ".bun/bin"] {
+                push_dir(&mut prefixes, home.join(rel));
+            }
         }
     }
     prefixes
@@ -96,6 +135,20 @@ mod tests {
         assert_eq!(
             merged,
             "/opt/homebrew/bin:/home/<user>/Library/pnpm:/usr/bin:/bin"
+        );
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn the_login_shell_order_comes_before_known_folders() {
+        let prefixes = ["/opt/homebrew/bin".to_string()];
+        assert_eq!(
+            with_shell_path(Some("/mise:/usr/bin"), "/usr/bin:/bin", &prefixes),
+            "/mise:/usr/bin:/bin:/opt/homebrew/bin"
+        );
+        assert_eq!(
+            with_shell_path(None, "/usr/bin", &prefixes),
+            "/opt/homebrew/bin:/usr/bin"
         );
     }
 

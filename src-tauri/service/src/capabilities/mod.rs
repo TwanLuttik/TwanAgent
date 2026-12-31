@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value};
 
+mod companions;
 mod mcp;
 mod resident;
 mod skills;
@@ -318,6 +319,18 @@ pub fn call(conversation_id: &str, name: &str, arguments: &str) -> Option<String
     };
     let mut caps = slot.lock().unwrap_or_else(|err| err.into_inner());
     Some(caps.invoke(name, arguments))
+}
+
+/// The skill folder that holds an absolute `path`, for reading only.
+pub(crate) fn skill_path(conversation_id: &str, path: &str) -> Option<(PathBuf, String)> {
+    let skills = with_caps(conversation_id, |caps| caps.skills.clone());
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for root in skills.iter().flat_map(companions::roots) {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    companions::locate(&roots, path)
 }
 
 pub fn load_skill_at(workspace: &Path, home: &Path, name: &str) -> String {
@@ -771,7 +784,32 @@ impl Capabilities {
         if name == "load_skill" {
             let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
             let skill = args.get("name").and_then(Value::as_str).unwrap_or("");
-            return self.invoke_skill(skill);
+            let file = args.get("file").and_then(Value::as_str).unwrap_or("").trim();
+            let offset = args
+                .get("offset")
+                .and_then(crate::files::parse_line_int)
+                .filter(|line| *line > 1);
+            let found = match self.find_skill(skill) {
+                Ok(found) => found,
+                Err(text) => return text,
+            };
+            if !file.is_empty() {
+                return companions::read(found, file, offset, TEXT_CAP - 500);
+            }
+            let text = match fs::read_to_string(&found.path) {
+                Ok(text) => text,
+                Err(err) => return format!("Error: could not read {}: {err}", found.name),
+            };
+            let header = if offset.is_some() {
+                String::new()
+            } else {
+                companions::header(found)
+            };
+            let cap = (TEXT_CAP - 500).saturating_sub(header.chars().count());
+            return match companions::page(&text, offset, cap) {
+                Ok(body) => format!("{header}{body}"),
+                Err(err) => format!("Error: {err}"),
+            };
         }
         let Some(index) = self.tools.iter().position(|tool| tool.exposed == name) else {
             return format!("Error: unknown MCP tool {name}.");
@@ -793,9 +831,20 @@ impl Capabilities {
     }
 
     fn invoke_skill(&self, name: &str) -> String {
+        let skill = match self.find_skill(name) {
+            Ok(skill) => skill,
+            Err(text) => return text,
+        };
+        match fs::read_to_string(&skill.path) {
+            Ok(text) => cap_text(&text),
+            Err(err) => format!("Error: could not read {}: {err}", skill.name),
+        }
+    }
+
+    fn find_skill(&self, name: &str) -> Result<&Skill, String> {
         let wanted = normalize_skill_name(name);
         if wanted.is_empty() {
-            return "Error: load_skill requires a name.".into();
+            return Err("Error: load_skill requires a name.".into());
         }
         let Some(skill) = self.skills.iter().find(|skill| skill.name == wanted) else {
             let enabled = if self.skills.is_empty() {
@@ -807,15 +856,12 @@ impl Capabilities {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            return format!("Error: no enabled skill named {wanted}. Enabled: {enabled}.");
+            return Err(format!("Error: no enabled skill named {wanted}. Enabled: {enabled}."));
         };
         if !skill_file_inside(&skill.path) {
-            return format!("Error: could not read {}.", skill.name);
+            return Err(format!("Error: could not read {}.", skill.name));
         }
-        match fs::read_to_string(&skill.path) {
-            Ok(text) => cap_text(&text),
-            Err(err) => format!("Error: could not read {}: {err}", skill.name),
-        }
+        Ok(skill)
     }
 }
 
@@ -908,6 +954,48 @@ mod tests {
         assert!(block.contains("commit"));
         assert!(!block.contains("Create conventional commits."));
         assert!(block.contains("1 disabled"));
+    }
+
+    #[test]
+    fn load_skill_reads_companion_files_and_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let skills = home.path().join(".grok/skills");
+        fs::create_dir_all(skills.join("guide/refs")).unwrap();
+        fs::create_dir_all(skills.join("shared")).unwrap();
+        fs::create_dir_all(skills.join("hidden")).unwrap();
+        fs::write(skills.join("guide/SKILL.md"), "# Guide\n").unwrap();
+        fs::write(skills.join("guide/refs/a.md"), "one\ntwo\n").unwrap();
+        fs::write(skills.join("shared/s.md"), "shared text").unwrap();
+        fs::write(skills.join("hidden/SKILL.md"), "hidden").unwrap();
+        let mut caps = discover_roots_with(&[root.path().to_path_buf()], home.path(), Some(&["hidden".into()]));
+        let mut load = |args: Value| caps.invoke("load_skill", &args.to_string());
+        let body = load(json!({ "name": "guide" }));
+        assert!(body.contains("Skill folder:") && body.contains("refs/a.md") && body.contains("../shared/s.md"), "{body}");
+        assert!(body.ends_with("# Guide\n"), "{body}");
+        assert_eq!(load(json!({ "name": "guide", "file": "refs/a.md" })), "one\ntwo\n");
+        assert_eq!(load(json!({ "name": "guide", "file": "./refs/a.md", "offset": 2 })), "two\n");
+        assert_eq!(load(json!({ "name": "guide", "file": "../shared/s.md" })), "shared text");
+        let abs = skills.join("guide/refs/a.md").to_string_lossy().into_owned();
+        assert_eq!(load(json!({ "name": "guide", "file": abs })), "one\ntwo\n");
+        assert!(load(json!({ "name": "guide", "file": "../hidden/SKILL.md" })).starts_with("Error:"));
+        assert!(load(json!({ "name": "guide", "file": "nope.md" })).contains("refs/a.md"));
+
+        let id = uuid_for_test();
+        let _guard = install_prepared(&id, caps);
+        use crate::tool_paths::{route, Target};
+        assert!(matches!(route(root.path(), Some(&id), "read_file", &abs), Ok(Target::Outside { .. })));
+        assert!(route(root.path(), Some(&id), "write_file", &abs).is_err());
+        let hidden = skills.join("hidden/SKILL.md").to_string_lossy().into_owned();
+        assert!(route(root.path(), Some(&id), "read_file", &hidden).is_err());
+    }
+
+    #[test]
+    fn a_long_skill_file_is_paged() {
+        let text = "aaaa\nbbbb\ncccc\n";
+        let first = companions::page(text, None, 10).unwrap();
+        assert!(first.starts_with("aaaa\nbbbb\n") && first.contains("offset=3"), "{first}");
+        assert_eq!(companions::page(text, Some(3), 10).unwrap(), "cccc\n");
     }
 
     #[test]

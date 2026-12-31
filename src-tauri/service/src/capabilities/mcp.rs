@@ -165,6 +165,10 @@ impl StdioSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // `npx` and friends live on the login shell's PATH. A PATH in the config still wins.
+        if let Some(path) = crate::shell_env::merged_path() {
+            cmd.env("PATH", path);
+        }
         for (key, value) in env {
             cmd.env(key, value);
         }

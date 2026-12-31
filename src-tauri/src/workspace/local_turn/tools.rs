@@ -34,6 +34,21 @@ pub(super) fn run_shell(
     permission: &str,
     live: &LiveTurn,
 ) -> Result<String> {
+    // The guard and the spawned shell both read this chat's scratch folder.
+    twanagent_service::tool_paths::with_scratch(conversation_id, || {
+        run_shell_here(app, conversation_id, workspace, command, description, permission, live)
+    })
+}
+
+fn run_shell_here(
+    app: &AppHandle,
+    conversation_id: &str,
+    workspace: &Path,
+    command: &str,
+    description: &str,
+    permission: &str,
+    live: &LiveTurn,
+) -> Result<String> {
     let allowed = match permission {
         "approve-all" => true,
         "read-only" => false,
@@ -42,7 +57,12 @@ pub(super) fn run_shell(
     if !allowed {
         return Ok("User skipped this command.".into());
     }
-    if let Err(err) = twanagent_service::refuse_shell_file_edit(command) {
+    let layout = super::super::group::layout(workspace);
+    let mut roots = vec![workspace];
+    if let Some(layout) = &layout {
+        roots.extend(layout.members.iter().map(|member| member.path.as_path()));
+    }
+    if let Err(err) = twanagent_service::refuse_shell_file_edit_for(&roots, command) {
         return Err(Error::Other(err.to_string()));
     }
     if stopped_flag(&live.cancel) {

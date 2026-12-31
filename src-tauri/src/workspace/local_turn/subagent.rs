@@ -92,6 +92,10 @@ pub(super) fn spawn_subagent(
         &knowledge,
         &model,
     );
+    if child_type == "general-purpose" && permission != "read-only" {
+        system.push('\n');
+        system.push_str(&twanagent_service::tool_paths::scratch_prompt(conversation_id));
+    }
     let block = twanagent_service::capabilities::prompt_block(conversation_id);
     if !block.is_empty() {
         system.push('\n');
@@ -335,6 +339,7 @@ fn drive_subagent(
             parent_id,
             &model,
             round.usage.as_ref(),
+            round.duration_ms,
         );
         if stopped_flag(cancel) || stopped(parent) || round.error.as_deref() == Some("Stopped.") {
             emit_subagent(
@@ -883,8 +888,11 @@ fn tool_activity_label(call: &DevToolCall) -> String {
         }
         "load_skill" => {
             let name = str_arg(&args, "name").trim();
+            let file = str_arg(&args, "file").trim();
             if name.is_empty() {
                 "Skill".into()
+            } else if !file.is_empty() {
+                format!("Skill {name}: {}", file_base(file))
             } else {
                 format!("Skill {name}")
             }

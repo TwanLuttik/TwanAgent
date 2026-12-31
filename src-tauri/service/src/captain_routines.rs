@@ -245,7 +245,9 @@ pub(crate) fn exec(project: &Path, program: &str, args: &[&str]) -> Result<Strin
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if cfg!(unix) {
-        let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+        let path = crate::shell_env::merged_path()
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_else(|| "/usr/bin:/bin".into());
         cmd.env("PATH", format!("{path}:/opt/homebrew/bin:/usr/local/bin"));
     }
     #[cfg(windows)]

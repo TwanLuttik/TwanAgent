@@ -121,6 +121,41 @@ pub(super) struct Round {
     /// True when the live stream already painted this text, so the dock must not append it again.
     pub(super) streamed_text: bool,
     pub(super) streamed_reasoning: bool,
+    /// How long the request took, without time spent queued.
+    pub(super) duration_ms: Option<i64>,
+}
+
+/// Times one model request. Waiting in the queue does not count.
+struct RoundClock {
+    since: std::time::Instant,
+    spent: std::time::Duration,
+    queued: bool,
+}
+
+impl RoundClock {
+    fn start(now: std::time::Instant) -> Self {
+        Self { since: now, spent: std::time::Duration::ZERO, queued: false }
+    }
+
+    fn note(&mut self, kind: &str, text: &str, now: std::time::Instant) {
+        let queued = kind == "status" && text == super::super::chat::QUEUED_STATUS;
+        if queued == self.queued {
+            return;
+        }
+        if queued {
+            self.spent += now.saturating_duration_since(self.since);
+        }
+        self.since = now;
+        self.queued = queued;
+    }
+
+    fn finish(&self, now: std::time::Instant) -> Option<i64> {
+        let mut spent = self.spent;
+        if !self.queued {
+            spent += now.saturating_duration_since(self.since);
+        }
+        i64::try_from(spent.as_millis()).ok()
+    }
 }
 
 pub(super) struct RoundWait {
@@ -176,6 +211,8 @@ impl RoundWait {
         let streamed_reasoning_progress = streamed_reasoning_flag.clone();
         // Stored shots keep a path. The model needs the bytes on this request only.
         attach_stored_image_bytes(&app, &mut messages);
+        let clock = Arc::new(Mutex::new(RoundClock::start(std::time::Instant::now())));
+        let clock_progress = clock.clone();
         let collected = tauri::async_runtime::block_on(super::super::chat::collect_chat_round(
             app.clone(),
             state,
@@ -213,6 +250,9 @@ impl RoundWait {
                 }
             }),
             move |progress| {
+                if let Ok(mut clock) = clock_progress.lock() {
+                    clock.note(progress.kind, &progress.text, std::time::Instant::now());
+                }
                 if quiet || progress.text.is_empty() {
                     return;
                 }
@@ -272,6 +312,10 @@ impl RoundWait {
             error,
             streamed_text: streamed_text_flag.load(Ordering::Relaxed),
             streamed_reasoning: streamed_reasoning_flag.load(Ordering::Relaxed),
+            duration_ms: clock
+                .lock()
+                .ok()
+                .and_then(|clock| clock.finish(std::time::Instant::now())),
         })
     }
 }
@@ -392,12 +436,69 @@ pub(super) fn await_round_reporting(
         .unwrap_or_else(|_| Err(Error::Other("the model round stopped unexpectedly".into())))
 }
 
-pub(super) fn dispatch_file(
+#[cfg(test)]
+fn dispatch_file(workspace: &Path, permission: &str, name: &str, arguments: &str) -> String {
+    dispatch_file_for(workspace, None, permission, name, arguments)
+}
+
+/// An absolute path inside the workspace, or inside a group member, as a relative one.
+pub(super) fn relative_tool_path(workspace: &Path, path: &str) -> Option<String> {
+    use twanagent_service::tool_paths::inside;
+    if let Some(rel) = inside(workspace, path) {
+        return Some(rel);
+    }
+    super::super::group::layout(workspace)?
+        .members
+        .iter()
+        .find_map(|member| {
+            let rel = inside(&member.path, path)?;
+            Some(if rel.is_empty() {
+                member.alias.clone()
+            } else {
+                format!("{}/{rel}", member.alias)
+            })
+        })
+}
+
+fn dispatch_file_for(
     workspace: &Path,
+    chat: Option<&str>,
     permission: &str,
     name: &str,
     arguments: &str,
 ) -> String {
+    use twanagent_service::tool_paths::{needs_route, route, shown, Target};
+    let args = parse_args(arguments);
+    let rel = str_arg(&args, "path");
+    if !needs_route(rel) {
+        return dispatch_relative(workspace, permission, name, arguments);
+    }
+    if let Some(inside) = relative_tool_path(workspace, rel) {
+        return dispatch_relative(workspace, permission, name, &with_path(arguments, &inside));
+    }
+    match route(workspace, chat, name, rel) {
+        Err(err) => format!("Error: {err}"),
+        Ok(Target::Workspace(rel)) => {
+            dispatch_relative(workspace, permission, name, &with_path(arguments, &rel))
+        }
+        Ok(Target::Outside { root, rel }) if name == "list_dir" => {
+            match super::super::files::list_dir(&root, &rel) {
+                Ok(mut rows) => {
+                    for row in &mut rows {
+                        row.path = shown(&root, &row.path);
+                    }
+                    serde_json::to_string_pretty(&rows)
+                        .unwrap_or_else(|err| format!("Error: {err}"))
+                }
+                Err(err) => format!("Error: {err}"),
+            }
+        }
+        // The shared dispatcher routes this again and names the full path in its result.
+        Ok(Target::Outside { .. }) => dispatch_at(workspace, chat, permission, name, arguments),
+    }
+}
+
+fn dispatch_relative(workspace: &Path, permission: &str, name: &str, arguments: &str) -> String {
     let args = parse_args(arguments);
     let rel = str_arg(&args, "path");
     // The chat already shows this shape. A missing folder is an empty list.
@@ -412,7 +513,7 @@ pub(super) fn dispatch_file(
     }
     match super::super::group::hit(workspace, rel) {
         Err(err) => format!("Error: {err}"),
-        Ok(None) => dispatch_at(workspace, permission, name, arguments),
+        Ok(None) => dispatch_at(workspace, None, permission, name, arguments),
         Ok(Some(super::super::group::GroupHit::Root(layout))) => {
             dispatch_group_root(permission, name, arguments, &layout)
         }
@@ -424,23 +525,32 @@ pub(super) fn dispatch_file(
             if member_rel.is_empty() && matches!(name, "read_file" | "write_file" | "edit_file") {
                 return "Error: not a file".into();
             }
-            let text = dispatch_at(&root, permission, name, &with_path(arguments, &member_rel));
-            prefix_member_text(&text, name, &alias, rel)
+            let text = dispatch_at(&root, None, permission, name, &with_path(arguments, &member_rel));
+            prefix_member_text(&text, name, &alias, &member_rel, rel)
         }
     }
 }
 
-fn dispatch_at(root: &Path, permission: &str, name: &str, arguments: &str) -> String {
+fn dispatch_at(
+    root: &Path,
+    chat: Option<&str>,
+    permission: &str,
+    name: &str,
+    arguments: &str,
+) -> String {
     let files = twanagent_service::tools::LocalWorkspace {
         root: root.to_path_buf(),
     };
-    struct Allow;
-    impl twanagent_service::tools::ToolHost for Allow {
+    struct Allow<'a>(Option<&'a str>);
+    impl twanagent_service::tools::ToolHost for Allow<'_> {
         fn allow_shell(&self, _command: &str) -> bool {
             true
         }
+        fn conversation(&self) -> Option<&str> {
+            self.0
+        }
     }
-    match twanagent_service::tools::dispatch(&files, &Allow, permission, name, arguments) {
+    match twanagent_service::tools::dispatch(&files, &Allow(chat), permission, name, arguments) {
         Ok(text) => text,
         Err(err) => format!("Error: {err}"),
     }
@@ -457,13 +567,16 @@ fn with_path(arguments: &str, path: &str) -> String {
     arguments.to_string()
 }
 
-fn prefix_member_text(text: &str, name: &str, alias: &str, original: &str) -> String {
+fn prefix_member_text(text: &str, name: &str, alias: &str, rel: &str, original: &str) -> String {
     if text.starts_with("Error:") {
         return text.to_string();
     }
     match name {
         "write_file" => format!("Wrote {original}"),
-        "edit_file" => format!("Edited {original}"),
+        "edit_file" => {
+            let rest = text.strip_prefix(&format!("Edited {rel}")).unwrap_or("");
+            format!("Edited {original}{rest}")
+        }
         "grep" | "glob" => prefix_search_lines(text, &format!("{alias}/")),
         _ => text.to_string(),
     }
@@ -505,7 +618,7 @@ fn dispatch_group_root(
             truncated = true;
             break;
         }
-        let text = dispatch_at(&member.path, permission, name, &with_path(arguments, ""));
+        let text = dispatch_at(&member.path, None, permission, name, &with_path(arguments, ""));
         if text.starts_with("Error:") {
             return text;
         }
@@ -638,10 +751,30 @@ fn run_tool_text(
     {
         return format!("Error: {} is blocked in read-only mode.", call.name);
     }
-    let args = parse_args(&call.arguments);
+    let mut args = parse_args(&call.arguments);
+    if call.name == "git_diff" {
+        if let Some(rel) = relative_tool_path(workspace, str_arg(&args, "path")) {
+            args.insert("path".into(), Value::String(rel));
+        }
+    }
+    if call.name == "git_commit" {
+        if let Some(paths) = args.get_mut("paths").and_then(Value::as_array_mut) {
+            for path in paths {
+                if let Some(rel) = path.as_str().and_then(|p| relative_tool_path(workspace, p)) {
+                    *path = Value::String(if rel.is_empty() { ".".into() } else { rel });
+                }
+            }
+        }
+    }
     let result = match call.name.as_str() {
         "list_dir" | "grep" | "glob" | "read_file" | "write_file" | "edit_file" => {
-            return dispatch_file(workspace, permission, &call.name, &call.arguments);
+            return dispatch_file_for(
+                workspace,
+                Some(capability_id),
+                permission,
+                &call.name,
+                &call.arguments,
+            );
         }
         "git_status" => group_or_repo(
             workspace,
@@ -834,6 +967,48 @@ mod tests {
         );
         assert_eq!(wrote, "Wrote api/new.txt");
         assert_eq!(fs::read_to_string(api.join("new.txt")).unwrap(), "n");
+        let abs = serde_json::json!({ "path": api.join("hello.txt") }).to_string();
+        assert_eq!(dispatch_file(&root, "ask", "read_file", &abs), "hi from api\n");
+        let many = r#"{"path":"api/hello.txt","edits":[{"old_string":"hi","new_string":"yo"},{"old_string":"api","new_string":"web"}]}"#;
+        assert_eq!(
+            dispatch_file(&root, "ask", "edit_file", many),
+            "Edited api/hello.txt (2 replacements)"
+        );
+    }
+
+    #[test]
+    fn round_duration_leaves_out_queue_time() {
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let mut clock = super::RoundClock::start(start);
+        assert_eq!(clock.finish(at(40)), Some(40));
+        clock.note("status", crate::workspace::chat::QUEUED_STATUS, at(10));
+        clock.note("status", crate::workspace::chat::WAITING_STATUS, at(1010));
+        clock.note("delta", "hi", at(1100));
+        assert_eq!(clock.finish(at(1510)), Some(510));
+    }
+
+    #[test]
+    fn absolute_and_scratch_paths_reach_the_file_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/a.txt"), "x").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let call = |name: &str, args: serde_json::Value| {
+            super::dispatch_file_for(dir.path(), Some(&id), "ask", name, &args.to_string())
+        };
+        assert_eq!(call("read_file", serde_json::json!({ "path": dir.path().join("src/a.txt") })), "x");
+        let listed = call("list_dir", serde_json::json!({ "path": dir.path() }));
+        assert!(listed.contains("\"name\": \"src\""), "{listed}");
+        let wrote = call("write_file", serde_json::json!({ "path": "scratch://n.txt", "contents": "n" }));
+        assert!(wrote.starts_with("Wrote "), "{wrote}");
+        let listed = call("list_dir", serde_json::json!({ "path": "scratch://" }));
+        let rows: serde_json::Value = serde_json::from_str(&listed).unwrap();
+        assert_eq!(call("read_file", serde_json::json!({ "path": rows[0]["path"] })), "n");
+        let other = tempfile::tempdir().unwrap();
+        let outside = call("read_file", serde_json::json!({ "path": other.path().join("b") }));
+        assert!(outside.contains("outside the workspace"), "{outside}");
+        let _ = fs::remove_dir_all(twanagent_service::tool_paths::scratch_dir(&id));
     }
 
     #[test]

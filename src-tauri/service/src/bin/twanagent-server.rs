@@ -41,6 +41,7 @@ fn main() -> ExitCode {
                 match twanagent_service::ensure_started(data) {
                     Ok((addr, true)) => {
                         eprintln!("twanagent-server live on {addr}");
+                        twanagent_service::shell_env::warm();
                         twanagent_service::captain_runtime::start_server(data);
                     }
                     Ok((addr, false)) => {
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
         match twanagent_service::ensure_started(&data) {
             Ok((addr, true)) => {
                 eprintln!("twanagent-server live on {addr}");
+                twanagent_service::shell_env::warm();
                 let keys = key_file(&data);
                 // SSH closes a command's stdin as the command starts. The desktop writes frames
                 // to a fifo instead, and this process reads that fifo for as long as it runs.

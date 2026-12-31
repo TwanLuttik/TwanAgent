@@ -43,6 +43,7 @@ pub fn run() {
         .menu(|app| window::install_menu(app))
         .on_menu_event(|app, event| window::on_menu_event(app, event))
         .setup(|app| {
+            twanagent_service::shell_env::warm();
             let data_dir = isolate_data_dir(app.path().app_data_dir()?);
             std::fs::create_dir_all(&data_dir)?;
             let state = AppState::load(data_dir);

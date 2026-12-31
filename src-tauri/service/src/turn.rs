@@ -180,6 +180,7 @@ struct PermissionHost {
     shots: Mutex<HashMap<String, Vec<Value>>>,
     /// Permission a captain rule set for the call that is running.
     ruled: Mutex<Option<&'static str>>,
+    conversation: String,
 }
 
 impl ToolHost for PermissionHost {
@@ -196,6 +197,10 @@ impl ToolHost for PermissionHost {
             }
             _ => false,
         }
+    }
+
+    fn conversation(&self) -> Option<&str> {
+        Some(&self.conversation)
     }
 
     fn extra(&self, name: &str, arguments: &str) -> Option<String> {
@@ -285,6 +290,7 @@ pub fn run_scripted_turn(
         call_id: Mutex::new(String::new()),
         shots: Mutex::new(HashMap::new()),
         ruled: Mutex::new(None),
+        conversation: id.to_string(),
     };
     for step in model.steps() {
         match step {
@@ -670,6 +676,7 @@ pub fn run_live_turn_driven(
         call_id: Mutex::new(String::new()),
         shots: Mutex::new(HashMap::new()),
         ruled: Mutex::new(None),
+        conversation: id.to_string(),
     };
     // Only a live captain or member turn has one. It adds rules, memory, and routines.
     let scope = match conversation.kind.as_str() {
@@ -2141,6 +2148,7 @@ mod tests {
                 call_id: Mutex::new(String::new()),
                 shots: Mutex::new(HashMap::new()),
                 ruled: Mutex::new(None),
+                conversation: String::new(),
             };
             crate::tools::dispatch(
                 &workspace,

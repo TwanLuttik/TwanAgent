@@ -11,6 +11,7 @@ pub mod captain_routines;
 pub mod captain_runtime;
 mod codec;
 pub mod compact;
+mod edit;
 mod error;
 mod files;
 pub mod host;
@@ -22,7 +23,10 @@ mod providers;
 mod realtime;
 mod search;
 mod session;
+pub mod shell_env;
+mod shell_guard;
 pub mod store;
+pub mod tool_paths;
 pub mod tools;
 mod turn;
 mod usage_log;
@@ -32,10 +36,11 @@ pub use providers::{anthropic, deepseek, minimax, openai, registry, xai};
 pub use codec::{
     decode_frame, encode_frame, ClientFrame, ServerFrame, PROTOCOL_MARK, PROTOCOL_VERSION,
 };
+pub use edit::{edit_file, edit_file_many, FileEdit};
 pub use error::{Error, Result};
-pub use files::{
-    edit_file, numbered_lines, parse_line_int, read_file, refuse_shell_file_edit,
-    resolve as resolve_path, write_file,
+pub use files::{numbered_lines, parse_line_int, read_file, resolve as resolve_path, write_file};
+pub use shell_guard::{
+    refuse_shell_file_edit, refuse_shell_file_edit_for, refuse_shell_file_edit_in,
 };
 pub use keys::{provider_keys_from_env, KeyFile, ProviderKeys};
 pub use live::LiveFrame;

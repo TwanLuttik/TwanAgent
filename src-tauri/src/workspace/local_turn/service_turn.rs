@@ -295,6 +295,7 @@ pub(super) fn run(
                 &id_model,
                 &model_call,
                 round.usage.as_ref(),
+                round.duration_ms,
             );
         }
         Ok(service_round(round))
@@ -510,7 +511,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
         })
         .map_err(|err| twanagent_service::Error::Other(err.to_string()))?;
         if round.error.is_none() {
-            record_round_usage(&data_dir, &workspace_key, &round_child, &model, round.usage.as_ref());
+            record_round_usage(&data_dir, &workspace_key, &round_child, &model, round.usage.as_ref(), round.duration_ms);
         }
         Ok(service_round(round))
     };
@@ -561,6 +562,12 @@ impl twanagent_service::tools::Workspace for DesktopWorkspace {
     }
     fn edit(&self, path: &str, old: &str, new: &str) -> twanagent_service::Result<()> {
         local_files(&self.root).edit(path, old, new)
+    }
+    fn edit_many(&self, path: &str, edits: &[twanagent_service::FileEdit]) -> twanagent_service::Result<usize> {
+        local_files(&self.root).edit_many(path, edits)
+    }
+    fn root(&self) -> Option<&Path> {
+        Some(&self.root)
     }
     fn list(&self, path: &str) -> twanagent_service::Result<String> {
         local_files(&self.root).list(path)
