@@ -19,7 +19,7 @@ import { Failure, MemoryPanel, RoutinesPanel, useCaptainDetail } from "./Captain
 import { Segmented } from "./ui";
 import { isGlobalCaptainHome, loadCaptainProfiles, type CaptainProfile } from "../lib/captain-profile";
 import { captainWorking } from "../lib/captain-settings";
-import { stopCaptain } from "../lib/captain-store";
+import { captainRecord, serverCaptainTranscript, stopCaptain } from "../lib/captain-store";
 import { setCaptainSettingsOpen } from "../lib/create-captain";
 import { useMain } from "../views/main/context";
 
@@ -143,6 +143,7 @@ export function CaptainTeamPane({
           {open ? (
             <MemberDetail
               member={open}
+              captainId={chatId}
               workspace={home}
               onStop={live.some((row) => row.id === open.id) ? () => void stopCaptain(chatId, open.id).catch(() => undefined) : undefined}
             />
@@ -223,15 +224,17 @@ function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: str
   );
 }
 
-function MemberDetail({ member, workspace, onStop }: { member: TeamMember; workspace: string; onStop?: () => void }) {
+function MemberDetail({ member, captainId, workspace, onStop }: { member: TeamMember; captainId: string; workspace: string; onStop?: () => void }) {
   const [task, setTask] = useState("");
   const [notes, setNotes] = useState<MemberNote[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     let cancel = false;
     setError("");
-    api
-      .getConversation(workspace, member.id)
+    const load: Promise<{ messages: unknown[] }> = captainRecord(captainId)?.remote
+      ? serverCaptainTranscript<ChatMessage>(captainId, workspace, member.id).then((messages) => ({ messages }))
+      : api.getConversation(workspace, member.id);
+    load
       .then((row) => {
         if (cancel) return;
         const read = memberNotes((row.messages ?? []) as ChatMessage[]);
@@ -245,7 +248,7 @@ function MemberDetail({ member, workspace, onStop }: { member: TeamMember; works
     return () => {
       cancel = true;
     };
-  }, [workspace, member.id, member.updatedAt, member.status, member.preview]);
+  }, [workspace, captainId, member.id, member.updatedAt, member.status, member.preview]);
   const started = stampLabel(member.createdAt);
   return (
     <div className="px-4 py-4">

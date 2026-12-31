@@ -9,6 +9,8 @@ import { insertCompactionEvent } from "../../lib/compact";
 import { newThreadOpen, setNewThreadOpen } from "../../lib/new-thread-open";
 import { setCreateCaptainOpen } from "../../lib/create-captain";
 import { isGlobalCaptainHome } from "../../lib/captain-profile";
+import { captainRecord } from "../../lib/captain-store";
+import { hostedCaptainTranscript, isHostedCaptain } from "../../lib/hosted-captain";
 import { clearLiveStream, clearSecondaryLiveStream, getLiveStream, setLiveStream, setSecondaryLiveStream } from "../../lib/live-stream";
 import { focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
 import { rejoinLocalTurn } from "../useChatSession";
@@ -86,7 +88,7 @@ export function bindOpenChat(scope: LibraryScope) {
     blurBrowserRef.current?.();
     closeOverlays();
     if (kind === "captain") {
-      setCreateCaptainOpen(true);
+      setCreateCaptainOpen(true, path);
       return;
     }
     if (kind === "dialog") {
@@ -162,7 +164,16 @@ export function bindOpenChat(scope: LibraryScope) {
    * one stored for this chat are merged in, so a finished turn still wins after
    * its live entry is gone.
    */
-  function transcriptAfterDiskRead(id: string, disk: ChatMessage[]): ChatMessage[] | null {
+  function transcriptAfterDiskRead(id: string, disk: ChatMessage[], kind?: string | null): ChatMessage[] | null {
+    if (hostedChatsRef.current) {
+      const live = liveByChatRef.current.get(id)?.messages ?? [];
+      const stored = shownMessages.current.get(id) ?? [];
+      if (isHostedCaptain(kind, Boolean(captainRecord(id)), live, stored, disk)) {
+        const onScreen = shownId.current === id ? shownList.current : [];
+        const held = hostedCaptainTranscript(hostedCaptainTranscript(stored, live), onScreen);
+        return hostedCaptainTranscript(held, disk);
+      }
+    }
     const kept = transcriptKeepingLiveTurn(
       disk,
       liveByChatRef.current.get(id)?.messages,
@@ -189,8 +200,18 @@ export function bindOpenChat(scope: LibraryScope) {
       const full = await api.getHostedConversation(path, id);
       if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
       scope.noteHostedTranscript(id, painted, full.created_at);
-      if (liveTurnHasRows(id)) return;
       const raw = (full.messages as ChatMessage[]) ?? [];
+      if (isHostedCaptain(full.kind, Boolean(captainRecord(id)), painted, raw)) {
+        const live = liveByChatRef.current.get(id);
+        const held = hostedCaptainTranscript(hostedCaptainTranscript(painted, shownMessages.current.get(id) ?? []), live?.messages ?? []);
+        const channel = hostedCaptainTranscript(held, raw);
+        if (!channel.length || channel === held) return;
+        if (live) liveByChatRef.current.set(id, { ...live, messages: channel });
+        shownMessages.current.set(id, channel);
+        setMessages(channel);
+        return;
+      }
+      if (liveTurnHasRows(id)) return;
       const noticed =
         full.compaction?.summary && full.compaction.through > 0
           ? insertCompactionEvent(raw, full.compaction.through)
@@ -342,6 +363,11 @@ export function bindOpenChat(scope: LibraryScope) {
       saveConversation(path, id);
       paintedChatsRef.current.add(id);
       scope.finishOpen(generation, id);
+      // Members keep posting on the server after a captain's turn ends.
+      if (hostedChatsRef.current && isHostedCaptain(scope.rowForOpenedChat(id, path)?.kind, Boolean(captainRecord(id)), openLive.messages)) {
+        void refreshHostedTranscript(path, id, openLive.messages, generation);
+        void scope.watchHosted(path, id);
+      }
       return;
     }
     if (runningId === id && turnMessagesRef.current) {
@@ -427,7 +453,14 @@ export function bindOpenChat(scope: LibraryScope) {
     // A local chat reads the tail first. Starting the full read now would hold the
     // database lock, and the tail would wait behind every message in the chat.
     const serverLookup = hostedChatsRef.current
-      ? api.getHostedConversation(path, id).then(
+      ? api.getHostedConversation(path, id)
+          .catch(async (error: unknown) => {
+            // An older server has no conversation for a captain nobody wrote to.
+            const kept = captainRecord(id) ? await api.hostedConversationCached(path, id).catch(() => null) : null;
+            if (kept) return kept;
+            throw error;
+          })
+          .then(
           (value) => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error }),
         )
@@ -503,7 +536,8 @@ export function bindOpenChat(scope: LibraryScope) {
       // spinning and the previous chat on screen after this one is already loaded.
       // A turn that started during the fetch has already painted its prompt.
       // Store and paint only the merge, or the raw disk copy replaces it.
-      const shown = transcriptAfterDiskRead(id, noticed);
+      const shown = transcriptAfterDiskRead(id, noticed, full.kind || known?.kind);
+      const serverCaptain = hostedChatsRef.current && isHostedCaptain(full.kind || known?.kind, Boolean(captainRecord(id)), raw);
       if (shown) shownMessages.current.set(id, shown);
       if (hostedChatsRef.current && shown) scope.noteHostedTranscript(id, shown, known?.created_at || full.created_at);
       paintedChatsRef.current.add(id);
@@ -554,7 +588,7 @@ export function bindOpenChat(scope: LibraryScope) {
           ),
         ),
       );
-      void scope.withBackfilledTimes(path, id, raw).then((loaded) => {
+      if (!serverCaptain) void scope.withBackfilledTimes(path, id, raw).then((loaded) => {
         if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
         const timed =
           full.compaction?.summary && full.compaction.through > 0

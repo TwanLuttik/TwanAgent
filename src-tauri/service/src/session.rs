@@ -25,13 +25,13 @@ pub(crate) fn handle_frame(
                 message: err.to_string(),
             },
         },
-        ClientFrame::ListConversations => match service.list_conversations() {
+        ClientFrame::ListConversations => match crate::captain_runtime::server_conversations(service) {
             Ok(rows) => ServerFrame::Conversations { rows },
             Err(err) => ServerFrame::Error {
                 message: err.to_string(),
             },
         },
-        ClientFrame::GetConversation { id } => match service.get_conversation(&id) {
+        ClientFrame::GetConversation { id } => match crate::captain_runtime::server_conversation(service, &id) {
             Ok(conversation) => ServerFrame::Conversation(conversation),
             Err(err) => ServerFrame::Error {
                 message: err.to_string(),
@@ -155,17 +155,29 @@ fn submit(
         };
     }
     match crate::turn::run_live_turn(service, &request, &workspace, &resolved, |_| {}) {
-        Ok(conversation) => {
-            let mut shown = conversation;
-            shown.messages = crate::turn::public_messages(&shown);
-            ServerFrame::Done {
-                conversation: shown,
-            }
-        }
+        Ok(conversation) => done_frame(service, conversation),
         Err(err) => ServerFrame::Error {
             message: err.to_string(),
         },
     }
+}
+
+fn done_frame(service: &ProjectService, conversation: crate::store::Conversation) -> ServerFrame {
+    let mut shown = conversation;
+    if shown.kind == "captain" {
+        // Members post while the turn runs. Only the stored copy has all of it.
+        if let Ok(stored) = service.get_conversation(&shown.id) {
+            shown = stored;
+        }
+    }
+    shown.messages = crate::turn::public_messages(&shown);
+    ServerFrame::Done { conversation: shown }
+}
+
+/// A captain waits for an answer. The open `ask_user` call in the transcript says so.
+fn asked_frame(service: &ProjectService, id: &str) -> Option<ServerFrame> {
+    let stored = service.get_conversation(id.trim()).ok()?;
+    Some(done_frame(service, stored))
 }
 
 /// Panic cleanup. A normal return disarms this so the turn's own `done` or `error` stands.
@@ -284,6 +296,9 @@ pub fn submit_streaming<W: Write>(
                     let frame = match event {
                         TurnEvent::Status(text) => ServerFrame::Status { text },
                         TurnEvent::Delta(text) => ServerFrame::Delta { text },
+                        TurnEvent::Done(conversation) if conversation.kind == "captain" => {
+                            done_frame(service, conversation)
+                        }
                         TurnEvent::Done(conversation) => ServerFrame::Done { conversation },
                         TurnEvent::Error(message) => ServerFrame::Error { message },
                         TurnEvent::ShellApproval {
@@ -301,12 +316,9 @@ pub fn submit_streaming<W: Write>(
                         | TurnEvent::Reply(_)
                         | TurnEvent::Saved { .. } => return,
                         // The turn is over. The transcript carries the open question.
-                        TurnEvent::NeedsUser { .. } => match service.get_conversation(&chat_id) {
-                            Ok(mut conversation) => {
-                                conversation.messages = crate::turn::public_messages(&conversation);
-                                ServerFrame::Done { conversation }
-                            }
-                            Err(_) => return,
+                        TurnEvent::NeedsUser { .. } => match asked_frame(service, &chat_id) {
+                            Some(frame) => frame,
+                            None => return,
                         },
                     };
                     if !record_live(&live_dir, &chat_id, turn_epoch, &frame) {
@@ -1046,6 +1058,66 @@ mod tests {
         assert_eq!(wins, 1);
         if let Some(gate) = first.or(second) {
             forget_gate(&id, &gate);
+        }
+    }
+
+    #[test]
+    fn a_captain_question_reaches_the_app_with_its_call() {
+        let root = tempfile::tempdir().unwrap();
+        let service = crate::open_server(&root.path().join("proj"), &root.path().join("data")).unwrap();
+        let keys = KeyFile::in_dir(&service.data_dir);
+        let id = "asked-on-server";
+        let saved = handle_frame(
+            &service,
+            &keys,
+            ClientFrame::Captain { request: serde_json::json!({ "op": "save", "id": id, "name": "Ada" }) },
+            None,
+        );
+        assert!(matches!(saved, ServerFrame::Captain { .. }));
+        let ServerFrame::Conversations { rows } = handle_frame(&service, &keys, ClientFrame::ListConversations, None) else {
+            panic!("expected a list");
+        };
+        assert_eq!(rows[0].kind, "captain");
+
+        let ask = TurnRequest { conversation_id: id.into(), ..request() };
+        let workspace = LocalWorkspace { root: service.project.clone() };
+        let mut events = Vec::new();
+        let ended = crate::turn::run_live_turn_with(
+            &service,
+            &ask,
+            &workspace,
+            &mut |_, _| {
+                Ok(crate::model::Round {
+                    text: String::new(),
+                    tool_calls: vec![crate::model::ToolCall {
+                        id: "q1".into(),
+                        name: "ask_user".into(),
+                        arguments: r#"{"question":"Which?","options":["A","B"]}"#.into(),
+                    }],
+                    error: None,
+                    usage: None,
+                    reasoning: String::new(),
+                    reasoning_items: Vec::new(),
+                    thinking: Vec::new(),
+                    content_blocks: Vec::new(),
+                })
+            },
+            None,
+            None,
+            None,
+            |event| events.push(event),
+            None,
+        )
+        .unwrap();
+        assert!(events.iter().any(|event| matches!(event, TurnEvent::NeedsUser { .. })));
+        for frame in [asked_frame(&service, id).unwrap(), done_frame(&service, ended)] {
+            let ServerFrame::Done { conversation } = frame else {
+                panic!("expected done");
+            };
+            assert_eq!(conversation.kind, "captain");
+            assert_eq!(conversation.messages[0]["author_kind"], "user");
+            assert_eq!(conversation.messages[1]["tool_calls"][0]["name"], "ask_user");
+            assert_eq!(crate::captain::pending_ask_id(&conversation.messages).as_deref(), Some("q1"));
         }
     }
 

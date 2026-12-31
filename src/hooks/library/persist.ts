@@ -5,7 +5,7 @@ import { displayProjectMentions, mentionProjectsNow } from "../../lib/project-me
 import { chatCheckout, forgetChatCheckout, markWorktreeChatSettled, rememberChatCheckout } from "../../lib/worktree";
 import { persistableCompaction, persistableMessages } from "../../lib/image";
 import { loadCaptainProfiles } from "../../lib/captain-profile";
-import { captainRecord, deleteCaptainRecord } from "../../lib/captain-store";
+import { captainRecord, deleteCaptainRecord, removeServerCaptain } from "../../lib/captain-store";
 import { closeTabChat } from "../../lib/split-pane";
 import { liveUsage } from "../../lib/live-turns";
 import { canPersistTurn, clearPendingForChat, clearUnseenFinished, composerChipOwnsChat, modelIdForPersist } from "../../lib/turn";
@@ -119,7 +119,8 @@ export function bindPersist(scope: LibraryScope) {
     return true;
   }
 
-  async function removeChat(id: string, path = workspace): Promise<boolean> {
+  /** `team` marks this chat as a captain and names its members. */
+  async function removeChat(id: string, path = workspace, team?: readonly string[], removed = false): Promise<boolean> {
     if (!path) return false;
     deletedIdsRef.current.add(id);
     forgetSidebarChat(id);
@@ -140,8 +141,17 @@ export function bindPersist(scope: LibraryScope) {
       delete next[id];
       return next;
     });
+    let onServer = removed;
     try {
-      await api.deleteConversation(path, id);
+      if (!onServer) {
+        const record = captainRecord(id);
+        const listed = Array.isArray(team) || conversationsRef.current.find((row) => row.id === id)?.kind === "captain";
+        if (record ? record.remote : listed) onServer = await removeServerCaptain(id, path);
+      }
+      if (!onServer) {
+        for (const member of Array.isArray(team) ? team : []) await api.deleteConversation(path, member).catch(() => undefined);
+        await api.deleteConversation(path, id);
+      }
     } catch (e) {
       deletedIdsRef.current.delete(id);
       if (checkout) rememberChatCheckout(id, checkout);
@@ -150,7 +160,8 @@ export function bindPersist(scope: LibraryScope) {
     }
     if (loadConversation(path) === id) saveConversation(path, "");
     // Only a real delete drops captain data. Moving projects calls the API directly.
-    if (captainRecord(id)) void deleteCaptainRecord(id, path).catch(() => undefined);
+    if (!onServer && captainRecord(id)) void deleteCaptainRecord(id, path).catch(() => undefined);
+    for (const member of Array.isArray(team) ? team : []) await removeChat(member, path, undefined, true);
     if (isSameProject(path, workspace)) {
       if (activeId === id || activeIdRef.current === id) {
         // The reload skips a chat that is still the one on screen. Leaving this
@@ -205,7 +216,8 @@ export function bindPersist(scope: LibraryScope) {
     const now = sidebarUpdatedAt(payload.touch, existing?.updated_at, nowIso());
     const createdAt = existing?.created_at || now || nowIso();
     // Old terminal chats are normal chats now. Saving one drops that kind.
-    const kind = existing?.kind === "terminal" ? "chat" : existing?.kind || "chat";
+    const listedKind = existing?.kind === "terminal" ? "chat" : existing?.kind || "chat";
+    const kind = listedKind === "chat" && captainRecord(id)?.remote ? "captain" : listedKind;
     // Until an assistant reply exists, the chip is the model only while it is
     // aimed at this chat. Selecting another conversation must not store that model.
     const chipModel = (modelRef.current || model || loadModel()).trim();

@@ -25,7 +25,7 @@ pub use settings::{
     set_account_usage, set_actions, set_pull_requests, set_setting, AccountUsageSample,
 };
 pub use sidebar::{
-    clear_sidebar, replace_sidebar, replace_sidebar_source, save_sidebar_transcript,
+    clear_sidebar, forget_sidebar_conversation, replace_sidebar, replace_sidebar_source, save_sidebar_transcript,
     sidebar_cached, sidebar_for, sidebar_is_cloud, sidebar_snapshot, sidebar_transcript,
     sidebar_transcript_by_id, upsert_sidebar_conversation,
 };

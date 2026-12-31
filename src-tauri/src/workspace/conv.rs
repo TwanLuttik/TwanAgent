@@ -260,7 +260,11 @@ pub async fn sidebar_snapshot(
     let data_dir = state.data_dir.clone();
     crate::workspace::commands::off_main(move || {
         let conn = crate::appdb::open(&data_dir)?;
-        crate::appdb::sidebar_snapshot(&conn)
+        let mut projects = crate::appdb::sidebar_snapshot(&conn)?;
+        for project in projects.iter_mut().filter(|project| project.remote) {
+            super::local_turn::captains::mark_captains(&data_dir, &project.path, &mut project.conversations);
+        }
+        Ok(projects)
     })
     .await
 }
@@ -288,7 +292,8 @@ fn list_conversations_blocking(
         if !crate::appdb::sidebar_cached(&conn, workspace)? {
             return Ok(Vec::new());
         }
-        let rows = crate::appdb::sidebar_for(&conn, workspace)?.0;
+        let mut rows = crate::appdb::sidebar_for(&conn, workspace)?.0;
+        super::local_turn::captains::mark_captains(&data_dir, workspace, &mut rows);
         // A cloud cache written before the server answered can still hold an empty
         // "New chat" from the local mount. That row is not a cloud chat.
         return Ok(rows
@@ -340,7 +345,8 @@ pub async fn get_conversation(
     crate::workspace::commands::off_main(move || {
         if remote {
             let conn = crate::appdb::open(&data_dir)?;
-            return crate::appdb::sidebar_transcript_by_id(&conn, &id)?
+            let row = crate::appdb::sidebar_transcript_by_id(&conn, &id)?;
+            return super::local_turn::captains::cached_captain(&data_dir, &id, row)
                 .ok_or_else(|| Error::NotFound("conversation not found".into()));
         }
         let _ = import_conversations_json(&data_dir, &workspace);

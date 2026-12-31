@@ -25,6 +25,8 @@ Write a compact brief the assistant will read instead of the earlier messages. I
 Keep file paths, function names, and error text that the next turn needs. Drop greetings, repeated tool output, and anything already superseded.\n\
 Reply with the summary only. Do not mention that you are summarizing.";
 
+const CHANNEL_INSTRUCTIONS: &str = "This is a team channel. Keep what each team member reported, including failures, and name the member who reported it.";
+
 const COMPACT_NOTICE: &str = "Your conversation was summarized due to context constraints. Here is the summary of the conversation so far:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +204,9 @@ pub fn api_messages(context: &[Value]) -> Vec<Value> {
 /// changes between requests. That restarts the prompt cache, and Claude rejects or
 /// drops every thinking block after the edit. Use `history_is_append_only` to choose.
 pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
+    if crate::captain_context::is_channel(context) {
+        return channel_messages(context, elide);
+    }
     let latest_assistant = context.iter().rposition(|msg| role(msg) == "assistant");
     context
         .iter()
@@ -209,6 +214,33 @@ pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
         .filter_map(|(index, msg)| {
             let mut out = api_message(msg, !elide || latest_assistant == Some(index))?;
             if role(msg) == "user" && !is_summary_message(msg) {
+                remind_request(&mut out);
+            }
+            Some(out)
+        })
+        .collect()
+}
+
+/// The provider copy of a captain channel, also when the visible window holds
+/// no row that marks it as one.
+pub fn channel_messages(context: &[Value], elide: bool) -> Vec<Value> {
+    use crate::captain_context as channel;
+    let shaped = channel::shape(context);
+    let latest_assistant = shaped
+        .iter()
+        .rposition(|item| role(&item.row) == "assistant" && !channel::is_report(&item.row));
+    shaped
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let msg = &item.row;
+            // A member's failure is a report too.
+            if channel::is_report(msg) {
+                return channel::report_for_model(msg);
+            }
+            let mut out = api_message(msg, !elide || latest_assistant == Some(index))?;
+            // Follow-ups and answers carry on with the same task.
+            if role(msg) == "user" && !item.answers && !channel::is_followup(msg) {
                 remind_request(&mut out);
             }
             Some(out)
@@ -250,10 +282,15 @@ fn remind_request(last: &mut Value) {
 pub fn compaction_prompt(older: &[Value], previous: &str) -> Vec<Value> {
     let transcript = render_transcript(older);
     let previous = previous.trim();
-    let content = if previous.is_empty() {
-        format!("{SUMMARY_INSTRUCTIONS}\n\nConversation:\n{transcript}")
+    let instructions = if older.iter().any(crate::captain_context::is_report) {
+        format!("{SUMMARY_INSTRUCTIONS}\n{CHANNEL_INSTRUCTIONS}")
     } else {
-        format!("{SUMMARY_INSTRUCTIONS}\n\nPrevious summary:\n{previous}\n\nConversation since that summary:\n{transcript}")
+        SUMMARY_INSTRUCTIONS.to_string()
+    };
+    let content = if previous.is_empty() {
+        format!("{instructions}\n\nConversation:\n{transcript}")
+    } else {
+        format!("{instructions}\n\nPrevious summary:\n{previous}\n\nConversation since that summary:\n{transcript}")
     };
     vec![
         json!({ "role": "system", "content": "Reply with the summary only. Do not call tools." }),
@@ -504,6 +541,21 @@ fn render_transcript(messages: &[Value]) -> String {
             continue;
         }
         if role(msg) == "system" {
+            continue;
+        }
+        if crate::captain_context::is_report(msg) {
+            let owned = content_str(msg);
+            let text = owned.trim();
+            if !text.is_empty() {
+                let who = crate::captain_context::author(msg);
+                lines.push(format!("Team member {who}: {}", clip(text, 4000)));
+            }
+            continue;
+        }
+        if crate::captain_context::is_followup(msg) {
+            let body = content_str(msg);
+            let body = body.split_once("]\n\n").map_or(body.as_str(), |(_, rest)| rest);
+            lines.push(format!("Automatic follow-up: {}", clip(body.trim(), 4000)));
             continue;
         }
         match role(msg) {
@@ -1049,5 +1101,95 @@ mod tests {
         assert!(history_is_append_only("grok-4.6"));
         assert!(history_is_append_only("grok-4.8"));
         assert!(!history_is_append_only("gpt-6.1-sol"));
+    }
+
+    fn report(name: &str, content: &str) -> Value {
+        json!({ "role": "assistant", "content": content, "author_kind": "teammate", "author_name": name, "author_id": "m1" })
+    }
+
+    fn wake(content: &str) -> Value {
+        json!({ "role": "user", "content": content, "author_kind": "wake", "author_name": "Scout" })
+    }
+
+    fn ask(id: &str, question: &str) -> Value {
+        json!({ "role": "assistant", "content": "", "tool_calls": [
+            { "id": id, "name": "ask_user", "arguments": json!({ "question": question }).to_string() }
+        ] })
+    }
+
+    fn roles(rows: &[Value]) -> Vec<&str> {
+        rows.iter().map(role).collect()
+    }
+
+    #[test]
+    fn member_reports_carry_their_author_and_survive_failure() {
+        let rows = vec![
+            user("build it"),
+            assistant_tool("1"),
+            report("Scout", "Working."),
+            tool_result("1", "started"),
+            json!({ "role": "assistant", "content": "On it." }),
+            report("Scout", "Couldn't continue: the key was rejected"),
+            wake("[Automatic follow-up.]\n\nScout has finished."),
+        ];
+        let out = api_messages_with(&rows, false);
+        assert_eq!(roles(&out), ["user", "assistant", "tool", "user", "assistant", "user", "user"]);
+        assert_eq!(out[2]["tool_call_id"], "1");
+        let failed = content_str(&out[5]);
+        assert!(failed.contains("Scout") && failed.contains("the key was rejected"), "{failed}");
+        assert!(!failed.contains("This is a new request."));
+        assert_eq!(out[6]["content"], "[Automatic follow-up.]\n\nScout has finished.");
+        assert!(content_str(&out[0]).contains("This is a new request."));
+        let mut later = rows.clone();
+        later.push(json!({ "role": "assistant", "content": "It failed." }));
+        assert_eq!(api_messages_with(&later, false)[..out.len()], out[..]);
+    }
+
+    #[test]
+    fn an_answer_follows_its_question_in_the_model_copy() {
+        let mut rows = vec![
+            user("save it"),
+            ask("a1", "Local or project?"),
+            crate::captain::question_message("Local or project?"),
+        ];
+        assert!(crate::captain::settle_ask(&mut rows, "Project"));
+        let out = api_messages_with(&rows, false);
+        assert_eq!(roles(&out), ["user", "assistant", "tool", "user"]);
+        assert_eq!(out[2]["tool_call_id"], "a1");
+        assert_eq!(out[2]["content"], "Project");
+        assert_eq!(out[3]["content"], "Project");
+        // The stored order is untouched.
+        assert_eq!(rows.last().unwrap()["role"], "tool");
+    }
+
+    #[test]
+    fn a_channel_never_sends_half_a_tool_round() {
+        let rows = vec![user("go"), tool_result("gone", "x"), assistant_tool("1"), user("again")];
+        let out = channel_messages(&rows, false);
+        assert_eq!(roles(&out), ["user", "assistant", "tool", "user"]);
+        assert_eq!(out[2]["tool_call_id"], "1");
+    }
+
+    #[test]
+    fn compaction_names_the_member_behind_a_report() {
+        let rows = vec![user("go"), report("Scout", "Couldn't continue: boom"), wake("[Automatic]\n\nScout has finished.")];
+        let prompt = content_str(&compaction_prompt(&rows, "")[1]);
+        assert!(prompt.contains("Team member Scout: Couldn't continue: boom"), "{prompt}");
+        assert!(prompt.contains("Automatic follow-up: Scout has finished."), "{prompt}");
+        assert!(prompt.contains(CHANNEL_INSTRUCTIONS));
+    }
+
+    #[test]
+    fn normal_chats_are_left_as_they_were() {
+        let rows = vec![
+            json!({ "role": "user", "content": "go", "author_kind": "", "author_name": "", "author_id": "" }),
+            assistant_tool("1"),
+            json!({ "role": "assistant", "content": "Couldn't continue: boom" }),
+        ];
+        let out = api_messages_with(&rows, false);
+        assert_eq!(roles(&out), ["user", "assistant"]);
+        let member = vec![json!({ "role": "user", "content": "look", "author_kind": "captain" }), assistant_tool("1")];
+        assert_eq!(roles(&api_messages_with(&member, false)), ["user", "assistant"]);
+        assert!(!content_str(&compaction_prompt(&rows, "")[1]).contains(CHANNEL_INSTRUCTIONS));
     }
 }

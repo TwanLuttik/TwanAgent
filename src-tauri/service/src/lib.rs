@@ -6,6 +6,7 @@
 
 pub mod capabilities;
 pub mod captain;
+mod captain_context;
 pub mod captain_db;
 pub mod captain_routines;
 pub mod captain_runtime;

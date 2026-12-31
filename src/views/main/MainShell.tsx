@@ -92,7 +92,7 @@ function WorkspaceShell() {
               setProjectMenu(null);
             }}
             onCaptain={() => {
-              void startNewChat("captain");
+              void startNewChat("captain", projectMenu.path);
               setProjectMenu(null);
             }}
             onSettings={() => {

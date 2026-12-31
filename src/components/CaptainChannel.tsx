@@ -25,6 +25,7 @@ import { ChatMarkdown, PlainLinks } from "./ChatMarkdown";
 import { StepElapsed } from "./RunningElapsed";
 import { Symbol } from "./Symbol";
 import { formatMessageTime } from "../lib/relative-time.ts";
+import { Button } from "./ui/button";
 import { focusRing } from "./ui/styles";
 
 type ShellWait = { chatId: string; command: string };
@@ -156,6 +157,7 @@ export function CaptainChannel({
   shell = null,
   chatId = "",
   title = "",
+  home = "",
   onOpenTeammate,
   onAnswer,
   onShell,
@@ -166,6 +168,8 @@ export function CaptainChannel({
   chatId?: string;
   /** Name for a captain without a saved profile. */
   title?: string;
+  /** Where this captain's conversation is stored. */
+  home?: string;
   onOpenTeammate: (id: string) => void;
   onAnswer: (text: string) => void;
   onShell: ShellAnswer;
@@ -213,13 +217,23 @@ export function CaptainChannel({
     void answerCaptainApproval(row, approved).catch(() => undefined);
   };
   const empty = rows.length === 0 && !loose.length && !shell;
+  const stored = board.captains.find((row) => row.id === chatId);
+  const homeless = isGlobalCaptainHome(stored?.home || home);
+  const chooseProject = (
+    <Button variant="primary" size="sm" onClick={() => setCaptainSettingsOpen({ ...profile, project: "" })}>
+      Choose a project
+    </Button>
+  );
   return (
     <div className="channel-feed flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
       {empty ? (
         <div className="flex flex-col items-center gap-3 pt-[22vh] pb-8 text-center">
-          <Face profile={profile} size="size-[54px]" still={false} />
+          <Face profile={profile} size="size-[54px]" still={homeless} />
           <p className="m-0 text-[13px] font-medium text-ink">{captainName}</p>
-          <p className="m-0 -mt-2.5 text-[13px] text-muted">Give the captain a goal.</p>
+          <p className="m-0 -mt-2.5 max-w-[22rem] text-[13px] text-muted">
+            {homeless ? "This captain has no project yet. Choose one before you message it." : "Give the captain a goal."}
+          </p>
+          {homeless ? chooseProject : null}
         </div>
       ) : null}
       {rows.map((item, index) => {
@@ -268,6 +282,12 @@ export function CaptainChannel({
       {shell && !attached ? (
         <div className={`channel-bubble channel-card mt-3.5 ${TEXT}`}>
           <ShellActions command={shell.command} chatId={shell.chatId} onShell={onShell} showCommand />
+        </div>
+      ) : null}
+      {homeless && !empty ? (
+        <div className={`channel-bubble channel-card mt-3.5 grid justify-items-start gap-2 ${TEXT}`}>
+          <p className="m-0">This captain has no project yet. Choose one before you message it.</p>
+          {chooseProject}
         </div>
       ) : null}
     </div>

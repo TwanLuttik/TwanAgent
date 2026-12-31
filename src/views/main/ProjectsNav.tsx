@@ -23,7 +23,7 @@ import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorkt
 import { captainRemovalIds, splitCaptainRows } from "../../lib/captain";
 import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, subscribeCaptainProfiles, type CaptainIcon } from "../../lib/captain-profile";
 import { captainBadge } from "../../lib/captain-settings";
-import { captainOverview, deleteCaptainRecord, stopCaptain, subscribeCaptains } from "../../lib/captain-store";
+import { captainOverview, captainRecord, deleteCaptainRecord, stopCaptain, subscribeCaptains } from "../../lib/captain-store";
 import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
@@ -596,7 +596,7 @@ export function ProjectsNav({
       });
     });
   }
-  function deleteThread(path: string, id: string): Promise<boolean> {
+  function deleteThread(path: string, id: string, team?: readonly string[]): Promise<boolean> {
     // The checkout list is a second copy. Leaving the id there paints the thread again.
     const removed: Record<string, ConversationSummary[]> = {};
     forgetWorktreeChat(id);
@@ -614,7 +614,7 @@ export function ProjectsNav({
       if (changed) queueMicrotask(() => publishWorktreeChats(next));
       return changed ? next : prev;
     });
-    return removeChat(id, path).then((ok: boolean) => {
+    return removeChat(id, path, team).then((ok: boolean) => {
       if (ok !== false) return true;
       recallWorktreeChat(id);
       setWorktreeChats((prev) => {
@@ -644,14 +644,23 @@ export function ProjectsNav({
         ...liveConversations,
         ...allProjectGroups.flatMap((group: { conversations?: ConversationSummary[] }) => group.conversations ?? []),
       ];
-      for (const id of captainRemovalIds(known, captain.id)) {
-        if (id === captain.id) continue;
-        await api.localTurnStop(id).catch(() => undefined);
-        await deleteThread(path, id);
+      const team = captainRemovalIds(known, captain.id).filter((id) => id !== captain.id);
+      const record = captainRecord(captain.id);
+      const onServer = record
+        ? record.remote
+        : allProjectGroups.some((group: { path: string; remote?: boolean }) => group.remote && isSameProject(group.path, path));
+      if (onServer) {
+        // The server deletes the captain and its team together.
+        if (!(await deleteThread(path, captain.id, team))) return;
+      } else {
+        for (const id of team) {
+          await api.localTurnStop(id).catch(() => undefined);
+          await deleteThread(path, id);
+        }
+        const removed = await deleteThread(path, captain.id);
+        if (!removed) return;
+        void deleteCaptainRecord(captain.id, path).catch(() => undefined);
       }
-      const removed = await deleteThread(path, captain.id);
-      if (!removed) return;
-      void deleteCaptainRecord(captain.id, path).catch(() => undefined);
       if (captainSettingsTarget()?.id === captain.id) setCaptainSettingsOpen(null);
       setCaptainDeleteTarget(null);
     } finally {
@@ -741,7 +750,7 @@ export function ProjectsNav({
         onProject={setProjectFilter}
         onNew={() => void startNewChat()}
         onNewDialog={() => void startNewChat("dialog")}
-        onCaptain={() => void startNewChat("captain")}
+        onCaptain={() => void startNewChat("captain", activeProject)}
         projectsOpen={projectsOpen}
         onToggleProjects={toggleProjects}
         favorites={favoritePaths}
@@ -910,7 +919,7 @@ export function ProjectsNav({
       ) : null}
       <div
         ref={dockRef}
-        className={`relative z-20 mx-2 mb-2 flex shrink-0 flex-col gap-0.5 ${!projectsOpen && pastChats.length ? "mt-2" : "sidebar-dock-float"}`}
+        className={`relative z-20 mx-2 mb-2 flex shrink-0 flex-col ${!projectsOpen && pastChats.length ? "mt-2" : "sidebar-dock-float"}`}
       >
         <div className="sidebar-dock flex flex-col gap-0.5 p-1.5">
           <ActivityDock
@@ -936,18 +945,18 @@ export function ProjectsNav({
           <LiveAccountUsage />
           <UpdateNotice />
           <PortsPill />
+          <SidebarFooter
+            dev={dev}
+            showDocs={showDocs}
+            showSettings={showSettings}
+            uiKit={uiKit}
+            uiDebug={uiDebug}
+            onDocs={() => (showDocs ? closeDocs() : openDocs())}
+            onSettings={() => (showSettings ? closeSettings() : openSettings())}
+            onComponents={() => setUiKit(true)}
+            onDebug={() => setUiDebug((open) => !open)}
+          />
         </div>
-        <SidebarFooter
-          dev={dev}
-          showDocs={showDocs}
-          showSettings={showSettings}
-          uiKit={uiKit}
-          uiDebug={uiDebug}
-          onDocs={() => (showDocs ? closeDocs() : openDocs())}
-          onSettings={() => (showSettings ? closeSettings() : openSettings())}
-          onComponents={() => setUiKit(true)}
-          onDebug={() => setUiDebug((open) => !open)}
-        />
       </div>
       {pendingCaptainDelete ? (
         <Dialog
@@ -986,7 +995,7 @@ function activeSidebarIds(
   return ids;
 }
 
-/** Dock icons in one flat row. */
+/** Dock icons in one flat row at the bottom of the card. The first icon lines up with the Usage icon. */
 function SidebarFooter({
   dev,
   showDocs,
@@ -1009,7 +1018,7 @@ function SidebarFooter({
   onDebug: () => void;
 }) {
   return (
-    <div className="mt-1.5 flex items-center gap-2.5 px-1">
+    <div className="flex items-center gap-2.5 pl-0.5">
       <div className="flex min-w-0 items-center gap-0.5">
         <DockIcon label="Docs" symbol="book" active={showDocs} onClick={onDocs} />
         {dev ? <DockIcon label="Components" symbol="square.grid.2x2" active={uiKit} onClick={onComponents} /> : null}
@@ -1022,7 +1031,7 @@ function SidebarFooter({
           onClick={onSettings}
         />
       </div>
-      <div className="ml-auto min-w-0 pr-0.5">
+      <div className="ml-auto min-w-0 pr-2">
         <VersionChip />
       </div>
     </div>
@@ -1049,7 +1058,7 @@ function DockIcon({
       onClick={onClick}
       aria-label={label}
       {...tip(label, { keys })}
-      className={`group/dock relative flex size-8 items-center justify-center rounded-md ${
+      className={`group/dock relative flex size-8 items-center justify-center rounded-[10px] ${
         active ? "text-ink" : "text-ink/70 hover:bg-wash hover:text-ink"
       }`}
     >

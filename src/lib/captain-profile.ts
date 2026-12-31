@@ -2,7 +2,7 @@ import { captainAvatarColor, type CaptainAvatarType } from "./captain-avatar.ts"
 
 export type { CaptainAvatarType };
 
-/** Conversations for captains that are not tied to a project. Not a folder on disk. */
+/** Where older captains without a project are stored. Not a folder on disk. New captains need a project. */
 export const GLOBAL_CAPTAIN_HOME = "twanagent://captains";
 
 const KEY = "twanagent.captainProfiles";
@@ -13,7 +13,7 @@ const AVATARS = new Set<CaptainAvatarType>(["wave", "rings", "crest", "spark"]);
 export type CaptainProfile = {
   id: string;
   name: string;
-  /** Empty when this captain is global. */
+  /** Empty only for an older captain that still has to be given a project. */
   project: string;
   avatar: CaptainAvatarType;
   /** Palette id. Missing on older captains, which stay blue. */

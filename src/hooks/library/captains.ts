@@ -2,8 +2,9 @@ import { nowIso } from "../../lib/core";
 import { isSameProject, prependChatInGroups, prependProjectChat, renameConversationInGroups, patchProjectConversations } from "../../lib/all-projects";
 import { rememberTabTitle } from "../../lib/worktree";
 import { captainHome, isGlobalCaptainHome, type CaptainProfile } from "../../lib/captain-profile";
+import { isCaptainProject } from "../../lib/create-captain";
 import { captainWorking, type CaptainSetup } from "../../lib/captain-settings";
-import { captainError, captainOverview, saveCaptain, saveCaptainRoutine } from "../../lib/captain-store";
+import { captainError, captainOverview, captainRecord, relocateCaptain, saveCaptain, saveCaptainRoutine } from "../../lib/captain-store";
 import { newConversationId } from "../../lib/turn-prompt";
 import { chatHasRunningTurn } from "../../lib/turn";
 import * as api from "../../lib/tauri";
@@ -28,7 +29,11 @@ export function bindCaptains(scope: LibraryScope) {
     const title = input.name.trim();
     if (!title) return false;
     const project = input.project.trim();
-    const home = captainHome(project);
+    if (!isCaptainProject(project)) {
+      setFlash({ kind: "err", text: "Choose a project for this captain." });
+      return false;
+    }
+    const home = project;
     const id = newConversationId();
     const now = nowIso();
     const created: ConversationSummary = {
@@ -51,16 +56,16 @@ export function bindCaptains(scope: LibraryScope) {
         { id, name: title, project, avatar: input.avatar, color: input.color, seed: input.seed },
         { settings: input.settings },
       );
-      if (input.routine && project) await saveCaptainRoutine(id, { ...input.routine, enabled: true }, home);
+      if (input.routine) await saveCaptainRoutine(id, { ...input.routine, enabled: true }, home);
     } catch (e) {
       // The conversation exists. Creating again would make a second captain.
       setFlash({ kind: "err", text: `Captain settings were not saved: ${captainError(e)}` });
     }
-    if (project) setAllProjectGroups((prev) => prependChatInGroups(prev, home, row));
+    setAllProjectGroups((prev) => prependChatInGroups(prev, home, row));
     const switching = !isSameProject(home, workspaceRef.current);
     const entering = allProjectGroups.find((group) => isSameProject(group.path, home));
     const next = prependProjectChat(
-      isGlobalCaptainHome(home) ? [] : switching ? (entering?.conversations ?? []) : conversationsRef.current,
+      switching ? (entering?.conversations ?? []) : conversationsRef.current,
       row,
     );
     // openChat switches the workspace before its first await, and that switch
@@ -78,9 +83,13 @@ export function bindCaptains(scope: LibraryScope) {
     const id = input.id.trim();
     if (!title || !id) return false;
     const project = input.project.trim();
+    if (!isCaptainProject(project)) {
+      setFlash({ kind: "err", text: "Choose a project for this captain." });
+      return false;
+    }
     const from = input.from.trim();
     const fromHome = captainHome(from);
-    const nextHome = captainHome(project);
+    const nextHome = project;
     const moved = !isSameProject(fromHome, nextHome);
     if (moved && (chatHasRunningTurn(runningTurns, id) || captainWorking(captainOverview(), id))) {
       setFlash({ kind: "err", text: "Wait for this captain to finish before changing its project." });
@@ -99,22 +108,31 @@ export function bindCaptains(scope: LibraryScope) {
     let savedCreated = "";
     if (moved) {
       try {
-        const existing = await api.getConversation(fromHome, id);
-        const saved = await api.saveConversation(nextHome, { ...existing, title, kind: "captain" });
-        try {
-          await api.deleteConversation(fromHome, id);
-        } catch (error) {
-          await api.deleteConversation(nextHome, id).catch(() => undefined);
-          throw error;
+        const carried = await relocateCaptain(profile, fromHome);
+        if (carried.handled) {
+          savedTitle = carried.conversation?.title || title;
+          savedUpdated = carried.conversation?.updated_at || "";
+          savedCreated = carried.conversation?.created_at || "";
+          if (carried.warning) setFlash({ kind: "err", text: carried.warning });
+        } else {
+          const existing = await api.getConversation(fromHome, id);
+          const saved = await api.saveConversation(nextHome, { ...existing, title, kind: "captain" });
+          try {
+            await api.deleteConversation(fromHome, id);
+          } catch (error) {
+            await api.deleteConversation(nextHome, id).catch(() => undefined);
+            throw error;
+          }
+          savedTitle = saved.title || title;
+          savedUpdated = saved.updated_at || existing.updated_at;
+          savedCreated = saved.created_at || existing.created_at;
         }
-        savedTitle = saved.title || title;
-        savedUpdated = saved.updated_at || existing.updated_at;
-        savedCreated = saved.created_at || existing.created_at;
       } catch (e) {
         setFlash({ kind: "err", text: e instanceof Error ? e.message : String(e) });
         return false;
       }
-    } else {
+    } else if (!captainRecord(id)?.remote) {
+      // A server renames its own copy when the profile is saved.
       try {
         const existing = await api.getConversation(fromHome, id);
         const saved = await api.saveConversation(fromHome, { ...existing, title, kind: "captain" });
@@ -152,7 +170,7 @@ export function bindCaptains(scope: LibraryScope) {
         }
       }
       if (!moved) return renameConversationInGroups(groups, id, { title: savedTitle, kind: "captain" }).groups;
-      return isGlobalCaptainHome(nextHome) ? groups : prependChatInGroups(groups, nextHome, summary);
+      return prependChatInGroups(groups, nextHome, summary);
     });
     setConversations((rows) => {
       const inFrom = isSameProject(fromHome, workspaceRef.current);

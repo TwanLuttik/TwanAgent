@@ -184,6 +184,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                   key={transcriptId}
                   chatId={transcriptId}
                   title={openRow?.title ?? ""}
+                  home={tabHomes?.[transcriptId] || (transcriptId === activeId ? workspace : "") || ""}
                   messages={transcriptMessages}
                   shell={channelShell(
                     channelItems(transcriptMessages),

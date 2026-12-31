@@ -1,4 +1,6 @@
+import { captainRecord, refreshCaptains } from "../../lib/captain-store";
 import { backfillFinishedAt, type ChatMessage } from "../../lib/core";
+import { hostedCaptainTranscript, isHostedCaptain } from "../../lib/hosted-captain";
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedFollowSignal, hostedRejoinView, hostedRunningStartedAt, hostedStatusIsTool, hostedTurnStopped, hostedTurnWasReplaced, type HostedTailFrame } from "../../lib/hosted";
 import { endTurnClock, rememberTurnClock, setTurnClock } from "../../lib/turn-clock";
 import { commitPartialReply, mergeHostedTranscript, messagesShowStream, patchRunningTurn } from "../../lib/turn";
@@ -98,8 +100,15 @@ export function bindHosted(scope: LibraryScope) {
     if (!id) return;
     if (createdAt) hostedCreatedRef.current.set(id, createdAt);
     const prev = shownMessages.current.get(id) ?? [];
-    if (messages.length && messages.length >= prev.length) shownMessages.current.set(id, messages);
     const live = liveByChatRef.current.get(id);
+    if (isHostedCaptain(conversationsRef.current.find((row) => row.id === id)?.kind, Boolean(captainRecord(id)), prev, messages)) {
+      const kept = hostedCaptainTranscript(prev, messages);
+      if (kept.length) shownMessages.current.set(id, kept);
+      if (live && messages.length) liveByChatRef.current.set(id, { ...live, messages: hostedCaptainTranscript(live.messages, messages) });
+      settleHostedCatchUp(id);
+      return;
+    }
+    if (messages.length && messages.length >= prev.length) shownMessages.current.set(id, messages);
     if (live && messages.length && live.messages.length < messages.length) {
       liveByChatRef.current.set(id, { ...live, messages });
     }
@@ -319,6 +328,25 @@ export function bindHosted(scope: LibraryScope) {
           const incoming = (ev.conversation.messages as ChatMessage[]) ?? [];
           const live = liveByChatRef.current.get(id);
           const held = live?.messages ?? shownMessages.current.get(id) ?? [];
+          if (isHostedCaptain(ev.conversation.kind, Boolean(captainRecord(id)), held, incoming)) {
+            const channel = hostedCaptainTranscript(held, incoming);
+            void refreshCaptains();
+            if (!channel.length) {
+              liveByChatRef.current.delete(id);
+              return;
+            }
+            // The turn before the message just sent.
+            if (channel !== incoming && turnsRef.current.has(id)) return;
+            shownMessages.current.set(id, channel);
+            liveByChatRef.current.set(id, { messages: channel, streamText: "", streamReasoning: "", liveTools: [], activity: null });
+            if (shownId.current === id) {
+              setMessages(channel);
+              setStreamText("");
+              setStreamReasoning("");
+              setRunningActivity(null);
+            }
+            return;
+          }
           // The follow socket replays the tail. A done from the turn before this
           // prompt is shorter than the messages already on screen, so it stays.
           const merged = mergeHostedTranscript(held, incoming);

@@ -19,7 +19,9 @@ import {
 import { rememberTurnClock } from "../lib/turn-clock";
 import { activityFromToolCall } from "../lib/tool-text";
 import { movedCaptains } from "../lib/captain-settings";
-import { captainOverview, onCaptainActivity } from "../lib/captain-store";
+import { captainOverview, captainRecord, onCaptainActivity, serverCaptainTranscript } from "../lib/captain-store";
+import { hostedCaptainTranscript } from "../lib/hosted-captain";
+import { bindFollowedQueue, releaseFollowedQueue } from "../lib/followed-queue";
 import { chatKeptAfterReload, clearUnseenFinished, composerSettingsForChat, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, rememberComposerChipChat, type RunningTurn } from "../lib/turn";
 import * as api from "../lib/tauri";
 
@@ -142,6 +144,9 @@ export function useChatSession(input: SessionInput) {
   const screenMessagesRef = useRef(input.messages);
   screenMessagesRef.current = input.messages;
   const followingRef = useRef(new Map<string, AbortController>());
+  bindFollowedQueue(turnsRef.current, (id, workspace, messages) => {
+    void turn.drainFollowedQueue(id, workspace, messages);
+  });
 
   useEffect(() => {
     let gone = false;
@@ -180,6 +185,38 @@ export function useChatSession(input: SessionInput) {
         if (!gone && !turnsRef.current.has(id)) paintCaptain(id, (full.messages as ChatMessage[]) ?? []);
       } catch {
         /* opening the chat reads it again */
+      }
+    };
+    // The cached copy of a server captain misses work done in the background.
+    const readingServer = new Map<string, boolean>();
+    const rereadServerCaptain = async (id: string, home: string) => {
+      if (readingServer.has(id)) {
+        readingServer.set(id, true);
+        return;
+      }
+      readingServer.set(id, false);
+      try {
+        do {
+          readingServer.set(id, false);
+          const rows = await serverCaptainTranscript<ChatMessage>(id, home);
+          if (gone || !rows.length) continue;
+          const store = libraryRef.current?.shownMessages.current;
+          const live = liveByChatRef.current.get(id);
+          const held = live?.messages.length ? live.messages : (store?.get(id) ?? []);
+          const next = hostedCaptainTranscript(held, rows);
+          if (next === held) continue;
+          if (turnsRef.current.has(id)) {
+            // A running turn keeps its stream. Only the posts under it move.
+            if (!live) continue;
+            liveByChatRef.current.set(id, { ...live, messages: next });
+            store?.set(id, next);
+            if (activeIdRef.current === id) setMessages(next);
+          } else paintCaptain(id, next);
+        } while (readingServer.get(id) && !gone);
+      } catch {
+        /* opening the chat reads it again */
+      } finally {
+        readingServer.delete(id);
       }
     };
     const followers = new Map<string, Follower>();
@@ -238,6 +275,7 @@ export function useChatSession(input: SessionInput) {
         paintCaptain(id, rows);
         liveByChatRef.current.delete(id);
         if (activeIdRef.current === id) clearLiveStream();
+        releaseFollowedQueue(turnsRef.current, id, workspace, rows);
       };
       const replaced = () => !ended && !mine();
       ac.signal.addEventListener("abort", () => {
@@ -292,7 +330,10 @@ export function useChatSession(input: SessionInput) {
     stops.push(
       onCaptainActivity((_news, before) => {
         for (const after of movedCaptains(before, captainOverview())) {
-          if (!gone && after.remote && after.home && !turnsRef.current.has(after.id)) void rereadCaptain(after.id, after.home);
+          if (gone || !after.remote || !after.home) continue;
+          // Opening a captain nobody looked at reads the server anyway.
+          const seen = activeIdRef.current === after.id || libraryRef.current?.shownMessages.current?.has(after.id) || liveByChatRef.current.has(after.id);
+          if (seen) void rereadServerCaptain(after.id, after.home);
         }
       }),
     );
@@ -488,7 +529,11 @@ export function useChatSession(input: SessionInput) {
       // queue every transcript first, so the window waited behind chats nobody opened.
       const fullPromise = openingHere
         ? hostedChats
-          ? api.getHostedConversation(ws, want)
+          ? api.getHostedConversation(ws, want).catch(async (error: unknown) => {
+              const kept = captainRecord(want) ? await api.hostedConversationCached(ws, want).catch(() => null) : null;
+              if (kept) return kept;
+              throw error;
+            })
           : api.getConversation(ws, want)
         : null;
       const warmLater = () => {
@@ -774,6 +819,7 @@ export async function rejoinLocalTurn(input: {
   input.turns.set(input.chatId, ac);
   input.liveTurns?.set(input.chatId, ac);
   input.onRunning?.(true, row.started_at);
+  let finished: ChatMessage[] = [];
   try {
     const done = await resumeLocalTurn({
       workspace: input.workspace,
@@ -790,11 +836,14 @@ export async function rejoinLocalTurn(input: {
         else if (event.kind === "reasoning" && event.text) input.onReasoning(event.text);
       },
     });
+    finished = done;
     if (done.length) input.onMessages(done);
   } finally {
     input.onRunning?.(false);
     if (input.turns.get(input.chatId) === ac) input.turns.delete(input.chatId);
-    if (input.liveTurns?.get(input.chatId) === ac) input.liveTurns.delete(input.chatId);
+    const owned = input.liveTurns?.get(input.chatId) === ac;
+    if (owned) input.liveTurns?.delete(input.chatId);
+    if (owned) releaseFollowedQueue(input.liveTurns, input.chatId, input.workspace, finished);
   }
 }
 

@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::error::{Error, Result};
 use crate::process::WindowlessCommand;
 use crate::state::AppState;
+use crate::workspace::local_turn::captains::{cached_captain, mark_captain, mark_captains};
 use twanagent_service::{decode_frame, encode_frame, ClientFrame, ServerFrame, TurnRequest};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,7 +227,14 @@ pub async fn hosted_turn(
     // The open chat is already joined to the live socket. This only hands the prompt over.
     // The reply is ok or an error. Tokens arrive on `dev-chat` from the same socket.
     let frame_for_feed = frame.clone();
+    let feed_home = workspace.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        crate::workspace::local_turn::captains::introduce_before_turn(
+            &feed_app.state::<AppState>(),
+            &feed_home,
+            &frame_conversation(&frame_for_feed),
+        );
         let failed = feed_resident(
             &feed_pool,
             &feed_machine,
@@ -864,9 +872,10 @@ async fn read_live_socket(
                 emit_hosted_epoch(app, stream_id, "shell_approval", Some(command), None, epoch);
             }
             "done" => {
-                let conversation = value.get("conversation").cloned();
-                if let Some(saved) = conversation.as_ref().filter(|row| !row.is_null()) {
+                let mut conversation = value.get("conversation").cloned();
+                if let Some(saved) = conversation.as_mut().filter(|row| !row.is_null()) {
                     remember_hosted_value(cache_dir, cache_workspace, saved);
+                    crate::workspace::local_turn::captains::mark_captain_value(cache_dir, saved);
                 }
                 emit_hosted_epoch(app, stream_id, "done", None, conversation.clone(), epoch);
                 emit_hosted_epoch(app, stream_id, "idle", None, None, epoch);
@@ -950,6 +959,7 @@ fn remember_hosted_list(
     };
     let previous = crate::appdb::sidebar_for(&conn, workspace).unwrap_or_default();
     let mut summaries: Vec<_> = rows.iter().map(summary_from_hosted).collect();
+    mark_captains(data_dir, workspace, &mut summaries);
     // An older server omits the provider list. Keep the one this machine already saved.
     for summary in &mut summaries {
         if !summary.models_used.is_empty() {
@@ -973,7 +983,9 @@ fn remember_hosted_conversation(
     let Ok(conn) = crate::appdb::open(data_dir) else {
         return;
     };
-    let _ = crate::appdb::save_sidebar_transcript(&conn, workspace, &conversation_from_hosted(row));
+    let mut row = conversation_from_hosted(row);
+    mark_captain(data_dir, &mut row);
+    let _ = crate::appdb::save_sidebar_transcript(&conn, workspace, &row);
 }
 
 /// The last server list. Transcript bodies are read one chat at a time.
@@ -991,7 +1003,8 @@ pub async fn hosted_sidebar_cached(
         if !crate::appdb::sidebar_is_cloud(&conn, &workspace)? {
             return Ok((Vec::new(), Vec::new()));
         }
-        let (rows, journeys) = crate::appdb::sidebar_for(&conn, &workspace)?;
+        let (mut rows, journeys) = crate::appdb::sidebar_for(&conn, &workspace)?;
+        mark_captains(&data_dir, &workspace, &mut rows);
         let rows: Vec<_> = rows
             .into_iter()
             .filter(|row| {
@@ -1143,7 +1156,8 @@ pub async fn hosted_conversation_cached(
     let data_dir = state.data_dir.clone();
     crate::state::run_blocking(move || {
         let conn = crate::appdb::open(&data_dir)?;
-        crate::appdb::sidebar_transcript(&conn, &workspace, &id)
+        let row = crate::appdb::sidebar_transcript(&conn, &workspace, &id)?;
+        Ok(cached_captain(&data_dir, &id, row))
     })
     .await
 }
@@ -1212,12 +1226,14 @@ pub async fn hosted_call(
         let (frame, _) = decode_server_reply(&result.stdout_bytes, &result.stderr)?;
         match frame {
             ServerFrame::Error { message } => Err(Error::Other(message)),
-            ServerFrame::Conversations { rows } => {
+            ServerFrame::Conversations { mut rows } => {
                 remember_hosted_list(&data_dir, &remember_workspace, &rows);
+                mark_captains(&data_dir, &remember_workspace, &mut rows);
                 serde_json::to_string(&serde_json::json!({ "rows": rows })).map_err(Error::from)
             }
-            ServerFrame::Conversation(conversation) | ServerFrame::Done { conversation } => {
+            ServerFrame::Conversation(mut conversation) | ServerFrame::Done { mut conversation } => {
                 remember_hosted_conversation(&data_dir, &remember_workspace, &conversation);
+                mark_captain(&data_dir, &mut conversation);
                 serde_json::to_string(&conversation).map_err(Error::from)
             }
             other => serde_json::to_string(&other).map_err(Error::from),

@@ -243,6 +243,20 @@ pub fn save_sidebar_transcript(
     Ok(())
 }
 
+/// Drop one cached chat and its transcript.
+pub fn forget_sidebar_conversation(conn: &Connection, project: &str, id: &str) -> Result<()> {
+    let key = project_key(project);
+    conn.execute(
+        "DELETE FROM sidebar_conversations WHERE project_path = ?1 AND id = ?2",
+        params![key, id],
+    )?;
+    conn.execute(
+        "DELETE FROM sidebar_transcripts WHERE project_path = ?1 AND id = ?2",
+        params![key, id],
+    )?;
+    Ok(())
+}
+
 /// Every indexed project, in sidebar order, with the chats and journeys already copied into app.db.
 /// A project that has never been indexed is left out. The caller still reads that project's store.
 pub fn sidebar_snapshot(conn: &Connection) -> Result<Vec<crate::workspace::SidebarProject>> {

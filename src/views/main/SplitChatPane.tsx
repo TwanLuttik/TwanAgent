@@ -15,6 +15,8 @@ import { rememberSplitPane, splitGroupForChat, splitPaneCache, subscribeSplitPan
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
 import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
+import { captainRecord } from "../../lib/captain-store";
+import { hostedCaptainTranscript } from "../../lib/hosted-captain";
 import { CaptainChannel, CaptainHeader } from "../../components/CaptainChannel";
 import { CaptainLive } from "./CaptainConversation";
 import { PinnedPromptHost } from "../../components/PinnedPrompt";
@@ -194,7 +196,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
                 : body;
             // The disk read can finish after the reply was painted from memory.
             // Replacing with the older tool rows is what hid the answer.
-            const merged = mergeHostedTranscript(splitPaneCache(chatId)?.messages ?? [], shown);
+            const held = splitPaneCache(chatId)?.messages ?? [];
+            const merged = captainRecord(chatId)?.remote ? hostedCaptainTranscript(held, shown) : mergeHostedTranscript(held, shown);
             setStoredMessages(merged);
             // Focusing this pane reads the cache. Without this write the click
             // paints an empty new chat over the transcript that is on screen.
@@ -283,6 +286,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
               <CaptainLive
                 chatId={chatId}
                 title={captainRow?.title ?? ""}
+                home={tabHomes?.[chatId] || workspace || ""}
                 messages={messages}
                 shell={channelShell(
                   channelItems(messages),
@@ -304,6 +308,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
               <SideCaptainChannel
                 chatId={chatId}
                 title={captainRow?.title ?? ""}
+                home={tabHomes?.[chatId] || workspace || ""}
                 messages={messages}
                 shell={channelShell(
                   channelItems(messages),

@@ -182,6 +182,7 @@ function autoItems(message: ChatMessage, author: string, text: string): ChannelI
 /** The feed for a captain chat. Tool attempts stay out of it. */
 export function channelItems(messages: ChatMessage[]): ChannelItem[] {
   const pending = unansweredAsk(messages);
+  const asked = questionRows(messages);
   const items: ChannelItem[] = [];
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i];
@@ -217,7 +218,7 @@ export function channelItems(messages: ChatMessage[]): ChannelItem[] {
     }
     if (author !== "captain" && author !== "") continue;
     if (isQuietReply(text)) continue;
-    if (isWorkingNote(messages, i)) continue;
+    if (!asked.has(i) && isWorkingNote(messages, i)) continue;
     items.push(withAt({ kind: "captain", text, options: [] }, messageAt(message)));
   }
   if (pending) {
@@ -293,21 +294,60 @@ function withAt<T extends ChannelItem>(item: T, at: string): T {
   return at ? { ...item, at } : item;
 }
 
-function unansweredAsk(messages: ChatMessage[]): { question: string; options: string[] } | null {
+/** Rows that hold a question the captain asked. They stay in the channel after the answer. */
+function questionRows(messages: readonly ChatMessage[]): Set<number> {
+  const rows = new Set<number>();
+  let open = new Set<string>();
+  messages.forEach((message, index) => {
+    if (message?.role !== "assistant") return;
+    if (message.tool_calls?.length) {
+      open = new Set();
+      for (const call of message.tool_calls) {
+        if (call.name !== "ask_user") continue;
+        const parsed = parseAskUserArgs(call.arguments);
+        if (!("error" in parsed)) open.add(parsed.question);
+      }
+      return;
+    }
+    const author = String(message.author_kind ?? "").trim();
+    if (author !== "captain" && author !== "") return;
+    if (open.delete(String(message.content ?? "").trim())) {
+      rows.add(index);
+      open.clear();
+    }
+  });
+  return rows;
+}
+
+/** The `ask_user` call still waiting. A turn pauses on the first valid question of a round. */
+export function pendingAsk(
+  messages: readonly ChatMessage[],
+): { id: string; index: number; question: string; options: string[] } | null {
   const answered = new Set<string>();
   for (const message of messages) {
-    if (message.role !== "tool") continue;
+    if (message?.role !== "tool") continue;
     const id = String(message.tool_call_id ?? "").trim();
     if (id) answered.add(id);
   }
-  let pending: { question: string; options: string[] } | null = null;
-  for (const message of messages) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message?.role !== "assistant") continue;
     for (const call of message.tool_calls ?? []) {
-      if (call.name !== "ask_user" || answered.has(call.id)) continue;
+      if (call.name !== "ask_user" || !call.id || answered.has(call.id)) continue;
       const parsed = parseAskUserArgs(call.arguments);
       if ("error" in parsed) continue;
-      pending = parsed;
+      return { id: call.id, index, ...parsed };
     }
+  }
+  return null;
+}
+
+function unansweredAsk(messages: ChatMessage[]): { question: string; options: string[] } | null {
+  const pending = pendingAsk(messages);
+  if (!pending) return null;
+  // The answer is on screen before the turn records it as the result.
+  for (let i = pending.index + 1; i < messages.length; i++) {
+    if (messages[i]?.role === "user") return null;
   }
   return pending;
 }

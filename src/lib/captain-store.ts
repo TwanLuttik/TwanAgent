@@ -238,6 +238,51 @@ export function deleteCaptainRecord(id: string, home: string): Promise<void> {
   });
 }
 
+export type CaptainMove = {
+  handled: boolean;
+  conversation?: { created_at?: string; updated_at?: string; title?: string };
+  warning?: string;
+};
+
+/** Moves a captain to or from a server. `handled: false` leaves a move between local projects to the caller. */
+export function relocateCaptain(profile: CaptainProfile, from: string): Promise<CaptainMove> {
+  const home = captainHome(profile.project);
+  return write(async () => {
+    await importLegacy();
+    const moved = await call<CaptainMove>(home, {
+      op: "relocate",
+      id: profile.id,
+      from: captainHome(from),
+      name: profile.name,
+      avatar: profile.avatar,
+      color: profile.color,
+      seed: Math.trunc(profile.seed) || 0,
+    });
+    if (moved?.handled && overview.loaded) {
+      publish({ ...overview, captains: overview.captains.map((row) => (row.id === profile.id ? { ...row, home } : row)) });
+    }
+    return moved ?? { handled: false };
+  });
+}
+
+/** Deletes a server captain and its team there. False when the captain is local and the caller deletes it. */
+export function removeServerCaptain(id: string, home: string): Promise<boolean> {
+  const at = homeOf(id, home);
+  return write(async () => {
+    await importLegacy();
+    const reply = await call<{ handled?: boolean }>(at, { op: "remove", id });
+    if (!reply?.handled) return false;
+    if (overview.loaded) publish({ ...overview, captains: overview.captains.filter((row) => row.id !== id) });
+    return true;
+  });
+}
+
+/** What the server holds for this captain, or one of its members, now. */
+export async function serverCaptainTranscript<T>(id: string, home: string, memberId = ""): Promise<T[]> {
+  const reply = await call<{ messages?: T[] }>(homeOf(id, home), { op: "transcript", id, ...(memberId ? { member_id: memberId } : {}) });
+  return Array.isArray(reply?.messages) ? reply.messages : [];
+}
+
 export async function loadCaptainDetail(id: string, home: string, name = ""): Promise<CaptainDetail> {
   await writes;
   await importLegacy();

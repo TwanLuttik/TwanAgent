@@ -1,4 +1,5 @@
 import { isSameProject } from "./all-projects.ts";
+import { pendingAsk } from "./captain.ts";
 import { contextWindowChoices, resolveContextWindow } from "./context.ts";
 import { TURN_FAILURE_PREFIX, type ChatImage, type ChatMessage, type ConversationActivity } from "./core.ts";
 import { parsePermissionMode } from "./permission.ts";
@@ -68,9 +69,14 @@ export function isEmptyCompletion(text: string, toolCalls: { length: number }): 
 
 export const UNFINISHED_TOOL = "Error: the command did not finish.";
 
-/** Every assistant tool call needs a tool result or the next request is invalid and the turn looks finished. */
+/**
+ * Every assistant tool call needs a tool result or the next request is invalid and the turn looks finished.
+ * A captain's open question is the exception: the turn records the next message as its result.
+ */
 export function closeDanglingToolCalls(messages: ChatMessage[]): ChatMessage[] {
   const answered = new Set<string>();
+  const ask = pendingAsk(messages);
+  if (ask) answered.add(ask.id);
   for (const msg of messages) {
     if (msg.role === "tool" && msg.tool_call_id) answered.add(msg.tool_call_id);
   }

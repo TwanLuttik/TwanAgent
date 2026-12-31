@@ -347,7 +347,7 @@ export function SidebarProjects({
       onToggleCollapsed={toggleProjectCollapsed}
       onOpenProject={openProjectFromSidebar}
       onNewChat={(path) => void startNewChat("chat", path)}
-      onCaptain={() => void startNewChat("captain")}
+      onCaptain={(path) => void startNewChat("captain", path)}
       onOpenSettings={openProjectSettings}
       onRelocateProject={(from, to) => relocateProject(from, to)}
       onDeleteProject={(path, mode) => {

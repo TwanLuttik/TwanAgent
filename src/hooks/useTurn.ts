@@ -5,9 +5,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 const stoppedChats = new Set<string>();
 /** A send is still opening a checkout. A second Enter must not add another one. */
 const placingChats = new Set<string>();
+/** Local chats whose queue waited on a turn this window only watched. */
+const followedHomes = new Map<string, string>();
 let placingNewChat = false;
 import { expectSidebarChat, finishedSidebarTime, isSameProject, nextTopSort } from "../lib/all-projects";
 import { resumeLocalTurn } from "../lib/agent";
+import { isGlobalCaptainHome, loadCaptainProfiles } from "../lib/captain-profile";
+import { captainRecord, refreshCaptains } from "../lib/captain-store";
+import { finishedCaptainTranscript, isHostedCaptain } from "../lib/hosted-captain";
+import { setCaptainSettingsOpen } from "../lib/create-captain";
 import { dismissFinishedCommandRuns, isCommandStreamEvent, stopForegroundCommandRuns } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedStatusIsTool, hostedTurnStaysOnServer, hostedTurnStopped, hostedTurnWasReplaced, linkSendBlock, replaceHostedTurn } from "../lib/hosted";
@@ -1198,22 +1204,48 @@ async function continueWithPending(finishedId: string, ws: string, latestMessage
       return false;
     }
   }
-  await runTurn(ws, queued.chatId, [
-    ...msgs,
-    userMessage(expandProjectMentions(queued.item.text, mentionProjects), queued.item.images ?? []),
-  ]);
+  await runTurn(
+    ws,
+    queued.chatId,
+    [...msgs, userMessage(expandProjectMentions(queued.item.text, mentionProjects), queued.item.images ?? [])],
+    undefined,
+    false,
+    followedHomes.has(queued.chatId),
+  );
   return true;
+}
+
+/** Send what was queued behind a turn this window only watched, such as a captain's automatic run. */
+async function drainFollowedQueue(chatId: string, ws: string, latest: ChatMessage[]) {
+  if (!pendingRef.current[chatId]?.length || chatShouldQueue(turnsRef.current, chatId)) return;
+  followedHomes.set(chatId, ws);
+  let rows = latest;
+  if (!rows.length) {
+    try {
+      rows = ((await api.getConversation(ws, chatId)).messages as ChatMessage[]) ?? [];
+    } catch (e) {
+      setFlash({ kind: "err", text: String(e) });
+      return;
+    }
+    if (chatShouldQueue(turnsRef.current, chatId)) return;
+  }
+  await continueWithPending(chatId, ws, closeDanglingToolCalls(rows));
 }
 
 function flushPending(chatId: string) {
   if (!chatId || chatShouldQueue(turnsRef.current, chatId)) return;
+  const home = followedHomes.get(chatId);
+  if (home) {
+    void drainFollowedQueue(chatId, home, []);
+    return;
+  }
   if (!workspace) return;
   void continueWithPending(chatId, workspace, messages);
 }
 
 function closePendingEdit(chatId: string) {
   rememberEdit(null);
-  if (!busyRef.current) flushPending(chatId);
+  if (!busyRef.current || followedHomes.has(chatId)) flushPending(chatId);
 }
 
 function beginPendingEdit(index: number) {
@@ -1356,6 +1388,16 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   const text = override !== null ? override : expandProjectMentions(typed, mentionProjects).trim();
   const images = persistableImages(heldImages);
   if (!canSendPrompt(text, images)) return;
+  // Captains made before a project was required have nowhere to run. The draft stays.
+  if (targetId && isGlobalCaptainHome(captainRecord(targetId)?.home || chatCheckout(targetId) || workspace || "")) {
+    const saved = loadCaptainProfiles().find((row) => row.id === targetId);
+    const listed = conversationsRef.current.find((row) => row.id === targetId)?.title?.trim();
+    setCaptainSettingsOpen({
+      ...(saved ?? { id: targetId, name: listed || "Captain", avatar: "wave", color: "blue", seed: 0 }),
+      project: "",
+    });
+    return;
+  }
   const blocked = linkSendBlock({
     hasWorkspace: Boolean(workspace),
     known: remoteKnownRef.current,
@@ -1512,6 +1554,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   // Clearing the draft first, then sending the blank list, drops that history.
   const onScreen = turnAppliesToChat(id, activeIdRef.current);
   const hostedNow = hostedCopy || hostedTurnStaysOnServer(remoteRef.current);
+  if (id) followedHomes.delete(id);
   if (!hostedNow && id && chatShouldQueue(turnsRef.current, id)) {
     setPending(enqueuePending(pendingRef.current, id, text, images));
     if (override === null || imageKey === NEW_THREAD_DRAFT) clearPrompt(id);
@@ -1676,16 +1719,19 @@ async function runTurn(
   next: ChatMessage[],
   after?: (done: ChatMessage[]) => Promise<void>,
   hostedCopy = false,
+  /** The chat is known to be local, whatever project is open now. */
+  localOnly = false,
 ) {
+  const onServer = !localOnly && (hostedCopy || hostedTurnStaysOnServer(remoteRef.current));
   const epoch = (turnEpoch.get(id) ?? 0) + 1;
   turnEpoch.set(id, epoch);
   sealedEpoch.delete(id);
-  if (hostedCopy || hostedTurnStaysOnServer(remoteRef.current)) cutHostedTail(id);
+  if (onServer) cutHostedTail(id);
   rememberLive(id, { messages: next, streamText: "", streamReasoning: "", liveTools: [], activity: null });
   showLive(id);
   const ac = new AbortController();
   const previous = turnsRef.current.get(id);
-  if (previous && (hostedCopy || hostedTurnStaysOnServer(remoteRef.current))) replaceHostedTurn(id);
+  if (previous && onServer) replaceHostedTurn(id);
   previous?.abort();
   turnsRef.current.set(id, ac);
   busyRef.current = true;
@@ -1751,7 +1797,7 @@ async function runTurn(
     noteSentModel(id, turnSettings.model);
     markRunning(id, { model: turnSettings.model });
   }
-  if (hostedCopy || hostedTurnStaysOnServer(remoteRef.current)) {
+  if (onServer) {
     const prompt = [...next].reverse().find((message) => message.role === "user");
     const text = expandProjectMentions(
       expandImageTokens(String(prompt?.content ?? ""), prompt?.images ?? []),
@@ -1840,6 +1886,25 @@ async function runTurn(
           const saved = ev.conversation;
           const incoming = (saved?.messages as ChatMessage[] | undefined) ?? [];
           const live = liveByChatRef.current.get(id);
+          const painted = live?.messages ?? latestMessages;
+          if (isHostedCaptain(saved?.kind || chat?.kind, chat?.kind === "captain" || Boolean(captainRecord(id)), painted, incoming)) {
+            const channel = finishedCaptainTranscript(painted, incoming, text);
+            if (channel.length) {
+              latestMessages = channel;
+              rememberReplySeries(id, channel);
+              rememberLive(id, { messages: channel, streamText: "", streamReasoning: "", liveTools: [], activity: null });
+              shownMessagesRef.current.set(id, channel);
+              if (visible()) {
+                setMessages(channel);
+                setStreamText("");
+                setStreamReasoning("");
+                setRunningActivity(null);
+              }
+            }
+            void refreshCaptains();
+            finishWait?.();
+            return;
+          }
           // A stopped turn can publish the transcript from before this prompt.
           // The optimistic copy is already on screen, so a shorter one does not replace it.
           const held = mergeHostedTranscript(live?.messages ?? [], incoming);
@@ -2205,5 +2270,6 @@ function noteSubagent(parentId: string, workspace: string, event: SubagentEvent,
     send,
     runTurn,
     stop,
+    drainFollowedQueue,
   };
 }

@@ -412,6 +412,10 @@ fn assistant_value(
 
 fn close_dangling(transcript: &mut Vec<Value>) {
     let mut answered = HashSet::new();
+    // A captain's open question is answered by the next message.
+    if let Some(id) = twanagent_service::captain::pending_ask_id(transcript) {
+        answered.insert(id);
+    }
     for message in transcript.iter() {
         if message.get("role").and_then(Value::as_str) == Some("tool") {
             if let Some(id) = message.get("tool_call_id").and_then(Value::as_str) {
@@ -983,6 +987,21 @@ mod tests {
         close_dangling(&mut messages);
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call-1");
+    }
+
+    #[test]
+    fn an_open_question_is_not_closed() {
+        let mut messages = vec![json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                { "id": "ask-1", "name": "ask_user", "arguments": "{\"question\":\"Where?\"}" },
+                { "id": "call-1", "name": "read_file", "arguments": "{}" }
+            ]
+        })];
+        close_dangling(&mut messages);
+        assert_eq!(messages.len(), 2);
         assert_eq!(messages[1]["tool_call_id"], "call-1");
     }
 

@@ -136,17 +136,42 @@ fn remote_for(state: &AppState, home: &str) -> Result<Option<Remote>> {
 }
 
 impl Remote {
-    fn call(&self, request: &Value, timeout: u64) -> Result<Value> {
-        let frame = ClientFrame::Captain { request: request.clone() };
-        match crate::remote::hosted::exec_resident_frame(
+    /// Over the socket. A transcript is too large for the command line.
+    fn frame(&self, frame: &ClientFrame, timeout: u64) -> Result<ServerFrame> {
+        crate::remote::hosted::exec_resident_frame(
             &self.pool,
             &self.machine,
             self.secret.as_deref(),
             &self.token,
             &self.project,
-            &frame,
+            frame,
             timeout,
-        ) {
+        )
+    }
+
+    fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
+        match self.frame(&ClientFrame::GetConversation { id: id.into() }, 30) {
+            Ok(ServerFrame::Conversation(row)) => Ok(Some(row)),
+            Ok(_) => Err(Error::Other("the server did not send this captain's conversation".into())),
+            Err(err) if missing(&err) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn put(&self, row: &Conversation) -> Result<()> {
+        self.frame(&ClientFrame::SaveConversation(row.clone()), 60).map(|_| ())
+    }
+
+    fn drop_conversation(&self, id: &str) -> Result<()> {
+        match self.frame(&ClientFrame::DeleteConversation { id: id.into() }, 30) {
+            Err(err) if !missing(&err) => Err(err),
+            _ => Ok(()),
+        }
+    }
+
+    fn call(&self, request: &Value, timeout: u64) -> Result<Value> {
+        let frame = ClientFrame::Captain { request: request.clone() };
+        match self.frame(&frame, timeout) {
             Ok(ServerFrame::Captain { reply }) => Ok(reply),
             Ok(_) => Err(Error::Other("Update the server to use captain settings.".into())),
             Err(err) if err.to_string().contains("unknown variant") => {
@@ -155,6 +180,352 @@ impl Remote {
             Err(err) => Err(err),
         }
     }
+}
+
+fn missing(err: &Error) -> bool {
+    matches!(err, Error::NotFound(_)) || err.to_string().contains("conversation not found")
+}
+
+/// Remote captains this process already confirmed with their server.
+fn confirmed() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default).lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn identity(row: &Captain) -> Value {
+    json!({ "op": "save", "id": row.id, "name": row.name, "avatar": row.avatar, "color": row.color, "seed": row.seed })
+}
+
+/// Send a profile the server never received, such as one imported from an older app.
+fn introduce(remote: &Remote, row: &Captain) {
+    if !confirmed().insert(row.id.clone()) {
+        return;
+    }
+    if remote.call(&identity(row), 10).is_err() {
+        confirmed().remove(&row.id);
+    }
+}
+
+/// Before a prompt goes to a server, make sure that server knows this captain.
+pub(crate) fn introduce_before_turn(state: &AppState, home: &str, id: &str) {
+    if confirmed().contains(id) {
+        return;
+    }
+    let Ok(Some(row)) = db::get(&state.data_dir, id) else {
+        return;
+    };
+    if !row.remote {
+        return;
+    }
+    if let Ok(Some(remote)) = remote_for(state, if row.home.is_empty() { home } else { &row.home }) {
+        introduce(&remote, &row);
+    }
+}
+
+fn summary_of(row: &Conversation) -> Result<crate::workspace::ConversationSummary> {
+    let mut value = serde_json::to_value(row)?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("messages");
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+/// Keep a copy of a server captain, so it opens and takes a first message at once.
+fn cache(dir: &Path, home: &str, row: &Conversation) {
+    let Ok(conn) = crate::appdb::open(dir) else {
+        return;
+    };
+    let _ = crate::appdb::save_sidebar_transcript(&conn, home, row);
+    if let Ok(mut summary) = summary_of(row) {
+        let known = crate::appdb::sidebar_for(&conn, home).unwrap_or_default().0;
+        if let Some(old) = known.into_iter().find(|item| item.id == row.id) {
+            summary.preview = old.preview;
+            summary.sort_order = old.sort_order;
+        }
+        let _ = crate::appdb::upsert_sidebar_conversation(&conn, home, &summary);
+    }
+}
+
+/// The copy of a server captain this machine still has.
+fn cached(dir: &Path, home: &str, id: &str) -> Option<Conversation> {
+    let conn = crate::appdb::open(dir).ok()?;
+    crate::appdb::sidebar_transcript(&conn, home, id)
+        .ok()
+        .flatten()
+        .or_else(|| crate::appdb::sidebar_transcript_by_id(&conn, id).ok().flatten())
+        .or_else(|| {
+            let store = super::super::conv::conv_store_dir(dir, home);
+            store.is_dir().then(|| crate::store::with_conn(&store, |conn| crate::store::get_conversation(conn, id)).ok()).flatten()
+        })
+}
+
+fn uncache(dir: &Path, home: &str, id: &str) {
+    let store = super::super::conv::conv_store_dir(dir, home);
+    if store.is_dir() {
+        let _ = crate::store::with_conn(&store, |conn| crate::store::delete_conversation(conn, id));
+    }
+    if let Ok(conn) = crate::appdb::open(dir) {
+        let _ = crate::appdb::forget_sidebar_conversation(&conn, home, id);
+    }
+}
+
+fn blank(id: &str, name: &str) -> Result<Conversation> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    Ok(serde_json::from_value(json!({ "id": id, "title": name, "created_at": now, "updated_at": now, "kind": "captain" }))?)
+}
+
+fn remote_owner(dir: &Path, id: &str) -> Option<Captain> {
+    if id.is_empty() {
+        return None;
+    }
+    db::get(dir, id).ok().flatten().filter(|owner| owner.remote)
+}
+
+fn plain_chat(kind: &str) -> bool {
+    matches!(kind.trim(), "" | "chat")
+}
+
+/// A captain this app knows on a server stays a captain, even when an older
+/// server or an older cache calls it an ordinary chat.
+pub(crate) fn mark_captain(dir: &Path, row: &mut Conversation) {
+    if !plain_chat(&row.kind) {
+        return;
+    }
+    if let Some(owner) = remote_owner(dir, &row.id) {
+        row.kind = "captain".into();
+        row.title = owner.name;
+    }
+}
+
+pub(crate) fn mark_captain_value(dir: &Path, row: &mut Value) {
+    if !plain_chat(text(row, "kind")) {
+        return;
+    }
+    if let Some(owner) = remote_owner(dir, text(row, "id")) {
+        row["kind"] = json!("captain");
+        row["title"] = json!(owner.name);
+    }
+}
+
+fn placeholder(owner: &Captain) -> Option<Conversation> {
+    let mut row = blank(&owner.id, &owner.name).ok()?;
+    if let Some(at) = chrono::DateTime::from_timestamp_millis(owner.created_at).filter(|_| owner.created_at > 0) {
+        row.created_at = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        row.updated_at = row.created_at.clone();
+    }
+    Some(row)
+}
+
+/// The cached copy of a server chat. A server captain always has one.
+pub(crate) fn cached_captain(dir: &Path, id: &str, row: Option<Conversation>) -> Option<Conversation> {
+    match row {
+        Some(mut row) => {
+            mark_captain(dir, &mut row);
+            Some(row)
+        }
+        None => {
+            let owner = remote_owner(dir, id)?;
+            let mut row = cached(dir, &owner.home, id).or_else(|| placeholder(&owner))?;
+            mark_captain(dir, &mut row);
+            Some(row)
+        }
+    }
+}
+
+/// The same for a server project's list. Captains the server has not created yet stay listed.
+pub(crate) fn mark_captains(dir: &Path, home: &str, rows: &mut Vec<crate::workspace::ConversationSummary>) {
+    let key = crate::appdb::project_key_public;
+    for owner in db::list(dir).unwrap_or_default().into_iter().filter(|owner| owner.remote) {
+        if let Some(row) = rows.iter_mut().find(|row| row.id == owner.id) {
+            if plain_chat(&row.kind) {
+                row.kind = "captain".into();
+                row.title = owner.name;
+            }
+        } else if key(&owner.home) == key(home) {
+            if let Some(row) = placeholder(&owner).and_then(|row| summary_of(&row).ok()) {
+                rows.push(row);
+            }
+        }
+    }
+}
+
+/// One side of a move.
+struct Side<'a> {
+    dir: &'a Path,
+    home: &'a str,
+    remote: Option<Remote>,
+}
+
+impl Side<'_> {
+    fn read(&self, id: &str) -> Result<Option<Conversation>> {
+        if let Some(remote) = &self.remote {
+            return Ok(remote.conversation(id)?.or_else(|| cached(self.dir, self.home, id)));
+        }
+        let _ = super::super::conv::import_conversations_json(self.dir, self.home);
+        match super::super::conv::with_store(self.dir, self.home, |conn| crate::store::get_conversation(conn, id)) {
+            Ok(row) => Ok(Some(row)),
+            Err(Error::NotFound(_)) if self.home.starts_with("twanagent://") => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn write(&self, row: &Conversation) -> Result<()> {
+        if let Some(remote) = &self.remote {
+            remote.put(row)?;
+            cache(self.dir, self.home, row);
+            return Ok(());
+        }
+        super::super::conv::with_store(self.dir, self.home, |conn| crate::store::save_conversation(conn, row))?;
+        let _ = super::super::conv::index_saved_conversation(self.dir, self.home, &row.id);
+        Ok(())
+    }
+
+    fn remove(&self, id: &str) -> Result<()> {
+        if let Some(remote) = &self.remote {
+            remote.drop_conversation(id)?;
+            uncache(self.dir, self.home, id);
+            return Ok(());
+        }
+        match super::super::conv::with_store(self.dir, self.home, |conn| crate::store::delete_conversation(conn, id)) {
+            Ok(()) | Err(Error::NotFound(_)) => {}
+            Err(err) => return Err(err),
+        }
+        super::super::conv::refresh_sidebar(self.dir, self.home);
+        Ok(())
+    }
+}
+
+/// Move a captain's conversation and profile when a server is on either side.
+/// `handled: false` leaves a move between two local projects to the caller.
+fn relocate(state: &AppState, to: &str, req: &Value) -> Result<Value> {
+    let dir = state.data_dir.as_path();
+    let (id, from, name) = (text(req, "id"), text(req, "from"), text(req, "name"));
+    if id.is_empty() || from.is_empty() || to.is_empty() || from == to {
+        return Err(Error::Other("choose another project for this captain".into()));
+    }
+    if remote_project(dir, from)?.is_none() && remote_project(dir, to)?.is_none() {
+        return Ok(json!({ "handled": false }));
+    }
+    let source = Side { dir, home: from, remote: remote_for(state, from)? };
+    let target = Side { dir, home: to, remote: remote_for(state, to)? };
+    let mut row = match source.read(id)? {
+        Some(row) => row,
+        None => blank(id, name)?,
+    };
+    row.kind = "captain".into();
+    if !name.is_empty() {
+        row.title = name.into();
+    }
+    row.journey_id = None;
+    let same = matches!((&source.remote, &target.remote), (Some(a), Some(b)) if a.server == b.server);
+    if !same {
+        // A named login exists only on the machine it was added to.
+        row.provider_account = None;
+    }
+    target.write(&row)?;
+    // Keeps a poll from sending the profile back to the old server meanwhile.
+    confirmed().insert(id.to_string());
+
+    // The server recreates a missing conversation while the profile points there,
+    // so the profile leaves before the old conversation does.
+    let mut warning = String::new();
+    let mut parked: Option<Value> = None;
+    if same {
+        if let Err(err) = carry(state, id, from, to) {
+            let _ = target.remove(id);
+            return Err(err);
+        }
+    } else if let Some(old) = &source.remote {
+        parked = match old.call(&json!({ "op": "export", "id": id }), 30) {
+            Ok(bundle) => Some(bundle),
+            Err(err) if err.to_string().contains("captain not found") || err.to_string().starts_with("Update the server") => None,
+            Err(err) => {
+                let _ = target.remove(id);
+                return Err(err);
+            }
+        };
+        if parked.is_some() {
+            if let Err(err) = old.call(&json!({ "op": "delete", "id": id }), 30) {
+                let _ = target.remove(id);
+                return Err(err);
+            }
+        }
+    }
+    if let Err(err) = source.remove(id) {
+        if let (Some(old), Some(bundle)) = (&source.remote, &parked) {
+            let _ = old.call(&json!({ "op": "adopt", "id": id, "bundle": bundle }), 30);
+        }
+        if same {
+            let _ = carry(state, id, to, from);
+        }
+        let _ = target.remove(id);
+        return Err(err);
+    }
+    let carried = match parked {
+        Some(bundle) => match &target.remote {
+            Some(new) => new.call(&json!({ "op": "adopt", "id": id, "bundle": bundle }), 30).map(|_| ()),
+            None => runtime::adopt(dir, to, id, bundle).map_err(Error::from),
+        },
+        None if same || source.remote.is_some() => Ok(()),
+        None => carry(state, id, from, to),
+    };
+    if let Err(err) = carried {
+        warning = format!("Memory and routines were not moved: {err}");
+    }
+    runtime::save_identity(dir, to, &without_settings(req), target.remote.is_some())?;
+    confirmed().remove(id);
+    Ok(json!({ "handled": true, "conversation": summary_of(&row)?, "warning": warning }))
+}
+
+/// Delete a server captain's conversation and its team there.
+fn remove_remote(state: &AppState, home: &str, id: &str) -> Result<Value> {
+    let dir = state.data_dir.as_path();
+    if remote_project(dir, home)?.is_none() {
+        return Ok(json!({ "handled": false }));
+    }
+    // A server that is no longer paired cannot be asked. The captain still leaves this app.
+    if let Ok(Some(remote)) = remote_for(state, home) {
+        match remote.call(&json!({ "op": "delete", "id": id }), 30) {
+            Err(err) if !err.to_string().starts_with("Update the server") => return Err(err),
+            _ => {}
+        }
+        if let Ok(ServerFrame::Conversations { rows }) = remote.frame(&ClientFrame::ListConversations, 30) {
+            for child in rows.iter().filter(|row| row.parent_id.as_deref() == Some(id)) {
+                let _ = remote.drop_conversation(&child.id);
+                uncache(dir, home, &child.id);
+            }
+        }
+        remote.drop_conversation(id)?;
+    }
+    uncache(dir, home, id);
+    db::remove(dir, id)?;
+    confirmed().remove(id);
+    Ok(json!({ "handled": true }))
+}
+
+/// The server's copy of a captain channel, background work included.
+fn remote_transcript(state: &AppState, home: &str, id: &str, req: &Value) -> Result<Value> {
+    let remote = remote_for(state, home)?.ok_or_else(|| Error::Other("this captain is not on a server".into()))?;
+    introduce_before_turn(state, home, id);
+    let member = text(req, "member_id");
+    let id = if member.is_empty() { id } else { member };
+    let Some(mut row) = remote.conversation(id)? else {
+        return Ok(json!({ "messages": [] }));
+    };
+    mark_captain(&state.data_dir, &mut row);
+    // The captain may have moved or been deleted while this was read.
+    let key = crate::appdb::project_key_public;
+    if remote_owner(&state.data_dir, id).is_some_and(|owner| key(&owner.home) == key(home)) {
+        cache(&state.data_dir, home, &row);
+    }
+    for message in &mut row.messages {
+        if let Some(map) = message.as_object_mut() {
+            for key in ["reasoning_items", "thinking", "content_blocks"] {
+                map.remove(key);
+            }
+        }
+    }
+    Ok(json!({ "messages": row.messages }))
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -217,6 +588,15 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
             continue;
         };
         next[&server] = reply["latest"].clone();
+        let listed: HashSet<&str> = reply["captains"].as_array().into_iter().flatten().map(|row| text(row, "id")).collect();
+        for row in rows.iter().filter(|c| c.remote && !listed.contains(c.id.as_str())) {
+            if confirmed().contains(&row.id) || !remote_project(dir, &row.home)?.is_some_and(|p| p.machine_id == server) {
+                continue;
+            }
+            if let Ok(Some(remote)) = remote_for(state, &row.home) {
+                introduce(&remote, row);
+            }
+        }
         for row in reply["captains"].as_array().into_iter().flatten() {
             if let Some(slot) = captains.iter_mut().find(|c| text(c, "id") == text(row, "id") && c["remote"] == true) {
                 for key in ["settings", "busy", "needs_you", "activity", "seen"] {
@@ -300,6 +680,9 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
     let is_remote = remote_project(dir, home)?.is_some();
     match text(req, "op") {
         "list" => list_all(state, req),
+        "relocate" => relocate(state, home, req),
+        "remove" => remove_remote(state, home, id),
+        "transcript" => remote_transcript(state, home, id, req),
         "import" => {
             let mut req = req.clone();
             for row in req["captains"].as_array_mut().into_iter().flatten() {
@@ -309,7 +692,11 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
         }
         "save" => {
             let from = text(req, "from");
-            if !from.is_empty() && from != home {
+            // `relocate` already carried the profile.
+            let arrived = !from.is_empty()
+                && (is_remote || remote_project(dir, from)?.is_some())
+                && db::get(dir, id)?.is_some_and(|row| row.home == home);
+            if !from.is_empty() && from != home && !arrived {
                 // The conversation already moved. Keep the profile in step and report after.
                 if let Err(err) = carry(state, id, from, home) {
                     if !(is_remote || remote_project(dir, from)?.is_some()) {
@@ -327,8 +714,21 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
                 Some(r) => r.call(req, 30),
                 None => Err(Error::Other("server not found".into())),
             });
+            let fetched = if sent.is_ok() {
+                remote_for(state, home).ok().flatten().and_then(|r| r.conversation(id).ok().flatten())
+            } else {
+                None
+            };
+            let mut row = match fetched.or_else(|| cached(dir, home, id)) {
+                Some(row) => row,
+                None => blank(id, &pointer.name)?,
+            };
+            row.kind = "captain".into();
+            row.title = pointer.name.clone();
+            cache(dir, home, &row);
             match sent {
                 Ok(mut reply) => {
+                    confirmed().insert(id.to_string());
                     localize(&mut reply, home);
                     Ok(reply)
                 }
@@ -359,4 +759,74 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn captain_control(app: AppHandle, workspace: String, request: Value) -> Result<Value> {
     crate::state::run_blocking(move || handle(&app.state::<AppState>(), workspace.trim(), &request)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(id: &str) -> Conversation {
+        let mut row = blank(id, "first prompt").unwrap();
+        row.kind = "chat".into();
+        row.messages = vec![json!({ "role": "user", "content": "first prompt" })];
+        row
+    }
+
+    #[test]
+    fn server_captains_stay_captains_in_older_copies() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let home = "/mounts/server";
+        runtime::save_identity(dir, home, &json!({ "id": "cap", "name": "Ada" }), true).unwrap();
+        runtime::save_identity(dir, home, &json!({ "id": "new", "name": "Grace" }), true).unwrap();
+        runtime::save_identity(dir, "/local", &json!({ "id": "here", "name": "Local" }), false).unwrap();
+
+        let mut rows = vec![summary_of(&plain("cap")).unwrap(), summary_of(&plain("other")).unwrap()];
+        mark_captains(dir, home, &mut rows);
+        let seen: Vec<_> = rows.iter().map(|row| (row.id.as_str(), row.kind.as_str(), row.title.as_str())).collect();
+        assert!(seen.contains(&("cap", "captain", "Ada")));
+        assert!(seen.contains(&("other", "chat", "first prompt")));
+        assert!(seen.contains(&("new", "captain", "Grace")));
+        assert_eq!(rows.len(), 3);
+
+        let row = cached_captain(dir, "cap", Some(plain("cap"))).unwrap();
+        assert_eq!((row.kind.as_str(), row.messages.len()), ("captain", 1));
+        // A captain that was never opened here still takes its first message.
+        assert_eq!(cached_captain(dir, "new", None).unwrap().kind, "captain");
+        assert!(cached_captain(dir, "here", None).is_none());
+        assert!(cached_captain(dir, "other", None).is_none());
+
+        let mut value = serde_json::to_value(plain("cap")).unwrap();
+        mark_captain_value(dir, &mut value);
+        assert_eq!(value["kind"], "captain");
+    }
+
+    #[test]
+    fn a_cached_server_captain_can_be_forgotten() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        cache(dir, "/mounts/server", &blank("cap", "Ada").unwrap());
+        let conn = crate::appdb::open(dir).unwrap();
+        assert_eq!(crate::appdb::sidebar_for(&conn, "/mounts/server").unwrap().0[0].kind, "captain");
+        assert!(cached(dir, "/mounts/server", "cap").is_some());
+        uncache(dir, "/mounts/server", "cap");
+        assert!(crate::appdb::sidebar_for(&conn, "/mounts/server").unwrap().0.is_empty());
+        assert!(cached(dir, "/mounts/server", "cap").is_none());
+    }
+
+    #[test]
+    fn the_local_side_of_a_move_keeps_the_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let side = Side { dir: root.path(), home: "/local/project", remote: None };
+        let mut row = plain("cap");
+        row.kind = "captain".into();
+        side.write(&row).unwrap();
+        let read = side.read("cap").unwrap().unwrap();
+        assert_eq!((read.kind.as_str(), read.messages.len()), ("captain", 1));
+        side.remove("cap").unwrap();
+        side.remove("cap").unwrap();
+        assert!(side.read("cap").is_err());
+        let global = Side { dir: root.path(), home: "twanagent://captains", remote: None };
+        assert!(global.read("cap").unwrap().is_none());
+    }
 }

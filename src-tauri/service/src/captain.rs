@@ -269,10 +269,15 @@ pub fn question_message(question: &str) -> Value {
     })
 }
 
+/// Result for calls that came after `ask_user` in the same round.
+pub const SKIPPED_FOR_ASK: &str =
+    "Skipped: waiting for the user's answer. Call this again afterwards if it is still needed.";
+
 /// The id of an `ask_user` call that has no tool result yet.
+/// A turn pauses on the first valid question of a round, so that one counts.
 pub fn pending_ask_id(messages: &[Value]) -> Option<String> {
-    let mut open = Vec::new();
-    for message in messages {
+    let mut open: Vec<(usize, String)> = Vec::new();
+    for (at, message) in messages.iter().enumerate() {
         let role = message.get("role").and_then(Value::as_str).unwrap_or("");
         if role == "assistant" {
             if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
@@ -280,19 +285,26 @@ pub fn pending_ask_id(messages: &[Value]) -> Option<String> {
                     if call.get("name").and_then(Value::as_str) != Some("ask_user") {
                         continue;
                     }
+                    let arguments = call.get("arguments").and_then(Value::as_str).unwrap_or("");
+                    if parse_ask_user(arguments).is_err() {
+                        continue;
+                    }
                     if let Some(id) = call.get("id").and_then(Value::as_str) {
-                        open.push(id.to_string());
+                        if !id.is_empty() {
+                            open.push((at, id.to_string()));
+                        }
                     }
                 }
             }
         }
         if role == "tool" {
             if let Some(id) = message.get("tool_call_id").and_then(Value::as_str) {
-                open.retain(|item| item != id);
+                open.retain(|(_, item)| item != id);
             }
         }
     }
-    open.pop()
+    let latest = open.last()?.0;
+    open.into_iter().find(|(at, _)| *at == latest).map(|(_, id)| id)
 }
 
 /// Store the user's answer and fill the paused `ask_user` tool result.
@@ -305,20 +317,17 @@ pub fn settle_ask(messages: &mut Vec<Value>, prompt: &str) -> bool {
     if prompt.is_empty() {
         return false;
     }
+    // A member may post between the saved answer and the start of this turn.
     let last_is_answer = messages
-        .last()
-        .and_then(|message| message.get("role"))
-        .and_then(Value::as_str)
-        == Some("user")
-        && messages
-            .last()
-            .and_then(|message| message.get("content"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            == prompt;
-    if last_is_answer {
-        if let Some(last) = messages.last_mut() {
+        .iter()
+        .rposition(|message| message.get("author_kind").and_then(Value::as_str) != Some("teammate"))
+        .filter(|&at| {
+            let last = &messages[at];
+            last.get("role").and_then(Value::as_str) == Some("user")
+                && last.get("content").and_then(Value::as_str).unwrap_or("").trim() == prompt
+        });
+    if let Some(at) = last_is_answer {
+        if let Some(last) = messages.get_mut(at) {
             if last
                 .get("author_kind")
                 .and_then(Value::as_str)
@@ -344,6 +353,10 @@ pub fn settle_ask(messages: &mut Vec<Value>, prompt: &str) -> bool {
         "tool_call_id": call_id,
         "content": prompt,
     }));
+    // Older transcripts left later questions of the same round open.
+    while let Some(stale) = pending_ask_id(messages) {
+        messages.push(json!({ "role": "tool", "tool_call_id": stale, "content": SKIPPED_FOR_ASK }));
+    }
     true
 }
 
@@ -1435,5 +1448,78 @@ mod tests {
             .filter(|item| item.kind == "teammate")
             .count();
         assert_eq!(mates, 1);
+    }
+
+    #[test]
+    fn calls_after_a_question_are_closed_and_the_answer_reaches_the_model_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        service.save_conversation(&captain("cap")).unwrap();
+        let workspace = LocalWorkspace { root: service.project.clone() };
+        let request = |prompt: &str| -> TurnRequest {
+            serde_json::from_value(json!({
+                "conversation_id": "cap", "prompt": prompt, "model": "grok-4",
+                "effort": "", "permission": "approve-all"
+            }))
+            .unwrap()
+        };
+        let call = |id: &str, name: &str, arguments: &str| crate::model::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        };
+        let saved = run_live_turn_with(
+            &service,
+            &request("save it"),
+            &workspace,
+            &mut |_, _| {
+                let mut round = text_round("");
+                round.tool_calls = vec![
+                    call("ask-1", "ask_user", r#"{"question":"Where?"}"#),
+                    call("ask-2", "ask_user", r#"{"question":"When?"}"#),
+                    call("read-1", "read_file", r#"{"path":"a"}"#),
+                ];
+                Ok(round)
+            },
+            None, None, None, |_| {}, None,
+        )
+        .unwrap();
+        assert_eq!(pending_ask_id(&saved.messages).as_deref(), Some("ask-1"));
+        let closed: Vec<_> = saved.messages.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(closed.len(), 2);
+        assert!(closed.iter().all(|m| m["content"] == SKIPPED_FOR_ASK));
+
+        let mut seen = Vec::new();
+        run_live_turn_with(
+            &service,
+            &request("Here"),
+            &workspace,
+            &mut |messages, _| {
+                seen = messages.to_vec();
+                Ok(text_round("Saved."))
+            },
+            None, None, None, |_| {}, None,
+        )
+        .unwrap();
+        let roles: Vec<_> = seen.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "tool", "tool", "user"]);
+        assert_eq!(seen[2]["tool_call_id"], "ask-1");
+        assert_eq!(seen[2]["content"], "Here");
+    }
+
+    #[test]
+    fn an_answer_is_stored_once_when_a_member_posted_after_it() {
+        let mut rows = vec![
+            json!({"role":"assistant","content":"","tool_calls":[
+                {"id":"a","name":"ask_user","arguments":"{\"question\":\"One?\"}"},
+                {"id":"b","name":"ask_user","arguments":"{\"question\":\"Two?\"}"}]}),
+            question_message("One?"),
+            json!({"role":"user","content":"Yes"}),
+            json!({"role":"assistant","content":"Done.","author_kind":"teammate"}),
+        ];
+        assert_eq!(pending_ask_id(&rows).as_deref(), Some("a"));
+        assert!(settle_ask(&mut rows, "Yes"));
+        assert_eq!(rows.iter().filter(|m| m["role"] == "user").count(), 1);
+        assert_eq!(rows[2]["author_kind"], "user");
     }
 }

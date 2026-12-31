@@ -117,7 +117,7 @@ export function ProfilePage({
   onLook: (look: CaptainLook) => void;
 }) {
   const projectHint = !project
-    ? "Without a project it has no job, routines, or memory."
+    ? "Pick a project for this captain."
     : movedFrom
       ? "Moves to this project when you save."
       : "Where this captain and its team work.";
@@ -131,7 +131,7 @@ export function ProfilePage({
         </Row>
         <Row title="Project" text={projectHint}>
           <div className="w-60 max-w-full">
-            <OptionSelect flat label="Project" value={project} placeholder="No project" onValueChange={onProject} options={projects} />
+            <OptionSelect flat label="Project" value={project} placeholder="Choose a project" onValueChange={onProject} options={projects} />
           </div>
         </Row>
       </Group>

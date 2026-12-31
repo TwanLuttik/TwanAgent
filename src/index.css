@@ -523,7 +523,7 @@ html[data-theme-mode="light"] .new-thread-dialog .composer-shell::before {
   }
 }
 
-/* Usage and account balances. A soft card at the foot of the sidebar, tinted rather
+/* Usage, account balances, and the footer icons. A soft card at the foot of the sidebar, tinted rather
    than solid so the window's translucency still shows. The glass is on ::before,
    so a tooltip that opens from the card keeps working. */
 .sidebar-dock {

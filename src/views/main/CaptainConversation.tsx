@@ -12,6 +12,7 @@ export function CaptainLive({
   shell,
   chatId = "",
   title = "",
+  home = "",
   onOpenTeammate,
   onAnswer,
   onShell,
@@ -24,6 +25,7 @@ export function CaptainLive({
   onOpenTeammate: (id: string) => void;
   chatId?: string;
   title?: string;
+  home?: string;
   onAnswer: (text: string) => void;
   onShell: (approved: boolean, chatId: string) => void;
   activeRunning?: boolean;
@@ -52,6 +54,7 @@ export function CaptainLive({
         shell={shell}
         chatId={chatId}
         title={title}
+        home={home}
         onOpenTeammate={onOpenTeammate}
         onAnswer={onAnswer}
         onShell={onShell}

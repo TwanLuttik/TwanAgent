@@ -21,7 +21,8 @@ import {
 import type { CaptainAvatarType } from "../../lib/captain-avatar";
 import { CAPTAIN_TEMPLATES, commandLines, emptySettings, readSettings, settingsPatch, triggerLabel, type CaptainSettings } from "../../lib/captain-settings";
 import { folderName } from "../../lib/core";
-import { captainSettingsTarget, createCaptainOpen, setCaptainDeleteTarget, setCreateCaptainOpen, subscribeCreateCaptain, type CaptainSettingsTarget } from "../../lib/create-captain";
+import { worktreeListsFor } from "../../lib/worktree";
+import { captainSettingsTarget, createCaptainOpen, createCaptainProject, defaultCaptainProject, isCaptainProject, setCaptainDeleteTarget, setCreateCaptainOpen, subscribeCreateCaptain, type CaptainSettingsTarget } from "../../lib/create-captain";
 import { FlatChromeProvider } from "../settings/SettingsChrome";
 import { AvatarPicker, RulesPage, type CaptainLook, BehaviorPage, ProfilePage, ToolsPage, type RuleLists } from "./CaptainSettingsPages";
 import { useMain } from "./context";
@@ -60,8 +61,12 @@ export function CreateCaptainDialog() {
 
 function useCaptainForm(editing: CaptainSettingsTarget | null) {
   const { allProjectGroups, createCaptain, updateCaptain, models, workspace } = useMain();
+  const projects = allProjectGroups.filter((row) => row.path && row.name && !row.missing && isCaptainProject(row.path));
   const [name, setName] = useState(editing?.name ?? "");
-  const [project, setProject] = useState(editing?.project ?? "");
+  const [project, setProject] = useState(() =>
+    editing?.project ||
+    defaultCaptainProject(allProjectGroups, editing ? "" : createCaptainProject(), workspace || "", worktreeListsFor(workspace || "")),
+  );
   const [avatar, setAvatar] = useState<CaptainAvatarType>(editing?.avatar ?? "wave");
   const [color, setColor] = useState(editing?.color ?? "blue");
   const [seed, setSeed] = useState(editing ? editing.seed : 1);
@@ -70,10 +75,8 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
   const [base, setBase] = useState<CaptainSettings | null>(null);
   const [lists, setLists] = useState<RuleLists>(NO_LISTS);
 
-  const projects = allProjectGroups.filter((row) => row.path && row.name);
-  const known = projects.find((row) => row.path === project);
+  const known = allProjectGroups.find((row) => row.path === project);
   const projectOptions = [
-    { value: "", label: "No project" },
     ...projects.map((row) => ({ value: row.path, label: row.name })),
     ...(project && !known ? [{ value: project, label: folderName(project) }] : []),
   ];
@@ -110,13 +113,13 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
 
   async function save(routine: (typeof CAPTAIN_TEMPLATES)[number]["routine"] = null) {
     const title = name.trim();
-    if (!title || busy) return;
+    if (!title || !isCaptainProject(project) || busy) return;
     setBusy(true);
     try {
       const look = { name: title, project, avatar, color, seed };
       const saved = editing
         ? await updateCaptain({ id: editing.id, ...look, from: editing.project, settings: base ? patch : undefined })
-        : await createCaptain({ ...look, settings: project ? settingsPatch(emptySettings(), edited) : undefined, routine });
+        : await createCaptain({ ...look, settings: settingsPatch(emptySettings(), edited), routine });
       if (saved) close();
     } finally {
       setBusy(false);
@@ -135,8 +138,8 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     update: (next: Partial<CaptainSettings>) => setSettings((now) => ({ ...now, ...next })),
     loaded: Boolean(base),
     load, discard, save, lists, setLists, dirty,
-    ready: name.trim().length > 0 && !busy,
-    projects, projectOptions, models: models ?? [], workspace,
+    ready: name.trim().length > 0 && isCaptainProject(project) && !busy,
+    projectOptions, models: models ?? [],
     projectName: known?.name ?? (project ? folderName(project) : ""),
   };
 }
@@ -252,16 +255,14 @@ function CaptainFormDialog({ editing, motion }: { editing: CaptainSettingsTarget
   const [templateId, setTemplateId] = useState("");
   const [withRoutine, setWithRoutine] = useState(true);
   const template = CAPTAIN_TEMPLATES.find((row) => row.id === templateId);
-  const routine = withRoutine && form.project ? (template?.routine ?? null) : null;
-  const heading = editing ? "Captain settings" : "Create captain";
+  const routine = withRoutine ? (template?.routine ?? null) : null;
+  const heading = editing ? "Choose a project" : "Create captain";
 
   function pickTemplate(id: string) {
     const next = CAPTAIN_TEMPLATES.find((row) => row.id === id);
     if (!form.name.trim() || form.name === template?.name) form.setName(next?.name ?? "");
     if (next) {
       form.setAvatar(next.avatar);
-      const guess = form.projects.find((row) => row.path === form.workspace) ?? form.projects[0];
-      if (!form.project && guess) form.setProject(guess.path);
     }
     form.update({ job: next?.job ?? "" });
     setTemplateId(id);
@@ -272,7 +273,7 @@ function CaptainFormDialog({ editing, motion }: { editing: CaptainSettingsTarget
     <Dialog label={heading} {...motion} onClose={close} width="md" zClass="z-[60]">
       <DialogTitle>{heading}</DialogTitle>
       <DialogDescription>
-        {editing ? "Give this captain a project to add a job, routines, and memory." : "A teammate that remembers its job and can work on its own."}
+        {editing ? `${editing.name} has no project yet. Choose the project it should work in before you message it.` : "A teammate that remembers its job and can work on its own."}
       </DialogDescription>
       <form
         className="mt-4 grid gap-3"
@@ -296,15 +297,25 @@ function CaptainFormDialog({ editing, motion }: { editing: CaptainSettingsTarget
           <Field label="Name">
             <Input autoFocus value={form.name} onChange={(event) => form.setName(event.target.value)} placeholder="Ada" maxLength={48} />
           </Field>
-          <Field label="Project">
-            <OptionSelect label="Project" value={form.project} placeholder="No project" onValueChange={form.setProject} options={form.projectOptions} />
+          <Field
+            label="Project"
+            hint={form.projectOptions.length ? "Where this captain and its team work." : "Add a project first. Every captain works in one."}
+          >
+            <OptionSelect
+              label="Project"
+              value={form.project}
+              placeholder="Choose a project"
+              disabled={!form.projectOptions.length}
+              onValueChange={form.setProject}
+              options={form.projectOptions}
+            />
           </Field>
-          {!editing && form.project ? (
+          {!editing ? (
             <Field label="Job" hint="Standing instructions this captain follows in every conversation.">
               <Textarea rows={4} maxLength={6000} value={form.settings.job} placeholder="What is this captain responsible for?" onChange={(event) => form.update({ job: event.target.value })} />
             </Field>
           ) : null}
-          {!editing && form.project && template?.routine ? (
+          {!editing && template?.routine ? (
             <Toggle on={withRoutine} onChange={setWithRoutine} label={`Routine: ${template.routine.title}`} hint={triggerLabel(template.routine.trigger)} />
           ) : null}
           <div className="grid gap-1.5">

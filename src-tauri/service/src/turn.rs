@@ -369,8 +369,8 @@ pub fn run_live_turn_gated(
     gate: Option<&TurnGate>,
     on_event: impl FnMut(TurnEvent),
 ) -> Result<Conversation> {
-    if let Ok(row) = service.get_conversation(request.conversation_id.trim()) {
-        if row.kind == "captain" {
+    if !request.prompt.trim().is_empty() {
+        if let Some(row) = crate::captain_runtime::server_captain(service, request.conversation_id.trim())? {
             return run_captain_turn(service, request, workspace, keys, gate, &row, on_event);
         }
     }
@@ -638,6 +638,7 @@ pub fn run_live_turn_driven(
     remember_turn_models(&mut conversation, request);
     let mut saved_len = conversation.messages.len();
     let answered = conversation.kind == "captain"
+        && !crate::captain_runtime::is_auto_turn(&conversation.messages, prompt)
         && crate::captain::settle_ask(&mut conversation.messages, prompt);
     if !answered
         && !request.already_prompted
@@ -731,10 +732,12 @@ pub fn run_live_turn_driven(
         // A model call that has not sent a token yet would otherwise keep saying
         // "Running …" after that command already finished.
         on_event(TurnEvent::Status("Waiting for the model".into()));
-        let mut prompt = crate::compact::api_messages_with(
-            &context,
-            !crate::compact::history_is_append_only(&model_name),
-        );
+        let elide = !crate::compact::history_is_append_only(&model_name);
+        let mut prompt = if conversation.kind == "captain" {
+            crate::compact::channel_messages(&context, elide)
+        } else {
+            crate::compact::api_messages_with(&context, elide)
+        };
         let block = crate::capabilities::prompt_block(request.conversation_id.trim());
         if !block.is_empty() {
             prompt.insert(0, json!({ "role": "system", "content": block }));
@@ -1059,6 +1062,15 @@ pub fn run_live_turn_driven(
                                     .messages
                                     .push(tool_message(&done.id, stored, images));
                             }
+                            // Only the question stays open.
+                            for later in round.tool_calls.iter().skip(outputs.len() + 1) {
+                                conversation.messages.push(tool_message(
+                                    &later.id,
+                                    crate::captain::SKIPPED_FOR_ASK,
+                                    Vec::new(),
+                                ));
+                            }
+                            crate::files::set_command_cancel(None);
                             conversation
                                 .messages
                                 .push(crate::captain::question_message(&question));
@@ -1777,7 +1789,24 @@ fn assistant_message(
 }
 
 /// Keep only the text the GUI is allowed to see. Tool arguments stay on the server.
+/// A captain channel is drawn from authors and tool calls, so it keeps whole rows.
 pub fn public_messages(conversation: &Conversation) -> Vec<serde_json::Value> {
+    if conversation.kind == "captain" {
+        return conversation
+            .messages
+            .iter()
+            .cloned()
+            .map(|mut message| {
+                if let Some(row) = message.as_object_mut() {
+                    // Only the provider reads these.
+                    for key in ["reasoning_items", "thinking", "content_blocks"] {
+                        row.remove(key);
+                    }
+                }
+                message
+            })
+            .collect();
+    }
     conversation
         .messages
         .iter()
