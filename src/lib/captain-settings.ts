@@ -350,7 +350,7 @@ export const CAPTAIN_TEMPLATES: CaptainTemplate[] = [
     id: "lead",
     label: "Feature lead",
     name: "Ada",
-    job: "You own features from idea to working code. Scout the relevant area first, then have a builder implement it, then have a reviewer check it. Let me pick which review findings to fix, then send those to a builder.",
+    job: "You own features from idea to working code. By default, have one builder implement it in a single pass with light checks, and let that builder run a final check if one is needed. Save scouting, a separate tester, and a review after testing for large or risky features. Let me pick which review findings to fix, then send those to a builder.",
     routine: null,
   },
   {

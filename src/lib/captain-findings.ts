@@ -53,6 +53,7 @@ export function aftermaths(messages: readonly ChatMessage[]): (row: number) => A
         const wanted = text(parseToolArgs(call.arguments).name);
         role = roles.get(id) ?? roles.get(wanted) ?? named.get(wanted.toLowerCase()) ?? "";
       }
+      // Only builders count. A tester changes nothing.
       if (role === "builder") turns.push({ row, state: "taken" });
     }
   });

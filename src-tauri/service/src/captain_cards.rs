@@ -31,7 +31,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 /// Tools a captain and its members share.
 pub(crate) fn shared_defs() -> Vec<Value> {
     vec![
-        tool("set_plan", "Show the user a checklist of the steps for this work, and keep it current. The app holds you to it. Send the whole list each time. The same title updates that plan in place; a new title starts another. Mark a step done only once its result is in and checked. To drop a step, mark it skipped instead of removing it.",
+        tool("set_plan", "Show the user a checklist of the steps for this work, and keep it current. The app holds you to it. Send the whole list each time. The same title updates that plan in place; a new title starts another. Mark a step done only once its result is in. To drop a step, mark it skipped instead of removing it.",
             json!({
                 "title": s("Short name of the goal."),
                 "steps": list("Every step, in order. At most 20.", json!({

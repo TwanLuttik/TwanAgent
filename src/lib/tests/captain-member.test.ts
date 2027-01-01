@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { statusFromPost } from "../captain.ts";
 import {
   briefMarkdown,
+  directFollowUps,
   finishedAt,
   followUpMessage,
   followUps,
@@ -15,6 +16,7 @@ import {
   plainPreview,
   projectPath,
   reportOutcomeLabel,
+  runSummaries,
   shownStatus,
   type MemberPost,
 } from "../captain-member.ts";
@@ -144,9 +146,22 @@ describe("member text helpers", () => {
     assert.equal(briefMarkdown("a\nb\n\n```\nc\nd\n```"), "a  \nb\n\n```\nc\nd\n```");
     assert.equal(plainPreview("# Title\n\n- **Bold** `code`"), "Title Bold code");
   });
+  it("hides the check level behind a captain's message", () => {
+    const steer = (content: string, author_kind = "steer"): ChatMessage => ({ role: "user", content, author_kind, author_name: "Ada" });
+    const marked = "Only docs\n\n(Check level: none)";
+    const rows: ChatMessage[] = [{ role: "user", content: "Build" }, steer(marked), steer(marked, "steer_user"), { role: "assistant", content: "Done." }, steer(marked)];
+    const [first, second] = runSummaries(rows);
+    assert.deepEqual(first.notes.map((note) => note.text), ["Only docs", marked]);
+    assert.equal(second.task, "Only docs");
+  });
   it("suggests follow-ups that name the member", () => {
     assert.equal(followUps({ name: "fix-pane", role: "builder" }, "done", null)[0].id, "review");
     assert.equal(followUps({ name: "fix-pane", role: "builder" }, "stopped", { text: "", outcome: "failed" })[0].label, "Retry");
+    for (const suggest of [followUps, directFollowUps]) {
+      const options = suggest({ name: "Tess", role: "tester" }, "done", null);
+      assert.deepEqual(options.map((row) => row.id), ["fix", "rerun", "explain"]);
+      assert.match(options[0].draft, /Tess/);
+    }
     assert.equal(followUpMessage("fix-pane", "why?"), "About fix-pane: why?");
     assert.equal(followUpMessage("fix-pane", "Stop fix-pane"), "Stop fix-pane");
   });

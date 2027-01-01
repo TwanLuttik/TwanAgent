@@ -53,6 +53,12 @@ describe("captain settings", () => {
     assert.equal(triggerLabel("weekly mon 09:00"), "Mondays at 09:00");
   });
 
+  it("keeps the review choice in the leaner feature lead job", () => {
+    const job = CAPTAIN_TEMPLATES.find((template) => template.id === "lead")!.job;
+    assert.match(job, /single pass with light checks.*a review after testing for large or risky features/);
+    assert.match(job, /Let me pick which review findings to fix, then send those to a builder\./);
+  });
+
   it("ranks attention over work over news", () => {
     assert.equal(captainBadge(view({}), "a"), "");
     assert.equal(captainBadge(view({ activity: 2, seen: 1 }), "a"), "unread");

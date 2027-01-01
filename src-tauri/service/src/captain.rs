@@ -257,6 +257,8 @@ pub struct AssignArgs {
     pub role: String,
     pub task: String,
     pub name: String,
+    /// Check level. Empty when the captain left it out.
+    pub verify: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +313,9 @@ pub fn teammate_tool_allowed(role: &str, name: &str) -> bool {
     if role == "builder" {
         return true;
     }
+    if role == "tester" {
+        return !matches!(name, "write_file" | "edit_file" | "git_commit");
+    }
     if role == "scout" || role == "reviewer" {
         return !matches!(
             name,
@@ -318,6 +323,11 @@ pub fn teammate_tool_allowed(role: &str, name: &str) -> bool {
         );
     }
     false
+}
+
+/// Roles that run shell commands.
+pub fn runs_shell(role: &str) -> bool {
+    matches!(role, "builder" | "tester")
 }
 
 pub fn question_message(question: &str) -> Value {
@@ -471,7 +481,7 @@ fn captain_early(
     if name == "assign" {
         return match parse_assign(arguments) {
             Ok(args) => {
-                match start_teammate(service, parent_id, &args.role, &args.task, &args.name)? {
+                match start_checked(service, parent_id, &args.role, &args.task, &args.name, &args.verify)? {
                     Started::Busy => Ok(Early::Text("busy".into())),
                     Started::Conversation(child) => Ok(Early::Assigned(child)),
                 }
@@ -504,9 +514,10 @@ fn captain_early(
 pub fn parse_assign(raw: &str) -> std::result::Result<AssignArgs, String> {
     let args = parse_args(raw);
     let role = args.get("role").and_then(Value::as_str).unwrap_or("");
-    if !matches!(role, "scout" | "builder" | "reviewer") {
-        return Err("role must be scout, builder, or reviewer".into());
+    if !matches!(role, "scout" | "builder" | "tester" | "reviewer") {
+        return Err("role must be scout, builder, tester, or reviewer".into());
     }
+    let verify = parse_verify(&args)?;
     let task = args
         .get("task")
         .and_then(Value::as_str)
@@ -531,7 +542,24 @@ pub fn parse_assign(raw: &str) -> std::result::Result<AssignArgs, String> {
         role: role.to_string(),
         task,
         name,
+        verify: if runs_shell(role) { verify } else { String::new() },
     })
+}
+
+pub(crate) const VERIFY_LEVELS: [&str; 3] = ["none", "light", "full"];
+
+/// The optional `verify` argument. Empty when left out.
+pub(crate) fn parse_verify(args: &Value) -> std::result::Result<String, String> {
+    let level = match args.get("verify") {
+        None | Some(Value::Null) => return Ok(String::new()),
+        Some(Value::String(text)) => text.trim().to_lowercase(),
+        Some(_) => "?".into(),
+    };
+    if level.is_empty() || VERIFY_LEVELS.contains(&level.as_str()) {
+        Ok(level)
+    } else {
+        Err("verify must be none, light, or full".into())
+    }
 }
 
 pub fn parse_ask_user(raw: &str) -> std::result::Result<AskUserArgs, String> {
@@ -571,6 +599,17 @@ pub fn start_teammate(
     role: &str,
     task: &str,
     name: &str,
+) -> Result<Started> {
+    start_checked(service, parent_id, role, task, name, "")
+}
+
+fn start_checked(
+    service: &ProjectService,
+    parent_id: &str,
+    role: &str,
+    task: &str,
+    name: &str,
+    verify: &str,
 ) -> Result<Started> {
     let live_permission = crate::captain_runtime::permission_of(parent_id);
     // Rows left open by a closed app hold no slot in a live turn.
@@ -612,7 +651,7 @@ pub fn start_teammate(
         context_window: parent.as_ref().and_then(|row| row.context_window),
         permission: live_permission.or_else(|| parent.as_ref().and_then(|row| row.permission.clone())),
         archived: false,
-        instructions: format!("role:{role}"),
+        instructions: member_instructions(role, verify),
         parent_id: Some(parent_id.to_string()),
         provider_account: parent.as_ref().and_then(|row| row.provider_account.clone()),
     };
@@ -729,6 +768,34 @@ pub fn teammate_role(conversation: &Conversation) -> String {
         .to_string()
 }
 
+fn member_instructions(role: &str, verify: &str) -> String {
+    if verify.is_empty() {
+        format!("role:{role}")
+    } else {
+        format!("role:{role}\nverify:{verify}")
+    }
+}
+
+/// The check level stored with a member. Empty when none was set.
+pub(crate) fn teammate_verify(conversation: &Conversation) -> &str {
+    conversation
+        .instructions
+        .lines()
+        .skip(1)
+        .find_map(|line| line.strip_prefix("verify:"))
+        .map(str::trim)
+        .filter(|level| VERIFY_LEVELS.contains(level))
+        .unwrap_or("")
+}
+
+/// The caller saves the conversation.
+pub(crate) fn set_verify(conversation: &mut Conversation, verify: &str) {
+    let role = teammate_role(conversation);
+    if !verify.is_empty() && runs_shell(&role) {
+        conversation.instructions = member_instructions(&role, verify);
+    }
+}
+
 fn is_final_assistant(message: &Value) -> bool {
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return false;
@@ -751,6 +818,7 @@ fn is_final_assistant(message: &Value) -> bool {
 fn role_title(role: &str) -> &str {
     match role {
         "builder" => "Builder",
+        "tester" => "Tester",
         "reviewer" => "Reviewer",
         _ => "Scout",
     }
@@ -1144,6 +1212,46 @@ mod tests {
         let text = tool["content"].as_str().unwrap();
         assert!(text.contains("hello"), "{text}");
         assert!(!text.contains("not available"), "{text}");
+    }
+
+    #[test]
+    fn assign_reads_the_check_level() {
+        let parse = |extra: Value| {
+            let mut args = json!({ "role": "builder", "task": "Build" });
+            if !extra.is_null() {
+                args["verify"] = extra;
+            }
+            parse_assign(&args.to_string())
+        };
+        assert_eq!(parse(Value::Null).unwrap().verify, "");
+        assert_eq!(parse(json!("")).unwrap().verify, "");
+        for level in VERIFY_LEVELS {
+            assert_eq!(parse(json!(level)).unwrap().verify, level);
+        }
+        assert!(parse(json!("max")).unwrap_err().contains("verify must be"));
+        assert!(parse(json!(true)).is_err());
+        let scout = parse_assign(r#"{"role":"scout","task":"Look","verify":"full"}"#).unwrap();
+        assert_eq!(scout.verify, "");
+
+        let root = tempfile::tempdir().unwrap();
+        let service = open_service(root.path());
+        service.save_conversation(&captain("cap")).unwrap();
+        let Some(Early::Assigned(child)) = intercept(&service, &captain("cap"), "assign", r#"{"role":"builder","task":"Build","verify":"light"}"#).unwrap() else {
+            panic!("not assigned");
+        };
+        let saved = service.get_conversation(&child.id).unwrap();
+        assert_eq!((teammate_role(&saved).as_str(), teammate_verify(&saved)), ("builder", "light"));
+    }
+
+    #[test]
+    fn a_tester_runs_commands_but_does_not_edit() {
+        assert_eq!(parse_assign(r#"{"role":"tester","task":"Test"}"#).unwrap().name, "Tester");
+        for name in ["run_command", "browser_screenshot", "read_file", "git_diff", "request_credential", "run_interactive"] {
+            assert!(teammate_tool_allowed("tester", name), "{name}");
+        }
+        for name in ["write_file", "edit_file", "git_commit", "assign", "spawn_subagent"] {
+            assert!(!teammate_tool_allowed("tester", name), "{name}");
+        }
     }
 
     #[test]

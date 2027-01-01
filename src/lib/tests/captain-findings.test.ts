@@ -36,6 +36,15 @@ describe("captain findings", () => {
     assert.equal(runs(rows)[1].after?.state, "taken");
   });
 
+  it("does not count a tester as builder work", () => {
+    const rows = [...scouted, ...assign("t", "Tess", "tester"), post("t", "Tess", "2 tests failed."), wake(),
+      ...tool("message_member", { name: "Tess", message: "Again", verify: "light" }, "Tess started.\nMember id: t")];
+    assert.equal(runs(rows)[0].after?.state, "open");
+    assert.equal(runs(rows)[1].role, "tester");
+    const fixed = [...rows, ...tool("assign", { role: "builder", task: "Fix", verify: "light" }, "Builder started.\nMember id: b")];
+    assert.equal(runs(fixed)[1].after?.state, "taken");
+  });
+
   it("remembers what was picked", () => {
     const sent = findingsRequest(card, card.findings.slice(0, 2), "Sam");
     const picks = runs([...scouted, user("hello"), user(sent)])[0].after!.picks;

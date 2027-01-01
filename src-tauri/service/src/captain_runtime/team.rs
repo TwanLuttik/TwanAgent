@@ -98,12 +98,17 @@ impl TurnScope {
         if note.is_empty() {
             return fail("message is required");
         }
+        let verify = match captain::parse_verify(&args) {
+            Ok(verify) => verify,
+            Err(error) => return fail(&error),
+        };
         let (dir, parent) = (&self.service.data_dir, self.captain.as_str());
-        let child = match find(&self.service, parent, field(&args, "name")) {
+        let mut child = match find(&self.service, parent, field(&args, "name")) {
             Ok(child) => child,
             Err(error) => return fail(&error),
         };
-        if captain::teammate_role(&child) == "builder" {
+        let role = captain::teammate_role(&child);
+        if role == "builder" {
             if let Some(held) = self.hold_back(arguments) {
                 return Early::Text(held);
             }
@@ -111,7 +116,7 @@ impl TurnScope {
         let author = if self.who.is_empty() { "Captain" } else { self.who.as_str() };
         let _guard = chain_lock();
         if captain::active_members(parent).contains(&child.id) {
-            return match db::post_inbox(dir, parent, &child.id, author, &note) {
+            return match db::post_inbox(dir, parent, &child.id, author, &verify::steer(&note, &role, &verify)) {
                 Ok(()) => Early::Text(format!("{} will read this before their next step.\nMember id: {}", child.title, child.id)),
                 Err(error) => fail(&error.to_string()),
             };
@@ -125,6 +130,7 @@ impl TurnScope {
         if !room(parent, self.background) {
             return fail("too many members are already working or waiting.");
         }
+        verify::reopen(&mut child, &verify);
         match captain::reopen_teammate(&self.service, child, author, &note, &self.permission) {
             Ok(child) => Early::Assigned(child),
             Err(error) => fail(&error.to_string()),
@@ -193,7 +199,7 @@ fn resume(host: &dyn Host, dir: &Path, wake: &Wake) -> Result<()> {
     let owner = db::get(dir, id)?.filter(|c| !c.remote).ok_or_else(|| err("this captain was removed"))?;
     let service = host.open(&owner).ok_or_else(|| err("the project folder is missing"))?;
     let parent = service.get_conversation(id)?;
-    let child = service.get_conversation(&wake.source)?;
+    let mut child = service.get_conversation(&wake.source)?;
     if child.kind != "teammate" || child.parent_id.as_deref() != Some(id) {
         return Err(err("that member belongs to another captain"));
     }
@@ -212,6 +218,7 @@ fn resume(host: &dyn Host, dir: &Path, wake: &Wake) -> Result<()> {
         children::resume(dir, id)?;
         permission_for(&owner, &parent, &chain.cap)
     };
+    verify::reopen(&mut child, "");
     captain::reopen_teammate(&service, child, "", &wake.prompt, &permission)?;
     let (child, cancel) = reserve(&service, id, &wake.source)?;
     if let Err(error) = host.start_member(&owner, &parent, service.clone(), child.clone(), cancel) {

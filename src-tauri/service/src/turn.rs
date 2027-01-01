@@ -706,9 +706,13 @@ pub fn run_live_turn_driven(
         }
         if let Some(scope) = &scope {
             let mut notes = scope.inbox();
+            let relevel = crate::captain_runtime::adopt_verify(&mut conversation, &mut notes);
             notes.extend(scope.late_posts(&conversation.messages));
             if !notes.is_empty() {
                 conversation.messages.extend(notes);
+                if let Some(row) = relevel {
+                    asides.push(conversation.messages.len(), &compaction, row);
+                }
                 service.save_conversation(&conversation)?;
                 emit_saved(&conversation, &mut saved_len, &mut on_event);
             }

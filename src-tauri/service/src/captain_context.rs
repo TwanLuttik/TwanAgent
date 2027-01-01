@@ -55,7 +55,7 @@ pub(crate) fn steer_for_model(row: &Value) -> Value {
     let who = if text(row, "author_kind") == crate::captain::STEER_USER { "the user" } else { "the captain" };
     json!({
         "role": "user",
-        "content": format!("[New message from {who} about your task. Keep what still applies, adjust to this, and finish with a fresh report.]\n\n{}", text(row, "content").trim()),
+        "content": format!("[New message from {who} about your task. Keep what still applies, adjust to this, and finish with a fresh report.]\n\n{}", crate::captain_runtime::unmark_verify(row)),
     })
 }
 

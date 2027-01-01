@@ -10,6 +10,7 @@ export function memberFace(role: string): { letter: string; className: string } 
   const name = role.trim().toLowerCase();
   if (name === "scout") return { letter: "S", className: "bg-ok/15 text-ok" };
   if (name === "builder") return { letter: "B", className: "bg-warn/15 text-warn" };
+  if (name === "tester") return { letter: "T", className: "bg-[color-mix(in_srgb,color-mix(in_srgb,var(--color-accent),var(--color-err))_15%,transparent)] text-[color-mix(in_srgb,var(--color-accent),var(--color-err))]" };
   if (name === "reviewer") return { letter: "R", className: "bg-accent/15 text-accent" };
   return { letter: role.trim().slice(0, 1).toUpperCase() || "T", className: "bg-inset text-ink" };
 }

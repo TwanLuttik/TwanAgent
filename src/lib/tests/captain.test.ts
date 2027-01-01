@@ -14,6 +14,7 @@ import {
   splitCaptainRows,
   teamMembers,
   teammateCanUseTool,
+  teammateRole,
 } from "../captain.ts";
 
 describe("splitCaptainRows", () => {
@@ -38,9 +39,22 @@ describe("splitCaptainRows", () => {
 });
 
 describe("parseAssignArgs", () => {
-  it("rejects a role that is not scout, builder, or reviewer", () => {
+  it("rejects an unknown role", () => {
     const parsed = parseAssignArgs(JSON.stringify({ role: "leader", task: "Look around" }));
-    assert.deepEqual(parsed, { error: "role must be scout, builder, or reviewer" });
+    assert.deepEqual(parsed, { error: "role must be scout, builder, tester, or reviewer" });
+  });
+
+  it("reads testers and check levels", () => {
+    const parse = (args: object) => parseAssignArgs(JSON.stringify({ role: "tester", task: "Test", ...args }));
+    assert.deepEqual(parse({}), { role: "tester", task: "Test", name: "Tester" });
+    assert.deepEqual(parse({ verify: "" }), parse({}));
+    assert.deepEqual(parse({ verify: "full" }), { role: "tester", task: "Test", name: "Tester", verify: "full" });
+    assert.deepEqual(parse({ role: "scout", verify: "full" }), { role: "scout", task: "Test", name: "Scout" });
+    assert.deepEqual(parse({ verify: "max" }), { error: "verify must be none, light, or full" });
+    assert.deepEqual(teammateRole("role:tester"), { id: "tester", label: "Tester" });
+    assert.deepEqual(teammateRole("role:builder\nverify:light"), { id: "builder", label: "Builder" });
+    const row = { id: "m", kind: "teammate", parent_id: "cap", title: "Bo", instructions: "role:builder", preview: "Only docs (Check level: none)" };
+    assert.equal(teamMembers([row], "cap", [], new Set())[0].preview, "Only docs");
   });
 
   it("rejects a missing task", () => {
@@ -127,8 +141,13 @@ describe("teammate tool gate", () => {
     assert.equal(teammateCanUseTool("builder", "read_file"), true);
   });
 
+  it("lets a tester run shell and the browser, but not edit", () => {
+    for (const name of ["run_command", "browser_screenshot", "read_file"]) assert.equal(teammateCanUseTool("tester", name), true, name);
+    for (const name of ["write_file", "edit_file", "git_commit"]) assert.equal(teammateCanUseTool("tester", name), false, name);
+  });
+
   it("blocks assign and ask_user for every role", () => {
-    for (const role of ["scout", "builder", "reviewer"] as const) {
+    for (const role of ["scout", "builder", "tester", "reviewer"] as const) {
       assert.equal(teammateCanUseTool(role, "assign"), false);
       assert.equal(teammateCanUseTool(role, "ask_user"), false);
       assert.equal(teammateCanUseTool(role, "stop_member"), false);

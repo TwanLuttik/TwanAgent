@@ -317,7 +317,7 @@ pub(crate) fn kept(folded: &[Value], captain: bool) -> String {
                 .iter()
                 .map(|row| {
                     let who = if text(row, "author_kind") == crate::captain::STEER { "The captain" } else { "The user" };
-                    format!("- {who}: {}", cut(body(row), 3000))
+                    format!("- {who}: {}", cut(if channel::is_steer(row) { crate::captain_runtime::unmark_verify(row) } else { body(row) }, 3000))
                 })
                 .collect();
             parts.push(format!("Later messages, oldest first. These win where they differ:\n{}", lines.join("\n")));

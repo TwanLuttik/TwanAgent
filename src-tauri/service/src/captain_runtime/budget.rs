@@ -1,6 +1,7 @@
 //! Step limits for work nobody is watching.
 //!
-//! Work the user asked for has no limit, like a normal chat. Routines and
+//! Work the user asked for has no limit, like a normal chat; a member on it
+//! only gets one reminder when it runs unusually long. Routines and
 //! handoffs do: the run is warned near the end and then asked to report what
 //! it finished, instead of failing.
 
@@ -12,10 +13,21 @@ const MEMBER_ROUNDS: u32 = 300;
 /// Chances to write the closing report before one is written for the run.
 const CLOSING_TRIES: u32 = 2;
 
+/// Rounds after which a member without a limit is reminded once.
+fn long_run(role: &str) -> u32 {
+    match role {
+        "builder" => 150,
+        "tester" => 80,
+        _ => 60,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Budget {
     /// Zero means no limit.
     limit: u32,
+    /// Round of the one soft reminder on a run without a limit. Zero means none.
+    nudge: u32,
     used: u32,
     warned: bool,
     closing: u32,
@@ -38,12 +50,20 @@ impl Budget {
 
     pub(super) fn member(chain: &Chain, child: &Conversation) -> Mutex<Self> {
         let asked = captain::current_run(&child.messages).first().is_some_and(|row| field(row, "author_kind") == captain::STEER_USER);
-        Self::new(if automatic(chain) && !asked { MEMBER_ROUNDS } else { 0 })
+        if automatic(chain) && !asked {
+            return Self::new(MEMBER_ROUNDS);
+        }
+        Mutex::new(Budget { nudge: long_run(&captain::teammate_role(child)), ..Budget::default() })
     }
 
     #[cfg(test)]
     pub(super) fn set(&mut self, limit: u32) {
         self.limit = limit;
+    }
+
+    #[cfg(test)]
+    pub(super) fn nudge_at(&mut self, round: u32) {
+        self.nudge = round;
     }
 }
 
@@ -52,7 +72,18 @@ impl TurnScope {
     pub(crate) fn pace(&self) -> Pace {
         let mut b = lock(&self.budget);
         if b.limit == 0 {
-            return Pace::Go;
+            if b.nudge == 0 || b.warned {
+                return Pace::Go;
+            }
+            b.used += 1;
+            if b.used <= b.nudge {
+                return Pace::Go;
+            }
+            b.warned = true;
+            return Pace::Tell(format!(
+                "[Automatic notice, not a message from the captain. This run has taken {} steps, which is unusually long.] Wrap up soon or report back with what is done and what is left. Keep going only if you are close to finishing.",
+                b.nudge
+            ));
         }
         b.used += 1;
         let reader = if self.member.is_empty() { "the user" } else { "the captain" };
@@ -95,5 +126,33 @@ impl TurnScope {
             };
         }
         format!("{} ({limit} steps).\n\n{body}", plan::CUT_SHORT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unlimited_member_runs_get_a_nudge() {
+        let member = |role: &str, author: &str| -> Conversation {
+            serde_json::from_value(json!({ "id": "m", "title": "M", "created_at": "", "updated_at": "", "kind": "teammate",
+                "instructions": format!("role:{role}\nverify:light"), "messages": [{ "role": "user", "content": "go", "author_kind": author }] })).unwrap()
+        };
+        let read = |b: Mutex<Budget>| {
+            let b = lock(&b);
+            (b.limit, b.nudge)
+        };
+        let user = Chain { origin: "user".into(), ..Chain::default() };
+        for (role, at) in [("scout", 60), ("reviewer", 60), ("tester", 80), ("builder", 150)] {
+            assert_eq!(read(Budget::member(&user, &member(role, "captain"))), (0, at));
+        }
+        for origin in ["routine", "handoff"] {
+            let auto = Chain { origin: origin.into(), ..Chain::default() };
+            assert_eq!(read(Budget::member(&auto, &member("builder", "captain"))), (MEMBER_ROUNDS, 0));
+            assert_eq!(read(Budget::member(&auto, &member("builder", captain::STEER_USER))), (0, 150));
+            assert_eq!(read(Budget::captain(&auto, true)), (AUTO_ROUNDS, 0));
+        }
+        assert_eq!(read(Budget::captain(&user, false)), (0, 0));
     }
 }

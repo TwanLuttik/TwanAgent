@@ -240,7 +240,7 @@ function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: str
   if (!members.length) {
     return (
       <p className="m-0 px-4 py-6 text-[13px] leading-relaxed text-muted">
-        No one is on the team yet. Ask the captain to send a scout, a builder, or a reviewer.
+        No one is on the team yet. Ask the captain to send a scout, a builder, a tester, or a reviewer.
       </p>
     );
   }

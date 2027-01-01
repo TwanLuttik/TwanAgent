@@ -182,7 +182,7 @@ pub(super) fn brief(service: &ProjectService, id: &str, messages: &[Value], foll
         out.push_str(if held {
             "Mark the review step done now that its report is in. Leave the steps after it open while the user chooses which findings to fix."
         } else if followup {
-            "Before anything else, check the new report against its step. Mark the step done only if the report shows all of it was done. If work is missing or failed, keep the step open and have it finished. Then update the plan with set_plan under the same title and start the next step that is ready. Don't start a step whose earlier work is still running, and don't assign work a member is already doing."
+            "Before anything else, read the new report and take it at its word. Mark its step done if the report says all of it was done. If work is missing or failed, keep the step open and have it finished. Then update the plan with set_plan under the same title and start the next step that is ready. Don't start a step whose earlier work is still running, and don't assign work a member is already doing."
         } else {
             "If this message is about that work, carry on from where the plan stands and keep it current with set_plan under the same title. Don't assign work a member is already doing. If the user drops the work, mark its open steps skipped."
         });
@@ -214,7 +214,7 @@ pub(super) fn ended_text(service: &ProjectService, child: &str, name: &str, repo
     if let Some(own) = own.filter(Plan::open) {
         out.push_str(&format!("\n{name}'s own checklist was left unfinished: {}", own.render()));
         if plan::outcome(report) == Outcome::Done {
-            out.push_str("\nCheck whether the report covers those steps.");
+            out.push_str("\nSee whether the report covers those steps.");
         }
     }
     out
@@ -237,7 +237,7 @@ pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Valu
         out.push('.');
     }
     if !held && plan::current(messages).is_some() {
-        out.push_str(" Check each report against your plan and update the plan first. Don't skip steps or call unfinished work done.");
+        out.push_str(" Update your plan from the reports first. Don't skip steps or call unfinished work done.");
     }
     out
 }

@@ -488,7 +488,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
         live: live.clone(),
     };
     let files = DesktopWorkspace { root: workspace.clone(), asker: asker.clone() };
-    let builds = twanagent_service::captain::teammate_role(&child) == "builder";
+    let shells = twanagent_service::captain::runs_shell(&twanagent_service::captain::teammate_role(&child));
     let home_round = parent_id.clone();
     let (app_extra, data_extra, workspace_extra, key_extra) = (app.clone(), data_dir.clone(), workspace.clone(), workspace_key.clone());
     let (id_extra, parent_extra, model_extra, effort_extra, permission_extra) =
@@ -554,7 +554,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
             install_instructions(&mut prompt_messages, &workspace, "", &permission, &model, false, &round_child, Some(brief));
             tools = turn_tools(&workspace, &round_child);
             tools.extend(runtime::member_tool_defs());
-            if builds {
+            if shells {
                 add_instructions(&mut prompt_messages, &credentials::prompt_block(&data_dir, &workspace, &home_round, &permission));
                 tools.extend(credentials::tool_defs(&permission));
             }

@@ -49,6 +49,10 @@ export function isSteer(message: ChatMessage): boolean {
   return message.role === "user" && (message.author_kind === "steer" || message.author_kind === "steer_user");
 }
 
+/** A later message without the check level the runtime may have put behind it. */
+const steerText = (message: ChatMessage, body: string) =>
+  message.author_kind === "steer" ? body.replace(/\n\n\(Check level: (?:none|light|full)\)$/, "").trim() : body;
+
 const steerFrom = (message: ChatMessage) => (message.author_kind === "steer_user" ? "" : text(message.author_name) || "Captain");
 
 /** Calls the chat draws as cards instead of listing as steps. */
@@ -326,7 +330,7 @@ export function memberWork(messages: readonly ChatMessage[], root = ""): MemberW
       step.trail = joinTrails(step.trail, withOutput(item, calls, results));
     } else if (item.kind === "user") {
       const row = steers[steer++];
-      if (row) steps.push({ kind: "steer", text: item.content.trim(), from: steerFrom(row), at: text(row.finishedAt) });
+      if (row) steps.push({ kind: "steer", text: steerText(row, item.content.trim()), from: steerFrom(row), at: text(row.finishedAt) });
     } else if (item.kind === "assistant") {
       if (item.content.trim()) steps.push({ kind: "note", text: item.content.trim() });
     } else if (item.kind === "error") steps.push({ kind: "error", text: item.content });
@@ -518,7 +522,9 @@ export function directFollowUps(
   }
   if (status !== "done") return [];
   const out = relayed.filter((row) => row.id === "review" || row.id === "fix" || row.id === "build");
-  out.push(member.role === "builder" ? direct("tweak", "Adjust", "pencil", "Please also change ") : direct("more", "Dig deeper", "magnifyingglass", "Look further into "));
+  if (member.role === "builder") out.push(direct("tweak", "Adjust", "pencil", "Please also change "));
+  else if (member.role === "tester") out.push(direct("rerun", "Rerun", "arrow.clockwise", "Please rerun the checks that failed."));
+  else out.push(direct("more", "Dig deeper", "magnifyingglass", "Look further into "));
   out.push(direct("explain", "Explain", "info.circle", "Explain your report in simpler terms."));
   return out;
 }
@@ -548,6 +554,9 @@ export function followUps(
   if (member.role === "builder") {
     out.push({ id: "review", label: "Review", icon: "eye", draft: `Have a reviewer check what ${who} did.` });
     out.push({ id: "tweak", label: "Adjust", icon: "pencil", draft: `Following up on ${who}'s work, please change ` });
+  } else if (member.role === "tester") {
+    out.push({ id: "fix", label: "Fix failures", icon: "wrench", draft: `Have a builder fix the failures ${who} found.` });
+    out.push({ id: "rerun", label: "Rerun", icon: "arrow.clockwise", draft: `Have ${who} rerun the checks that failed.` });
   } else if (member.role === "reviewer") {
     out.push({ id: "fix", label: "Fix findings", icon: "wrench", draft: `Have a builder fix what ${who} found.` });
   } else if (member.role === "scout") {
@@ -661,7 +670,7 @@ export function runSummary(messages: ChatMessage[], root = ""): RunSummary {
   const steers = work.steps.flatMap((step) => (step.kind === "steer" ? [{ text: step.text, from: step.from }] : []));
   const resumed = first ? isSteer(first) : false;
   return {
-    task: first ? text(first.content) : "",
+    task: first ? steerText(first, text(first.content)) : "",
     from: first && resumed ? steerFrom(first) : "Captain",
     notes: resumed ? steers.slice(1) : steers,
     toolCount: work.toolCount,

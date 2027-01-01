@@ -3,13 +3,18 @@ import type { ChatMessage } from "./chat-types.ts";
 import { childCanUseTool } from "./subagent.ts";
 import { parseToolArgs } from "./tool-text.ts";
 
-export type CaptainRole = "scout" | "builder" | "reviewer";
+export type CaptainRole = "scout" | "builder" | "tester" | "reviewer";
+export type VerifyLevel = "none" | "light" | "full";
 
 const ROLE_TITLE: Record<CaptainRole, string> = {
   scout: "Scout",
   builder: "Builder",
+  tester: "Tester",
   reviewer: "Reviewer",
 };
+
+const isRole = (role: unknown): role is CaptainRole => role === "scout" || role === "builder" || role === "tester" || role === "reviewer";
+const isVerify = (level: unknown): level is VerifyLevel => level === "none" || level === "light" || level === "full";
 
 const CAPTAIN_TOOLS = new Set([
   "read_file",
@@ -74,16 +79,19 @@ const CAPTAIN_DENIED = new Set(["write_file", "edit_file", "git_commit", "spawn_
 
 export function parseAssignArgs(
   raw: string,
-): { role: CaptainRole; task: string; name: string } | { error: string } {
+): { role: CaptainRole; task: string; name: string; verify?: VerifyLevel } | { error: string } {
   const args = parseToolArgs(raw);
   const role = args.role;
-  if (role !== "scout" && role !== "builder" && role !== "reviewer") {
-    return { error: "role must be scout, builder, or reviewer" };
+  if (!isRole(role)) {
+    return { error: "role must be scout, builder, tester, or reviewer" };
   }
+  const verify = typeof args.verify === "string" ? args.verify.trim().toLowerCase() : args.verify == null ? "" : "?";
+  if (verify && !isVerify(verify)) return { error: "verify must be none, light, or full" };
   const task = String(args.task ?? "").trim();
   if (!task) return { error: "task is required" };
   const given = String(args.name ?? "").trim();
-  return { role, task, name: given || ROLE_TITLE[role] };
+  const parsed = { role, task, name: given || ROLE_TITLE[role] };
+  return isVerify(verify) && (role === "builder" || role === "tester") ? { ...parsed, verify } : parsed;
 }
 
 export function parseAskUserArgs(
@@ -146,6 +154,7 @@ export function teammateCanUseTool(role: CaptainRole, name: string): boolean {
   if (MEMBER_DENIED.has(name)) return false;
   if (name === "set_plan" || name === "show_card") return true;
   if (role === "builder") return childCanUseTool("general-purpose", name);
+  if (role === "tester") return !CAPTAIN_DENIED.has(name) && childCanUseTool("general-purpose", name);
   const type = role === "scout" ? "explore" : "plan";
   if (name === "git_commit") return false;
   return childCanUseTool(type, name);
@@ -440,11 +449,11 @@ export type TeamMember = {
   status: TeamMemberStatus;
 };
 
-/** Role stored on a teammate as `role:scout`. Anything else stays a teammate. */
+/** Role stored on a teammate as `role:scout`, possibly followed by a `verify:` line. Anything else stays a teammate. */
 export function teammateRole(instructions: string | null | undefined): { id: string; label: string } {
-  const raw = String(instructions ?? "").trim().toLowerCase();
+  const raw = String(instructions ?? "").trim().toLowerCase().split("\n")[0].trim();
   const role = raw.startsWith("role:") ? raw.slice(5).trim() : raw;
-  if (role === "scout" || role === "builder" || role === "reviewer") {
+  if (isRole(role)) {
     return { id: role, label: ROLE_TITLE[role] };
   }
   return { id: "", label: "Teammate" };
@@ -485,7 +494,7 @@ export function teamMembers(
       name: String(row.title ?? "").trim() || role.label,
       role: role.id,
       roleLabel: role.label,
-      preview: String(row.preview ?? "").trim(),
+      preview: String(row.preview ?? "").trim().replace(/\s*\(Check level: (?:none|light|full)\)$/, ""),
       model: String(row.model ?? "").trim(),
       createdAt: String(row.created_at ?? "").trim(),
       updatedAt: String(row.updated_at ?? "").trim(),

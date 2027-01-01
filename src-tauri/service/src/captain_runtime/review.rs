@@ -23,7 +23,7 @@ pub(super) const RULE: &str = "The user decides which review findings get fixed.
 
 /// A standing job as the captain should read it.
 pub(super) fn job(job: &str) -> String {
-    job.replace(OLD_TEMPLATE, NEW_TEMPLATE)
+    verify::job(job.replace(OLD_TEMPLATE, NEW_TEMPLATE))
 }
 
 /// One reviewer's findings.
@@ -135,6 +135,7 @@ fn found(service: &ProjectService, rows: &[Value], from: usize, to: usize) -> Ve
     out
 }
 
+/// Only builders are held. A tester changes nothing.
 pub(super) fn builds(arguments: &str) -> bool {
     captain::parse_assign(arguments).is_ok_and(|args| args.role == "builder")
 }
@@ -327,6 +328,15 @@ pub(super) fn own_card(arguments: &str, shown: String) -> String {
     format!("{shown} The user can now pick which of these to act on. Don't act on them yourself; wait for their choice.")
 }
 
+/// Test failures go straight to a builder, so they get no card to pick from.
+pub(super) fn tester_card(arguments: &str, shown: String) -> String {
+    let args: Value = serde_json::from_str(arguments).unwrap_or_default();
+    if field(&args, "kind") == "findings" {
+        return "Error: testers don't use findings cards. Put the failures in your report.".into();
+    }
+    shown
+}
+
 /// A line for the wake of a reviewer that showed no findings card.
 pub(super) fn uncarded(child: &Conversation) -> &'static str {
     if captain::teammate_role(child) != "reviewer" {
@@ -505,11 +515,38 @@ mod tests {
     fn the_old_template_is_no_permission() {
         let b = bench("rv-old");
         let mut owner = db::ensure(&b.service.data_dir, &b.id, "Ada", &b.service.project.to_string_lossy()).unwrap();
-        owner.settings.job = format!("You own features. {OLD_TEMPLATE}");
+        let flow = "Scout the relevant area first, then have a builder implement it, then have a reviewer check it.";
+        owner.settings.job = format!("You own features. {flow} {OLD_TEMPLATE}");
         db::save(&b.service.data_dir, &owner).unwrap();
         let (_, turn) = b.reviewed("Build it");
         assert!(turn.brief().contains(NEW_TEMPLATE) && !turn.brief().contains(OLD_TEMPLATE));
+        assert!(turn.brief().contains(verify::NEW_FLOW) && !turn.brief().contains(flow));
+        assert_eq!(job(&format!("{flow} {NEW_TEMPLATE}")), format!("{} {NEW_TEMPLATE}", verify::NEW_FLOW));
         assert!(refused(&turn, OLD_TEMPLATE));
+        b.end(turn);
+    }
+
+    #[test]
+    fn test_failures_hold_nothing() {
+        let b = bench("rv-tester");
+        let turn = b.say("Build it");
+        b.member(&turn, "builder", "Bo", None);
+        // Even a findings card already in a tester's transcript holds nothing.
+        let captain::Started::Conversation(mut tester) = captain::start_teammate(&b.service, &b.id, "tester", "go", "Tess").unwrap() else { panic!("busy") };
+        tester.messages.extend(call("t1", "show_card", serde_json::from_str(&card("high")).unwrap(), "Card shown."));
+        tester.messages.push(json!({ "role": "assistant", "content": "2 tests failed." }));
+        b.service.save_conversation(&tester).unwrap();
+        captain::post_channel(&b.service, &b.id, "Tess", &tester.id, "2 tests failed.").unwrap();
+        member_finished(&b.service, &b.id, &tester.id, "Tess", "2 tests failed.");
+        b.end(turn);
+        let (wake, turn) = b.next();
+        assert!(wake.contains(GO_ON) && !wake.contains("This was a review."), "{wake}");
+        assert!(!refused(&turn, ""));
+        let captain::Early::Assigned(bo) = turn.scope.message_member(r#"{"name":"Bo","message":"Fix the tests","verify":"light"}"#) else { panic!("held") };
+        b.run(&turn, &bo.id, None);
+        // Real findings still hold builders, with or without a check level.
+        b.member(&turn, "reviewer", "Rev", Some(&card("high")));
+        assert!(turn.scope.call("assign", r#"{"role":"builder","task":"Fix","verify":"light"}"#).is_some_and(|t| t.starts_with("Error: not started")));
         b.end(turn);
     }
 
