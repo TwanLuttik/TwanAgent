@@ -13,6 +13,8 @@ import {
   loadProjectFavorites,
   loadSidebarFocus,
   loadSidebarList,
+  loadSidebarSections,
+  saveSidebarSection,
   clampSidebarRecentDays,
   loadSidebarRecentDays,
   saveSidebarRecentDays,
@@ -146,6 +148,16 @@ describe("sidebar width", () => {
     assert.equal(loadSidebarList(), "threads");
     localStorage.setItem("twanagent.sidebarList", "nope");
     assert.equal(loadSidebarList(), "threads");
+  });
+
+  it("opens every sidebar section until one is folded", () => {
+    assert.deepEqual(loadSidebarSections(), { captains: false, chats: false, past: false });
+    saveSidebarSection("past", true);
+    assert.deepEqual(loadSidebarSections(), { captains: false, chats: false, past: true });
+    saveSidebarSection("captains", true);
+    saveSidebarSection("chats", true);
+    saveSidebarSection("past", false);
+    assert.deepEqual(loadSidebarSections(), { captains: true, chats: true, past: false });
   });
 
   it("remembers which chats stay active or were moved", () => {

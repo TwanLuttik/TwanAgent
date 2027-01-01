@@ -24,7 +24,7 @@ export function McpDock({
   const onCount = servers.filter((row) => row.enabled).length;
   return (
     <DockShell
-      icon="cable.connector"
+      icon="dock.mcp"
       summary={servers.length ? mcpPillSummary(servers) : "MCP"}
       meta={servers.length ? `${onCount}/${servers.length} on` : "None yet"}
       hint="On is this project only. Add saves a server for every project. Edit opens MCP settings."

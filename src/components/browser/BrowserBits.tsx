@@ -53,7 +53,7 @@ export function BrowserLauncher({ tabs, onOpen }: { tabs: number; onOpen: () => 
       onClick={onOpen}
       className="chat-dock pointer-events-auto flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[14px] px-2.5 text-[11px] whitespace-nowrap"
     >
-      <Symbol name="globe" className="size-3 shrink-0 opacity-80" />
+      <Symbol name="globe" className="size-3.5 shrink-0 opacity-80" />
       <span>
         Browser
         {tabs ? <span className="ml-1.5 tabular-nums opacity-60">{tabs}</span> : null}

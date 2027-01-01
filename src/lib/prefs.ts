@@ -606,6 +606,25 @@ export function saveSidebarCollapsed(collapsed: boolean): void {
   localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "on" : "off");
 }
 
+const SIDEBAR_SECTION_KEY = "twanagent.sidebarSectionCollapsed";
+
+/** The parts of the sidebar that fold away on their own. */
+export type SidebarSection = "captains" | "chats" | "past";
+export type SidebarSections = Record<SidebarSection, boolean>;
+
+/** True for each folded section. Every section starts open. */
+export function loadSidebarSections(): SidebarSections {
+  return {
+    captains: loadCollapsedFlag(`${SIDEBAR_SECTION_KEY}.captains`),
+    chats: loadCollapsedFlag(`${SIDEBAR_SECTION_KEY}.chats`),
+    past: loadCollapsedFlag(`${SIDEBAR_SECTION_KEY}.past`),
+  };
+}
+
+export function saveSidebarSection(section: SidebarSection, collapsed: boolean): void {
+  localStorage.setItem(`${SIDEBAR_SECTION_KEY}.${section}`, collapsed ? "on" : "off");
+}
+
 export function loadPaneCollapsed(): boolean {
   return loadCollapsedFlag(PANE_COLLAPSED_KEY);
 }

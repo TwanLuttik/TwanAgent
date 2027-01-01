@@ -22,10 +22,10 @@ export function ConversationDocks({
 }) {
   return (
     <div
+      data-dock-inset={align === "end" && insetEnd ? "" : undefined}
       className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex px-4 pt-2 transition-[padding] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
         align === "end" ? "justify-end" : "justify-center"
       }`}
-      style={align === "end" ? { paddingRight: insetEnd ? "2.75rem" : "1rem" } : undefined}
     >
       <div
         data-conversation-docks={align === "end" ? "" : undefined}

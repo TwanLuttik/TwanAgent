@@ -26,7 +26,26 @@ const teamState = (children: ReactNode) =>
     </>,
   );
 
+/** The chat dock pills share the team weight and one footprint, drawn to read at 14px. */
+const dock = team;
+
 const ICONS: Record<string, ReactNode> = {
+  "dock.mcp": dock(
+    <>
+      <path d="M8.6 3.2v4.5M15.4 3.2v4.5M12 17.2v3.6" />
+      <path d="M6.4 7.7h11.2a1.2 1.2 0 0 1 1.2 1.2v2.5a5.8 5.8 0 0 1-5.8 5.8h-2a5.8 5.8 0 0 1-5.8-5.8V8.9a1.2 1.2 0 0 1 1.2-1.2Z" />
+    </>,
+  ),
+  "dock.skills": dock(
+    <>
+      <path d="M10.4 5.8c.9 4.1 3.3 6.5 7.4 7.4-4.1.9-6.5 3.3-7.4 7.4-.9-4.1-3.3-6.5-7.4-7.4 4.1-.9 6.5-3.3 7.4-7.4Z" />
+      <path
+        d="M18.4 3.2c.3 1.3 1.1 2.1 2.4 2.4-1.3.3-2.1 1.1-2.4 2.4-.3-1.3-1.1-2.1-2.4-2.4 1.3-.3 2.1-1.1 2.4-2.4Z"
+        fill="currentColor"
+        strokeWidth={1.6}
+      />
+    </>,
+  ),
   "team.message": team(
     <>
       <path d="M12 3.4c5 0 9 3.6 9 8s-4 8-9 8c-1.1 0-2.2-.2-3.2-.5l-4.6 1.5 1.3-3.9C4 15.1 3 13.3 3 11.4c0-4.4 4-8 9-8Z" />

@@ -82,7 +82,7 @@ export function DockShell({
         aria-label={`${summary} ${meta}`}
         className="flex h-7 w-full cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] whitespace-nowrap"
       >
-        <Symbol name={icon} className="size-3 shrink-0 opacity-80" />
+        <Symbol name={icon} className="size-3.5 shrink-0 opacity-80" />
         <span className="min-w-0 flex-1 truncate">
           {label}
           {!card && detail ? <span className="ml-1.5 tabular-nums opacity-60">{detail}</span> : null}

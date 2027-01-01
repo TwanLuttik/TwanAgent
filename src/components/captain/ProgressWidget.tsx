@@ -13,9 +13,17 @@ import { Quiet, useFeed } from "./FeedBits";
 import { MemberMark } from "./MemberBits";
 import { ContinuePlan, LiveSteps, PlanBar, StepGlyph } from "./PlanCard";
 
-/** Below the captain's floating name. */
+/** Under the MCP and Skills pills and clear of the captain's name, until those are measured. */
 const TOP = 46;
 const HEIGHT = 32;
+/** Space between the pills above and this one. */
+const GAP = 8;
+/** Space between this pill and a feed that runs under it. */
+const CLEAR = 16;
+/** Least room between the feed and a pill that fits in the gutter beside it. */
+const BESIDE = 8;
+/** Where a captain feed starts, clear of the header. */
+const FEED_TOP = 56;
 /** Bridges the moment between a member finishing and the captain waking. */
 const LINGER_MS = 5000;
 
@@ -32,7 +40,79 @@ function useLingering(on: boolean): boolean {
   return on || held;
 }
 
-/** Progress of the work under way, pinned above the feed outside its scroll. */
+/** Bottom edge of the pills in the top row. An open dock card doesn't count. */
+function rowBottom(header: Element | null, docks: Element | null): number {
+  let bottom = header?.getBoundingClientRect().bottom ?? 0;
+  for (const dock of docks?.children ?? []) {
+    const box = (dock.querySelector("button") ?? dock).getBoundingClientRect();
+    if (box.height > 0) bottom = Math.max(bottom, box.bottom);
+  }
+  return bottom;
+}
+
+/**
+ * Keeps the widget under the top row and makes room for it only while the feed runs beneath it.
+ * Returns how far down a revealed row has to land.
+ */
+function usePlacement(scroller: HTMLElement | null, visible: boolean, feedRef: RefObject<HTMLDivElement | null>, rowRef: RefObject<HTMLDivElement | null>) {
+  const landing = useRef(TOP + HEIGHT + CLEAR);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const feed = feedRef.current;
+    const stage = scroller?.parentElement;
+    const pill = row?.querySelector<HTMLElement>(".channel-progress");
+    if (!visible || !scroller || !row || !feed || !stage || !pill) return;
+    const column = feed.parentElement;
+    const docks = stage.querySelector(":scope > div > [data-conversation-docks]");
+    const release = () => {
+      scroller.removeAttribute("data-pin-fade");
+      scroller.style.removeProperty("--pin-clear");
+      scroller.style.removeProperty("--pin-solid");
+      if (column) column.style.paddingTop = "";
+    };
+    const place = () => {
+      const frame = stage.getBoundingClientRect();
+      if (frame.width <= 0) return;
+      const header = stage.querySelector(":scope > .channel-header-row:not(.channel-progress-row)");
+      const above = rowBottom(header, docks);
+      const top = above ? Math.round(above - frame.top + GAP) : TOP;
+      row.style.top = `${top}px`;
+      const box = pill.getBoundingClientRect();
+      const height = box.height || HEIGHT;
+      if (box.left < feed.getBoundingClientRect().right + BESIDE) {
+        landing.current = top + height + CLEAR;
+        scroller.setAttribute("data-pin-fade", "");
+        scroller.style.setProperty("--pin-clear", `${top + height / 2}px`);
+        scroller.style.setProperty("--pin-solid", `${landing.current}px`);
+        if (column) column.style.paddingTop = `${landing.current}px`;
+      } else {
+        release();
+        landing.current = Math.max(FEED_TOP, (column && parseFloat(getComputedStyle(column).paddingTop)) || 0);
+      }
+    };
+    place();
+    const sizes = new ResizeObserver(place);
+    for (const el of [scroller, pill, docks]) if (el) sizes.observe(el);
+    // The inset slides without resizing anything, so check again once it changes and once it lands.
+    const inset = new MutationObserver(place);
+    if (docks?.parentElement) inset.observe(docks.parentElement, { attributes: true, attributeFilter: ["data-dock-inset"] });
+    const landed = (event: TransitionEvent) => {
+      if (event.target === row) place();
+    };
+    row.addEventListener("transitionend", landed);
+    row.addEventListener("transitioncancel", landed);
+    return () => {
+      sizes.disconnect();
+      inset.disconnect();
+      row.removeEventListener("transitionend", landed);
+      row.removeEventListener("transitioncancel", landed);
+      release();
+    };
+  }, [scroller, visible, feedRef, rowRef]);
+  return landing;
+}
+
+/** Progress of the work under way, pinned at the top right outside the feed's scroll. */
 export function ProgressWidget({ feedRef, view, asking }: { feedRef: RefObject<HTMLDivElement | null>; view: PlanView | null; asking: boolean }) {
   const feed = useFeed();
   const active = Boolean(view?.moving) || feed.live.length > 0;
@@ -41,32 +121,24 @@ export function ProgressWidget({ feedRef, view, asking }: { feedRef: RefObject<H
   useLayoutEffect(() => setScroller(feedRef.current?.closest<HTMLElement>(".chat-scroll") ?? null), [feedRef]);
   const visible = shown && (Boolean(view) || feed.live.length > 0);
 
-  useLayoutEffect(() => {
-    if (!scroller || !visible) return;
-    scroller.setAttribute("data-pin-fade", "");
-    scroller.style.setProperty("--pin-clear", `${TOP + HEIGHT / 2}px`);
-    scroller.style.setProperty("--pin-solid", `${TOP + HEIGHT + 16}px`);
-    const column = feedRef.current?.parentElement;
-    if (column) column.style.paddingTop = `${TOP + HEIGHT + 16}px`;
-    return () => {
-      scroller.removeAttribute("data-pin-fade");
-      scroller.style.removeProperty("--pin-clear");
-      scroller.style.removeProperty("--pin-solid");
-      if (column) column.style.paddingTop = "";
-    };
-  }, [scroller, visible, feedRef]);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const landing = usePlacement(scroller, visible, feedRef, rowRef);
 
   if (!visible || !scroller?.parentElement) return null;
   const jump = (key: string) => {
     const row = [...(feedRef.current?.querySelectorAll<HTMLElement>("[data-feed]") ?? [])].find((el) => el.dataset.feed === key);
     if (!row) return;
-    const gap = TOP + HEIGHT + 16;
+    const gap = landing.current;
     const control = chatScrollerFor(scroller);
     if (control) control.reveal(row, gap);
     else scroller.scrollTo({ top: scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - gap, behavior: "smooth" });
   };
   return createPortal(
-    <div className="channel-feed channel-header-row @container pointer-events-none absolute inset-x-0 z-[9] flex justify-center px-4" style={{ top: TOP }}>
+    <div
+      ref={rowRef}
+      className="channel-feed channel-header-row channel-progress-row @container pointer-events-none absolute inset-x-0 z-[9] flex justify-end px-4 transition-[padding] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+      style={{ top: TOP }}
+    >
       <Widget view={view} asking={asking} onJump={jump} />
     </div>,
     scroller.parentElement,
@@ -102,24 +174,23 @@ function Widget({ view, asking, onJump }: { view: PlanView | null; asking: boole
   const target = view?.key || feed.cardOf(loose[0]?.id ?? "");
 
   return (
-    <div ref={box} className="channel-enter relative flex max-w-full justify-center">
+    <div ref={box} className="channel-enter relative flex max-w-full justify-end">
       <button
         type="button"
         aria-expanded={open}
         aria-label={view ? `${view.plan.title}: ${view.plan.done} of ${view.plan.steps.length} steps done` : `${loose.length} working`}
         onClick={() => setOpen(!open)}
-        className={cn("channel-header channel-progress pointer-events-auto relative flex h-8 max-w-[min(28rem,100%)] min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-full pr-2.5 pl-3 text-[12px] text-ink", focusRing)}
+        className={cn("channel-header channel-progress pointer-events-auto relative flex h-8 max-w-[min(18rem,100%)] min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-full pr-2.5 pl-3 text-[12px] text-ink", focusRing)}
       >
         <StepGlyph state={state} />
         {view ? (
           <>
-            <span className="max-w-[14rem] min-w-0 shrink-0 truncate font-medium @max-sm:shrink">{view.plan.title}</span>
-            {first || asking ? (
-              <span className={cn("min-w-0 truncate @max-sm:hidden", waiting ? "text-warn" : "text-muted")}>
-                {asking ? "Waiting for your answer" : first!.step.text}
-                {!asking && view.now.length > 1 ? ` +${view.now.length - 1}` : ""}
-              </span>
-            ) : null}
+            <Label
+              title={view.plan.title}
+              detail={asking ? "Waiting for your answer" : first ? first.step.text + (view.now.length > 1 ? ` +${view.now.length - 1}` : "") : ""}
+              tone={waiting ? "text-warn" : "text-muted"}
+              hideNarrow
+            />
             <span className="shrink-0 text-[11.5px] text-muted tabular-nums">
               {view.plan.done}/{view.plan.steps.length}
             </span>
@@ -133,7 +204,7 @@ function Widget({ view, asking, onJump }: { view: PlanView | null; asking: boole
         <Symbol name="team.expand" className={cn("size-3.5 text-muted transition-transform motion-reduce:transition-none", open && "rotate-180")} />
       </button>
       {open ? (
-        <div role="dialog" aria-label="Progress" className="channel-progress-panel channel-enter pointer-events-auto absolute top-10 flex max-h-[min(28rem,60vh)] w-[min(24rem,100cqw)] flex-col overflow-hidden rounded-[14px]">
+        <div role="dialog" aria-label="Progress" className="channel-progress-panel channel-enter pointer-events-auto absolute top-10 right-0 flex max-h-[min(28rem,60vh)] w-[min(24rem,100cqw)] flex-col overflow-hidden rounded-[14px]">
           {view ? (
             <div className="shrink-0 px-3 pt-2.5 pb-2">
               <div className="mb-2 flex items-center gap-2 text-[12.5px]">
@@ -175,6 +246,56 @@ function Widget({ view, asking, onJump }: { view: PlanView | null; asking: boole
   );
 }
 
+/** Share of the text room the detail keeps when both it and the title are long. */
+const DETAIL_SHARE = 0.4;
+
+/** A title and a detail on one line. The detail gives way first, down to its share. */
+function Label({ title, detail, tone, hideNarrow = false }: { title: string; detail: string; tone: string; hideNarrow?: boolean }) {
+  const box = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    const [head, rest] = el ? ([...el.children] as HTMLElement[]) : [];
+    if (!el || !rest) return;
+    const width = (node: HTMLElement) => node.getBoundingClientRect().width;
+    const fit = () => {
+      // Measure both at full length, then hold whichever one fits so it never picks up a stray ellipsis.
+      head.style.flexShrink = rest.style.flexShrink = "0";
+      rest.style.minWidth = "";
+      const room = width(el) - (parseFloat(getComputedStyle(el).columnGap) || 0);
+      const lead = width(head);
+      const want = width(rest);
+      if (want === 0) {
+        head.style.flexShrink = "";
+        return;
+      }
+      if (lead + want <= room + 0.05) return;
+      const floor = Math.min(want, Math.max(0, room * DETAIL_SHARE));
+      if (lead <= room - floor) {
+        rest.style.flexShrink = "1";
+      } else if (floor === want) {
+        head.style.flexShrink = "1";
+      } else {
+        rest.style.minWidth = `${floor}px`;
+        rest.style.flexShrink = "100000";
+        head.style.flexShrink = "1";
+      }
+    };
+    fit();
+    const sizes = new ResizeObserver(fit);
+    sizes.observe(el);
+    return () => {
+      sizes.disconnect();
+      head.style.flexShrink = "";
+    };
+  }, [title, detail]);
+  return (
+    <span ref={box} className="flex min-w-0 items-center gap-2">
+      <span className="min-w-0 truncate font-medium">{title}</span>
+      {detail ? <span className={cn("min-w-0 truncate", tone, hideNarrow && "@max-sm:hidden")}>{detail}</span> : null}
+    </span>
+  );
+}
+
 function useLoose(member: LiveCaptainMember) {
   const feed = useFeed();
   const queued = member.status === QUEUED_STATUS;
@@ -193,8 +314,7 @@ function LooseLabel({ members }: { members: LiveCaptainMember[] }) {
   if (members.length > 1) return <span className="truncate font-medium">{members.length} members working</span>;
   return (
     <>
-      <span className="min-w-0 truncate font-medium">{members[0].name}</span>
-      <span className="min-w-0 shrink-[2] truncate text-muted">{one.text}</span>
+      <Label title={members[0].name} detail={one.text} tone="text-muted" />
       {one.plan ? (
         <span className="shrink-0 text-[11.5px] text-muted tabular-nums">
           {one.plan.done}/{one.plan.steps.length}

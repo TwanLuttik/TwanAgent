@@ -2,7 +2,10 @@ import { ThreadListSkeleton } from "../../components/Skeleton";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useCredentialPrompts } from "../../hooks/useCredentials";
 import { createPortal } from "react-dom";
-import { CaptainAvatar } from "../../components/CaptainAvatar";
+import { useCaptainPreviews } from "../../hooks/useCaptainPreviews";
+import { chatsFolded, sidebarCaptainBadge } from "../../lib/captain-sidebar";
+import { SidebarCaptains } from "./SidebarCaptains";
+import { SidebarSectionHeader } from "./SidebarSection";
 import { SidebarRail } from "./SidebarRail";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
 import { Button, Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui";
@@ -14,7 +17,7 @@ import { tip } from "../../lib/tooltip";
 import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
 import { folderName, projectKey } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
-import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarList, loadSidebarRecentDays, saveSidebarChatHold, saveSidebarList, subscribeSidebarChatHold } from "../../lib/prefs";
+import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarList, loadSidebarRecentDays, loadSidebarSections, saveSidebarChatHold, saveSidebarList, saveSidebarSection, subscribeSidebarChatHold, type SidebarSection } from "../../lib/prefs";
 import { projectGitKey, projectGitLabel, sameGitLabels, type ProjectGit } from "../../lib/project-git";
 import { publishProjectGroups } from "../../lib/project-groups";
 import { sidebarTodoBadge, todosFromMessages, type TodoBadge } from "../../lib/todo";
@@ -141,6 +144,20 @@ export function ProjectsNav({
       saveSidebarList(next);
       return next;
     });
+  }
+  const [folded, setFolded] = useState(loadSidebarSections);
+  // A search opens the chat list. Folding it meanwhile lasts only for that search.
+  const [searchFolded, setSearchFolded] = useState(false);
+  const searching = Boolean(query.trim());
+  const chatsClosed = chatsFolded(folded.chats, query, searchFolded);
+  function toggleSection(section: SidebarSection) {
+    if (section === "chats" && searching) {
+      setSearchFolded((closed) => !closed);
+      return;
+    }
+    const closed = !folded[section];
+    saveSidebarSection(section, closed);
+    setFolded((prev) => ({ ...prev, [section]: closed }));
   }
   const [recentDays, setRecentDays] = useState(loadSidebarRecentDays);
   const [recentNow, setRecentNow] = useState(() => Date.now());
@@ -568,6 +585,14 @@ export function ProjectsNav({
   const captainMarks = captainIcons(captains, captainProfiles).filter((captain) =>
     chatInProjectScope(captain, projectScope),
   );
+  const captainLast = useCaptainPreviews({
+    captains: captainMarks,
+    threads: allThreads,
+    homes: allProjectGroups,
+    board: captainBoard,
+    running: runningTurns,
+    ready: Boolean(sidebarReady),
+  });
   const chatHold = useSyncExternalStore(subscribeSidebarChatHold, loadSidebarChatHold, loadSidebarChatHold);
   const stayingIds = useMemo(() => new Set(chatHold.stay), [chatHold]);
   const ageSplit = query.trim()
@@ -722,6 +747,36 @@ export function ProjectsNav({
     };
   }, [railed, allThreads, allProjectGroups, activeId, openingId, runningTurns, unseenFinished, recentNow, recentDays, chatHold, captainProfiles, worktreeTick]);
 
+  const showPast = !projectsOpen && pastChats.length > 0;
+  // With the chats folded, past chats follow their header inside the same scroller.
+  const pastPinned = showPast && !chatsClosed;
+  const pastSection = showPast ? (
+    <div className={pastPinned ? `relative z-20 flex flex-col border-t border-line/40 px-2 pt-1 pb-1 ${folded.past ? "shrink-0" : "min-h-20"}` : ""}>
+      <SidebarSectionHeader label="Past" open={!folded.past} count={pastChats.length} controls="sidebar-past" onToggle={() => toggleSection("past")} />
+      <div id="sidebar-past" hidden={folded.past} className={pastPinned ? "no-scrollbar max-h-40 min-h-0 overflow-auto" : ""}>
+        {folded.past ? null : (
+          <ThreadList
+            threads={pastChats}
+            activeId={activeId}
+            openingId={openingId}
+            workspace={workspace}
+            runningTurns={runningTurns}
+            unseenIds={unseenFinished}
+            dimmed={fullPage}
+            placement="past"
+            faded
+            stayingIds={stayingIds}
+            onOpen={(path, id) => void openSidebarChat(path, id)}
+            onArchive={archiveThread}
+            onDelete={deleteThread}
+            onMove={moveThread}
+            onStay={stayThread}
+          />
+        )}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <>
       {rail && railHost
@@ -756,7 +811,10 @@ export function ProjectsNav({
       {dev && uiDebug ? <UiDebugPanel onClose={() => setUiDebug(false)} /> : null}
       <SidebarToolbar
         query={query}
-        onQuery={setQuery}
+        onQuery={(next) => {
+          if (!next.trim()) setSearchFolded(false);
+          setQuery(next);
+        }}
         projects={sidebarGroups.map((group) => ({
           path: group.path,
           name: group.name || folderName(group.path),
@@ -775,48 +833,24 @@ export function ProjectsNav({
         onChatOrder={onChatOrder}
       />
       {captainMarks.length ? (
-        <div className="relative z-20 grid grid-cols-3 gap-1 px-2 pt-1 pb-1">
-          {captainMarks.map((captain) => {
-            const current = captain.id === activeId;
-            let badge = credentialPrompts.some((row) => row.chat === captain.id) ? "needs you" : captainBadge(captainBoard, captain.id);
-            if (badge !== "needs you" && runningTurns[captain.id]) badge = "working";
-            if (current && badge === "unread") badge = "";
-            const label = badge ? `${captain.name} · ${badge}` : captain.name;
-            return (
-              <button
-                key={captain.id}
-                type="button"
-                title={label}
-                aria-label={label}
-                aria-current={current ? "true" : undefined}
-                onClick={() => void openSidebarChat(captain.path, captain.id)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setCaptainMenu({ x: event.clientX, y: event.clientY, captain });
-                }}
-                className={`flex min-w-0 cursor-pointer flex-col items-center gap-1 rounded-[8px] px-1 py-1.5 ${
-                  current ? "bg-select" : "hover:bg-wash"
-                }`}
-              >
-                <span className="relative flex">
-                  <CaptainAvatar
-                    color={captain.color}
-                    seed={captain.seed}
-                    className="size-8 [image-rendering:pixelated]"
-                  />
-                  {badge ? (
-                    <span
-                      aria-hidden
-                      className={`absolute -top-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-canvas ${
-                        badge === "needs you" ? "bg-warn" : badge === "unread" ? "bg-accent" : "animate-pulse bg-ok"
-                      }`}
-                    />
-                  ) : null}
-                </span>
-                <span className="w-full truncate text-center text-[10px] leading-3 text-muted">{captain.name}</span>
-              </button>
-            );
-          })}
+        <SidebarCaptains
+          rows={captainMarks.map((captain) => ({
+            captain,
+            badge: sidebarCaptainBadge(captainBoard, captain.id, {
+              running: Boolean(runningTurns[captain.id]),
+              current: captain.id === activeId,
+              asking: credentialPrompts.some((row) => row.chat === captain.id),
+            }),
+            last: captainLast.get(captain.id) ?? { preview: "", updatedAt: "", hidden: false },
+          }))}
+          activeId={activeId}
+          heldId={captainMenu?.captain.id ?? ""}
+          open={!folded.captains}
+          roomy={!projectsOpen && chatsClosed}
+          onToggle={() => toggleSection("captains")}
+          onOpen={(captain) => void openSidebarChat(captain.path, captain.id)}
+          onMenu={(captain, x, y) => setCaptainMenu({ x, y, captain })}
+        >
           {captainMenu ? (
             <AnchoredMenu x={captainMenu.x} y={captainMenu.y} label={captainMenu.captain.name}>
               <MenuItem
@@ -855,11 +889,16 @@ export function ProjectsNav({
               </MenuItem>
             </AnchoredMenu>
           ) : null}
+        </SidebarCaptains>
+      ) : null}
+      {sidebarReady && !projectsOpen ? (
+        <div className="relative z-10 shrink-0 px-2">
+          <SidebarSectionHeader label="Chats" open={!chatsClosed} count={visibleChats.length} controls="sidebar-chats" onToggle={() => toggleSection("chats")} />
         </div>
       ) : null}
       <div
         ref={listRef}
-        className={`no-scrollbar relative z-10 min-h-0 flex-1 overflow-auto px-2 ${!projectsOpen && pastChats.length ? "" : "sidebar-under-dock"}`}
+        className={`no-scrollbar relative z-10 flex-1 overflow-auto px-2 ${pastPinned ? "min-h-24" : "min-h-0 sidebar-under-dock"}`}
       >
         {sidebarReady ? (
           projectsOpen ? (
@@ -883,6 +922,9 @@ export function ProjectsNav({
               onWorktreesChanged={() => loadWorktrees.current()}
             />
           ) : (
+          <>
+          <div id="sidebar-chats" hidden={chatsClosed}>
+          {chatsClosed ? null : (
           <ThreadList
             threads={visibleChats}
             activeId={activeId}
@@ -905,38 +947,19 @@ export function ProjectsNav({
             onMove={moveThread}
             onStay={stayThread}
           />
+          )}
+          </div>
+          {pastPinned ? null : pastSection}
+          </>
           )
         ) : (
           <ThreadListSkeleton />
         )}
       </div>
-      {!projectsOpen && pastChats.length ? (
-        <div className="relative z-20 shrink-0 border-t border-line/40 px-2 pt-1.5 pb-1">
-          <p className="px-1 pb-1 text-[11px] font-medium text-muted">Past</p>
-          <div className="no-scrollbar max-h-40 overflow-auto">
-            <ThreadList
-              threads={pastChats}
-              activeId={activeId}
-              openingId={openingId}
-              workspace={workspace}
-              runningTurns={runningTurns}
-              unseenIds={unseenFinished}
-              dimmed={fullPage}
-              placement="past"
-              faded
-              stayingIds={stayingIds}
-              onOpen={(path, id) => void openSidebarChat(path, id)}
-              onArchive={archiveThread}
-              onDelete={deleteThread}
-              onMove={moveThread}
-              onStay={stayThread}
-            />
-          </div>
-        </div>
-      ) : null}
+      {pastPinned ? pastSection : null}
       <div
         ref={dockRef}
-        className={`relative z-20 mx-2 mb-2 flex shrink-0 flex-col ${!projectsOpen && pastChats.length ? "mt-2" : "sidebar-dock-float"}`}
+        className={`relative z-20 mx-2 mb-2 flex shrink-0 flex-col ${pastPinned ? "mt-2" : "sidebar-dock-float"}`}
       >
         <div className="sidebar-dock flex flex-col gap-0.5 p-1.5">
           <ActivityDock

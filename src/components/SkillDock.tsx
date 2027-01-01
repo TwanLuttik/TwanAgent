@@ -26,7 +26,7 @@ export function SkillDock({
   const onCount = skills.filter((row) => row.enabled).length;
   return (
     <DockShell
-      icon="doc"
+      icon="dock.skills"
       summary={skillPillSummary(skills)}
       meta={`${onCount}/${skills.length} on`}
       hint="On means this chat can load that skill. Edit opens SKILL.md. The model reads it with load_skill."
