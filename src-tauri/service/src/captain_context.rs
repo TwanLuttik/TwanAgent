@@ -32,7 +32,7 @@ fn calls(row: &Value) -> &[Value] {
 /// A member's own transcript opens with a user row from the captain and does not count.
 pub(crate) fn is_channel(rows: &[Value]) -> bool {
     rows.iter().any(|row| match (text(row, "role"), text(row, "author_kind")) {
-        ("user", "user" | "wake" | "routine" | "handoff") => true,
+        ("user", kind) if kind == "user" || crate::captain_runtime::is_auto_author(kind) => true,
         ("assistant", "teammate" | "captain") => true,
         _ => calls(row).iter().any(|call| text(call, "name") == "ask_user"),
     })

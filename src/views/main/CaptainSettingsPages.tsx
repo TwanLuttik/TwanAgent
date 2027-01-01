@@ -81,6 +81,7 @@ export function ProfilePage({
   name,
   project,
   movedFrom,
+  pinned = "",
   projects,
   look,
   onName,
@@ -94,6 +95,8 @@ export function ProfilePage({
   name: string;
   project: string;
   movedFrom: boolean;
+  /** Why this captain can't change projects. */
+  pinned?: string;
   projects: OptionItem[];
   look: CaptainLook;
   onSubmit: () => void;
@@ -101,7 +104,9 @@ export function ProfilePage({
   onProject: (path: string) => void;
   onLook: (look: CaptainLook) => void;
 }) {
-  const projectHint = !project
+  const projectHint = pinned
+    ? pinned
+    : !project
     ? "Pick a project for this captain."
     : movedFrom
       ? "Moves to this project when you save."
@@ -116,7 +121,7 @@ export function ProfilePage({
         </Row>
         <Row title="Project" text={projectHint}>
           <div className="w-60 max-w-full">
-            <OptionSelect flat label="Project" value={project} placeholder="Choose a project" onValueChange={onProject} options={projects} />
+            <OptionSelect flat label="Project" value={project} placeholder="Choose a project" disabled={Boolean(pinned)} onValueChange={onProject} options={projects} />
           </div>
         </Row>
       </Group>

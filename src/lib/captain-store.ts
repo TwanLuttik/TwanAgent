@@ -22,6 +22,7 @@ import {
   type CaptainSettingsPatch,
 } from "./captain-settings.ts";
 import type { CaptainModelChoice } from "./captain-model.ts";
+import { reopenedPhase } from "./captain-children.ts";
 import { captainControl, onCaptainsChanged } from "./tauri";
 
 let overview: CaptainOverview = EMPTY_OVERVIEW;
@@ -117,6 +118,17 @@ export function refreshCaptains(): Promise<void> {
   return reading;
 }
 
+/** A read that starts now and lands after any writes in flight. */
+export async function refreshCaptainsNow(): Promise<void> {
+  await writes;
+  await refreshCaptains();
+  // A write that began during that read threw it away.
+  if (pendingWrites > 0) {
+    await writes;
+    await refreshCaptains();
+  }
+}
+
 async function importLegacy(): Promise<void> {
   if (imported) return;
   const rows = takeLegacyCaptainProfiles();
@@ -172,7 +184,7 @@ let nudge: ReturnType<typeof setTimeout> | undefined;
 
 function schedule(): void {
   clearTimeout(poll);
-  const working = overview.members.length > 0 || overview.captains.some((row) => row.busy && row.remote);
+  const working = overview.members.length > 0 || overview.captains.some((row) => row.remote && (row.busy || row.child?.phase === "active"));
   poll = setTimeout(() => void refreshCaptains().finally(schedule), working ? 4000 : 15000);
 }
 
@@ -278,7 +290,8 @@ export function removeServerCaptain(id: string, home: string): Promise<boolean> 
     await importLegacy();
     const reply = await call<{ handled?: boolean }>(at, { op: "remove", id });
     if (!reply?.handled) return false;
-    if (overview.loaded) publish({ ...overview, captains: overview.captains.filter((row) => row.id !== id) });
+    // The server removes its child captains with it.
+    if (overview.loaded) publish({ ...overview, captains: overview.captains.filter((row) => row.id !== id && row.child?.parent_captain_id !== id) });
     return true;
   });
 }
@@ -336,6 +349,31 @@ export const deleteCaptainRoutine = (id: string, routineId: string) =>
 export const runCaptainRoutine = (id: string, routineId: string) => act(id, { op: "routine_run", routine_id: routineId });
 export const stopCaptain = (id: string, memberId = "", home = "") =>
   act(id, { op: "stop", member_id: memberId }, home);
+
+function setChildPhase(id: string, op: "child_close" | "child_reopen", home: string): Promise<void> {
+  return write(async () => {
+    try {
+      await call(homeOf(id, home), { op, id });
+      const row = captainRecord(id);
+      if (row?.child) {
+        const closing = op === "child_close";
+        const phase = closing ? "closed" : row.child.phase === "closed" ? reopenedPhase(row.child) : row.child.phase;
+        const next: CaptainRecord = { ...row, child: { ...row.child, phase }, ...(closing ? { busy: false } : {}) };
+        publish({
+          ...overview,
+          captains: overview.captains.map((item) => (item.id === id ? next : item)),
+          members: closing ? overview.members.filter((item) => item.captain_id !== id) : overview.members,
+        });
+      }
+    } finally {
+      for (const listener of touchListeners) listener(id);
+    }
+  });
+}
+
+/** Stops a child captain and its team, and hides it. */
+export const closeChildCaptain = (id: string, home = "") => setChildPhase(id, "child_close", home);
+export const reopenChildCaptain = (id: string, home = "") => setChildPhase(id, "child_reopen", home);
 
 /** Runs the failed automatic turn again. `prompt` is the one on screen. */
 export const retryCaptain = (id: string, prompt: string, home = "") => act(id, { op: "retry", prompt }, home);

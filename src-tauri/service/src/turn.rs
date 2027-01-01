@@ -979,7 +979,8 @@ pub fn run_live_turn_driven(
             return Ok(conversation);
         }
         if let Some(held) = held.as_mut() {
-            held.acted = true;
+            // Only confirming the job is done leaves the held reply true.
+            held.acted |= round.tool_calls.iter().any(|call| call.name != "finish_job");
         }
         let calls: Vec<serde_json::Value> = round
             .tool_calls

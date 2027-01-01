@@ -24,6 +24,8 @@ import {
   type Plan,
   type ResultCard,
 } from "./captain-cards.ts";
+import { aftermaths, type Aftermath } from "./captain-findings.ts";
+import { CHILD_TOOL, FINISH_TOOL, splitChildReports, startedChild } from "./captain-children.ts";
 import { callFailed, LIMIT_NOTE, outcomeOf, startedMemberId, type MemberReport } from "./captain-member.ts";
 import { TURN_FAILURE_PREFIX, type ChatImage, type ChatMessage, type ChatToolCall } from "./chat-types.ts";
 import { parseToolArgs } from "./tool-text.ts";
@@ -51,6 +53,8 @@ export type MemberRun = {
   notes: string[];
   /** The captain has not spoken since this report. */
   fresh: boolean;
+  /** What followed the report. */
+  after?: Aftermath;
 };
 
 export type FeedEvent =
@@ -89,8 +93,12 @@ export type FeedItem = Base &
     | { kind: "steps"; steps: FeedSteps }
     | { kind: "event"; event: FeedEvent }
     | { kind: "plan"; plan: Plan; /** Row of its latest update. */ updated: number }
-    | { kind: "card"; card: ResultCard }
+    | { kind: "card"; card: ResultCard; after?: Aftermath }
     | { kind: "team"; runs: MemberRun[] }
+    /** A child captain this one started. `id` is empty while the call runs. */
+    | { kind: "child"; id: string; name: string; task: string; summary: string }
+    /** The job this child captain was started with. `id` is its parent. */
+    | { kind: "brief"; id: string; name: string }
   );
 
 export type Feed = {
@@ -268,6 +276,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
   const waiting = new Set<MemberRun>();
   const holder = new Map<MemberRun, FeedItem>();
   const latest = new Map<string, MemberRun>();
+  const ended = new Map<MemberRun, number>();
   let teamThisTurn: Extract<FeedItem, { kind: "team" }> | null = null;
   let lastUser = -1;
   messages.forEach((message, i) => {
@@ -312,6 +321,19 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
     if (item) item.last = Math.max(item.last, row);
   };
 
+  const children = new Map<string, Extract<FeedItem, { kind: "child" }>>();
+  const addChild = (seed: string, row: number, child: { id: string; name: string; task?: string; summary?: string }, at: string) => {
+    const known = child.id ? children.get(child.id) : undefined;
+    if (known) {
+      // `last` stays put, so a late report doesn't pull the unread marker back up here.
+      known.task ||= child.task ?? "";
+      known.summary = child.summary || known.summary;
+      return;
+    }
+    const next: Extract<FeedItem, { kind: "child" }> = { ...base(`kid:${seed}`, row, child.name, at), kind: "child", id: child.id, name: child.name, task: child.task ?? "", summary: child.summary ?? "" };
+    if (child.id) children.set(child.id, next);
+    add(next);
+  };
   const plans = new Map<string, Extract<FeedItem, { kind: "plan" }>>();
   const answered = new Set<number>();
   let ask: FeedAsk | null = null;
@@ -346,10 +368,14 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
       replied = false;
       quiet = who === "routine" && quietTurn(messages, i);
       if (answered.has(i)) continue;
+      if (who === "wake") {
+        for (const report of splitChildReports(autoBody(body)).reports) addChild(report.id, i, { ...report, summary: report.summary || "Done." }, at);
+      }
       if (item?.kind === "user") {
         const { quote, body: said } = splitQuote(item.text);
         add({ ...base(`u:${hash(item.text)}`, i, said, item.at), kind: "user", quote, images: message.images ?? [] });
       } else if (item?.kind === "note") add({ ...base(`n:${hash(item.text)}`, i, item.text, item.at), kind: "note", name: item.name, detail: routinePrompt(message) });
+      else if (item?.kind === "brief") add({ ...base(`b:${hash(item.text)}`, i, item.text, item.at), kind: "brief", id: item.id, name: item.name });
       else if (item?.kind === "handoff") add({ ...base(`h:${hash(item.text)}`, i, item.text, item.at), kind: "handoff", id: item.id, name: item.name });
       else if (!isAutoAuthor(who) && !body && message.images?.length) add({ ...base("u:img", i, "", at), kind: "user", quote: null, images: message.images });
       continue;
@@ -392,6 +418,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
         run.endedAt = at;
         run.report = { text: post, outcome: outcomeOf({ content: post }) };
         run.fresh = true;
+        ended.set(run, i);
       }
       continue;
     }
@@ -459,6 +486,17 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
           after.push(() => startRun(call.id, row, { id: known, name, task: note, resumed: true }, at));
           continue;
         }
+        case CHILD_TOOL: {
+          const asked = parseToolArgs(call.arguments);
+          const started = result === undefined ? null : startedChild(result);
+          const name = started?.name || text(asked.name).replace(/\s+/g, " ");
+          if (!name || (!started && !live)) break;
+          after.push(() => addChild(call.id, row, { id: started?.id ?? "", name, task: text(asked.task) }, at));
+          continue;
+        }
+        case FINISH_TOOL:
+          // Bookkeeping before the final reply, which carries the outcome.
+          continue;
         case "ask_user": {
           const read = readAsk(call);
           if (!read || ask || (result !== undefined && /^(Error:|Skipped:)/.test(result))) break;
@@ -533,6 +571,13 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
   }
 
   const trailing = takeWork();
+  const after = aftermaths(messages);
+  for (const [run, row] of ended) run.after = after(row);
+  for (const item of items) if (item.kind === "card" && item.card.kind === "findings") {
+    const { state, picks } = after(item.row);
+    // The captain offered this choice itself, whatever else it started.
+    item.after = { state: state === "taken" ? "answered" : state, picks };
+  }
   const seen = new Map<string, number>();
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i];

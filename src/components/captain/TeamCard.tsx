@@ -169,7 +169,9 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
   const { busy, error, run: act } = useFeedAction();
   const toggle = (next: Drawer) => setDrawer(drawer === next ? "" : next);
 
-  const body = !grouped || (unfolded ?? (state === "waiting" || (run.fresh && feed.reportsStand)));
+  // Review findings wait for the user's pick, so a group opens to show them.
+  const choosing = role.id === "reviewer" && run.after?.state === "open" && Boolean(summary?.cards.some(({ card }) => card.kind === "findings"));
+  const body = !grouped || (unfolded ?? (state === "waiting" || choosing || (run.fresh && feed.reportsStand)));
   const span = run.startedAt && run.endedAt ? Date.parse(run.endedAt) - Date.parse(run.startedAt) : -1;
   const activity = state === "queued" ? "Waiting for a free slot" : !live && !run.started ? "Starting" : memberActivity(live?.status ?? "", summary);
   const full = report ? (report.text.startsWith(TURN_FAILURE_PREFIX) ? report.text.slice(TURN_FAILURE_PREFIX.length) : report.text) : "";
@@ -341,7 +343,7 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
           ) : null}
 
           {summary?.cards.map(({ id, card }) => (
-            <DataCard key={id} id={`${run.id}:${id}`} card={card} from={run.name} nested />
+            <DataCard key={id} id={`${run.id}:${id}`} card={card} from={run.name} after={run.after} nested />
           ))}
 
           <Results

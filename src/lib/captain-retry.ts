@@ -16,7 +16,7 @@ export type CaptainRetry = {
 export const CONTINUE_TEXT = "That failed. Please try again from where you left off.";
 
 /** Work a second copy of the same request would start twice. */
-const ONCE_ONLY = new Set(["assign", "message_member", "handoff", "create_routine", "follow_up", "run_command"]);
+const ONCE_ONLY = new Set(["assign", "create_child_captain", "finish_job", "message_member", "handoff", "create_routine", "follow_up", "run_command"]);
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const author = (message: ChatMessage) => text(message.author_kind);
@@ -39,6 +39,7 @@ function answersQuestion(messages: readonly ChatMessage[], at: number): boolean 
 
 function fallbackFor(kind: string, name: string): string {
   if (kind === "routine") return `Please run ${name ? `"${name}"` : "that routine"} again.`;
+  if (kind === "child_start") return `Please try the job ${name || "your parent captain"} gave you again.`;
   if (kind === "handoff") return `Please try the work ${name || "the other captain"} handed you again.`;
   return `Please pick up where that failed${name ? ` and continue after ${name} finished` : ""}.`;
 }
@@ -69,7 +70,7 @@ export function captainRetry(messages: readonly ChatMessage[]): CaptainRetry | n
   if (isAutoAuthor(kind)) {
     if (!body) return carryOn;
     const name = text(prompt.author_name);
-    const what = kind === "routine" ? (autoBody(body).startsWith("Follow-up ") ? "follow-up" : "routine") : kind === "handoff" ? "handoff" : "follow-up";
+    const what = kind === "routine" ? (autoBody(body).startsWith("Follow-up ") ? "follow-up" : "routine") : kind === "handoff" ? "handoff" : kind === "child_start" ? "job" : "follow-up";
     return {
       auto: body,
       text: fallbackFor(kind, name),

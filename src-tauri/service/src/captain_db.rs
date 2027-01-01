@@ -75,16 +75,41 @@ pub struct Captain {
     /// Latest activity id worth reading, and the latest one the user saw.
     pub activity: i64,
     pub seen: i64,
+    /// Set on a child captain. `save` leaves it alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<Child>,
+}
+
+pub const CHILD_ACTIVE: &str = "active";
+pub const CHILD_PAUSED: &str = "paused";
+pub const CHILD_DONE: &str = "done";
+pub const CHILD_CLOSED: &str = "closed";
+
+/// The link from a child captain to the captain that started it, and where its job stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Child {
+    pub parent_captain_id: String,
+    /// `active`, `paused`, `done`, or `closed`.
+    pub phase: String,
+    /// What was reported to the parent. Empty until the job is done.
+    pub summary: String,
 }
 
 impl Captain {
+    /// The limit the user chose. A child's job can't run on none, so it gets the default.
+    fn chosen_followups(&self) -> Option<u32> {
+        let working = self.child.as_ref().is_some_and(|child| child.phase == CHILD_ACTIVE);
+        self.settings.max_followups.filter(|limit| !(working && *limit == 0))
+    }
+
     pub fn followups(&self) -> u32 {
-        self.settings.max_followups.unwrap_or(4).min(12)
+        self.chosen_followups().unwrap_or(4).min(12)
     }
 
     /// Follow-ups this chain may use. A limit the user chose stays exact.
     pub fn budget(&self, chain: &Chain) -> u32 {
-        if self.settings.max_followups.is_some() {
+        if self.chosen_followups().is_some() {
             return self.followups();
         }
         self.followups() + chain.credit.min(MAX_CREDIT)
@@ -155,7 +180,7 @@ pub struct Routine {
 pub struct Wake {
     pub id: i64,
     pub captain_id: String,
-    /// `wake`, `routine`, or `handoff`.
+    /// `wake`, `routine`, `handoff`, or `child_start`.
     pub kind: String,
     pub label: String,
     pub source: String,
@@ -277,6 +302,13 @@ CREATE TABLE IF NOT EXISTS captain_inbox (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS captain_inbox_member ON captain_inbox(member_id);
+CREATE TABLE IF NOT EXISTS captain_children (
+    captain_id TEXT PRIMARY KEY,
+    parent_captain_id TEXT NOT NULL,
+    phase TEXT NOT NULL DEFAULT 'active',
+    summary TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS captain_children_parent ON captain_children(parent_captain_id);
 ";
 
 /// A member working right now. Stored so another process can list it.
@@ -339,7 +371,10 @@ pub fn with<T>(data_dir: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Res
     f(conn)
 }
 
-const CAPTAIN_COLS: &str = "id, name, home, avatar, color, seed, settings, remote, created_at, needs_you, busy, activity, seen";
+const CAPTAIN_COLS: &str = "id, name, home, avatar, color, seed, settings, remote, created_at, needs_you, busy, activity, seen,
+    (SELECT parent_captain_id FROM captain_children WHERE captain_id = captains.id),
+    (SELECT phase FROM captain_children WHERE captain_id = captains.id),
+    (SELECT summary FROM captain_children WHERE captain_id = captains.id)";
 
 fn captain_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Captain> {
     let settings: String = row.get(6)?;
@@ -357,6 +392,10 @@ fn captain_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Captain> {
         busy: row.get(10)?,
         activity: row.get(11)?,
         seen: row.get(12)?,
+        child: match row.get::<_, Option<String>>(13)? {
+            Some(parent_captain_id) => Some(Child { parent_captain_id, phase: row.get(14)?, summary: row.get(15)? }),
+            None => None,
+        },
     })
 }
 
@@ -470,12 +509,82 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
             "captain_activity",
             "captain_members",
             "captain_inbox",
+            "captain_children",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE captain_id = ?1"), [id])?;
         }
         tx.execute("DELETE FROM captains WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(())
+    })
+}
+
+/// Link a stored captain to its parent, or replace that link.
+pub fn put_child(data_dir: &Path, id: &str, child: &Child) -> Result<()> {
+    let parent = child.parent_captain_id.trim();
+    if parent.is_empty() || parent == id {
+        return Err(Error::Other("a child captain needs a parent".into()));
+    }
+    if !matches!(child.phase.as_str(), CHILD_ACTIVE | CHILD_PAUSED | CHILD_DONE | CHILD_CLOSED) {
+        return Err(Error::Other(format!("unknown child captain phase {}", child.phase)));
+    }
+    with(data_dir, |conn| {
+        conn.execute(
+            "INSERT OR REPLACE INTO captain_children (captain_id, parent_captain_id, phase, summary) VALUES (?1, ?2, ?3, ?4)",
+            params![id, parent, child.phase, child.summary],
+        )?;
+        Ok(())
+    })
+}
+
+/// The children of one captain, oldest first.
+pub fn children(data_dir: &Path, parent: &str) -> Result<Vec<Captain>> {
+    with(data_dir, |conn| {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CAPTAIN_COLS} FROM captains
+             WHERE id IN (SELECT captain_id FROM captain_children WHERE parent_captain_id = ?1)
+             ORDER BY created_at, rowid"
+        ))?;
+        let rows = stmt.query_map([parent], captain_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+}
+
+/// Move a child from one phase to another. False when it was not in `from`.
+pub(crate) fn move_child(data_dir: &Path, id: &str, from: &str, to: &str) -> Result<bool> {
+    with(data_dir, |conn| {
+        Ok(conn.execute(
+            "UPDATE captain_children SET phase = ?3 WHERE captain_id = ?1 AND phase = ?2",
+            params![id, from, to],
+        )? > 0)
+    })
+}
+
+/// Close an active child's job and queue its report in one step. `chain` is the
+/// report receiver's next chain. False when the job was no longer active.
+pub(crate) fn finish_child(data_dir: &Path, id: &str, summary: &str, report: Option<(&Wake, &Chain)>) -> Result<bool> {
+    with(data_dir, |conn| {
+        let tx = conn.unchecked_transaction()?;
+        let moved = tx.execute(
+            "UPDATE captain_children SET phase = ?3, summary = ?4 WHERE captain_id = ?1 AND phase = ?2",
+            params![id, CHILD_ACTIVE, CHILD_DONE, summary],
+        )? > 0;
+        if !moved {
+            return Ok(false);
+        }
+        if let Some((wake, chain)) = report {
+            tx.execute(
+                "INSERT INTO captain_wakes (captain_id, kind, label, source, prompt, hops, cap)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![wake.captain_id, wake.kind, wake.label, wake.source, wake.prompt, wake.hops, wake.cap],
+            )?;
+            tx.execute(
+                "UPDATE captains SET chain = ?2 WHERE id = ?1",
+                params![wake.captain_id, serde_json::to_string(chain)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     })
 }
 
@@ -756,7 +865,8 @@ pub fn due_routines(data_dir: &Path, now: i64) -> Result<Vec<Routine>> {
     with(data_dir, |conn| {
         let mut stmt = conn.prepare(&format!(
             "SELECT {ROUTINE_COLS} FROM captain_routines WHERE enabled = 1 AND next_run <= ?1
-             AND captain_id IN (SELECT id FROM captains WHERE remote = 0) ORDER BY next_run"
+             AND captain_id IN (SELECT id FROM captains WHERE remote = 0)
+             AND captain_id NOT IN (SELECT captain_id FROM captain_children WHERE phase = 'closed') ORDER BY next_run"
         ))?;
         let rows = stmt.query_map([now], routine_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

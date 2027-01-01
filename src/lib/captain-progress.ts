@@ -63,7 +63,7 @@ export function currentPlan(items: readonly FeedItem[]): PlanItem | null {
 /** Whether the work going on now belongs to this plan. Mirrors `chain_plan` in the runtime. */
 export function planInPlay(items: readonly FeedItem[], plan: PlanItem, live: readonly Live[]): boolean {
   let from = -1;
-  for (const item of items) if (item.kind === "user" || (item.kind === "handoff" && item.id) || (item.kind === "note" && item.name)) from = item.row;
+  for (const item of items) if (item.kind === "user" || item.kind === "brief" || (item.kind === "handoff" && item.id) || (item.kind === "note" && item.name)) from = item.row;
   if (plan.updated >= from) return true;
   const runs = latestRuns(items);
   return plan.plan.steps.some((step) => {

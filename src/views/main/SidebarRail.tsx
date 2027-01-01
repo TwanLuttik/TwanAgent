@@ -31,7 +31,7 @@ const RECENT = "recent";
 const LIST_LIMIT = 12;
 
 type Anchor = { top: number };
-type RailCaptain = CaptainIcon & { badge: string };
+type RailCaptain = CaptainIcon & { badge: string; /** Child captains folded into this one. */ family?: readonly string[] };
 
 /** The collapsed sidebar. Projects get their own marks, and resting on one shows its chats. */
 export function SidebarRail({
@@ -208,7 +208,7 @@ export function SidebarRail({
 
       <div className="rail-scroll no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto pt-1.5 pb-4">
         {captains.map((captain) => {
-          const current = captain.id === activeId && !projectSettings;
+          const current = (captain.id === activeId || Boolean(captain.family?.includes(activeId))) && !projectSettings;
           const label = captain.badge ? `${captain.name} · ${captain.badge}` : captain.name;
           return (
             <RailSlot key={captain.id} current={current}>

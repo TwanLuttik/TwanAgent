@@ -368,6 +368,7 @@ pub(crate) fn spawn_local_turn(
             && live(&id).is_some_and(|slot| Arc::ptr_eq(&slot, &live_turn))
             && twanagent_service::captain_db::get(&data_dir, &id).ok().flatten().is_some_and(|c| c.busy)
         {
+            twanagent_service::captain_runtime::lost_turn(&data_dir, &id);
             let _ = twanagent_service::captain_db::set_busy(&data_dir, &id, false);
         }
         emit(&app_for_turn, &id, "idle", None, None, None);
@@ -578,10 +579,9 @@ fn merge_captain_transcript(stored: &[Value], client: &[Value]) -> Vec<Value> {
     let mut merged = stored[..common].to_vec();
     // An automatic turn the window had not seen is kept whole.
     let unseen_auto = stored[common..].iter().any(|row| {
-        matches!(
-            row.get("author_kind").and_then(Value::as_str),
-            Some("wake" | "routine" | "handoff")
-        )
+        row.get("author_kind")
+            .and_then(Value::as_str)
+            .is_some_and(twanagent_service::captain_runtime::is_auto_author)
     });
     if unseen_auto {
         merged.extend_from_slice(&stored[common..]);

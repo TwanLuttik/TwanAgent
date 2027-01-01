@@ -37,13 +37,14 @@ fn failed(row: &Value) -> bool {
 }
 
 fn auto(row: &Value) -> bool {
-    matches!(field(row, "author_kind"), "wake" | "routine" | "handoff")
+    is_auto_author(field(row, "author_kind"))
 }
 
 /// What started the work a follow-up continues, for failures from before chains were kept.
 fn origin(messages: &[Value]) -> Chain {
     let start = messages.iter().rev().find(|row| field(row, "role") == "user" && field(row, "author_kind") != "wake");
     match start {
+        Some(row) if field(row, "author_kind") == children::START => children::chain(field(row, "author_id"), ""),
         Some(row) if auto(row) => Chain { origin: field(row, "author_kind").into(), source: field(row, "author_id").into(), ..Chain::default() },
         _ => Chain { origin: "user".into(), ..Chain::default() },
     }
@@ -56,7 +57,8 @@ pub(super) struct Replay {
 }
 
 /// The turn to run again. None when the conversation moved on since `asked`.
-pub(super) fn replay(dir: &Path, id: &str, messages: &[Value], asked: &Wake) -> Option<Replay> {
+pub(super) fn replay(service: &ProjectService, id: &str, messages: &[Value], asked: &Wake) -> Option<Replay> {
+    let dir = service.data_dir.as_path();
     let at = messages.iter().rposition(|row| field(row, "role") == "user")?;
     let row = &messages[at];
     let prompt = field(row, "content");
@@ -86,7 +88,10 @@ pub(super) fn replay(dir: &Path, id: &str, messages: &[Value], asked: &Wake) -> 
     } else {
         origin(&messages[..=at])
     };
-    if kind != "wake" && (chain.origin != kind || chain.source != source) {
+    if kind == children::START || (chain.origin == "user" && !chain.source.is_empty()) {
+        let parent = if kind == children::START { source.to_string() } else { chain.source.clone() };
+        chain = children::again(dir, id, &parent, chain);
+    } else if kind != "wake" && (chain.origin != kind || chain.source != source) {
         chain = Chain { origin: kind.into(), source: source.into(), ..Chain::default() };
     }
     chain.failed = None;
@@ -94,7 +99,11 @@ pub(super) fn replay(dir: &Path, id: &str, messages: &[Value], asked: &Wake) -> 
     chain.wakeups = u32::from(kind == "wake");
     let again = "The previous attempt failed. Keep what was already done and finish it.";
     let head = match kind {
-        "wake" => format!("{HEAD} {again} This continues an automatic follow-up. Reports are in the conversation. Continue the same goal: start the next step if one is needed, otherwise tell the user the outcome.]"),
+        "wake" => {
+            let next = if review::waiting(service, messages).is_empty() { GO_ON } else { review::HEAD };
+            format!("{HEAD} {again} This continues an automatic follow-up. Reports are in the conversation. {next}]")
+        }
+        children::START => format!("{HEAD} {again} {}]", children::retry_head(label)),
         "handoff" => format!("{HEAD} {again} Handoff from {label}, another captain. Your final reply is sent back to them.]"),
         _ => format!("{HEAD} {again} This reruns a scheduled routine or follow-up. Always report the outcome.]"),
     };

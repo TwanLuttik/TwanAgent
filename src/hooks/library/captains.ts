@@ -1,4 +1,5 @@
 import { nowIso } from "../../lib/core";
+import { moveBlocked } from "../../lib/captain-children";
 import { isSameProject, prependChatInGroups, prependProjectChat, renameConversationInGroups, patchProjectConversations } from "../../lib/all-projects";
 import { rememberTabTitle } from "../../lib/worktree";
 import { captainHome, isGlobalCaptainHome, type CaptainProfile } from "../../lib/captain-profile";
@@ -172,6 +173,11 @@ export function bindCaptains(scope: LibraryScope) {
     const fromHome = captainHome(from);
     const nextHome = project;
     const moved = !isSameProject(fromHome, nextHome);
+    const pinned = moved && !isGlobalCaptainHome(fromHome) ? moveBlocked(captainOverview(), id) : "";
+    if (pinned) {
+      setFlash({ kind: "err", text: pinned });
+      return false;
+    }
     if (moved && (chatHasRunningTurn(runningTurns, id) || captainWorking(captainOverview(), id))) {
       setFlash({ kind: "err", text: "Wait for this captain to finish before changing its project." });
       return false;

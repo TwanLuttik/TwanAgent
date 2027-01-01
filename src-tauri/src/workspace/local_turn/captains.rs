@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
-use twanagent_service::captain_db::{self as db, Captain};
+use twanagent_service::captain_db::{self as db, Captain, Child};
 use twanagent_service::captain_runtime::{self as runtime, Host};
 use twanagent_service::{ClientFrame, Conversation, ProjectService, ServerFrame};
 
@@ -104,6 +104,11 @@ impl Host for DesktopHost {
 
     fn changed(&self, id: &str) {
         let _ = self.app.emit(EVENT, id);
+    }
+
+    fn created(&self, captain: &Captain) {
+        // The window lists conversations from the index as soon as it hears of this one.
+        let _ = super::super::conv::index_saved_conversation(&self.dir, &captain.home, &captain.id);
     }
 }
 
@@ -473,6 +478,18 @@ fn relocate(state: &AppState, to: &str, req: &Value) -> Result<Value> {
         let _ = target.remove(id);
         return Err(err);
     }
+    // The pointer saved below has to remember that this is a child.
+    let link = match (&target.remote, &parked) {
+        (Some(_), Some(bundle)) => serde_json::from_value::<Child>(bundle["captain"]["child"].clone()).ok(),
+        (Some(_), None) if !same => db::get(dir, id)?.and_then(|row| row.child),
+        _ => None,
+    }
+    .map(|mut link| {
+        if link.phase == db::CHILD_ACTIVE {
+            link.phase = db::CHILD_PAUSED.into();
+        }
+        link
+    });
     let carried = match parked {
         Some(bundle) => match &target.remote {
             Some(new) => new.call(&json!({ "op": "adopt", "id": id, "bundle": bundle }), 30).map(|_| ()),
@@ -485,6 +502,9 @@ fn relocate(state: &AppState, to: &str, req: &Value) -> Result<Value> {
         warning = format!("Memory and routines were not moved: {err}");
     }
     runtime::save_identity(dir, to, &without_settings(req), target.remote.is_some())?;
+    if let Some(link) = link {
+        mirror_child(dir, id, &json!({ "child": link }))?;
+    }
     confirmed().remove(id);
     Ok(json!({ "handled": true, "conversation": summary_of(&row)?, "warning": warning }))
 }
@@ -496,23 +516,84 @@ fn remove_remote(state: &AppState, home: &str, id: &str) -> Result<Value> {
         return Ok(json!({ "handled": false }));
     }
     // A server that is no longer paired cannot be asked. The captain still leaves this app.
-    if let Ok(Some(remote)) = remote_for(state, home) {
-        match remote.call(&json!({ "op": "delete", "id": id }), 30) {
-            Err(err) if !err.to_string().starts_with("Update the server") => return Err(err),
-            _ => {}
-        }
-        if let Ok(ServerFrame::Conversations { rows }) = remote.frame(&ClientFrame::ListConversations, 30) {
-            for child in rows.iter().filter(|row| row.parent_id.as_deref() == Some(id)) {
-                let _ = remote.drop_conversation(&child.id);
-                uncache(dir, home, &child.id);
-            }
-        }
-        remote.drop_conversation(id)?;
-    }
-    uncache(dir, home, id);
-    db::remove(dir, id)?;
-    confirmed().remove(id);
+    let remote = remote_for(state, home).ok().flatten();
+    remove_family(dir, home, id, remote.as_ref().map(|r| r as &dyn Removal))?;
     Ok(json!({ "handled": true }))
+}
+
+/// What deleting a captain needs from its server.
+trait Removal {
+    fn control(&self, request: &Value) -> Result<Value>;
+    /// (id, parent_id) of every conversation in the project.
+    fn rows(&self) -> Vec<(String, String)>;
+    fn forget(&self, id: &str) -> Result<()>;
+}
+
+impl Removal for Remote {
+    fn control(&self, request: &Value) -> Result<Value> {
+        self.call(request, 30)
+    }
+
+    fn rows(&self) -> Vec<(String, String)> {
+        match self.frame(&ClientFrame::ListConversations, 30) {
+            Ok(ServerFrame::Conversations { rows }) => rows.into_iter().map(|row| (row.id, row.parent_id.unwrap_or_default())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn forget(&self, id: &str) -> Result<()> {
+        self.drop_conversation(id)
+    }
+}
+
+fn outdated(err: &Error) -> bool {
+    err.to_string().starts_with("Update the server")
+}
+
+/// Delete a captain with its team, and its child captains with theirs.
+fn remove_family(dir: &Path, home: &str, id: &str, remote: Option<&dyn Removal>) -> Result<()> {
+    let mut kids: Vec<(String, String)> = db::children(dir, id)?.into_iter().filter(|c| c.remote).map(|c| (c.id, c.home)).collect();
+    let delete = |remote: &dyn Removal, id: &str| match remote.control(&json!({ "op": "delete", "id": id })) {
+        Err(err) if !outdated(&err) => Err(err),
+        _ => Ok(()),
+    };
+    if let Some(remote) = remote {
+        // The parent goes first, so it can't start another child meanwhile.
+        delete(remote, id)?;
+        match remote.control(&json!({ "op": "list", "since": -1 })) {
+            Ok(reply) => {
+                for row in reply["captains"].as_array().into_iter().flatten() {
+                    let kid = text(row, "id");
+                    if text(&row["child"], "parent_captain_id") == id && !kid.is_empty() && !kids.iter().any(|(known, _)| known == kid) {
+                        kids.push((kid.into(), home.into()));
+                    }
+                }
+            }
+            Err(err) if !outdated(&err) => return Err(err),
+            Err(_) => {}
+        }
+        for (kid, _) in &kids {
+            delete(remote, kid)?;
+        }
+        let rows = remote.rows();
+        for (owner, at) in kids.iter().map(|(kid, at)| (kid.as_str(), at.as_str())).chain([(id, home)]) {
+            for (member, _) in rows.iter().filter(|(_, parent)| parent == owner) {
+                let _ = remote.forget(member);
+                uncache(dir, at, member);
+            }
+            remote.forget(owner)?;
+            uncache(dir, at, owner);
+            db::remove(dir, owner)?;
+            confirmed().remove(owner);
+        }
+        return Ok(());
+    }
+    for (owner, at) in kids.iter().map(|(kid, at)| (kid.as_str(), at.as_str())).chain([(id, home)]) {
+        uncache(dir, at, owner);
+        db::remove(dir, owner)?;
+        confirmed().remove(owner);
+    }
+    Ok(())
 }
 
 /// The server's copy of a captain channel, background work included.
@@ -569,7 +650,7 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
     let mut next = json!({ "local": out["latest"] });
     let rows = db::list(dir)?;
     let mut captains: Vec<Value> = rows.iter().map(serde_json::to_value).collect::<std::result::Result<_, _>>()?;
-    let homes: HashMap<&str, &str> = rows.iter().filter(|c| c.remote).map(|c| (c.id.as_str(), c.home.as_str())).collect();
+    let mut homes: HashMap<String, String> = rows.iter().filter(|c| c.remote).map(|c| (c.id.clone(), c.home.clone())).collect();
     let mut seen = HashSet::new();
     let mut servers = Vec::new();
     for row in rows.iter().filter(|c| c.remote) {
@@ -602,6 +683,19 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
         next[&server] = reply["latest"].clone();
         let listed: HashSet<&str> = reply["captains"].as_array().into_iter().flatten().map(|row| text(row, "id")).collect();
         for row in rows.iter().filter(|c| c.remote && !listed.contains(c.id.as_str())) {
+            if row.child.is_some() {
+                // Only the server makes children. One it no longer has was deleted there.
+                if reply["captains"].is_array()
+                    && db::get(dir, &row.id)?.is_some_and(|now| now.remote && now.home == row.home)
+                    && remote_project(dir, &row.home)?.is_some_and(|p| p.machine_id == server)
+                {
+                    uncache(dir, &row.home, &row.id);
+                    db::remove(dir, &row.id)?;
+                    homes.remove(&row.id);
+                    captains.retain(|c| text(c, "id") != row.id);
+                }
+                continue;
+            }
             if confirmed().contains(&row.id) || !remote_project(dir, &row.home)?.is_some_and(|p| p.machine_id == server) {
                 continue;
             }
@@ -609,14 +703,8 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
                 introduce(&remote, row);
             }
         }
-        for row in reply["captains"].as_array().into_iter().flatten() {
-            if let Some(slot) = captains.iter_mut().find(|c| text(c, "id") == text(row, "id") && c["remote"] == true) {
-                for key in ["settings", "busy", "needs_you", "activity", "seen"] {
-                    slot[key] = row[key].clone();
-                }
-                slot["features"] = if reply["features"].is_array() { reply["features"].clone() } else { json!([]) };
-            }
-        }
+        let here = |home: &str| remote_project(dir, home).ok().flatten().is_some_and(|p| p.machine_id == server);
+        merge_server(dir, &reply, &mut captains, &mut homes, &here)?;
         for key in ["approvals", "members", "activity"] {
             let extra: Vec<Value> = reply[key]
                 .as_array()
@@ -639,6 +727,69 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
     out["captains"] = Value::Array(captains);
     out["cursors"] = next;
     Ok(out)
+}
+
+/// Keep this machine's pointer to a server child in step with that server.
+fn mirror_child(dir: &Path, id: &str, row: &Value) -> Result<Option<Child>> {
+    let Some(link) = row.get("child").filter(|v| v.is_object()) else {
+        return Ok(None);
+    };
+    let Ok(link) = serde_json::from_value::<Child>(link.clone()) else {
+        return Ok(None);
+    };
+    let Some(known) = remote_owner(dir, id) else {
+        return Ok(None);
+    };
+    if known.child.as_ref() != Some(&link) && db::put_child(dir, id, &link).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(link))
+}
+
+/// Lay one server's live state over the captains this app knows there. Children
+/// that server started for a known captain are taken in; other strangers are not.
+fn merge_server(
+    dir: &Path,
+    reply: &Value,
+    captains: &mut Vec<Value>,
+    homes: &mut HashMap<String, String>,
+    here: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    for row in reply["captains"].as_array().into_iter().flatten() {
+        let id = text(row, "id");
+        let parent = text(&row["child"], "parent_captain_id");
+        if !id.is_empty() && !parent.is_empty() && !captains.iter().any(|c| text(c, "id") == id) {
+            let top = captains.iter().any(|c| text(c, "id") == parent && c.get("child").is_none());
+            if let Some(home) = homes.get(parent).filter(|home| top && here(home)).cloned() {
+                if let (Ok(mut kid), Ok(link)) = (serde_json::from_value::<Captain>(row.clone()), serde_json::from_value::<Child>(row["child"].clone())) {
+                    if db::get(dir, id)?.is_none() {
+                        kid.home = home.clone();
+                        kid.remote = true;
+                        kid.settings = Default::default();
+                        if let Ok(saved) = db::save(dir, &kid) {
+                            if db::put_child(dir, id, &link).is_err() {
+                                db::remove(dir, id)?;
+                                continue;
+                            }
+                            confirmed().insert(id.to_string());
+                            homes.insert(id.to_string(), home);
+                            captains.insert(0, serde_json::to_value(Captain { child: Some(link), ..saved })?);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(slot) = captains.iter_mut().find(|c| text(c, "id") == id && c["remote"] == true) {
+            for key in ["settings", "busy", "needs_you", "activity", "seen"] {
+                slot[key] = row[key].clone();
+            }
+            if let Some(link) = mirror_child(dir, id, row)? {
+                slot["child"] = serde_json::to_value(link)?;
+            }
+            slot["features"] = if reply["features"].is_array() { reply["features"].clone() } else { json!([]) };
+        }
+    }
+    Ok(())
 }
 
 fn local_call(state: &AppState, home: &str, req: &Value) -> Result<Value> {
@@ -733,6 +884,11 @@ fn choose_model(state: &AppState, home: &str, req: &Value) -> Result<Value> {
 fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
     let dir = &state.data_dir;
     let id = text(req, "id");
+    let stored = match text(req, "op") {
+        "child_close" | "child_reopen" if home.is_empty() => remote_owner(dir, id).map(|row| row.home).unwrap_or_default(),
+        _ => String::new(),
+    };
+    let home = if stored.is_empty() { home } else { stored.as_str() };
     let is_remote = remote_project(dir, home)?.is_some();
     match text(req, "op") {
         "list" => list_all(state, req),
@@ -753,6 +909,7 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
             let arrived = !from.is_empty()
                 && (is_remote || remote_project(dir, from)?.is_some())
                 && db::get(dir, id)?.is_some_and(|row| row.home == home);
+            let link = if is_remote { db::get(dir, id)?.and_then(|row| row.child) } else { None };
             if !from.is_empty() && from != home && !arrived {
                 // The conversation already moved. Keep the profile in step and report after.
                 if let Err(err) = carry(state, id, from, home) {
@@ -766,7 +923,10 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
             if !is_remote {
                 return local_call(state, home, req);
             }
-            let pointer = runtime::save_identity(dir, home, &without_settings(req), true)?;
+            let mut pointer = runtime::save_identity(dir, home, &without_settings(req), true)?;
+            if let (None, Some(link)) = (&pointer.child, link) {
+                pointer.child = mirror_child(dir, id, &json!({ "child": link }))?;
+            }
             let sent = remote_for(state, home).and_then(|r| match r {
                 Some(r) => r.call(req, 30),
                 None => Err(Error::Other("server not found".into())),
@@ -786,6 +946,7 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
             match sent {
                 Ok(mut reply) => {
                     confirmed().insert(id.to_string());
+                    mirror_child(dir, id, &reply["captain"])?;
                     localize(&mut reply, home);
                     Ok(reply)
                 }
@@ -805,6 +966,7 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
                 runtime::save_identity(dir, home, &without_settings(req), true)?;
             }
             let mut reply = call_at(state, home, req)?;
+            mirror_child(dir, id, &reply["captain"])?;
             localize(&mut reply, home);
             Ok(reply)
         }
@@ -869,6 +1031,107 @@ mod tests {
         uncache(dir, "/mounts/server", "cap");
         assert!(crate::appdb::sidebar_for(&conn, "/mounts/server").unwrap().0.is_empty());
         assert!(cached(dir, "/mounts/server", "cap").is_none());
+    }
+
+    fn link(parent: &str, phase: &str) -> Child {
+        Child { parent_captain_id: parent.into(), phase: phase.into(), summary: String::new() }
+    }
+
+    fn listed(dir: &Path) -> (Vec<Value>, HashMap<String, String>) {
+        let rows = db::list(dir).unwrap();
+        (
+            rows.iter().map(|c| serde_json::to_value(c).unwrap()).collect(),
+            rows.into_iter().filter(|c| c.remote).map(|c| (c.id, c.home)).collect(),
+        )
+    }
+
+    #[test]
+    fn children_a_server_started_are_taken_in_and_kept_current() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let home = "/mounts/server";
+        runtime::save_identity(dir, home, &json!({ "id": "top", "name": "Ada" }), true).unwrap();
+        let reply = |phase: &str| json!({ "features": ["child_captains"], "captains": [
+            { "id": "kid", "name": "Kid", "home": "/srv/app", "seed": 7, "child": link("top", phase) },
+            { "id": "stray", "name": "Stray", "child": link("nobody", "active") },
+            { "id": "other", "name": "Other" },
+            { "id": "top", "name": "Ada", "home": "/srv/app" },
+        ] });
+        let (mut captains, mut homes) = listed(dir);
+        merge_server(dir, &reply("active"), &mut captains, &mut homes, &|_| false).unwrap();
+        assert_eq!(captains.len(), 1);
+
+        merge_server(dir, &reply("active"), &mut captains, &mut homes, &|_| true).unwrap();
+        assert_eq!(captains.len(), 2);
+        let kid = captains.iter().find(|c| c["id"] == "kid").unwrap();
+        assert_eq!((&kid["home"], &kid["remote"], &kid["child"]["phase"]), (&json!(home), &json!(true), &json!("active")));
+        assert_eq!(kid["features"][0], "child_captains");
+        assert_eq!(homes["kid"], home);
+        assert!(captains.iter().find(|c| c["id"] == "top").unwrap().get("child").is_none());
+
+        let (mut captains, mut homes) = listed(dir);
+        merge_server(dir, &reply("done"), &mut captains, &mut homes, &|_| true).unwrap();
+        assert_eq!(captains.iter().find(|c| c["id"] == "kid").unwrap()["child"]["phase"], "done");
+        let saved = runtime::save_identity(dir, home, &json!({ "id": "kid", "name": "Renamed" }), true).unwrap();
+        assert_eq!(saved.child, Some(link("top", "done")));
+
+        let mut rows = Vec::new();
+        mark_captains(dir, home, &mut rows);
+        assert!(rows.iter().any(|row| row.id == "kid" && row.kind == "captain"));
+    }
+
+    #[derive(Default)]
+    struct Server {
+        captains: Value,
+        rows: Vec<(String, String)>,
+        gone: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Removal for Server {
+        fn control(&self, request: &Value) -> Result<Value> {
+            if request["op"] == "list" {
+                return Ok(json!({ "captains": self.captains }));
+            }
+            self.gone.borrow_mut().push(format!("profile {}", text(request, "id")));
+            Ok(json!({ "ok": true }))
+        }
+        fn rows(&self) -> Vec<(String, String)> {
+            self.rows.clone()
+        }
+        fn forget(&self, id: &str) -> Result<()> {
+            self.gone.borrow_mut().push(id.into());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn removing_a_server_captain_removes_its_children_and_their_teams() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let home = "/mounts/server";
+        for id in ["top", "kid", "other", "theirs"] {
+            runtime::save_identity(dir, home, &json!({ "id": id, "name": id }), true).unwrap();
+            cache(dir, home, &blank(id, id).unwrap());
+        }
+        db::put_child(dir, "kid", &link("top", "active")).unwrap();
+        db::put_child(dir, "theirs", &link("other", "active")).unwrap();
+        let server = Server {
+            captains: json!([{ "id": "unseen", "child": link("top", "active") }, { "id": "theirs", "child": link("other", "active") }]),
+            rows: [("top", ""), ("m1", "top"), ("kid", ""), ("m2", "kid"), ("unseen", ""), ("m3", "unseen"), ("m4", "theirs")]
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .to_vec(),
+            ..Server::default()
+        };
+        remove_family(dir, home, "top", Some(&server)).unwrap();
+        let mut gone = server.gone.take();
+        gone.sort();
+        assert_eq!(gone, ["kid", "m1", "m2", "m3", "profile kid", "profile top", "profile unseen", "top", "unseen"]);
+        assert!(cached(dir, home, "kid").is_none());
+        assert_eq!(db::list(dir).unwrap().len(), 2);
+
+        // Without the server, the children still leave this app.
+        remove_family(dir, home, "other", None).unwrap();
+        assert!(db::list(dir).unwrap().is_empty());
     }
 
     #[test]

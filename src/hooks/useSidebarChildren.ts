@@ -1,0 +1,98 @@
+import { useState } from "react";
+import { childStatus, closeNeedsConfirm, closePrompt, nestCaptains, type ChildStatus } from "../lib/captain-children";
+import type { CaptainIcon } from "../lib/captain-profile";
+import { captainCan, type CaptainBadge, type CaptainOverview } from "../lib/captain-settings";
+import type { CaptainLast } from "../lib/captain-sidebar";
+import { captainError, captainOverview, captainRecord, closeChildCaptain, reopenChildCaptain } from "../lib/captain-store";
+
+export type SidebarChild = { captain: CaptainIcon; badge: CaptainBadge; status: ChildStatus };
+export type SidebarFamily = {
+  captain: CaptainIcon;
+  badge: CaptainBadge;
+  last: CaptainLast;
+  /** Set on a child shown at top level because its parent is missing. */
+  status?: ChildStatus;
+  children: SidebarChild[];
+  closed: SidebarChild[];
+};
+
+const NO_LAST: CaptainLast = { preview: "", updatedAt: "", hidden: false };
+
+/** Nesting, closing, and reopening for the captains in the sidebar. */
+export function useSidebarChildren({
+  captains,
+  board,
+  activeId,
+  running,
+  asking,
+  badgeOf,
+  open,
+}: {
+  captains: readonly CaptainIcon[];
+  board: CaptainOverview;
+  activeId: string;
+  running: (id: string) => boolean;
+  asking: (id: string) => boolean;
+  badgeOf: (id: string) => CaptainBadge;
+  open: (captain: CaptainIcon) => void;
+}) {
+  const [confirming, setConfirming] = useState<{ captain: CaptainIcon; text: string; action: string } | null>(null);
+  const [problem, setProblem] = useState<{ name: string; text: string } | null>(null);
+
+  const statusOf = (id: string, view = board): ChildStatus | undefined => {
+    const row = view.captains.find((captain) => captain.id === id);
+    return row?.child ? childStatus(view, row, { running: running(id), asking: asking(id) }) : undefined;
+  };
+  const families = nestCaptains(captains, board);
+  const child = (captain: CaptainIcon): SidebarChild => ({ captain, badge: badgeOf(captain.id), status: statusOf(captain.id) ?? "waiting" });
+  const rows = (last: ReadonlyMap<string, CaptainLast>): SidebarFamily[] =>
+    families.map((family) => ({
+      captain: family.captain,
+      badge: badgeOf(family.captain.id),
+      last: last.get(family.captain.id) ?? NO_LAST,
+      status: statusOf(family.captain.id),
+      children: family.children.map(child),
+      closed: family.closed.map(child),
+    }));
+
+  const attempt = (captain: CaptainIcon, task: Promise<void>) => {
+    task.catch((error) => setProblem({ name: captain.name, text: captainError(error) }));
+  };
+  const close = (captain: CaptainIcon) => {
+    setConfirming(null);
+    const parentId = captainRecord(captain.id)?.child?.parent_captain_id;
+    const parent = captains.find((row) => row.id === parentId);
+    if (parent && captain.id === activeId) open(parent);
+    attempt(captain, closeChildCaptain(captain.id, captain.path));
+  };
+  const reopen = (captain: CaptainIcon) => attempt(captain, reopenChildCaptain(captain.id, captain.path));
+
+  /** The close or reopen entry for this captain's menu. */
+  const actionFor = (captain: CaptainIcon): { label: string; run: () => void } | null => {
+    const row = captainRecord(captain.id);
+    if (!row?.child || !captainCan(row, "child_captains")) return null;
+    if (row.child.phase === "closed") return { label: "Reopen", run: () => reopen(captain) };
+    return {
+      label: "Close",
+      run: () => {
+        const status = statusOf(captain.id, captainOverview());
+        if (status && closeNeedsConfirm(status)) setConfirming({ captain, ...closePrompt(captain.name, status) });
+        else close(captain);
+      },
+    };
+  };
+
+  return {
+    /** Only top-level rows show a preview. */
+    tops: families.map((family) => family.captain),
+    rows,
+    actionFor,
+    canReopen: (id: string) => captainCan(captainRecord(id), "child_captains"),
+    reopen,
+    confirming,
+    confirm: () => confirming && close(confirming.captain),
+    cancel: () => setConfirming(null),
+    problem,
+    dismiss: () => setProblem(null),
+  };
+}

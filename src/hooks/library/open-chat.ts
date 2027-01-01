@@ -325,6 +325,8 @@ export function bindOpenChat(scope: LibraryScope) {
     const fromId = activeIdRef.current;
     followLocalTurn(id, path);
     if (!isSameProject(path, workspace)) scope.applyWorkspace(path, id);
+    // A child captain made moments ago may have no row yet, and would open as a plain chat.
+    scope.ensureChildRow(id, path);
     setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
     const here = isSameProject(path, workspace);
     // This transcript is already on screen. Returning before the generation bump
@@ -543,7 +545,7 @@ export function bindOpenChat(scope: LibraryScope) {
         full = loaded.value;
       }
       if (generation !== openGeneration.current || !full) return;
-      const known = scope.rowForOpenedChat(id, path);
+      const known = scope.rowForOpenedChat(id, path) ?? scope.ensureChildRow(id, path);
       const raw = (full.messages as ChatMessage[]) ?? [];
       const noticed =
         full.compaction?.summary && full.compaction.through > 0

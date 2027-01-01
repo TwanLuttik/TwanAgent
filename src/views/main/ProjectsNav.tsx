@@ -4,7 +4,10 @@ import { useCredentialPrompts } from "../../hooks/useCredentials";
 import { createPortal } from "react-dom";
 import { useCaptainPreviews } from "../../hooks/useCaptainPreviews";
 import { chatsFolded, sidebarCaptainBadge } from "../../lib/captain-sidebar";
+import { childrenOf, freshChildren, railCaptains, removalText } from "../../lib/captain-children";
+import { useSidebarChildren } from "../../hooks/useSidebarChildren";
 import { SidebarCaptains } from "./SidebarCaptains";
+import { ChildDialogs } from "./SidebarChildren";
 import { SidebarSectionHeader } from "./SidebarSection";
 import { SidebarRail } from "./SidebarRail";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../../components/ContextMenu";
@@ -28,8 +31,7 @@ import type { GitWorktree } from "../../lib/tauri.ts";
 import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, recallWorktreeChat, subscribeWorktreeLists, withLiveWorktreeChats, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeChatsForThreads, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
 import { captainRemovalIds, splitCaptainRows } from "../../lib/captain";
 import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, subscribeCaptainProfiles, type CaptainIcon } from "../../lib/captain-profile";
-import { captainBadge } from "../../lib/captain-settings";
-import { captainOverview, captainRecord, deleteCaptainRecord, stopCaptain, subscribeCaptains } from "../../lib/captain-store";
+import { captainOverview, captainRecord, deleteCaptainRecord, refreshCaptainsNow, stopCaptain, subscribeCaptains } from "../../lib/captain-store";
 import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
 import { useSidebar } from "./context";
 import { ActivityDock } from "./SidebarActivity";
@@ -585,8 +587,20 @@ export function ProjectsNav({
   const captainMarks = captainIcons(captains, captainProfiles).filter((captain) =>
     chatInProjectScope(captain, projectScope),
   );
-  const captainLast = useCaptainPreviews({
+  const captainAsking = (id: string) => credentialPrompts.some((row) => row.chat === id);
+  const badgeOf = (id: string) => sidebarCaptainBadge(captainBoard, id, { running: Boolean(runningTurns[id]), current: id === activeId, asking: captainAsking(id) });
+  const family = useSidebarChildren({
     captains: captainMarks,
+    board: captainBoard,
+    activeId,
+    running: (id) => Boolean(runningTurns[id]),
+    asking: captainAsking,
+    badgeOf,
+    open: (captain) => void openSidebarChat(captain.path, captain.id),
+  });
+  const childAction = captainMenu ? family.actionFor(captainMenu.captain) : null;
+  const captainLast = useCaptainPreviews({
+    captains: family.tops,
     threads: allThreads,
     homes: allProjectGroups,
     board: captainBoard,
@@ -676,9 +690,15 @@ export function ProjectsNav({
     if (!captain || deletingCaptain) return;
     setDeletingCaptain(true);
     const path = captainHome(captain.project);
+    let kids = childrenOf(captainOverview(), captain.id).map((kid) => kid.id);
     try {
       await api.localTurnStop(captain.id).catch(() => undefined);
       await stopCaptain(captain.id).catch(() => undefined);
+      const owner = captainRecord(captain.id);
+      if (owner && !owner.child) {
+        const fresh = await freshChildren(captain.id, { view: captainOverview, refresh: refreshCaptainsNow, stop: async () => undefined });
+        kids = [...new Set([...kids, ...fresh.map((kid) => kid.id)])];
+      }
       const listed = await api.listConversations(path).catch(() => [] as ConversationSummary[]);
       const known = [
         ...listed,
@@ -690,7 +710,10 @@ export function ProjectsNav({
       const onServer = record
         ? record.remote
         : allProjectGroups.some((group: { path: string; remote?: boolean }) => group.remote && isSameProject(group.path, path));
-      if (onServer) {
+      if (kids.length || childrenOf(captainOverview(), captain.id).length) {
+        // removeChat takes each child captain and its team along, before the parent.
+        if (!(await deleteThread(path, captain.id, team))) return;
+      } else if (onServer) {
         // The server deletes the captain and its team together.
         if (!(await deleteThread(path, captain.id, team))) return;
       } else {
@@ -702,7 +725,8 @@ export function ProjectsNav({
         if (!removed) return;
         void deleteCaptainRecord(captain.id, path).catch(() => undefined);
       }
-      if (captainSettingsTarget()?.id === captain.id) setCaptainSettingsOpen(null);
+      const shown = captainSettingsTarget()?.id ?? "";
+      if (shown === captain.id || kids.includes(shown)) setCaptainSettingsOpen(null);
       setCaptainDeleteTarget(null);
     } finally {
       setDeletingCaptain(false);
@@ -787,12 +811,7 @@ export function ProjectsNav({
               recent={rail.recent}
               worktrees={worktreesByRepo}
               favorites={favoritePaths}
-              captains={rail.captains.map((captain) => {
-                let badge = credentialPrompts.some((row) => row.chat === captain.id) ? "needs you" : captainBadge(captainBoard, captain.id);
-                if (badge !== "needs you" && runningTurns[captain.id]) badge = "working";
-                if (captain.id === activeId && badge === "unread") badge = "";
-                return { ...captain, badge };
-              })}
+              captains={railCaptains(rail.captains, captainBoard, badgeOf)}
               onExpand={(filter) => {
                 if (filter) {
                   setQuery("");
@@ -834,15 +853,9 @@ export function ProjectsNav({
       />
       {captainMarks.length ? (
         <SidebarCaptains
-          rows={captainMarks.map((captain) => ({
-            captain,
-            badge: sidebarCaptainBadge(captainBoard, captain.id, {
-              running: Boolean(runningTurns[captain.id]),
-              current: captain.id === activeId,
-              asking: credentialPrompts.some((row) => row.chat === captain.id),
-            }),
-            last: captainLast.get(captain.id) ?? { preview: "", updatedAt: "", hidden: false },
-          }))}
+          rows={family.rows(captainLast)}
+          onReopen={family.reopen}
+          canReopen={family.canReopen}
           activeId={activeId}
           heldId={captainMenu?.captain.id ?? ""}
           open={!folded.captains}
@@ -869,6 +882,16 @@ export function ProjectsNav({
               >
                 Settings
               </MenuItem>
+              {childAction ? (
+                <MenuItem
+                  onClick={() => {
+                    setCaptainMenu(null);
+                    childAction.run();
+                  }}
+                >
+                  {childAction.label}
+                </MenuItem>
+              ) : null}
               <MenuSeparator />
               <MenuItem
                 danger
@@ -998,6 +1021,7 @@ export function ProjectsNav({
           />
         </div>
       </div>
+      <ChildDialogs confirming={family.confirming} problem={family.problem} onConfirm={family.confirm} onCancel={family.cancel} onDismiss={family.dismiss} />
       {pendingCaptainDelete ? (
         <Dialog
           label={`Delete ${pendingCaptainDelete.name}`}
@@ -1007,7 +1031,7 @@ export function ProjectsNav({
         >
           <DialogTitle>Delete {pendingCaptainDelete.name}?</DialogTitle>
           <DialogDescription>
-            This removes the captain, the conversation, and anyone on their team.
+            {removalText(childrenOf(captainBoard, pendingCaptainDelete.id).length)}
           </DialogDescription>
           <DialogFooter>
             <Button type="button" variant="ghost" size="sm" disabled={deletingCaptain} onClick={() => setCaptainDeleteTarget(null)}>

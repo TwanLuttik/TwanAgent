@@ -1,6 +1,6 @@
 import type { ChatMessage } from "./chat-types.ts";
 
-const AUTO = new Set(["wake", "routine", "handoff"]);
+const AUTO = new Set(["wake", "routine", "handoff", "child_start"]);
 
 function author(row: ChatMessage): string {
   return String(row.author_kind ?? "").trim();

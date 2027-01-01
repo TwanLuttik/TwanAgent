@@ -157,7 +157,7 @@ fn board(open: &Plan, crew: &[Member]) -> String {
 }
 
 /// The plan and team as they stand when a captain turn begins.
-pub(super) fn brief(service: &ProjectService, id: &str, messages: &[Value], followup: bool) -> String {
+pub(super) fn brief(service: &ProjectService, id: &str, messages: &[Value], followup: bool, held: bool) -> String {
     let mut plans = plan::plans(messages);
     let open = plans.pop().filter(Plan::open);
     let crew = crew(service, id, open.as_ref());
@@ -179,7 +179,9 @@ pub(super) fn brief(service: &ProjectService, id: &str, messages: &[Value], foll
     }
     if let Some(open) = &open {
         out.push_str(&format!("\n\nYour open plan, which the user is watching: {}\n", board(open, &crew)));
-        out.push_str(if followup {
+        out.push_str(if held {
+            "Mark the review step done now that its report is in. Leave the steps after it open while the user chooses which findings to fix."
+        } else if followup {
             "Before anything else, check the new report against its step. Mark the step done only if the report shows all of it was done. If work is missing or failed, keep the step open and have it finished. Then update the plan with set_plan under the same title and start the next step that is ready. Don't start a step whose earlier work is still running, and don't assign work a member is already doing."
         } else {
             "If this message is about that work, carry on from where the plan stands and keep it current with set_plan under the same title. Don't assign work a member is already doing. If the user drops the work, mark its open steps skipped."
@@ -204,7 +206,7 @@ pub(super) fn ended_text(service: &ProjectService, child: &str, name: &str, repo
     let row = service.get_conversation(child).ok();
     let own = row.as_ref().and_then(|row| plan::plans(captain::current_run(&row.messages)).pop().or_else(|| plan::current(&row.messages)));
     let mut out = match plan::outcome(report) {
-        Outcome::Done => format!("{name} has finished."),
+        Outcome::Done => format!("{name} has finished.{}", row.as_ref().map_or("", review::uncarded)),
         Outcome::Failed => format!("{name} failed before finishing: {}", plan::failure(report)),
         Outcome::Stopped if report.trim().starts_with(plan::CUT_SHORT) => format!("{name} ran out of steps before finishing. Its report says what is left."),
         Outcome::Stopped => format!("{name} was stopped before finishing."),
@@ -219,7 +221,7 @@ pub(super) fn ended_text(service: &ProjectService, child: &str, name: &str, repo
 }
 
 /// Extra guidance in the header of a follow-up. Must not contain `]`.
-pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Value]) -> String {
+pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Value], held: bool) -> String {
     let live = captain::active_members(id);
     let mut out = String::new();
     if !live.is_empty() {
@@ -234,7 +236,7 @@ pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Valu
         }
         out.push('.');
     }
-    if plan::current(messages).is_some() {
+    if !held && plan::current(messages).is_some() {
         out.push_str(" Check each report against your plan and update the plan first. Don't skip steps or call unfinished work done.");
     }
     out
@@ -330,9 +332,32 @@ impl TurnScope {
         }
     }
 
-    /// Asked once when a follow-up is about to end with the plan left hanging.
+    /// Asked once when a follow-up is about to end with the plan left hanging,
+    /// or any turn is about to leave a child captain's job open.
     pub(crate) fn before_closing(&self, messages: &[Value]) -> Option<String> {
+        // Stopping here is what review findings ask for.
+        if (self.family.working || lock(&self.watch).followup) && self.awaits_pick() {
+            return None;
+        }
         let mut watch = lock(&self.watch);
+        if self.family.working {
+            if watch.nudged || self.closing() || !self.leaves_job_open() {
+                return None;
+            }
+            watch.nudged = true;
+            let (dir, id) = (&self.service.data_dir, self.captain.as_str());
+            let advice = children::closing_advice(dir, id);
+            return Some(match plan::current(messages) {
+                Some(open) => {
+                    let crew = crew(&self.service, id, Some(&open));
+                    format!(
+                        "[Automatic check, not a message from the user. Your reply above was held back because your plan still has open steps and nobody is working on them.]\n\n{}\n\nIf the next step can start, start it and update the plan. If those steps are already finished or no longer wanted, mark them done or skipped. {advice}",
+                        board(&open, &crew)
+                    )
+                }
+                None => format!("[Automatic check, not a message from the user. Your reply above was held back because you have not called finish_job and nothing is running or scheduled.]\n\n{advice}"),
+            });
+        }
         if !self.member.is_empty() || !self.background || !watch.followup || watch.nudged || watch.deferred || self.closing() {
             return None;
         }

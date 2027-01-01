@@ -4,9 +4,12 @@ import type { CaptainIcon } from "../../lib/captain-profile";
 import type { CaptainBadge } from "../../lib/captain-settings";
 import { captainSecondLine, loudestBadge, type CaptainLast } from "../../lib/captain-sidebar";
 import { formatRelativeAge, relativeAgeTickMs } from "../../lib/relative-time";
+import { childLabel } from "../../components/captain/ChildBits";
+import type { SidebarFamily } from "../../hooks/useSidebarChildren";
+import { SidebarChildren } from "./SidebarChildren";
 import { SidebarSectionHeader } from "./SidebarSection";
 
-export type SidebarCaptain = { captain: CaptainIcon; badge: CaptainBadge; last: CaptainLast };
+export type SidebarCaptain = Partial<SidebarFamily> & { captain: CaptainIcon; badge: CaptainBadge; last: CaptainLast };
 
 const DOT: Record<Exclude<CaptainBadge, "">, string> = {
   "needs you": "bg-warn",
@@ -31,6 +34,8 @@ export function SidebarCaptains({
   onToggle,
   onOpen,
   onMenu,
+  onReopen,
+  canReopen,
   children,
 }: {
   rows: readonly SidebarCaptain[];
@@ -43,6 +48,8 @@ export function SidebarCaptains({
   onToggle: () => void;
   onOpen: (captain: CaptainIcon) => void;
   onMenu: (captain: CaptainIcon, x: number, y: number) => void;
+  onReopen?: (captain: CaptainIcon) => void;
+  canReopen?: (id: string) => boolean;
   children?: ReactNode;
 }) {
   const listId = useId();
@@ -63,7 +70,7 @@ export function SidebarCaptains({
     return () => window.clearTimeout(timer);
   }, [ageKey]);
 
-  const loudest = open ? "" : loudestBadge(rows.map((row) => row.badge));
+  const loudest = open ? "" : loudestBadge(rows.flatMap((row) => [row.badge, ...(row.children ?? []).map((kid) => kid.badge)]));
   return (
     <div className={`relative z-20 flex flex-col px-2 pb-1.5 ${!open ? "shrink-0" : roomy ? "max-h-[min(60%,calc(100%-320px))] min-h-[74px]" : "max-h-[45%] min-h-[74px]"}`}>
       <SidebarSectionHeader
@@ -77,16 +84,16 @@ export function SidebarCaptains({
       <div id={listId} hidden={!open} className={`no-scrollbar min-h-0 overflow-y-auto ${roomy ? "" : "max-h-[240px]"}`}>
         {open ? (
           <div className="flex flex-col gap-0.5">
-            {rows.map(({ captain, badge, last }, index) => {
+            {rows.map(({ captain, badge, last, status, children: kids = [], closed = [] }, index) => {
               const current = captain.id === activeId;
               const unread = badge === "unread";
               const label = badge ? `${captain.name} · ${badge}` : captain.name;
-              const line = captainSecondLine(badge, last);
+              const line = status === "closed" ? { text: childLabel(status), quiet: true } : captainSecondLine(badge, last);
               const age = last.preview || last.hidden || badge ? formatRelativeAge(last.updatedAt, now) : "";
               const lineId = `${listId}-${index}`;
               return (
+                <div key={captain.id}>
                 <button
-                  key={captain.id}
                   type="button"
                   title={label}
                   aria-label={label}
@@ -142,6 +149,8 @@ export function SidebarCaptains({
                     </span>
                   </span>
                 </button>
+                <SidebarChildren rows={kids} closed={closed} activeId={activeId} heldId={heldId} onOpen={onOpen} onMenu={onMenu} onReopen={onReopen} canReopen={canReopen} />
+                </div>
               );
             })}
           </div>

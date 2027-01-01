@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { chartValue, findingsRequest, splitPathLine, type ChartPoint, type Finding, type ResultCard, type Severity, type Stat } from "../../lib/captain-cards";
+import { pickedFindings, type Aftermath } from "../../lib/captain-findings";
 import { projectPath } from "../../lib/captain-member";
 import { cn } from "../../lib/cn";
 import { fileBaseName } from "../../lib/file-icon";
@@ -12,7 +13,7 @@ import { FileChip, Panel, PanelHead, Pill, Quiet, Tick, useFeed, useSent } from 
 const CARD_ICON: Record<ResultCard["kind"], string> = { stats: "gauge.medium", chart: "chart.bars", findings: "list.bullet", files: "doc" };
 
 /** `from` names the member whose card this is. `nested` draws it inside that member's card. */
-export function DataCard({ id, card, from = "", nested = false }: { id: string; card: ResultCard; from?: string; nested?: boolean }) {
+export function DataCard({ id, card, from = "", nested = false, after }: { id: string; card: ResultCard; from?: string; nested?: boolean; after?: Aftermath }) {
   const body = (
     <>
       <PanelHead icon={card.kind === "chart" && card.chart === "line" ? "chart.xyaxis.line" : CARD_ICON[card.kind]} title={card.title} className={nested ? "px-3 py-1.5" : undefined}>
@@ -21,7 +22,7 @@ export function DataCard({ id, card, from = "", nested = false }: { id: string; 
       <div className={nested ? "px-3 pb-3" : "px-3.5 pb-3.5"}>
         {card.kind === "stats" ? <Stats stats={card.stats} /> : null}
         {card.kind === "chart" ? <Chart points={card.points} unit={card.unit} line={card.chart === "line"} title={card.title} /> : null}
-        {card.kind === "findings" ? <Findings id={id} card={card} from={from} /> : null}
+        {card.kind === "findings" ? <Findings id={id} card={card} from={from} after={after} /> : null}
         {card.kind === "files" ? <Files files={card.files} /> : null}
         {card.note ? <p className="m-0 mt-2.5 text-[12px] leading-relaxed text-muted">{card.note}</p> : null}
       </div>
@@ -178,11 +179,15 @@ const SEVERITY: Record<Severity, { label: string; dot: string }> = {
 };
 const FEW = 5;
 
-function Findings({ id, card, from }: { id: string; card: Extract<ResultCard, { kind: "findings" }>; from: string }) {
-  const { send, chatId } = useFeed();
+function Findings({ id, card, from, after }: { id: string; card: Extract<ResultCard, { kind: "findings" }>; from: string; after?: Aftermath }) {
+  const { send: post, chatId } = useFeed();
   const [picked, setPicked] = useState<number[]>([]);
   const [all, setAll] = useState(false);
-  const [sent, setSent] = useSent(`${chatId}:${id}`);
+  const [now, setSent] = useSent(`${chatId}:${id}`);
+  const [again, setAgain] = useState(false);
+  const sent = now ?? (again || !after ? null : pickedFindings(card, from, after.picks));
+  // The captain already went on with these, so there is nothing left to pick.
+  const send = after?.state === "taken" ? undefined : post;
   const rows = all || card.findings.length <= FEW + 1 ? card.findings : card.findings.slice(0, FEW);
   const toggle = (i: number) => setPicked((now) => (now.includes(i) ? now.filter((n) => n !== i) : [...now, i]));
   const submit = (which: number[]) => {
@@ -190,6 +195,7 @@ function Findings({ id, card, from }: { id: string; card: Extract<ResultCard, { 
     const chosen = [...which].sort((a, b) => a - b).map((i) => card.findings[i]);
     send(findingsRequest(card, chosen, from));
     setSent(chosen.map((row) => row.title));
+    setAgain(false);
     setPicked([]);
   };
   const single = card.findings.length === 1;
@@ -210,7 +216,13 @@ function Findings({ id, card, from }: { id: string; card: Extract<ResultCard, { 
         <div className="mt-2 flex items-center gap-1.5 text-[12px] text-muted">
           <Symbol name="checkmark" className="size-3 text-ok" />
           <span className="flex-1">Asked to {card.action.toLowerCase()} {single ? "this" : sent.length === 1 ? "1 item" : `${sent.length} items`}</span>
-          {send ? <Quiet onClick={() => setSent(null)} className="-mr-1.5">Choose again</Quiet> : null}
+          {send ? <Quiet
+              onClick={() => {
+                setSent(null);
+                setAgain(true);
+              }}
+              className="-mr-1.5"
+            >Choose again</Quiet> : null}
         </div>
       ) : send ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">

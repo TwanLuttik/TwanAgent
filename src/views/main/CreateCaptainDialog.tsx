@@ -23,6 +23,7 @@ import { newCaptainSeed, type CaptainAvatarType } from "../../lib/captain-avatar
 import { CAPTAIN_TEMPLATES, commandLines, emptySettings, readSettings, settingsPatch, triggerLabel, type CaptainSettings } from "../../lib/captain-settings";
 import { captainModelOf, captainModelOptions, captainModels, loadCaptainDefaultModel, pickCaptainModel, saveCaptainDefaultModel } from "../../lib/captain-model";
 import { isSameProject } from "../../lib/all-projects";
+import { moveBlocked } from "../../lib/captain-children";
 import { loadModel } from "../../lib/prefs";
 import { useServerProviders, useStoredCaptainModel } from "../../hooks/useCaptainModelChoice";
 import { orderModels } from "../../components/composer/ModelSelect";
@@ -70,10 +71,13 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
   const { allProjectGroups, createCaptain, updateCaptain, models: offered, workspace, conversations, activeId, model: chipModel, remoteWorkspace } = useMain();
   const projects = allProjectGroups.filter((row) => row.path && row.name && !row.missing && isCaptainProject(row.path));
   const [name, setName] = useState(editing?.name ?? "");
-  const [project, setProject] = useState(() =>
+  const board = useCaptains();
+  const pinned = editing?.project ? moveBlocked(board, editing.id) : "";
+  const [chosen, setProject] = useState(() =>
     editing?.project ||
     defaultCaptainProject(allProjectGroups, editing ? "" : createCaptainProject(), workspace || "", worktreeListsFor(workspace || "")),
   );
+  const project = pinned && editing ? editing.project : chosen;
   const [avatar, setAvatar] = useState<CaptainAvatarType>(editing?.avatar ?? "wave");
   const [color, setColor] = useState(editing?.color ?? "blue");
   const [seed, setSeed] = useState(() => (editing ? editing.seed : newCaptainSeed()));
@@ -96,7 +100,7 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
 
   const models = orderModels(offered ?? []);
   const here = Boolean(project) && isSameProject(project, workspace || "");
-  const record = useCaptains().captains.find((row) => row.id === editing?.id);
+  const record = board.captains.find((row) => row.id === editing?.id);
   const remote = Boolean(known?.remote || known?.server || (here && remoteWorkspace) || (project === editing?.project && record?.remote));
   const usable = captainModels(models, useServerProviders(project, remote, here ? remoteWorkspace?.providers : null));
   const [sharedBase, setSharedBase] = useState(loadCaptainDefaultModel);
@@ -180,6 +184,7 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     load, discard, save, lists, setLists, dirty,
     ready: name.trim().length > 0 && isCaptainProject(project) && !busy,
     projectOptions,
+    pinned,
     model,
     setModel: setPicked,
     modelOptions: captainModelOptions(usable, model),
@@ -256,6 +261,7 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
                 onSubmit={() => form.dirty && void form.save()}
                 project={form.project}
                 movedFrom={form.project !== editing.project}
+                pinned={form.pinned}
                 projects={form.projectOptions}
                 onProject={form.setProject}
                 look={form.look}

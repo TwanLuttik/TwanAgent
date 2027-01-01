@@ -30,7 +30,7 @@ export function CaptainWatcher() {
     const stopListening = onCaptainActivity((activity) => {
       // Rows arrive oldest first, so a captain's latest news is the one kept.
       const fresh = activity
-        .filter((row) => row.notify && !(document.hasFocus() && shownRef.current.includes(row.captain_id)))
+        .filter((row) => row.notify && captainRecord(row.captain_id)?.child?.phase !== "closed" && !(document.hasFocus() && shownRef.current.includes(row.captain_id)))
         .map((row) => noticeFrom(row, String(++noticeCount), captainOverview().approvals));
       if (!fresh.length) return;
       setNow(Date.now());

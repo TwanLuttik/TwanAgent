@@ -14,6 +14,7 @@ import { loadConversation, loadModel, saveConversation } from "../../lib/prefs";
 import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import { PERSIST_TRAIL_MS, createPersistQueue } from "../../lib/persist-queue";
+import { removeCaptainFamily } from "./child-captains";
 import type { LibraryScope, PersistPayload } from "./scope";
 
 export function bindPersist(scope: LibraryScope) {
@@ -122,6 +123,14 @@ export function bindPersist(scope: LibraryScope) {
   /** `team` marks this chat as a captain and names its members. */
   async function removeChat(id: string, path = workspace, team?: readonly string[], removed = false): Promise<boolean> {
     if (!path) return false;
+    if (!removed && captainRecord(id)) {
+      const family = await removeCaptainFamily(scope, id, path, Array.isArray(team) ? team : [], removeOne);
+      if (family !== null) return family;
+    }
+    return removeOne(id, path, team, removed);
+  }
+
+  async function removeOne(id: string, path: string, team?: readonly string[], removed = false): Promise<boolean> {
     deletedIdsRef.current.add(id);
     forgetSidebarChat(id);
     const checkout = chatCheckout(id);
@@ -161,7 +170,7 @@ export function bindPersist(scope: LibraryScope) {
     if (loadConversation(path) === id) saveConversation(path, "");
     // Only a real delete drops captain data. Moving projects calls the API directly.
     if (!onServer && captainRecord(id)) void deleteCaptainRecord(id, path).catch(() => undefined);
-    for (const member of Array.isArray(team) ? team : []) await removeChat(member, path, undefined, true);
+    for (const member of Array.isArray(team) ? team : []) await removeOne(member, path, undefined, true);
     if (isSameProject(path, workspace)) {
       if (activeId === id || activeIdRef.current === id) {
         // The reload skips a chat that is still the one on screen. Leaving this
@@ -217,7 +226,8 @@ export function bindPersist(scope: LibraryScope) {
     const createdAt = existing?.created_at || now || nowIso();
     // Old terminal chats are normal chats now. Saving one drops that kind.
     const listedKind = existing?.kind === "terminal" ? "chat" : existing?.kind || "chat";
-    const kind = listedKind === "chat" && captainRecord(id)?.remote ? "captain" : listedKind;
+    const owner = captainRecord(id);
+    const kind = listedKind === "chat" && (owner?.remote || owner?.child) ? "captain" : listedKind;
     // Until an assistant reply exists, the chip is the model only while it is
     // aimed at this chat. Selecting another conversation must not store that model.
     const chipModel = (modelRef.current || model || loadModel()).trim();

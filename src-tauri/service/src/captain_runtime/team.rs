@@ -103,6 +103,11 @@ impl TurnScope {
             Ok(child) => child,
             Err(error) => return fail(&error),
         };
+        if captain::teammate_role(&child) == "builder" {
+            if let Some(held) = self.hold_back(arguments) {
+                return Early::Text(held);
+            }
+        }
         let author = if self.who.is_empty() { "Captain" } else { self.who.as_str() };
         let _guard = chain_lock();
         if captain::active_members(parent).contains(&child.id) {
@@ -177,6 +182,7 @@ pub(super) fn deliver_resumes(host: &dyn Host, dir: &Path) {
         }
         if let Err(error) = resume(host, dir, &wake) {
             let _ = db::log(dir, id, "error", &format!("Couldn't continue that member: {error}"), true);
+            children::strand(dir, id);
             host.changed(id);
         }
     }
@@ -203,6 +209,7 @@ fn resume(host: &dyn Host, dir: &Path, wake: &Wake) -> Result<()> {
             chain.origin = "user".into();
         }
         db::set_chain(dir, id, &chain)?;
+        children::resume(dir, id)?;
         permission_for(&owner, &parent, &chain.cap)
     };
     captain::reopen_teammate(&service, child, "", &wake.prompt, &permission)?;

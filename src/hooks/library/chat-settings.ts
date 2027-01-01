@@ -1,5 +1,6 @@
 import { openedTranscriptIsCurrent } from "../../lib/chat-window";
 import { conversationForOpen } from "../../lib/all-projects";
+import { captainRecord } from "../../lib/captain-store";
 import { chatHasRunningTurn, composerChipOwnsChat, composerRowForOpen, composerSettingsForChat, foregroundRunningId, rememberComposerChipChat, turnModelForOpenedChat } from "../../lib/turn";
 import { parsePermissionMode } from "../../lib/permission";
 import { loadContextWindow, loadEffort, loadModel, loadPermission } from "../../lib/prefs";
@@ -38,7 +39,9 @@ export function bindChatSettings(scope: LibraryScope) {
 
   function rowForOpenedChat(id: string, path = workspace) {
     const live = conversationsRef.current.length ? conversationsRef.current : conversations;
-    return conversationForOpen(id, path, workspace, live, allProjectGroups);
+    const found = conversationForOpen(id, path, workspace, live, allProjectGroups);
+    // A child row inserted while switching projects is only in the live list.
+    return found ?? (captainRecord(id)?.child ? live.find((row) => row.id === id) : undefined);
   }
 
   function composerFallback(chatId = "") {

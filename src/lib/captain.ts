@@ -1,3 +1,4 @@
+import { CHILD_START, childBrief, splitChildReports } from "./captain-children.ts";
 import type { ChatMessage } from "./chat-types.ts";
 import { childCanUseTool } from "./subagent.ts";
 import { parseToolArgs } from "./tool-text.ts";
@@ -20,6 +21,8 @@ const CAPTAIN_TOOLS = new Set([
   "run_interactive",
   "request_credential",
   "assign",
+  "create_child_captain",
+  "finish_job",
   "ask_user",
   "stop_member",
   "load_skill",
@@ -42,11 +45,13 @@ const CAPTAIN_TOOLS = new Set([
   "show_card",
 ]);
 
-const MEMBER_DENIED = new Set(["assign", "ask_user", "stop_member", "message_member", "remember", "forget", "set_job", "create_routine", "follow_up", "remove_routine", "handoff", "suggest_replies"]);
+const MEMBER_DENIED = new Set(["assign", "create_child_captain", "finish_job", "ask_user", "stop_member", "message_member", "remember", "forget", "set_job", "create_routine", "follow_up", "remove_routine", "handoff", "suggest_replies"]);
 
 /** What the captain is doing while one of its own tools runs. */
 const OWN_ACTIVITY: Record<string, string> = {
   assign: "is bringing in the team",
+  create_child_captain: "is starting a child captain",
+  finish_job: "is wrapping up",
   message_member: "is briefing the team",
   stop_member: "is stopping a member",
   ask_user: "has a question",
@@ -155,6 +160,8 @@ export type ChannelItem =
   | { kind: "teammate"; id: string; name: string; text: string; status: ChannelStatus; at?: string }
   /** Work another captain handed over. */
   | { kind: "handoff"; id: string; name: string; text: string; at?: string }
+  /** The job a child captain was started with. `id` is its parent. */
+  | { kind: "brief"; id: string; name: string; text: string; at?: string }
   /** A quiet line between posts, such as a routine starting. */
   | { kind: "note"; name: string; text: string; at?: string };
 
@@ -170,7 +177,7 @@ export function isQuietReply(text: string): boolean {
 }
 
 export function isAutoAuthor(author: string): boolean {
-  return author === "wake" || author === "routine" || author === "handoff";
+  return author === "wake" || author === "routine" || author === "handoff" || author === CHILD_START;
 }
 
 /** Opens an automatic turn the user asked to run again. Mirrors `captain_runtime/retry.rs`. */
@@ -201,8 +208,12 @@ function autoItems(message: ChatMessage, author: string, text: string): ChannelI
   const name = String(message.author_name ?? "").trim();
   const body = autoBody(text);
   if (text.startsWith(RETRY_HEAD)) {
-    const what = author === "handoff" ? `handoff${name ? ` from ${name}` : ""}` : author === "routine" ? name || "routine" : "follow-up";
+    const what = author === "handoff" ? `handoff${name ? ` from ${name}` : ""}` : author === "routine" ? name || "routine" : author === CHILD_START ? `the job${name ? ` from ${name}` : ""}` : "follow-up";
     return [{ kind: "note", name, text: `Retrying ${what}` }];
+  }
+  if (author === CHILD_START) {
+    const brief = childBrief(text);
+    return [{ kind: "brief", id: String(message.author_id ?? "").trim(), name: name || brief.parent || "Another captain", text: brief.task }];
   }
   if (author === "routine") {
     const what = body.startsWith("Follow-up ") ? "Follow-up" : "Routine";
@@ -212,9 +223,11 @@ function autoItems(message: ChatMessage, author: string, text: string): ChannelI
     return [{ kind: "handoff", id: String(message.author_id ?? "").trim(), name: name || "Another captain", text: body }];
   }
   // Members post their own reports. A report from another captain only lives here.
-  const report = /^(.+?) finished the work you handed over: /m.exec(body);
+  // Child reports fold into their cards in the feed.
+  const { rest } = splitChildReports(body);
+  const report = /^(.+?) finished the work you handed over: /m.exec(rest);
   if (!report) return [];
-  return [{ kind: "handoff", id: "", name: report[1], text: body.slice(report.index + report[0].length).trim() || "Done." }];
+  return [{ kind: "handoff", id: "", name: report[1], text: rest.slice(report.index + report[0].length).trim() || "Done." }];
 }
 
 /** The feed for a captain chat. Tool attempts stay out of it. */

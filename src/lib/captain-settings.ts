@@ -19,6 +19,28 @@ export type CaptainSettings = {
   offset: number | null;
 };
 
+export type ChildPhase = "active" | "paused" | "done" | "closed";
+
+/** Set on a captain another captain started for one job. */
+export type ChildLink = {
+  parent_captain_id: string;
+  phase: ChildPhase;
+  /** What it reported to its parent. Empty until done. */
+  summary: string;
+};
+
+const CHILD_PHASES: readonly string[] = ["active", "paused", "done", "closed"];
+
+export function readChildLink(value: unknown): ChildLink | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const row = value as Partial<Record<keyof ChildLink, unknown>>;
+  const parent = typeof row.parent_captain_id === "string" ? row.parent_captain_id.trim() : "";
+  if (!parent) return undefined;
+  const summary = typeof row.summary === "string" ? row.summary.trim() : "";
+  const phase = typeof row.phase === "string" && CHILD_PHASES.includes(row.phase) ? (row.phase as ChildPhase) : summary ? "done" : "paused";
+  return { parent_captain_id: parent, phase, summary };
+}
+
 export type StoredCaptain = {
   id: string;
   name: string;
@@ -37,12 +59,28 @@ export type StoredCaptain = {
   features?: string[];
   /** Model of its latest turn. Kept outside `settings`, which only holds what the user edits. */
   last_model?: string;
+  /** Effort and permission of its latest turn, kept the same way. */
+  last_effort?: string;
+  last_permission?: string;
+  child?: ChildLink;
 };
 
 /** A captain as the control API sends it. */
 export function readCaptain(row: StoredCaptain): StoredCaptain {
-  const last = (row.settings as { last_model?: string } | undefined)?.last_model ?? row.last_model ?? "";
-  return { ...row, settings: readSettings(row.settings), last_model: last };
+  const raw = row.settings as { last_model?: string; last_effort?: string; last_permission?: string } | undefined;
+  const last = raw?.last_model ?? row.last_model ?? "";
+  const effort = raw?.last_effort ?? row.last_effort ?? "";
+  const permission = raw?.last_permission ?? row.last_permission ?? "";
+  const { child: link, ...rest } = row;
+  const child = readChildLink(link);
+  return {
+    ...rest,
+    settings: readSettings(row.settings),
+    last_model: last,
+    ...(effort ? { last_effort: effort } : {}),
+    ...(permission ? { last_permission: permission } : {}),
+    ...(child ? { child } : {}),
+  };
 }
 
 export type CaptainMemory = { id: string; text: string; updated_at: number };
@@ -109,7 +147,7 @@ export type CaptainDetail = {
 };
 
 /** Whether the machine running this captain supports a newer ability. */
-export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry"): boolean {
+export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry" | "child_captains"): boolean {
   return Boolean(row?.features?.includes(feature));
 }
 
@@ -186,12 +224,21 @@ export function captainBadge(view: CaptainOverview, id: string, running = false)
   return "";
 }
 
+/** The most urgent state in a folded list. */
+export function loudestBadge(badges: readonly CaptainBadge[]): CaptainBadge {
+  for (const badge of ["needs you", "unread", "working"] as const) {
+    if (badges.includes(badge)) return badge;
+  }
+  return "";
+}
+
 function shape(view: CaptainOverview, id: string): string {
   const row = view.captains.find((captain) => captain.id === id);
   return JSON.stringify([
     row?.busy ?? false,
     row?.needs_you ?? false,
     row?.activity ?? 0,
+    row?.child?.phase ?? "",
     view.approvals.filter((item) => item.captain_id === id).map((item) => item.id),
     view.members.filter((item) => item.captain_id === id).map((item) => item.id),
   ]);
@@ -303,7 +350,7 @@ export const CAPTAIN_TEMPLATES: CaptainTemplate[] = [
     id: "lead",
     label: "Feature lead",
     name: "Ada",
-    job: "You own features from idea to working code. Scout the relevant area first, then have a builder implement it, then have a reviewer check it. Send review findings back to a builder before reporting done.",
+    job: "You own features from idea to working code. Scout the relevant area first, then have a builder implement it, then have a reviewer check it. Let me pick which review findings to fix, then send those to a builder.",
     routine: null,
   },
   {

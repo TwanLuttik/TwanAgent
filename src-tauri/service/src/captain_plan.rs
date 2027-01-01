@@ -115,7 +115,7 @@ impl Plan {
 }
 
 /// Every call that got a result, in order: (row, name, arguments, result).
-fn answered(messages: &[Value]) -> Vec<(usize, &str, &str, &str)> {
+pub(crate) fn answered(messages: &[Value]) -> Vec<(usize, &str, &str, &str)> {
     let mut waiting: HashMap<&str, (usize, &Value)> = HashMap::new();
     let mut out = Vec::new();
     for (at, row) in messages.iter().enumerate() {
@@ -181,7 +181,7 @@ pub(crate) fn failure(report: &str) -> String {
     lead(report.strip_prefix(crate::turn::FAILURE_PREFIX).unwrap_or(report), 200)
 }
 
-fn lifecycle(post: &str) -> bool {
+pub(crate) fn lifecycle(post: &str) -> bool {
     let lower = post.to_lowercase();
     lower == "working."
         || lower == "working"
@@ -274,9 +274,9 @@ fn starts_work(row: &Value) -> bool {
     text(row, "role") == "user" && !channel::is_followup(row) && !channel::is_steer(row)
 }
 
-fn body(row: &Value) -> &str {
+pub(crate) fn body(row: &Value) -> &str {
     let content = text(row, "content");
-    if matches!(text(row, "author_kind"), "routine" | "handoff") && content.starts_with('[') {
+    if matches!(text(row, "author_kind"), "routine" | "handoff" | "child_start") && content.starts_with('[') {
         return content.split_once("]\n\n").map_or(content, |(_, rest)| rest.trim());
     }
     content
@@ -422,7 +422,7 @@ pub(crate) fn busy_rows(messages: &[Value], from: usize) -> HashMap<usize, Strin
         } else if at >= from
             && (!open.is_empty() || !busy.is_empty())
             && text(row, "role") == "user"
-            && !matches!(text(row, "author_kind"), "wake" | "routine" | "handoff")
+            && !crate::captain_runtime::is_auto_author(text(row, "author_kind"))
         {
             out.insert(at, open.clone());
         }
@@ -434,7 +434,7 @@ pub(crate) fn busy_rows(messages: &[Value], from: usize) -> HashMap<usize, Strin
 pub(crate) fn call_for_summary(name: &str, arguments: &str) -> Option<String> {
     match name {
         "set_plan" => Plan::parse(arguments).map(|plan| format!("set_plan {}", plan.render())),
-        "assign" | "message_member" => {
+        "assign" | "message_member" | "create_child_captain" => {
             let args: Value = serde_json::from_str(arguments).ok()?;
             let said = if name == "assign" { text(&args, "task") } else { text(&args, "message") };
             Some(format!("{name} {}: {}", text(&args, "name"), cut(said, 1500)))

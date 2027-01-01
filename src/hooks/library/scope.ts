@@ -199,6 +199,7 @@ export type LibraryActions = {
     saved?: ChatSettingsRow | null,
   ) => void;
   rowForOpenedChat: (id: string, path?: string) => ConversationSummary | undefined;
+  ensureChildRow: (id: string, path: string) => ConversationSummary | undefined;
   refreshOpenedChatSettings: (id: string, path: string, generation: number) => void;
   retargetForegroundTurn: (id: string) => void;
   finishOpen: (generation: number, id: string) => void;
@@ -237,6 +238,7 @@ export function createLibraryScope(deps: LibraryDeps, refs: LibraryRefs): Librar
     showChatSettings: () => unset("showChatSettings"),
     showOpenedChatSettings: () => unset("showOpenedChatSettings"),
     rowForOpenedChat: () => unset("rowForOpenedChat"),
+    ensureChildRow: () => undefined,
     refreshOpenedChatSettings: () => unset("refreshOpenedChatSettings"),
     retargetForegroundTurn: () => unset("retargetForegroundTurn"),
     finishOpen: () => unset("finishOpen"),

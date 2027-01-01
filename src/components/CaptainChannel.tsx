@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useCaptainUnread } from "../hooks/useCaptainUnread";
+import { useChildClosed } from "../hooks/useChildCaptain";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { isSameProject } from "../lib/all-projects.ts";
 import type { ChatMessage } from "../lib/chat-types.ts";
@@ -27,6 +28,9 @@ import { useMainSlice } from "../views/main/context";
 import { CaptainAvatar } from "./CaptainAvatar";
 import { useCaptainDetail } from "./CaptainSettingsPanels";
 import { Chevron, FEED_TEXT as TEXT, FeedBlock, FeedCtx, Panel, Pill, useEntrance, useFeed, type FeedContext } from "./captain/FeedBits";
+import { ChildBrief, ChildClosed } from "./captain/ChildBrief";
+import { ChildCard } from "./captain/ChildCard";
+import { ChildHeader } from "./captain/ChildHeader";
 import { EventRow, QuestionCard, QuickReplies, StepsBody, StepsRow } from "./captain/FeedRows";
 import { CurrentPlanCtx, PlanCard, PlanCtx } from "./captain/PlanCard";
 import { ProgressWidget } from "./captain/ProgressWidget";
@@ -99,8 +103,7 @@ export function CaptainHeader({
   const profile = useCaptainProfile(chatId, title, stored?.home || home);
   const busy = running || Boolean(stored?.busy) || board.members.some((row) => row.captain_id === chatId);
   const waiting = board.approvals.some((row) => row.captain_id === chatId);
-  return (
-    <div className={`channel-header-row pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-center pt-1.5 ${tight ? "px-6" : "px-[min(11rem,28%)]"}`}>
+  const name = (
       <button
         type="button"
         title="Captain settings"
@@ -118,6 +121,10 @@ export function CaptainHeader({
         </span>
         <span className="truncate">{profileName(profile)}</span>
       </button>
+  );
+  return (
+    <div className={`channel-header-row pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-center pt-1.5 ${tight ? "px-6" : "px-[min(11rem,28%)]"}`}>
+      {stored?.child ? <ChildHeader chatId={chatId}>{name}</ChildHeader> : name}
     </div>
   );
 }
@@ -243,6 +250,7 @@ export function CaptainChannel({
     chatScrollerFor(feed.current?.closest<HTMLElement>(".chat-scroll"))?.glideToEnd();
   }, [seen]);
   const unread = useCaptainUnread(chatId, messages, built.items);
+  const closed = useChildClosed(chatId, messages);
   const layout = useMemo(() => feedSlots(items), [items]);
 
   const { byName, signals, housed, cards } = useMemo(() => {
@@ -357,7 +365,9 @@ export function CaptainChannel({
       <PlanCtx.Provider value={plans.views}>
       <CurrentPlanCtx.Provider value={plans.current}>
       <div ref={feed} className="channel-feed @container flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
-        {empty ? (
+        {empty && stored?.child ? (
+          <ChildBrief item={{ kind: "brief", key: "brief", row: 0, last: 0, id: stored.child.parent_captain_id, name: "Another captain", text: job }} />
+        ) : empty ? (
           <div className={`flex flex-col items-center gap-3 pb-8 text-center ${homeless ? "pt-[22vh]" : "pt-[14vh]"}`}>
             <Face profile={profile} size="size-16" still={homeless} />
             <p className="m-0 text-[15px] font-semibold text-ink">{captainName}</p>
@@ -413,6 +423,7 @@ export function CaptainChannel({
             <ShellActions command={shell.command} chatId={shell.chatId} onShell={onShell} />
           </div>
         ) : null}
+        {closed ? <ChildClosed chatId={chatId} /> : null}
         {homeless && !empty ? (
           <div className={`channel-bubble channel-card mt-3.5 grid justify-items-start gap-2 ${TEXT}`}>
             <p className="m-0">This captain has no project yet. Choose one before you message it.</p>
@@ -500,13 +511,25 @@ const FeedRow = memo(function FeedRow({
     case "card":
       return (
         <FeedBlock id={item.key} delay={delay} label={item.card.title}>
-          <DataCard id={item.key} card={item.card} />
+          <DataCard id={item.key} card={item.card} after={item.after} />
         </FeedBlock>
       );
     case "team":
       return (
         <FeedBlock id={item.key} delay={delay}>
           <TeamCard runs={item.runs} />
+        </FeedBlock>
+      );
+    case "child":
+      return (
+        <FeedBlock id={item.key} delay={delay} label={`Child captain ${item.name}`}>
+          <ChildCard item={item} />
+        </FeedBlock>
+      );
+    case "brief":
+      return (
+        <FeedBlock id={item.key} delay={delay} label={`Started by ${item.name}`}>
+          <ChildBrief item={item} />
         </FeedBlock>
       );
     case "captain":

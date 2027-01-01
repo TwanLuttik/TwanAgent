@@ -1,7 +1,8 @@
 import { isSameProject, type SidebarThread } from "./all-projects.ts";
 import { channelItems, isQuietReply, type ChannelItem } from "./captain.ts";
+import { isChildInternalText } from "./captain-children.ts";
 import { isGlobalCaptainHome } from "./captain-profile.ts";
-import { captainBadge, captainWorking, type CaptainBadge, type CaptainOverview } from "./captain-settings.ts";
+import { captainBadge, captainWorking, loudestBadge, type CaptainBadge, type CaptainOverview } from "./captain-settings.ts";
 import type { ChatMessage } from "./chat-types.ts";
 import { parsedStamp } from "./relative-time.ts";
 
@@ -21,7 +22,7 @@ const INTERNAL_HEADS = [
 export function isInternalCaptainText(text: string): boolean {
   const line = text.trim();
   if (!line) return false;
-  if (isQuietReply(line)) return true;
+  if (isQuietReply(line) || isChildInternalText(line)) return true;
   return line.startsWith("[") && INTERNAL_HEADS.some((head) => head.test(line));
 }
 
@@ -193,13 +194,7 @@ export function sidebarCaptainBadge(
   return badge;
 }
 
-/** The most urgent state in a folded list. */
-export function loudestBadge(badges: readonly CaptainBadge[]): CaptainBadge {
-  for (const badge of ["needs you", "unread", "working"] as const) {
-    if (badges.includes(badge)) return badge;
-  }
-  return "";
-}
+export { loudestBadge };
 
 /** The second line of a captain row. `quiet` marks a stand-in for a missing message. */
 export function captainSecondLine(badge: CaptainBadge, last: CaptainLast): { text: string; quiet: boolean } {
