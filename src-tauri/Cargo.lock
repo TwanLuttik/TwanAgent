@@ -5815,7 +5815,7 @@ dependencies = [
 
 [[package]]
 name = "twanagent"
-version = "1.0.0-beta.78"
+version = "1.0.0-beta.79"
 dependencies = [
  "apple-scoped-bookmarks",
  "async-trait",
@@ -5859,7 +5859,7 @@ dependencies = [
 
 [[package]]
 name = "twanagent-service"
-version = "1.0.0-beta.37"
+version = "1.0.0-beta.38"
 dependencies = [
  "base64 0.22.1",
  "chrono",
