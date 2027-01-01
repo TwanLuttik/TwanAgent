@@ -4,6 +4,7 @@ export type SettingsTab =
   | "providers"
   | "voice"
   | "usage"
+  | "captains"
   | "limits"
   | "projects"
   | "servers"
@@ -27,6 +28,7 @@ export const SETTINGS_TABS: readonly SettingsSection[] = [
   { id: "providers", label: "Providers", icon: "settings.providers", group: "Models" },
   { id: "voice", label: "Voice", icon: "settings.voice", group: "Models" },
   { id: "usage", label: "Overview", title: "Usage", icon: "settings.usage", group: "Usage" },
+  { id: "captains", label: "Captains", title: "Captain usage", icon: "person.2", group: "Usage" },
   { id: "limits", label: "Limits", icon: "settings.limits", group: "Usage" },
   { id: "projects", label: "Projects", icon: "settings.projects", group: "System" },
   { id: "servers", label: "Servers", icon: "settings.servers", group: "System" },
@@ -41,8 +43,10 @@ export function settingsTitle(tab: SettingsTab): string {
   return section?.title ?? section?.label ?? "";
 }
 
-export function isUsageTab(tab: SettingsTab): tab is "usage" | "limits" {
-  return tab === "usage" || tab === "limits";
+export type UsageTab = "usage" | "captains" | "limits";
+
+export function isUsageTab(tab: SettingsTab): tab is UsageTab {
+  return tab === "usage" || tab === "captains" || tab === "limits";
 }
 
 /** The open section, and the one the Settings button goes back to after a shortcut. */

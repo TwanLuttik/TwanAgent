@@ -2,10 +2,19 @@ import { useState } from "react";
 import { childStatus, closeNeedsConfirm, closePrompt, nestCaptains, type ChildStatus } from "../lib/captain-children";
 import type { CaptainIcon } from "../lib/captain-profile";
 import { captainCan, type CaptainBadge, type CaptainOverview } from "../lib/captain-settings";
+import { shareRows } from "../lib/captain-share";
 import type { CaptainLast } from "../lib/captain-sidebar";
 import { captainError, captainOverview, captainRecord, closeChildCaptain, reopenChildCaptain } from "../lib/captain-store";
+import { keepSame, sameData } from "../lib/keep-same";
+import { useStableCallback } from "./useStableCallback";
 
-export type SidebarChild = { captain: CaptainIcon; badge: CaptainBadge; status: ChildStatus };
+export type SidebarChild = {
+  captain: CaptainIcon;
+  badge: CaptainBadge;
+  status: ChildStatus;
+  /** A closed child that can be reopened from its row. */
+  reopenable?: boolean;
+};
 export type SidebarFamily = {
   captain: CaptainIcon;
   badge: CaptainBadge;
@@ -17,6 +26,18 @@ export type SidebarFamily = {
 };
 
 const NO_LAST: CaptainLast = { preview: "", updatedAt: "", hidden: false };
+
+const idOf = (row: { captain: CaptainIcon }) => row.captain.id;
+
+function shareFamily(prev: SidebarFamily, next: SidebarFamily): SidebarFamily {
+  const children = shareRows(prev.children, next.children, idOf);
+  const closed = shareRows(prev.closed, next.closed, idOf);
+  const merged = { ...next, captain: keepSame(prev.captain, next.captain), last: keepSame(prev.last, next.last), children, closed };
+  return sameData(prev, merged) ? prev : merged;
+}
+
+/** Rows that read the same keep their identity, so only a changed row renders. */
+export const shareFamilies = (prev: SidebarFamily[], next: SidebarFamily[]) => shareRows(prev, next, idOf, shareFamily);
 
 /** Nesting, closing, and reopening for the captains in the sidebar. */
 export function useSidebarChildren({
@@ -44,7 +65,11 @@ export function useSidebarChildren({
     return row?.child ? childStatus(view, row, { running: running(id), asking: asking(id) }) : undefined;
   };
   const families = nestCaptains(captains, board);
-  const child = (captain: CaptainIcon): SidebarChild => ({ captain, badge: badgeOf(captain.id), status: statusOf(captain.id) ?? "waiting" });
+  const child = (captain: CaptainIcon): SidebarChild => {
+    const status = statusOf(captain.id) ?? "waiting";
+    const reopenable = status === "closed" && captainCan(board.captains.find((row) => row.id === captain.id), "child_captains");
+    return { captain, badge: badgeOf(captain.id), status, reopenable };
+  };
   const rows = (last: ReadonlyMap<string, CaptainLast>): SidebarFamily[] =>
     families.map((family) => ({
       captain: family.captain,
@@ -65,7 +90,12 @@ export function useSidebarChildren({
     if (parent && captain.id === activeId) open(parent);
     attempt(captain, closeChildCaptain(captain.id, captain.path));
   };
-  const reopen = (captain: CaptainIcon) => attempt(captain, reopenChildCaptain(captain.id, captain.path));
+  const reopen = useStableCallback((captain: CaptainIcon) => attempt(captain, reopenChildCaptain(captain.id, captain.path)));
+  const confirm = useStableCallback(() => {
+    if (confirming) close(confirming.captain);
+  });
+  const cancel = useStableCallback(() => setConfirming(null));
+  const dismiss = useStableCallback(() => setProblem(null));
 
   /** The close or reopen entry for this captain's menu. */
   const actionFor = (captain: CaptainIcon): { label: string; run: () => void } | null => {
@@ -87,12 +117,11 @@ export function useSidebarChildren({
     tops: families.map((family) => family.captain),
     rows,
     actionFor,
-    canReopen: (id: string) => captainCan(captainRecord(id), "child_captains"),
     reopen,
     confirming,
-    confirm: () => confirming && close(confirming.captain),
-    cancel: () => setConfirming(null),
+    confirm,
+    cancel,
     problem,
-    dismiss: () => setProblem(null),
+    dismiss,
   };
 }

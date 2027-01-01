@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { useCaptainBoard, useChildToggle } from "../../hooks/useChildCaptain";
-import { childClosed } from "../../lib/captain-children";
+import { useCaptainRow, useCaptainSelect } from "../../hooks/useCaptainSelect";
+import { useChildToggle } from "../../hooks/useChildCaptain";
 import { briefMarkdown } from "../../lib/captain-member";
 import type { FeedItem } from "../../lib/captain-timeline";
 import { cn } from "../../lib/cn";
@@ -9,18 +9,16 @@ import { Symbol } from "../Symbol";
 import { focusRing } from "../ui/styles";
 import { ChildFace } from "./ChildBits";
 import { CHILD_WIDTH } from "./ChildCard";
-import { Chevron, FeedError, Panel, Pill, Quiet, useFeed } from "./FeedBits";
+import { Chevron, FeedError, Panel, Pill, Quiet, useOpenCaptain } from "./FeedBits";
 
 const LONG_CHARS = 420;
 const LONG_LINES = 7;
 
 /** The job a child captain was started with. */
 export function ChildBrief({ item }: { item: Extract<FeedItem, { kind: "brief" }> }) {
-  const feed = useFeed();
-  const board = useCaptainBoard();
-  const parent = item.id ? board.captains.find((row) => row.id === item.id) : undefined;
+  const parent = useCaptainSelect((board) => (item.id ? board.captains.find((row) => row.id === item.id) : undefined));
   const name = parent?.name || item.name;
-  const open = parent ? feed.openCaptain?.(parent.id, name) : undefined;
+  const open = useOpenCaptain(parent?.id ?? "", name, Boolean(parent));
   const [expanded, setExpanded] = useState(false);
   const long = item.text.length > LONG_CHARS || item.text.split("\n").length > LONG_LINES;
   const body = useMemo(() => briefMarkdown(item.text), [item.text]);
@@ -59,10 +57,9 @@ export function ChildBrief({ item }: { item: Extract<FeedItem, { kind: "brief" }
 
 /** Under the feed of a closed child. */
 export function ChildClosed({ chatId }: { chatId: string }) {
-  const board = useCaptainBoard();
-  const row = board.captains.find((captain) => captain.id === chatId);
+  const row = useCaptainRow(chatId);
   const toggle = useChildToggle(row);
-  if (!childClosed(board, chatId)) return null;
+  if (row?.child?.phase !== "closed") return null;
   return (
     <Panel compact className={cn(CHILD_WIDTH, "mt-3.5 px-3 py-2")}>
       <div className="flex items-center gap-2.5">

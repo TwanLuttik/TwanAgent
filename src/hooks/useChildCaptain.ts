@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCaptainRow, useCaptainSelect } from "./useCaptainSelect";
 import { isAutoAuthor } from "../lib/captain";
 import { childCardView, childClosed, type ChildCardView } from "../lib/captain-children";
 import type { ChatMessage } from "../lib/chat-types";
@@ -17,13 +18,12 @@ export function useCaptainBoard(): CaptainOverview {
 }
 
 /** Live state of one child card. A child the overview lacks counts as deleted only after a fresh look. */
-export function useChildCard(item: { id: string; name: string; summary: string }): { card: ChildCardView; board: CaptainOverview } {
-  const board = useCaptainBoard();
+export function useChildCard(item: { id: string; name: string; summary: string }): { card: ChildCardView; members: number } {
   const { runningTurns } = useMainSlice(LIVE);
   const { id } = item;
-  const known = Boolean(id) && board.captains.some((row) => row.id === id);
+  const known = useCaptainSelect((board) => Boolean(id) && board.captains.some((row) => row.id === id));
   const [checked, setChecked] = useState(() => (missing.has(id) ? id : ""));
-  const loaded = Boolean(board.loaded);
+  const loaded = useCaptainSelect((board) => Boolean(board.loaded));
   useEffect(() => {
     if (!id || !loaded) return;
     if (known) {
@@ -46,7 +46,9 @@ export function useChildCard(item: { id: string; name: string; summary: string }
     };
   }, [id, known, loaded]);
   const running = Boolean(id && runningTurns?.[id]);
-  return { card: childCardView(item, board, { settled: checked === id, running }), board };
+  const card = useCaptainSelect((board) => childCardView(item, board, { settled: checked === id, running }));
+  const members = useCaptainSelect((board) => (card.record ? board.members.filter((row) => row.captain_id === card.id).length : 0));
+  return { card, members };
 }
 
 /** Close and reopen for one child. */
@@ -71,7 +73,7 @@ export function useChildToggle(row: StoredCaptain | undefined) {
 
 /** Whether this child is closed. A message reopens it, and servers send no event for that, so look again shortly. */
 export function useChildClosed(id: string, messages: readonly ChatMessage[]): boolean {
-  const closed = childClosed(useCaptainBoard(), id);
+  const closed = useCaptainSelect((board) => childClosed(board, id));
   const sent = closed ? messages.reduce((n, row) => n + (row.role === "user" && !isAutoAuthor(row.author_kind ?? "") ? 1 : 0), 0) : -1;
   const before = useRef({ id, sent });
   useEffect(() => {
@@ -89,15 +91,15 @@ export function useChildClosed(id: string, messages: readonly ChatMessage[]): bo
 
 /** A child captain's parent and how to get back to it. */
 export function useChildParent(id: string) {
-  const board = useCaptainBoard();
   const { openSidebarChat } = useMainSlice(NONE, OPEN);
-  const row = board.captains.find((captain) => captain.id === id);
-  const parent = row?.child ? board.captains.find((captain) => captain.id === row.child!.parent_captain_id) : undefined;
+  const row = useCaptainRow(id);
+  const parentId = row?.child?.parent_captain_id;
+  const parent = useCaptainSelect((board) => (parentId === undefined ? undefined : board.captains.find((captain) => captain.id === parentId)));
   const toggle = useChildToggle(row);
   return {
     row,
     parent,
-    closed: childClosed(board, id),
+    closed: row?.child?.phase === "closed",
     back: parent?.home ? () => void openSidebarChat(parent.home, parent.id) : undefined,
     toggle,
   };

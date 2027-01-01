@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Symbol } from "../../components/Symbol";
 
 /** Header that folds one part of the sidebar. */
-export function SidebarSectionHeader({
+export const SidebarSectionHeader = memo(function SidebarSectionHeader({
   label,
   open,
   count,
@@ -46,4 +46,4 @@ export function SidebarSectionHeader({
       )}
     </button>
   );
-}
+});

@@ -18,7 +18,7 @@ const FADE = "transition-colors duration-150 ease-out motion-reduce:transition-n
 
 
 /** Flat thread list. The project is a label, not a folder. */
-export function ThreadList({
+export const ThreadList = memo(function ThreadList({
   threads,
   activeId,
   openingId,
@@ -159,7 +159,7 @@ export function ThreadList({
       ) : null}
     </div>
   );
-}
+});
 
 type ThreadActions = { current: { onOpen: (path: string, id: string) => void; openMenu: (x: number, y: number, thread: SidebarThread) => void } };
 

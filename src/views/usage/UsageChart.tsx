@@ -16,7 +16,7 @@ function hourLabel(atMs: number, exact = false): string {
   return new Date(atMs).toLocaleTimeString(undefined, exact ? { hour: "numeric", minute: "2-digit" } : { hour: "numeric" });
 }
 
-function bucketLabel(range: UsageRange, atMs: number): string {
+export function bucketLabel(range: UsageRange, atMs: number): string {
   if (range === "24h") return `${hourLabel(atMs, true)} – ${hourLabel(atMs + 3_600_000, true)}`;
   return new Date(atMs).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
@@ -156,7 +156,7 @@ export function UsageChart({ report, metric, focus }: { report: UsageReport; met
   );
 }
 
-function Axis({ buckets, range }: { buckets: UsageBucket[]; range: UsageRange }) {
+export function Axis({ buckets, range }: { buckets: { atMs: number }[]; range: UsageRange }) {
   const count = buckets.length;
   if (range === 7) {
     return (

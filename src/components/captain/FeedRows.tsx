@@ -1,7 +1,7 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { askAnswer } from "../../lib/captain-cards";
 import { memberWork, plainPreview, type MemberStep } from "../../lib/captain-member";
-import { triggerLabel } from "../../lib/captain-settings";
+import { triggerLabel, type CaptainDetail } from "../../lib/captain-settings";
 import { deleteCaptainMemory, deleteCaptainRoutine, runCaptainRoutine, saveCaptainMemory, saveCaptainRoutine } from "../../lib/captain-store";
 import type { FeedAsk, FeedEvent, FeedSteps } from "../../lib/captain-timeline";
 import { cn } from "../../lib/cn";
@@ -10,7 +10,7 @@ import { ChatMarkdown } from "../ChatMarkdown";
 import { PromptImages } from "../PromptImages";
 import { Symbol } from "../Symbol";
 import { controlTransition, focusRing } from "../ui/styles";
-import { Chevron, FEED_TEXT, FeedError, Panel, Pill, Quiet, Tick, useFeed, useFeedAction, useLatch } from "./FeedBits";
+import { Chevron, FEED_TEXT, FeedError, Panel, Pill, Quiet, Tick, useFeed, useFeedAction, useLatch, useOpenCaptain } from "./FeedBits";
 import { StepList } from "./MemberActivity";
 
 // ---------- Questions ----------
@@ -133,7 +133,7 @@ export function StepsBody({ id, steps }: { id: string; steps: FeedSteps }) {
   );
 }
 
-export function StepsRow({ id, steps }: { id: string; steps: FeedSteps }) {
+export const StepsRow = memo(function StepsRow({ id, steps }: { id: string; steps: FeedSteps }) {
   const [open, setOpen] = useState(false);
   const info = useMemo(() => shotInfoFor(steps.shots, steps.messages), [steps]);
   return (
@@ -151,7 +151,7 @@ export function StepsRow({ id, steps }: { id: string; steps: FeedSteps }) {
       ) : null}
     </div>
   );
-}
+});
 
 // ---------- Events ----------
 
@@ -187,15 +187,16 @@ function EventLine({ icon, label, subject, detail, children, error, gone }: { ic
   );
 }
 
-export function EventRow({ event }: { event: FeedEvent }) {
+export function EventRow({ event, detail }: { event: FeedEvent; detail: CaptainDetail | null }) {
   const feed = useFeed();
+  const open = useOpenCaptain("", event.type === "handoff" ? event.name : "", event.type === "handoff");
   const { busy, error, run } = useFeedAction();
   const [undone, setUndone] = useState(false);
   const view = (tab: "memory" | "routines") => (feed.openPanel ? <Quiet onClick={() => feed.openPanel?.(tab)}>View</Quiet> : null);
 
   switch (event.type) {
     case "memory": {
-      const saved = feed.detail?.memories.find((row) => row.id === event.id);
+      const saved = detail?.memories.find((row) => row.id === event.id);
       // Only the note this event wrote can be taken back.
       const current = Boolean(saved) && saved!.text.trim() === [...event.note].slice(0, 1000).join("").trim();
       return (
@@ -226,17 +227,17 @@ export function EventRow({ event }: { event: FeedEvent }) {
         </EventLine>
       );
     case "routine": {
-      const row = feed.detail?.routines.find((r) => r.id === event.id);
+      const row = detail?.routines.find((r) => r.id === event.id);
       const when = triggerLabel(event.trigger).replace(/^Once, /, "");
       const ran = event.once && row && !row.enabled && row.last_run > 0;
-      const state = !feed.detail ? "" : !row ? (undone ? "Cancelled" : "Removed") : ran ? row.last_status || "Done" : !row.enabled ? "Paused" : "";
+      const state = !detail ? "" : !row ? (undone ? "Cancelled" : "Removed") : ran ? row.last_status || "Done" : !row.enabled ? "Paused" : "";
       return (
         <EventLine
           icon={event.once ? "clock" : "arrow.2.circlepath"}
           label={`${event.once ? "Follow-up" : "Routine"} · ${when} ·`}
           subject={event.title}
           detail={row?.prompt}
-          gone={Boolean(feed.detail) && !row}
+          gone={Boolean(detail) && !row}
           error={error}
         >
           {state ? <span className="px-1.5 text-muted/80">{state}</span> : null}
@@ -259,7 +260,6 @@ export function EventRow({ event }: { event: FeedEvent }) {
     case "unscheduled":
       return <EventLine icon="clock" label="Removed" subject={event.title} />;
     case "handoff": {
-      const open = feed.openCaptain?.("", event.name);
       return (
         <EventLine icon="arrow.up.forward" label="Handed to" subject={event.name} detail={event.message}>
           {open ? <Quiet onClick={open}>Open</Quiet> : null}
@@ -269,7 +269,7 @@ export function EventRow({ event }: { event: FeedEvent }) {
   }
 }
 
-export function QuickReplies({ replies }: { replies: string[] }) {
+export const QuickReplies = memo(function QuickReplies({ replies }: { replies: string[] }) {
   const { send } = useFeed();
   const [sent, latch] = useLatch(6000);
   if (!send || !replies.length || sent) return null;
@@ -291,4 +291,4 @@ export function QuickReplies({ replies }: { replies: string[] }) {
       ))}
     </div>
   );
-}
+});

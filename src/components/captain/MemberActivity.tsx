@@ -119,7 +119,7 @@ export function StepList({ id, steps, working = false }: { id: string; steps: Me
   );
 }
 
-export function MemberSteps({
+export const MemberSteps = memo(function MemberSteps({
   id,
   steps,
   toolCount,
@@ -173,9 +173,9 @@ export function MemberSteps({
       </div>
     </section>
   );
-}
+});
 
-export function ReportCard({ report, at }: { report: MemberReport; at: string }) {
+export const ReportCard = memo(function ReportCard({ report, at }: { report: MemberReport; at: string }) {
   const failed = report.outcome === "failed";
   const stopped = report.outcome === "stopped";
   const bare = /^(stopped|done)\.?$/i.test(report.text);
@@ -206,9 +206,9 @@ export function ReportCard({ report, at }: { report: MemberReport; at: string })
       </div>
     </section>
   );
-}
+});
 
-export function Decisions({ rows }: { rows: { allowed: boolean; what: string; at: string }[] }) {
+export const Decisions = memo(function Decisions({ rows }: { rows: { allowed: boolean; what: string; at: string }[] }) {
   if (!rows.length) return null;
   return (
     <section>
@@ -227,7 +227,7 @@ export function Decisions({ rows }: { rows: { allowed: boolean; what: string; at
       </ul>
     </section>
   );
-}
+});
 
 function FileName({ file }: { file: MemberFile }) {
   return (
@@ -273,7 +273,7 @@ export function ChangedFile({ file, onOpen }: { file: MemberFile; onOpen?: (path
   );
 }
 
-export function MemberFiles({
+export const MemberFiles = memo(function MemberFiles({
   changed,
   read,
   onOpen,
@@ -326,4 +326,4 @@ export function MemberFiles({
       ) : null}
     </div>
   );
-}
+});

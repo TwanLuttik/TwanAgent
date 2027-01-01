@@ -330,6 +330,10 @@ pub(super) fn stall(dir: &Path, owner: &Captain, chain: &Chain, why: &str, said:
     if !db::move_child(dir, &owner.id, ACTIVE, PAUSED).unwrap_or(false) || !unwatched(owner, chain) {
         return false;
     }
+    // The follow-up limit is recorded where it is hit.
+    if why != plan::LIMIT_NOTE {
+        events::needed(dir, &owner.id, "stalled");
+    }
     let said = if is_quiet(said) { "" } else { said.trim() };
     let text = format!("Paused: {why} Message me to continue.\n\n{said}");
     db::log(dir, &owner.id, "update", text.trim(), true).is_ok()

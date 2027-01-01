@@ -196,6 +196,21 @@ export function sidebarCaptainBadge(
 
 export { loudestBadge };
 
+const ownersOf = (rows: readonly { captain_id: string }[]) => [...new Set(rows.map((row) => row.captain_id))];
+
+/**
+ * The part of the overview the sidebar reads. Of members and approvals it only
+ * asks whose they are, so a member's next step leaves this unchanged.
+ */
+export function sidebarBoard(view: CaptainOverview): CaptainOverview {
+  return {
+    loaded: view.loaded,
+    captains: view.captains,
+    approvals: ownersOf(view.approvals).map((captain_id) => ({ id: "", captain_id, member_id: "", who: "", action: "", created_at: 0 })),
+    members: ownersOf(view.members).map((captain_id) => ({ id: "", captain_id, name: "", role: "", status: "", started_at: 0 })),
+  };
+}
+
 /** The second line of a captain row. `quiet` marks a stand-in for a missing message. */
 export function captainSecondLine(badge: CaptainBadge, last: CaptainLast): { text: string; quiet: boolean } {
   if (badge === "needs you") return { text: "Needs you", quiet: false };

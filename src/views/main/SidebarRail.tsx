@@ -10,6 +10,7 @@ import { useProjectLogo } from "../../components/ProjectMark";
 import { RunningElapsed } from "../../components/RunningElapsed";
 import { Symbol } from "../../components/Symbol";
 import { useTurnActivity } from "../../hooks/useLiveTurns";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { isSameProject, threadOpenPath, type ProjectChatGroup, type SidebarThread } from "../../lib/all-projects";
 import type { CaptainIcon } from "../../lib/captain-profile";
 import { conversationActivityLabel, projectKey } from "../../lib/core";
@@ -34,7 +35,9 @@ type Anchor = { top: number };
 type RailCaptain = CaptainIcon & { badge: string; /** Child captains folded into this one. */ family?: readonly string[] };
 
 /** The collapsed sidebar. Projects get their own marks, and resting on one shows its chats. */
-export function SidebarRail({
+const RailPorts = memo(PortsPill);
+
+export const SidebarRail = memo(function SidebarRail({
   projects,
   threads,
   recent,
@@ -121,13 +124,20 @@ export function SidebarRail({
     const box = node.getBoundingClientRect();
     return { top: box.top };
   };
+  const enterCard = useStableCallback((key: string, node: HTMLElement) => {
+    const at = anchorOf(node);
+    if (cardRef.current?.key === key) hold();
+    // The wait on a neighbour lets the pointer cut across to the open card.
+    else later(cardRef.current ? 110 : 160, () => setCard({ key, ...at }));
+  });
+  const leaveCard = useStableCallback(release);
+  const dropCard = useStableCallback(dismiss);
+  const openCaptain = useStableCallback((captain: RailCaptain) => {
+    dismiss();
+    void openSidebarChat(captain.path, captain.id);
+  });
   const cardHover = (key: string) => ({
-    onMouseEnter: (event: { currentTarget: HTMLElement }) => {
-      const at = anchorOf(event.currentTarget);
-      if (cardRef.current?.key === key) hold();
-      // The wait on a neighbour lets the pointer cut across to the open card.
-      else later(cardRef.current ? 110 : 160, () => setCard({ key, ...at }));
-    },
+    onMouseEnter: (event: { currentTarget: HTMLElement }) => enterCard(key, event.currentTarget),
     onMouseLeave: release,
   });
   const act = (run: () => void) => () => {
@@ -175,6 +185,7 @@ export function SidebarRail({
     if (target) void openSidebarChat(threadOpenPath(target, workspace), target.id);
     else void openProjectFromSidebar(item.path);
   }
+  const pickProject = useStableCallback((item: RailProject, node: HTMLElement) => openProject(item, anchorOf(node)));
 
   const opened = card && card.key !== RECENT ? items.find((item) => item.path === card.key) : undefined;
   const list = opened ? railOrder(opened.threads, runningTurns, unseenFinished) : busy;
@@ -207,28 +218,15 @@ export function SidebarRail({
       <span aria-hidden className="my-2.5 h-px w-6 shrink-0 bg-ink/10" />
 
       <div className="rail-scroll no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto pt-1.5 pb-4">
-        {captains.map((captain) => {
-          const current = (captain.id === activeId || Boolean(captain.family?.includes(activeId))) && !projectSettings;
-          const label = captain.badge ? `${captain.name} · ${captain.badge}` : captain.name;
-          return (
-            <RailSlot key={captain.id} current={current}>
-              <button
-                type="button"
-                aria-label={label}
-                aria-current={current ? "true" : undefined}
-                onClick={act(() => void openSidebarChat(captain.path, captain.id))}
-                {...tip(captain.name, { detail: captain.badge })}
-                onMouseEnter={dismiss}
-                className="relative flex size-8 cursor-pointer rounded-full"
-              >
-                <CaptainAvatar color={captain.color} seed={captain.seed} still={!current && !captain.badge} className="size-8 [image-rendering:pixelated]" />
-                {captain.badge ? (
-                  <span aria-hidden className={`absolute -top-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-sidebar ${captain.badge === "needs you" ? "bg-warn" : captain.badge === "unread" ? "bg-accent" : "animate-pulse bg-ok"}`} />
-                ) : null}
-              </button>
-            </RailSlot>
-          );
-        })}
+        {captains.map((captain) => (
+          <RailCaptainSlot
+            key={captain.id}
+            captain={captain}
+            current={(captain.id === activeId || Boolean(captain.family?.includes(activeId))) && !projectSettings}
+            onOpen={openCaptain}
+            onEnter={dropCard}
+          />
+        ))}
         {captains.length && items.length ? <span aria-hidden className="my-0.5 h-px w-6 shrink-0 bg-ink/10" /> : null}
         {sidebarReady
           ? items.map((item, index) => {
@@ -238,24 +236,18 @@ export function SidebarRail({
               return (
                 <div key={projectKey(item.path)} className="contents">
                   {firstOther ? <span aria-hidden className="my-0.5 h-px w-6 shrink-0 bg-ink/10" /> : null}
-                  <RailSlot current={current}>
-                    <button
-                      type="button"
-                      aria-label={`${item.name}, ${railSummary(item.threads.length, status)}`}
-                      aria-current={current ? "true" : undefined}
-                      {...cardHover(item.path)}
-                      onClick={(event) => openProject(item, anchorOf(event.currentTarget))}
-                      className={`rail-item relative flex size-8 cursor-pointer rounded-[10px] ${current || card?.key === item.path ? "rail-item-on" : ""}`}
-                    >
-                      <Tile path={item.path} group={item.group} remote={item.remote} initials={initialsOf(item)} refresh={refresh} />
-                      {item.group || item.remote ? (
-                        <span aria-hidden className="absolute -right-1 -bottom-1 flex size-[15px] items-center justify-center rounded-full bg-sidebar text-muted">
-                          <Symbol name={item.group ? "rectangle.stack" : "server.rack"} className="size-2.5" />
-                        </span>
-                      ) : null}
-                      <StatusDot status={status} corner />
-                    </button>
-                  </RailSlot>
+                  <RailProjectSlot
+                    item={item}
+                    current={current}
+                    lit={current || card?.key === item.path}
+                    running={status.running}
+                    unseen={status.unseen}
+                    initials={initialsOf(item)}
+                    refresh={refresh}
+                    onEnter={enterCard}
+                    onLeave={leaveCard}
+                    onOpen={pickProject}
+                  />
                 </div>
               );
             })
@@ -264,7 +256,7 @@ export function SidebarRail({
 
       <div className="mb-2 flex shrink-0 flex-col items-center gap-0.5">
         {update ? action("Update available", "arrow.down.to.line", () => onExpand(), { on: true }) : null}
-        <PortsPill variant="rail" />
+        <RailPorts variant="rail" />
         {action("Usage", "chart.xyaxis.line", onUsage, { on: showUsage })}
         {action("Docs", "book", onDocs, { on: showDocs })}
         {action("Settings", "gearshape", onSettings, { keys: "mod+,", on: showSettings })}
@@ -339,7 +331,86 @@ export function SidebarRail({
       )}
     </nav>
   );
-}
+});
+
+const RailCaptainSlot = memo(function RailCaptainSlot({
+  captain,
+  current,
+  onOpen,
+  onEnter,
+}: {
+  captain: RailCaptain;
+  current: boolean;
+  onOpen: (captain: RailCaptain) => void;
+  onEnter: () => void;
+}) {
+  const label = captain.badge ? `${captain.name} · ${captain.badge}` : captain.name;
+  return (
+    <RailSlot current={current}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-current={current ? "true" : undefined}
+        onClick={() => onOpen(captain)}
+        {...tip(captain.name, { detail: captain.badge })}
+        onMouseEnter={onEnter}
+        className="relative flex size-8 cursor-pointer rounded-full"
+      >
+        <CaptainAvatar color={captain.color} seed={captain.seed} still={!current && !captain.badge} className="size-8 [image-rendering:pixelated]" />
+        {captain.badge ? (
+          <span aria-hidden className={`absolute -top-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-sidebar ${captain.badge === "needs you" ? "bg-warn" : captain.badge === "unread" ? "bg-accent" : "animate-pulse bg-ok"}`} />
+        ) : null}
+      </button>
+    </RailSlot>
+  );
+});
+
+const RailProjectSlot = memo(function RailProjectSlot({
+  item,
+  current,
+  lit,
+  running,
+  unseen,
+  initials,
+  refresh,
+  onEnter,
+  onLeave,
+  onOpen,
+}: {
+  item: RailProject;
+  current: boolean;
+  lit: boolean;
+  running: number;
+  unseen: number;
+  initials: string;
+  refresh: number;
+  onEnter: (key: string, node: HTMLElement) => void;
+  onLeave: () => void;
+  onOpen: (item: RailProject, node: HTMLElement) => void;
+}) {
+  const status = { running, unseen };
+  return (
+    <RailSlot current={current}>
+      <button
+        type="button"
+        aria-label={`${item.name}, ${railSummary(item.threads.length, status)}`}
+        aria-current={current ? "true" : undefined}
+        onMouseEnter={(event) => onEnter(item.path, event.currentTarget)}
+        onMouseLeave={onLeave}
+        onClick={(event) => onOpen(item, event.currentTarget)}
+        className={`rail-item relative flex size-8 cursor-pointer rounded-[10px] ${lit ? "rail-item-on" : ""}`}
+      >
+        <Tile path={item.path} group={item.group} remote={item.remote} initials={initials} refresh={refresh} />
+        {item.group || item.remote ? (
+          <span aria-hidden className="absolute -right-1 -bottom-1 flex size-[15px] items-center justify-center rounded-full bg-sidebar text-muted">
+            <Symbol name={item.group ? "rectangle.stack" : "server.rack"} className="size-2.5" />
+          </span>
+        ) : null}
+        <StatusDot status={status} corner />
+      </button>
+    </RailSlot>
+  );
+});
 
 function railWhere(item: RailProject | undefined): string {
   if (!item) return "";

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useMemberRuns } from "../../hooks/useCaptainMember";
 import { memberActivity, QUEUED_STATUS } from "../../lib/captain-member";
@@ -9,7 +9,7 @@ import { cn } from "../../lib/cn";
 import { RunningElapsed } from "../RunningElapsed";
 import { Symbol } from "../Symbol";
 import { focusRing } from "../ui/styles";
-import { Quiet, useFeed } from "./FeedBits";
+import { Quiet, useFeed, useFeedLive } from "./FeedBits";
 import { MemberMark } from "./MemberBits";
 import { ContinuePlan, LiveSteps, PlanBar, StepGlyph } from "./PlanCard";
 
@@ -113,8 +113,8 @@ function usePlacement(scroller: HTMLElement | null, visible: boolean, feedRef: R
 }
 
 /** Progress of the work under way, pinned at the top right outside the feed's scroll. */
-export function ProgressWidget({ feedRef, view, asking }: { feedRef: RefObject<HTMLDivElement | null>; view: PlanView | null; asking: boolean }) {
-  const feed = useFeed();
+export const ProgressWidget = memo(function ProgressWidget({ feedRef, view, asking }: { feedRef: RefObject<HTMLDivElement | null>; view: PlanView | null; asking: boolean }) {
+  const feed = useFeedLive();
   const active = Boolean(view?.moving) || feed.live.length > 0;
   const shown = useLingering(active) || (asking && Boolean(view));
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
@@ -143,10 +143,10 @@ export function ProgressWidget({ feedRef, view, asking }: { feedRef: RefObject<H
     </div>,
     scroller.parentElement,
   );
-}
+});
 
 function Widget({ view, asking, onJump }: { view: PlanView | null; asking: boolean; onJump: (key: string) => void }) {
-  const feed = useFeed();
+  const feed = useFeedLive();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -298,9 +298,10 @@ function Label({ title, detail, tone, hideNarrow = false }: { title: string; det
 
 function useLoose(member: LiveCaptainMember) {
   const feed = useFeed();
+  const now = useFeedLive();
   const queued = member.status === QUEUED_STATUS;
-  const waiting = feed.approvals.some((row) => row.member_id === member.id) || feed.shell?.chatId === member.id;
-  const data = useMemberRuns({ captainId: feed.chatId, home: feed.home, id: member.id, remote: feed.remote, working: !queued, enabled: false, signal: feed.signals.get(member.id) ?? "" });
+  const waiting = now.approvals.some((row) => row.member_id === member.id) || now.shell?.chatId === member.id;
+  const data = useMemberRuns({ captainId: feed.chatId, home: feed.home, id: member.id, remote: feed.remote, working: !queued, enabled: false, signal: now.signals.get(member.id) ?? "" });
   const last = data?.runs[data.runs.length - 1];
   const summary = last && !last.report ? last : null;
   const plan = summary?.plan ?? null;

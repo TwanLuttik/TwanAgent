@@ -7,20 +7,18 @@ import { ChatMarkdown } from "../ChatMarkdown";
 import { Symbol } from "../Symbol";
 import { controlTransition, focusRing } from "../ui/styles";
 import { ChildFace, ChildGlyph, childLabel } from "./ChildBits";
-import { Chevron, FeedError, Panel, Pill, Quiet, useFeed } from "./FeedBits";
+import { Chevron, FeedError, Panel, Pill, Quiet, useOpenCaptain } from "./FeedBits";
 
 /** Matches the width of team cards. */
 export const CHILD_WIDTH = "@container/card max-w-[min(36rem,max(calc(100%-7.5rem),min(100%,26rem)))]";
 
 /** A child captain in its parent's chat. */
 export function ChildCard({ item }: { item: Extract<FeedItem, { kind: "child" }> }) {
-  const feed = useFeed();
-  const { card, board } = useChildCard(item);
+  const { card, members } = useChildCard(item);
   const toggle = useChildToggle(card.record);
   const [expanded, setExpanded] = useState(false);
   const { lead, more } = useMemo(() => reportLead(card.summary), [card.summary]);
-  const open = card.record ? feed.openCaptain?.(card.id, card.name) : undefined;
-  const members = card.record ? board.members.filter((row) => row.captain_id === card.id).length : 0;
+  const open = useOpenCaptain(card.id, card.name, Boolean(card.record));
   const task = item.task || card.record?.settings.job || "";
   const gone = card.status === "deleted";
   const faded = gone || card.status === "closed";

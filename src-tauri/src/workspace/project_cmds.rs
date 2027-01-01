@@ -8,9 +8,9 @@ use tauri::{AppHandle, Manager, State};
 use crate::error::Result;
 use crate::state::AppState;
 use crate::workspace::git::{
-    clean_generated, cleanable_folders, CleanReport, CleanableFolder,
-    project_removal as inner_project_removal, project_storage, remove_project_worktrees, GitTarget,
-    ProjectRemoval,
+    clean_generated, cleanable_folders, forget_cleaned, git_worktrees, measure_project,
+    remove_project_worktrees, CleanReport, CleanableFolder, GitTarget, GitWorktree,
+    ProjectRemoval, ScanMode, ScanQueue, StorageAsk,
 };
 use crate::workspace::off_main;
 use crate::workspace::paths::{expand_folder_path, path_string};
@@ -194,26 +194,110 @@ pub async fn clone_repo(app: AppHandle, url: String, name: Option<String>) -> Re
     .await
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn project_removal(
-    state: State<'_, AppState>,
-    path: String,
-    breakdown: Option<bool>,
-) -> Result<ProjectRemoval> {
-    let data_dir = state.data_dir.clone();
+/// Everything the storage page shows for one project, from a single walk.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProjectStorageScan {
+    /// Sizes with the split between repo files and app data.
+    pub size: ProjectRemoval,
+    pub cleanable: Vec<CleanableFolder>,
+    /// `git worktree list` for the project.
+    pub branches: Vec<GitWorktree>,
+    /// `None` when the chats could not be read.
+    pub chats: Option<u32>,
+    /// Unix milliseconds when the scan began.
+    pub measured_at: u64,
+}
+
+fn storage_scans() -> &'static ScanQueue<ProjectStorageScan> {
+    static SCANS: std::sync::OnceLock<ScanQueue<ProjectStorageScan>> = std::sync::OnceLock::new();
+    SCANS.get_or_init(ScanQueue::default)
+}
+
+fn scan_key(root: &Path) -> String {
+    path_string(root).to_lowercase()
+}
+
+fn scan_storage(state: &AppState, path: &str, mode: ScanMode) -> Result<ProjectStorageScan> {
+    let root = expand_folder_path(path)?;
+    // A home folder or whole disk is only walked when the user looks at it.
+    if mode == ScanMode::Background && crate::workspace::git::too_broad(&root) {
+        return Err(crate::error::Error::Other(
+            "this folder is too broad to measure in the background".into(),
+        ));
+    }
     let roots = [
         state.projects_root.clone(),
         state.legacy_projects_root.clone(),
     ];
-    off_main(move || {
-        let root = expand_folder_path(&path)?;
-        let target = GitTarget::local_in(&root, &[roots[0].clone(), roots[1].clone()], &data_dir)?;
-        let app_roots = [roots[0].as_path(), roots[1].as_path()];
-        Ok(if breakdown == Some(true) {
-            project_storage(&path, &target, &data_dir, &app_roots)
-        } else {
-            inner_project_removal(&target, &data_dir, &app_roots)
+    let data_dir = &state.data_dir;
+    let target = GitTarget::local_in(&root, &roots, data_dir)?;
+    storage_scans().run(&scan_key(&root), mode, |control| {
+        let measured_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        // A project that cannot be cleaned still has a size.
+        let others = cleanable_project(state, path).ok().flatten().map(|(_, o)| o);
+        let ask = StorageAsk {
+            saved: path,
+            clean: others.as_deref(),
+        };
+        let found = measure_project(
+            &target,
+            Some(ask),
+            data_dir,
+            &[roots[0].as_path(), roots[1].as_path()],
+            control,
+        )?;
+        Ok(ProjectStorageScan {
+            size: found.size,
+            cleanable: found.cleanable,
+            branches: found.branches,
+            chats: None,
+            measured_at,
         })
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn project_removal(
+    app: AppHandle,
+    path: String,
+    breakdown: Option<bool>,
+) -> Result<ProjectRemoval> {
+    crate::state::run_with_state(app, move |state| {
+        let mut size = scan_storage(state, &path, ScanMode::Auto)?.size;
+        if breakdown != Some(true) {
+            size.breakdown = None;
+        }
+        Ok(size)
+    })
+    .await
+}
+
+/// Sizes, generated folders, branches, and chat count of one project.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn scan_project_storage(
+    app: AppHandle,
+    path: String,
+    mode: Option<ScanMode>,
+) -> Result<ProjectStorageScan> {
+    crate::state::run_with_state(app, move |state| {
+        let mut scan = scan_storage(state, &path, mode.unwrap_or_default())?;
+        scan.chats = crate::workspace::conv::count_conversations(state, &path).ok();
+        Ok(scan)
+    })
+    .await
+}
+
+/// Stop the storage scan of one project, or every scan when no path is given.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cancel_storage_scan(path: Option<String>) -> Result<u32> {
+    off_main(move || {
+        let key = match path {
+            Some(path) => Some(scan_key(&expand_folder_path(&path)?)),
+            None => None,
+        };
+        Ok(storage_scans().cancel(key.as_deref()) as u32)
     })
     .await
 }
@@ -287,7 +371,22 @@ pub async fn clean_project(
     folders: Vec<String>,
 ) -> Result<CleanReport> {
     crate::state::run_with_state(app, move |state| match cleanable_project(state, &path)? {
-        Some((target, others)) => clean_generated(&target, &others, &folders),
+        Some((target, others)) => {
+            let key = scan_key(&target.root);
+            storage_scans().cancel(Some(&key));
+            let report = clean_generated(&target, &others, &folders)?;
+            // A scan that began meanwhile may hold sizes from before the cleanup.
+            storage_scans().cancel(Some(&key));
+            let mut checkouts = vec![target.root.clone()];
+            checkouts.extend(
+                git_worktrees(&target)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|row| std::path::PathBuf::from(row.path)),
+            );
+            forget_cleaned(&state.data_dir, &checkouts, &report);
+            Ok(report)
+        }
         None => Err(crate::error::Error::Other(
             "this project has nothing to clean".into(),
         )),

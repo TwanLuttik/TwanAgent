@@ -38,7 +38,7 @@ const NONE = new Set<never>();
 
 /** Local projects in their groups, with what each takes and can free, then cloud projects per machine. */
 export function StorageInventory() {
-  const { local, cloud, measuredAt, measuring, refresh } = useStorageInventory();
+  const { local, cloud, measuredAt, measuring, scanning, refresh, refreshOne, cancel, now } = useStorageInventory();
   const cleaner = useStorageCleaner();
   const { allProjectGroups, runningTurns, sidebarReady } = useSidebar();
   const groups = useProjectGroups();
@@ -97,7 +97,7 @@ export function StorageInventory() {
   const treeCount = lists.local.reduce((sum, row) => sum + (row.storage?.worktrees.length ?? 0), 0);
   const counts = [countLabel(projectCount, "project"), countLabel(totals.chats, "chat"), countLabel(treeCount, "worktree")].join(" · ");
   const searching = query.trim().length > 0;
-  const age = measuring ? "" : measuredLabel(measuredAt);
+  const age = measuring ? "" : measuredLabel(measuredAt, now);
   const loading = local == null;
 
   function pick(keys: readonly string[]) {
@@ -121,6 +121,7 @@ export function StorageInventory() {
 
   const line = (item: StorageItem) => {
     const keys = pickable(item.shown ?? [item.row], skip);
+    const rows = (item.members ?? [item.row]).filter((row) => !row.missing);
     return (
       <StorageLine
         key={item.row.path}
@@ -131,7 +132,9 @@ export function StorageInventory() {
         state={pickState(keys, picked)}
         pickable={keys.length > 0}
         locked={cleaning}
-        measuring={measuring}
+        measuring={rows.some((row) => scanning.has(projectKey(row.path)))}
+        now={now}
+        onRefresh={() => rows.forEach((row) => refreshOne(row.path, row.name))}
         onToggle={() => pick(keys)}
       />
     );
@@ -202,9 +205,20 @@ export function StorageInventory() {
                 lists.local.length ? (
                   <div className="flex items-center gap-3">
                     {age ? <span className="text-[12px] text-muted tabular-nums">{age}</span> : null}
-                    <Button size="sm" disabled={measuring || cleaning} onClick={refresh}>
-                      {measuring ? "Refreshing…" : "Refresh"}
-                    </Button>
+                    {measuring ? (
+                      <>
+                        <span className="text-[12px] text-muted tabular-nums">
+                          {scanning.size ? `Measuring, ${scanning.size} left…` : "Measuring…"}
+                        </span>
+                        <Button size="sm" onClick={cancel}>
+                          Stop
+                        </Button>
+                      </>
+                    ) : (
+                      <Button size="sm" disabled={cleaning} onClick={refresh}>
+                        Refresh
+                      </Button>
+                    )}
                   </div>
                 ) : undefined
               }

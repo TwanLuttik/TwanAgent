@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { memo, useState } from "react";
 import { useMemberRuns } from "../../hooks/useCaptainMember";
 import type { Plan, PlanStep } from "../../lib/captain-cards";
 import { memberActivity } from "../../lib/captain-member";
@@ -8,10 +8,7 @@ import { cn } from "../../lib/cn";
 import { Symbol } from "../Symbol";
 import { Spinner } from "../ui/spinner";
 import { controlTransition, focusRing } from "../ui/styles";
-import { Panel, Quiet, useFeed, useLatch } from "./FeedBits";
-
-/** Plans in this feed, read against their members. */
-export const PlanCtx = createContext<ReadonlyMap<string, PlanView>>(new Map());
+import { Panel, Quiet, useFeed, useFeedLive, useLatch } from "./FeedBits";
 
 const BAR: Record<StepState, string> = {
   done: "bg-ok",
@@ -52,16 +49,16 @@ const GLYPH: Record<Exclude<StepState, "working" | "checking">, [string, string]
 
 const NOTE_TONE: Partial<Record<StepState, string>> = { waiting: "text-warn", failed: "text-err" };
 
-export function StepGlyph({ state, className = "size-3.5" }: { state: StepState; className?: string }) {
+export const StepGlyph = memo(function StepGlyph({ state, className = "size-3.5" }: { state: StepState; className?: string }) {
   if (state === "working" || state === "checking") return <Spinner className={cn(className, "text-accent")} />;
   const [icon, tone] = GLYPH[state];
   return <Symbol name={icon} className={cn(className, tone)} />;
-}
+});
 
 const plainState = (step: PlanStep, moving: boolean): StepState => (step.status === "active" ? (moving ? "working" : "paused") : step.status);
 
 /** `mini` is a short bar that sits beside a title. */
-export function PlanBar({ plan, mini = false, view }: { plan: Plan; mini?: boolean; view?: PlanView }) {
+export const PlanBar = memo(function PlanBar({ plan, mini = false, view }: { plan: Plan; mini?: boolean; view?: PlanView }) {
   // Too many gaps would leave no bar.
   const joined = mini && plan.steps.length > 8;
   return (
@@ -71,15 +68,16 @@ export function PlanBar({ plan, mini = false, view }: { plan: Plan; mini?: boole
       ))}
     </span>
   );
-}
+});
 
 /** What the member on this step is doing, and how far along its own checklist is. */
 export function useStepWork(row: StepView) {
   const feed = useFeed();
+  const now = useFeedLive();
   const id = row.run?.id ?? "";
-  const live = feed.live.find((m) => m.id === id);
+  const live = now.live.find((m) => m.id === id);
   const on = row.state === "working" && Boolean(live);
-  const data = useMemberRuns({ captainId: feed.chatId, home: feed.home, id, remote: feed.remote, working: on, enabled: false, signal: feed.signals.get(id) ?? "" });
+  const data = useMemberRuns({ captainId: feed.chatId, home: feed.home, id, remote: feed.remote, working: on, enabled: false, signal: now.signals.get(id) ?? "" });
   if (!on || !row.run) return null;
   const summary = data ? summaryFor(row.run, data.runs) : null;
   const plan = summary?.plan ?? null;
@@ -141,18 +139,19 @@ function Steps({ rows, large = false, onMember }: { rows: Row[]; large?: boolean
 }
 
 /** A member's own checklist. */
-export function PlanSteps({ plan, moving, compact = false }: { plan: Plan; moving: boolean; compact?: boolean }) {
+export const PlanSteps = memo(function PlanSteps({ plan, moving, compact = false }: { plan: Plan; moving: boolean; compact?: boolean }) {
   return <Steps large={!compact} rows={plan.steps.map((step) => ({ text: step.text, member: step.member, state: plainState(step, moving) }))} />;
-}
+});
 
 /** The captain's plan, with each step's real state. */
 export function LiveSteps({ view, onLeave }: { view: PlanView; onLeave?: () => void }) {
   const feed = useFeed();
+  const { memberNamed } = useFeedLive();
   return (
     <Steps
       rows={view.steps.map((row) => ({ text: row.step.text, member: row.step.member, state: row.state, view: row }))}
       onMember={(row) => {
-        const id = row.view?.run?.id || feed.memberNamed(row.member);
+        const id = row.view?.run?.id || memberNamed(row.member);
         return id
           ? () => {
               onLeave?.();
@@ -184,11 +183,8 @@ export function ContinuePlan({ view, onLeave }: { view: PlanView; onLeave?: () =
   );
 }
 
-export const CurrentPlanCtx = createContext("");
-
-export function PlanCard({ id, plan }: { id: string; plan: Plan }) {
-  const view = useContext(PlanCtx).get(id);
-  const current = useContext(CurrentPlanCtx) === id;
+/** `view` is the plan read against its members. */
+export function PlanCard({ plan, view, current }: { plan: Plan; view?: PlanView; current: boolean }) {
   const [toggled, setToggled] = useState<boolean | null>(null);
   const open = toggled ?? (current && !plan.finished);
   return (

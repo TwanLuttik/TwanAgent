@@ -180,7 +180,7 @@ function Figure({ label, value, hint }: { label: string; value: React.ReactNode;
   );
 }
 
-function Stat(props: { label: string; value: React.ReactNode; hint: string }) {
+export function Stat(props: { label: string; value: React.ReactNode; hint: string }) {
   return (
     <div className={cell}>
       <Figure {...props} />

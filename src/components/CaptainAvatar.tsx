@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useRef } from "react";
 import {
   CAPTAIN_AVATAR_FRAME_MS,
   CAPTAIN_AVATAR_FRAMES,
@@ -49,7 +49,7 @@ function inks(color: CaptainAvatarColor): Uint8ClampedArray {
 }
 
 /** The captain's mark: a glistening dithered sphere. */
-export function CaptainAvatar({
+export const CaptainAvatar = memo(function CaptainAvatar({
   still = false,
   seed = 0,
   color = "blue",
@@ -89,4 +89,4 @@ export function CaptainAvatar({
     return play(paint);
   }, [still, seed, color]);
   return <canvas ref={ref} width={SIZE} height={SIZE} aria-hidden className={className} />;
-}
+});

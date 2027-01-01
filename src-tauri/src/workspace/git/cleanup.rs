@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::worktree::generated_size;
-use super::{git_worktrees, local_git, GitTarget, OUTPUT_LIMIT};
+use super::sizes::generated_size;
+use super::{git_worktrees, local_git, GitTarget, GitWorktree, OUTPUT_LIMIT};
 use crate::error::{Error, Result};
 use crate::paths::{is_under, same_dir};
 use crate::workspace::paths::{home_dir, path_string};
@@ -158,11 +158,70 @@ fn real(path: &Path) -> PathBuf {
 }
 
 /// A home folder or a disk root holds far more than one project.
-fn too_broad(root: &Path) -> bool {
+pub fn too_broad(root: &Path) -> bool {
     if root.parent().is_none() {
         return true;
     }
     home_dir().is_some_and(|home| is_under(&real(&home), root))
+}
+
+/// Where generated folders are looked for: one checkout and the folders inside it left alone.
+#[derive(Debug, Clone)]
+pub(super) struct Scope {
+    /// Canonical checkout root.
+    pub root: PathBuf,
+    pub worktree: Option<String>,
+    skip: Vec<PathBuf>,
+}
+
+impl Scope {
+    /// Changes whenever the folders this scope covers change.
+    pub fn signature(&self) -> String {
+        let mut skip: Vec<String> = self.skip.iter().map(|p| path_string(p)).collect();
+        skip.sort();
+        format!("{}|{}", path_string(&self.root), skip.join("|"))
+    }
+}
+
+/// The project folder and, when it is a main checkout, its linked worktrees.
+/// `listed` is `git worktree list` for the project.
+pub(super) fn scopes(root: &Path, listed: &[GitWorktree], others: &[PathBuf]) -> Vec<Scope> {
+    let root = real(root);
+    if too_broad(&root) {
+        return Vec::new();
+    }
+    let listed = if in_repo(&root) { listed } else { &[] };
+    // A project that is one folder of a larger repo only cleans that folder.
+    let is_main = listed
+        .iter()
+        .any(|row| row.main && !row.bare && same_dir(&real(Path::new(&row.path)), &root));
+    let linked: Vec<(PathBuf, String)> = listed
+        .iter()
+        .filter(|row| is_main && !row.main && !row.bare)
+        .filter_map(|row| Some((fs::canonicalize(&row.path).ok()?, row.path.clone())))
+        .filter(|(path, _)| path.is_dir() && !too_broad(path))
+        .collect();
+
+    let mut checkouts: Vec<(PathBuf, Option<String>)> = vec![(root.clone(), None)];
+    checkouts.extend(linked.into_iter().map(|(path, shown)| (path, Some(shown))));
+    let mut guarded: Vec<PathBuf> = checkouts.iter().map(|(path, _)| path.clone()).collect();
+    guarded.extend(others.iter().map(|path| real(path)));
+
+    checkouts
+        .into_iter()
+        .map(|(checkout, worktree)| {
+            let skip = guarded
+                .iter()
+                .filter(|path| !same_dir(path, &checkout) && is_under(path, &checkout))
+                .cloned()
+                .collect();
+            Scope {
+                root: checkout,
+                worktree,
+                skip,
+            }
+        })
+        .collect()
 }
 
 fn find(target: &GitTarget, others: &[PathBuf]) -> Result<Vec<Found>> {
@@ -180,41 +239,16 @@ fn find(target: &GitTarget, others: &[PathBuf]) -> Result<Vec<Found>> {
     } else {
         Vec::new()
     };
-    // A project that is one folder of a larger repo only cleans that folder.
-    let is_main = listed
-        .iter()
-        .any(|row| row.main && !row.bare && same_dir(&real(Path::new(&row.path)), &root));
-    let linked: Vec<(PathBuf, String)> = listed
-        .iter()
-        .filter(|row| is_main && !row.main && !row.bare)
-        .filter_map(|row| Some((fs::canonicalize(&row.path).ok()?, row.path.clone())))
-        .filter(|(path, _)| path.is_dir() && !too_broad(path))
-        .collect();
-
-    let mut checkouts: Vec<(PathBuf, Option<String>)> = vec![(root.clone(), None)];
-    checkouts.extend(linked.into_iter().map(|(path, shown)| (path, Some(shown))));
-    let mut guarded: Vec<PathBuf> = checkouts.iter().map(|(path, _)| path.clone()).collect();
-    guarded.extend(others.iter().map(|path| real(path)));
-
     let mut out = Vec::new();
-    for (checkout, worktree) in &checkouts {
-        let skip: Vec<&Path> = guarded
-            .iter()
-            .map(PathBuf::as_path)
-            .filter(|path| !same_dir(path, checkout) && is_under(path, checkout))
-            .collect();
-        let mut walk = Walk {
-            skip,
-            device: device(checkout),
-            found: Vec::new(),
-        };
-        let repo = in_repo(checkout).then(|| checkout.clone());
-        walk.visit(checkout, "", repo.as_ref().map(|r| (r.as_path(), "")), 0);
-        out.extend(vet(walk.found).into_iter().map(|c| Found {
+    for scope in scopes(&root, &listed, others) {
+        let mut walk = Finder::new(&scope);
+        let at = walk.start();
+        walk.visit(&scope.root, &at);
+        out.extend(walk.vetted().into_iter().map(|(_, c)| Found {
             path: c.path,
             rel: c.rel,
             kind: c.kind,
-            worktree: worktree.clone(),
+            worktree: scope.worktree.clone(),
         }));
     }
     Ok(out)
@@ -246,14 +280,154 @@ fn join_rel(base: &str, name: &str) -> String {
     }
 }
 
-struct Walk<'a> {
-    skip: Vec<&'a Path>,
+/// Where a walk stands inside a scope.
+#[derive(Clone)]
+pub(super) struct At {
+    rel: String,
+    repo: Option<(PathBuf, String)>,
+    depth: usize,
+}
+
+/// What to do with one child folder.
+pub(super) struct Step {
+    /// Index of the candidate this folder is.
+    pub candidate: Option<usize>,
+    /// Set when the search goes on inside it.
+    pub inside: Option<At>,
+}
+
+/// A generated folder git agreed to. `rel` is relative to the scope root.
+pub(super) struct Vetted {
+    pub path: PathBuf,
+    pub rel: String,
+    pub kind: &'static str,
+}
+
+/// Collects candidates from folders some walk has read. Cleaning and sizing share these rules.
+pub(super) struct Finder {
+    root: PathBuf,
+    skip: Vec<PathBuf>,
     device: Option<u64>,
     found: Vec<Candidate>,
 }
 
-impl Walk<'_> {
-    fn visit(&mut self, dir: &Path, rel: &str, repo: Option<(&Path, &str)>, depth: usize) {
+impl Finder {
+    pub fn new(scope: &Scope) -> Self {
+        Self {
+            root: scope.root.clone(),
+            skip: scope.skip.clone(),
+            device: device(&scope.root),
+            found: Vec::new(),
+        }
+    }
+
+    pub fn start(&self) -> At {
+        At {
+            rel: String::new(),
+            repo: in_repo(&self.root).then(|| (self.root.clone(), String::new())),
+            depth: 0,
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Judge the child folder `name` of `dir`. `files` are the files beside it.
+    /// `meta` is the child's own metadata when the caller already has it.
+    pub fn step(
+        &mut self,
+        dir: &Path,
+        at: &At,
+        name: &str,
+        files: &HashSet<String>,
+        meta: Option<&fs::Metadata>,
+    ) -> Step {
+        let none = Step {
+            candidate: None,
+            inside: None,
+        };
+        let path = dir.join(name);
+        if self.skip.iter().any(|skip| same_dir(skip, &path)) {
+            return none;
+        }
+        let here = match meta {
+            Some(meta) => meta_device(meta),
+            None => device(&path),
+        };
+        if self.device.is_some() && here != self.device {
+            return none;
+        }
+        let child_rel = join_rel(&at.rel, name);
+        let own_repo = fs::symlink_metadata(path.join(".git")).is_ok();
+        let child_repo = at
+            .repo
+            .as_ref()
+            .map(|(base, rel)| (base.clone(), join_rel(rel, name)));
+        let mut candidate = None;
+        if !own_repo {
+            if let Some((kind, need)) = classify(name, &path, files) {
+                if self.skip.iter().any(|skip| is_under(skip, &path)) {
+                    return none;
+                }
+                candidate = Some(self.found.len());
+                self.found.push(Candidate {
+                    path: path.clone(),
+                    rel: child_rel.clone(),
+                    kind,
+                    need,
+                    repo: child_repo.clone(),
+                });
+                if need == Need::Untracked {
+                    return Step {
+                        candidate,
+                        inside: None,
+                    };
+                }
+                // A generic folder git keeps may hold packages of its own.
+            }
+        }
+        if at.depth + 1 >= MAX_DEPTH
+            || name.starts_with('.')
+            || KEEP_OUT.contains(&name.to_ascii_lowercase().as_str())
+        {
+            return Step {
+                candidate,
+                inside: None,
+            };
+        }
+        Step {
+            candidate,
+            inside: Some(At {
+                rel: child_rel,
+                repo: if own_repo {
+                    Some((path, String::new()))
+                } else {
+                    child_repo
+                },
+                depth: at.depth + 1,
+            }),
+        }
+    }
+
+    /// Accepted candidates with their index. Candidates must arrive parent first, in walk order.
+    pub fn vetted(self) -> Vec<(usize, Vetted)> {
+        vet(self.found)
+            .into_iter()
+            .map(|(index, c)| {
+                (
+                    index,
+                    Vetted {
+                        path: c.path,
+                        rel: c.rel,
+                        kind: c.kind,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn visit(&mut self, dir: &Path, at: &At) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
@@ -275,49 +449,23 @@ impl Walk<'_> {
         }
         dirs.sort();
         for name in dirs {
-            let path = dir.join(&name);
-            if self.skip.iter().any(|skip| same_dir(skip, &path)) {
-                continue;
-            }
-            if self.device.is_some() && device(&path) != self.device {
-                continue;
-            }
-            let child_rel = join_rel(rel, &name);
-            let own_repo = fs::symlink_metadata(path.join(".git")).is_ok();
-            let child_repo = repo.map(|(base, at)| (base, join_rel(at, &name)));
-            if !own_repo {
-                if let Some((kind, need)) = classify(&name, &path, &files) {
-                    if self.skip.iter().any(|skip| is_under(skip, &path)) {
-                        continue;
-                    }
-                    self.found.push(Candidate {
-                        path: path.clone(),
-                        rel: child_rel.clone(),
-                        kind,
-                        need,
-                        repo: child_repo
-                            .as_ref()
-                            .map(|(base, at)| (base.to_path_buf(), at.clone())),
-                    });
-                    if need == Need::Untracked {
-                        continue;
-                    }
-                    // A generic folder git keeps may hold packages of its own.
-                }
-            }
-            if depth + 1 >= MAX_DEPTH
-                || name.starts_with('.')
-                || KEEP_OUT.contains(&name.to_ascii_lowercase().as_str())
-            {
-                continue;
-            }
-            if own_repo {
-                self.visit(&path, &child_rel, Some((&path, "")), depth + 1);
-            } else {
-                let next = child_repo.as_ref().map(|(base, at)| (*base, at.as_str()));
-                self.visit(&path, &child_rel, next, depth + 1);
+            if let Some(next) = self.step(dir, at, &name, &files, None).inside {
+                self.visit(&dir.join(&name), &next);
             }
         }
+    }
+}
+
+fn meta_device(meta: &fs::Metadata) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(meta.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
     }
 }
 
@@ -420,7 +568,7 @@ fn classify(name: &str, dir: &Path, files: &HashSet<String>) -> Option<(&'static
 }
 
 /// Drop what git tracks, what needs to be ignored and is not, and anything inside a kept folder.
-fn vet(found: Vec<Candidate>) -> Vec<Candidate> {
+fn vet(found: Vec<Candidate>) -> Vec<(usize, Candidate)> {
     let mut by_repo: HashMap<PathBuf, Vec<usize>> = HashMap::new();
     let mut keep: Vec<bool> = found.iter().map(|c| c.need == Need::Untracked).collect();
     for (index, c) in found.iter().enumerate() {
@@ -458,10 +606,10 @@ fn vet(found: Vec<Candidate>) -> Vec<Candidate> {
         }
     }
     // Parents come before their children in the walk.
-    let mut out: Vec<Candidate> = Vec::new();
-    for (c, keep) in found.into_iter().zip(keep) {
-        if keep && !out.last().is_some_and(|last| c.path.starts_with(&last.path)) {
-            out.push(c);
+    let mut out: Vec<(usize, Candidate)> = Vec::new();
+    for (index, (c, keep)) in found.into_iter().zip(keep).enumerate() {
+        if keep && !out.last().is_some_and(|(_, last)| c.path.starts_with(&last.path)) {
+            out.push((index, c));
         }
     }
     out

@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useCaptainMember } from "../../hooks/useCaptainMember";
+import { useShared } from "../../hooks/useCaptainSelect";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { shareList } from "../../lib/captain-share";
+import { keepSame } from "../../lib/keep-same";
 import { isSameProject } from "../../lib/all-projects";
 import { pendingAsk, teammateRole, type ChannelItem, type TeamMember, type TeamMemberStatus } from "../../lib/captain";
 import {
@@ -59,7 +63,7 @@ const PILL: Record<TeamMemberStatus, string> = {
 };
 
 /** One team member: what they are doing, what they were asked, and what they touched. */
-export function CaptainMemberPage({
+export const CaptainMemberPage = memo(function CaptainMemberPage({
   member,
   team,
   captainId,
@@ -94,7 +98,7 @@ export function CaptainMemberPage({
   const { models, workspace, paneCollapsed, shellWaits, send, answerShell, openWorkspaceFile, setEditor, blurBrowser, closeOverlays } =
     useMainSlice(FIELDS, ACTIONS);
   const captain = useCaptainProfile(captainId, captainTitle, home).name.trim() || "Captain";
-  const mine = useMemo(() => memberPosts(posts, member.id), [posts, member.id]);
+  const mine = useShared(useMemo(() => memberPosts(posts, member.id), [posts, member.id]));
   const shell = (shellWaits ?? []).find((wait) => wait.chatId === member.id);
   const running = Boolean(live) || member.status === "working";
   const { load, retry } = useCaptainMember({
@@ -107,7 +111,7 @@ export function CaptainMemberPage({
     signal: `${member.status}|${member.updatedAt}|${mine.length}|${live?.status ?? ""}`,
   });
   const data = load.phase === "ready" ? load.data : null;
-  const work = useMemo(() => (data ? memberWork(data.messages, home) : null), [data, home]);
+  const work = useShared(useMemo(() => (data ? memberWork(data.messages, home) : null), [data, home]), shareWork);
   const assigned = useMemo(
     () => (work?.task && (member.role || data?.instructions) ? null : memberAssignment(messages, member, team, work?.task ?? "")),
     [messages, member, team, work?.task, data?.instructions],
@@ -116,11 +120,11 @@ export function CaptainMemberPage({
   const task = work?.task || assigned?.task || "";
 
   const waiting = approvals.length > 0 || Boolean(shell);
-  const report = running && live ? null : load.phase === "loading" ? null : memberReport(work?.report ?? null, mine);
+  const report = useShared(running && live ? null : load.phase === "loading" ? null : memberReport(work?.report ?? null, mine));
   const status: TeamMemberStatus = waiting ? "needs you" : shownStatus(member.status, Boolean(live), report);
   const working = status === "working" || (status === "needs you" && (Boolean(live) || waiting));
 
-  const plan = useMemo(() => (data ? shownCards(data.messages).plan : null), [data]);
+  const plan = useShared(useMemo(() => (data ? shownCards(data.messages).plan : null), [data]));
   const queued = live?.status === QUEUED_STATUS;
   // A continued member's clock starts with its latest stretch.
   const restarted = [...mine].reverse().find((post) => /^working\.?$/i.test(post.text))?.at;
@@ -164,11 +168,11 @@ export function CaptainMemberPage({
     if (loaded) hadReport.current = hasReport;
     measure();
   }, [stepMark, working, shownTab, hasReport, loaded, measure]);
-  const pickTab = (next: Tab) => {
+  const pickTab = useCallback((next: Tab) => {
     setTab(next);
     follow.current = false;
     if (scroller.current) scroller.current.scrollTop = 0;
-  };
+  }, []);
 
   const canOpen = Boolean(workspace) && isSameProject(workspace, home);
   const openFile = useCallback((path: string) => openWorkspaceFile(path, "preview"), [openWorkspaceFile]);
@@ -176,21 +180,28 @@ export function CaptainMemberPage({
     setActionError("");
     task().catch((error: unknown) => setActionError(captainError(error)));
   };
-  const sendToCaptain = (text: string) => {
+  const sendToCaptain = useStableCallback((text: string) => {
     closeOverlays();
     blurBrowser();
     setEditor((prev: Parameters<typeof selectChatTab>[0]) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
     void send(captainId, text);
-  };
+  });
+  const memberId = member.id;
+  const sendDirect = useCallback((text: string) => messageCaptainMember(captainId, memberId, text, home), [captainId, memberId, home]);
+  const stopMember = useCallback(() => stopCaptain(captainId, memberId, home), [captainId, memberId, home]);
+  const decisions = useMemo(() => memberDecisions(mine), [mine]);
   const asked = useMemo(() => Boolean(pendingAsk(messages)), [messages]);
 
   const activity = memberActivity(live?.status ?? "", work);
-  const badge = (n: number) => (n ? <span className="text-[11px] text-muted tabular-nums">{n}</span> : undefined);
-  const tabs: { id: Tab; label: string; badge?: ReactNode }[] = [
-    { id: "activity", label: "Activity" },
-    { id: "task", label: "Task" },
-    ...(fileCount ? [{ id: "files" as const, label: "Files", badge: badge(fileCount) }] : []),
-  ];
+  const tabs = useMemo<{ id: Tab; label: string; badge?: ReactNode }[]>(
+    () => [
+      { id: "activity", label: "Activity" },
+      { id: "task", label: "Task" },
+      ...(fileCount ? [{ id: "files" as const, label: "Files", badge: <span className="text-[11px] text-muted tabular-nums">{fileCount}</span> }] : []),
+    ],
+    [fileCount],
+  );
+  const followOptions = useShared((direct ? directFollowUps : followUps)({ name: member.name, role: role.id }, status, report));
   const started = stampLabel(startedIso);
 
   return (
@@ -229,7 +240,7 @@ export function CaptainMemberPage({
                   ) : null}
                 </p>
               </div>
-              {live ? <StopButton name={member.name} onStop={() => stopCaptain(captainId, member.id, home)} onError={setActionError} /> : null}
+              {live ? <StopButton name={member.name} onStop={stopMember} onError={setActionError} /> : null}
             </div>
             {approvals.map((row) => (
               <Approval key={row.id} what={row.action} onAnswer={(allow) => answer(() => answerCaptainApproval(row, allow))} />
@@ -322,7 +333,7 @@ export function CaptainMemberPage({
               ) : !report ? (
                 <p className="m-0 py-6 text-center text-[13px] text-muted">No activity recorded yet.</p>
               ) : null}
-              <Decisions rows={memberDecisions(mine)} />
+              <Decisions rows={decisions} />
             </div>
           )}
         </div>
@@ -347,15 +358,27 @@ export function CaptainMemberPage({
           id={member.id}
           name={member.name}
           captain={captain}
-          options={(direct ? directFollowUps : followUps)({ name: member.name, role: role.id }, status, report)}
+          options={followOptions}
           blocked={asked}
           working={working}
           onSend={sendToCaptain}
-          onDirect={direct && data ? (text) => messageCaptainMember(captainId, member.id, text, home) : undefined}
+          onDirect={direct && data ? sendDirect : undefined}
         />
       ) : null}
     </div>
   );
+});
+
+type Work = ReturnType<typeof memberWork> | null;
+
+/** A new save keeps the steps it left alone. */
+function shareWork(prev: Work, next: Work): Work {
+  if (!prev || !next) return next;
+  const steps = shareList(prev.steps, next.steps);
+  const changed = shareList(prev.changed, next.changed);
+  const read = shareList(prev.read, next.read);
+  const merged = { ...next, steps, changed, read };
+  return steps === prev.steps && changed === prev.changed && read === prev.read ? keepSame(prev, merged) : merged;
 }
 
 const workingLabel = (label: string) => <span className="channel-working">{label}</span>;
@@ -369,7 +392,7 @@ function Fact({ lead, children }: { lead: boolean; children: ReactNode }) {
   );
 }
 
-function MemberSwitch({ member, team, onPick }: { member: TeamMember; team: TeamMember[]; onPick: (id: string) => void }) {
+const MemberSwitch = memo(function MemberSwitch({ member, team, onPick }: { member: TeamMember; team: TeamMember[]; onPick: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setOpen(false), []);
@@ -413,10 +436,10 @@ function MemberSwitch({ member, team, onPick }: { member: TeamMember; team: Team
       </PopMenu>
     </h2>
   );
-}
+});
 
 /** Stopping throws the work away, so the first click only asks. */
-function StopButton({ name, onStop, onError }: { name: string; onStop: () => Promise<void>; onError: (text: string) => void }) {
+const StopButton = memo(function StopButton({ name, onStop, onError }: { name: string; onStop: () => Promise<void>; onError: (text: string) => void }) {
   const [phase, setPhase] = useState<"idle" | "confirm" | "stopping">("idle");
   useEffect(() => {
     if (phase === "idle") return;
@@ -458,7 +481,7 @@ function StopButton({ name, onStop, onError }: { name: string; onStop: () => Pro
       {phase === "confirm" ? "Confirm" : phase === "stopping" ? "Stopping…" : "Stop"}
     </button>
   );
-}
+});
 
 function Approval({ what, onAnswer }: { what: string; onAnswer: (allow: boolean) => void }) {
   return (

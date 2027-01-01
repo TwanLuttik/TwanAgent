@@ -6,9 +6,11 @@
 
 pub mod capabilities;
 pub mod captain;
+pub mod captain_analytics;
 mod captain_cards;
 mod captain_context;
 pub mod captain_db;
+mod captain_events;
 mod captain_plan;
 pub mod captain_routines;
 pub mod captain_runtime;

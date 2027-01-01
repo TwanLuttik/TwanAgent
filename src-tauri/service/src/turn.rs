@@ -711,6 +711,7 @@ pub fn run_live_turn_driven(
             if !notes.is_empty() {
                 conversation.messages.extend(notes);
                 if let Some(row) = relevel {
+                    scope.relevel(&conversation);
                     asides.push(conversation.messages.len(), &compaction, row);
                 }
                 service.save_conversation(&conversation)?;

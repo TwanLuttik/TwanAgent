@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCaptainApprovals, useCaptainLive, useCaptainRow, useShared } from "../hooks/useCaptainSelect";
+import { shareRows } from "../lib/captain-share";
 import { ListSkeleton } from "./Skeleton";
 import {
   captainMemberPick,
@@ -14,14 +16,16 @@ import { tip } from "../lib/tooltip";
 import { CaptainMemberPage } from "./captain/CaptainMemberPage";
 import { MemberIcon, MemberMark } from "./captain/MemberBits";
 import { Symbol } from "./Symbol";
-import { useCaptains } from "./CaptainWatcher";
 import { Failure, MemoryPanel, RoutinesPanel, useCaptainDetail } from "./CaptainSettingsPanels";
 import { Segmented } from "./ui";
 import { isGlobalCaptainHome, loadCaptainProfiles, type CaptainProfile } from "../lib/captain-profile";
-import { captainCan, captainWorking } from "../lib/captain-settings";
+import { captainCan } from "../lib/captain-settings";
 import { stopCaptain } from "../lib/captain-store";
 import { setCaptainSettingsOpen } from "../lib/create-captain";
-import { useMain } from "../views/main/context";
+import { useMainSlice } from "../views/main/context";
+
+const FIELDS = ["conversations", "messages", "runningTurns", "workspace", "tabHomes"] as const;
+const shareTeam = (prev: TeamMember[], next: TeamMember[]) => shareRows(prev, next, (row) => row.id);
 
 /** The captain's right pane. The team is the list. A member opens their own page. */
 export function CaptainTeamPane({
@@ -35,12 +39,11 @@ export function CaptainTeamPane({
   onCollapse?: () => void;
   caption?: ReactNode;
 }) {
-  const { conversations, messages, runningTurns, workspace, tabHomes } = useMain();
+  const { conversations, messages, runningTurns, workspace, tabHomes } = useMainSlice(FIELDS);
   const pick = useSyncExternalStore(subscribeCaptainMember, captainMemberPick, captainMemberPick);
-  const board = useCaptains();
   const [openId, setOpenId] = useState("");
   const [view, setView] = useState<"team" | "routines" | "memory">("team");
-  const stored = board.captains.find((row) => row.id === chatId);
+  const stored = useCaptainRow(chatId);
   const home: string = stored?.home || tabHomes?.[chatId] || workspace || "";
   const managed = Boolean(home) && !isGlobalCaptainHome(home);
   const title: string = (conversations as { id: string; title?: string }[]).find((row) => row.id === chatId)?.title ?? "";
@@ -55,20 +58,28 @@ export function CaptainTeamPane({
       setView(pick.view);
     }
   }, [pick, chatId]);
-  const live = board.members.filter((row) => row.captain_id === chatId);
-  const waiting = new Set(board.approvals.filter((row) => row.captain_id === chatId).map((row) => row.member_id));
-  const posts = useMemo(() => channelItems(messages), [messages]);
-  const members = withLiveTeam(
-    teamMembers(
-      conversations as Parameters<typeof teamMembers>[0],
-      chatId,
-      posts,
-      new Set(Object.keys(runningTurns ?? {})),
+  const live = useCaptainLive(chatId);
+  const approvals = useCaptainApprovals(chatId);
+  const posts = useShared(useMemo(() => channelItems(messages), [messages]));
+  const members = useShared(
+    useMemo(
+      () =>
+        withLiveTeam(
+          teamMembers(
+            conversations as Parameters<typeof teamMembers>[0],
+            chatId,
+            posts,
+            new Set(Object.keys(runningTurns ?? {})),
+          ),
+          live,
+          new Set(approvals.map((row) => row.member_id)),
+        ),
+      [conversations, chatId, posts, runningTurns, live, approvals],
     ),
-    live,
-    waiting,
+    shareTeam,
   );
   const open = members.find((member) => member.id === openId) ?? null;
+  const openApprovals = useShared(useMemo(() => approvals.filter((row) => row.member_id === openId), [approvals, openId]));
   const at = open ? members.indexOf(open) : -1;
   const step = (by: number) => {
     const next = members[at + by];
@@ -184,7 +195,7 @@ export function CaptainTeamPane({
               managed={managed}
               direct={captainCan(stored, "member_message")}
               live={live.find((row) => row.id === open.id)}
-              approvals={board.approvals.filter((row) => row.captain_id === chatId && row.member_id === open.id)}
+              approvals={openApprovals}
               messages={messages}
               posts={posts}
               onPick={setOpenId}
@@ -218,7 +229,7 @@ export function CaptainTeamPane({
                   </span>
                 </button>
               ) : null}
-              {captainWorking(board, chatId) ? (
+              {stored?.busy || live.length ? (
                 <div className="flex items-center justify-between px-4 pt-2 text-[12px] text-muted">
                   <span>Working now</span>
                   <button type="button" className="cursor-pointer font-medium hover:text-err" onClick={() => void stopCaptain(chatId).catch(() => undefined)}>
@@ -236,7 +247,7 @@ export function CaptainTeamPane({
   );
 }
 
-function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: string) => void }) {
+const TeamList = memo(function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: string) => void }) {
   if (!members.length) {
     return (
       <p className="m-0 px-4 py-6 text-[13px] leading-relaxed text-muted">
@@ -247,28 +258,34 @@ function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: str
   return (
     <ul className="m-0 list-none p-2">
       {members.map((member) => (
-        <li key={member.id}>
-          <button
-            type="button"
-            onClick={() => onOpen(member.id)}
-            className="flex w-full cursor-pointer items-start gap-2.5 rounded-[8px] px-2 py-2 text-left hover:bg-wash"
-          >
-            <MemberMark member={member} status={member.status} />
-            <span className="min-w-0 flex-1">
-              <span className="flex items-baseline gap-2">
-                <span className="truncate text-[13px] font-medium text-ink">{member.name}</span>
-                {member.status === "working" && member.preview === QUEUED_STATUS ? <span className="shrink-0 text-[12px] text-muted">queued</span> : <Status status={member.status} />}
-              </span>
-              <span className="mt-0.5 block truncate text-[12px] text-muted">
-                {(member.status === "working" ? memberActivity(member.preview, null) : plainPreview(member.preview, 160)) || member.roleLabel}
-              </span>
-            </span>
-          </button>
-        </li>
+        <TeamRow key={member.id} member={member} onOpen={onOpen} />
       ))}
     </ul>
   );
-}
+});
+
+const TeamRow = memo(function TeamRow({ member, onOpen }: { member: TeamMember; onOpen: (id: string) => void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onOpen(member.id)}
+        className="flex w-full cursor-pointer items-start gap-2.5 rounded-[8px] px-2 py-2 text-left hover:bg-wash"
+      >
+        <MemberMark member={member} status={member.status} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span className="truncate text-[13px] font-medium text-ink">{member.name}</span>
+            {member.status === "working" && member.preview === QUEUED_STATUS ? <span className="shrink-0 text-[12px] text-muted">queued</span> : <Status status={member.status} />}
+          </span>
+          <span className="mt-0.5 block truncate text-[12px] text-muted">
+            {(member.status === "working" ? memberActivity(member.preview, null) : plainPreview(member.preview, 160)) || member.roleLabel}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+});
 
 function Status({ status }: { status: TeamMemberStatus }) {
   const tone =

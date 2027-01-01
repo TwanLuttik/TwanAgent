@@ -1,11 +1,14 @@
 import { ThreadListSkeleton } from "../../components/Skeleton";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useCredentialPrompts } from "../../hooks/useCredentials";
 import { createPortal } from "react-dom";
 import { useCaptainPreviews } from "../../hooks/useCaptainPreviews";
-import { chatsFolded, sidebarCaptainBadge } from "../../lib/captain-sidebar";
+import { useCaptainSelect, useShared } from "../../hooks/useCaptainSelect";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { shareRows } from "../../lib/captain-share";
+import { chatsFolded, sidebarBoard, sidebarCaptainBadge } from "../../lib/captain-sidebar";
 import { childrenOf, freshChildren, railCaptains, removalText } from "../../lib/captain-children";
-import { useSidebarChildren } from "../../hooks/useSidebarChildren";
+import { shareFamilies, useSidebarChildren } from "../../hooks/useSidebarChildren";
 import { SidebarCaptains } from "./SidebarCaptains";
 import { ChildDialogs } from "./SidebarChildren";
 import { SidebarSectionHeader } from "./SidebarSection";
@@ -17,7 +20,7 @@ import { PortsPill } from "../../components/PortsPill";
 import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
 import { tip } from "../../lib/tooltip";
-import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
+import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder, type SidebarThread } from "../../lib/all-projects";
 import { folderName, projectKey } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
 import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarList, loadSidebarRecentDays, loadSidebarSections, saveSidebarChatHold, saveSidebarList, saveSidebarSection, subscribeSidebarChatHold, type SidebarSection } from "../../lib/prefs";
@@ -31,10 +34,10 @@ import type { GitWorktree } from "../../lib/tauri.ts";
 import { forgetWorktreeChat, linkedWorktrees, publishWorktreeChats, publishWorktreeLists, publishedWorktreeChats, recallWorktreeChat, subscribeWorktreeLists, withLiveWorktreeChats, withUnlistedWorktreeChats, withoutLinkedWorktrees, worktreeChatsForThreads, worktreeNameRevision, worktreeRepoKey } from "../../lib/worktree.ts";
 import { captainRemovalIds, splitCaptainRows } from "../../lib/captain";
 import { captainHome, captainIcons, isGlobalCaptainHome, loadCaptainProfiles, subscribeCaptainProfiles, type CaptainIcon } from "../../lib/captain-profile";
-import { captainOverview, captainRecord, deleteCaptainRecord, refreshCaptainsNow, stopCaptain, subscribeCaptains } from "../../lib/captain-store";
+import { captainOverview, captainRecord, deleteCaptainRecord, refreshCaptainsNow, stopCaptain } from "../../lib/captain-store";
 import { captainDeleteTarget, captainSettingsTarget, setCaptainDeleteTarget, setCaptainSettingsOpen, subscribeCreateCaptain } from "../../lib/create-captain";
 import { useSidebar } from "./context";
-import { ActivityDock } from "./SidebarActivity";
+import { ActivityDock, dockProviders } from "./SidebarActivity";
 import { useUsageTick } from "../../hooks/useLiveTurns";
 import { SidebarProjects } from "./SidebarProjects";
 import { ThreadList } from "./ThreadList";
@@ -80,7 +83,7 @@ export function ProjectsNav({
   openDocs,
   chatOrder,
   onChatOrder,
-  favoritePaths = [],
+  favoritePaths = NO_FAVORITES,
   onToggleFavorite,
   railHost = null,
   onExpand,
@@ -210,11 +213,10 @@ export function ProjectsNav({
       chatInProjectScope(item, projectScope),
     );
   }, [allProjectGroups, projectScope, runningTurns, unseenFinished, worktreeChats, worktreeTick]);
-  const visibleActivity = useMemo(
-    () => activity.filter((item) => matchesSidebarQuery(query, item.title, item.project)),
-    [activity, query],
+  const visibleActivity = useShared(
+    useMemo(() => activity.filter((item) => matchesSidebarQuery(query, item.title, item.project)), [activity, query]),
   );
-  const allThreads = useMemo(() => {
+  const allThreads = useShared(useMemo(() => {
     void worktreeTick;
     const linked = linkedWorktrees();
     const extra = worktreeChatsForThreads(worktreeChats, linked).flatMap(([key, fetched]) => {
@@ -242,7 +244,7 @@ export function ProjectsNav({
     // A linked checkout is not its own project. Leaving it in the groups paints
     // its chats again next to the copy under the branch.
     return sidebarThreads(withoutLinkedWorktrees(allProjectGroups), extra);
-  }, [allProjectGroups, liveConversations, worktreeChats, worktreeTick, worktreesByRepo, workspace]);
+  }, [allProjectGroups, liveConversations, worktreeChats, worktreeTick, worktreesByRepo, workspace]), shareThreads);
   const threads = useMemo(
     () =>
       allThreads.filter(
@@ -580,12 +582,13 @@ export function ProjectsNav({
       window.removeEventListener("keydown", onKey);
     };
   }, [captainMenu]);
-  const { captains, chats: chatThreads } = splitCaptainRows(threads);
+  const { captains, chats: chatThreads } = useMemo(() => splitCaptainRows(threads), [threads]);
   const captainProfiles = useSyncExternalStore(subscribeCaptainProfiles, loadCaptainProfiles, loadCaptainProfiles);
-  const captainBoard = useSyncExternalStore(subscribeCaptains, captainOverview, captainOverview);
+  const captainBoard = useCaptainSelect(sidebarBoard);
   const credentialPrompts = useCredentialPrompts();
-  const captainMarks = captainIcons(captains, captainProfiles).filter((captain) =>
-    chatInProjectScope(captain, projectScope),
+  const captainMarks = useShared(
+    useMemo(() => captainIcons(captains, captainProfiles).filter((captain) => chatInProjectScope(captain, projectScope)), [captains, captainProfiles, projectScope]),
+    shareById,
   );
   const captainAsking = (id: string) => credentialPrompts.some((row) => row.chat === id);
   const badgeOf = (id: string) => sidebarCaptainBadge(captainBoard, id, { running: Boolean(runningTurns[id]), current: id === activeId, asking: captainAsking(id) });
@@ -607,18 +610,23 @@ export function ProjectsNav({
     running: runningTurns,
     ready: Boolean(sidebarReady),
   });
+  const captainRows = useShared(family.rows(captainLast), shareFamilies);
   const chatHold = useSyncExternalStore(subscribeSidebarChatHold, loadSidebarChatHold, loadSidebarChatHold);
   const stayingIds = useMemo(() => new Set(chatHold.stay), [chatHold]);
-  const ageSplit = query.trim()
-    ? null
-    : sidebarAgeSections(chatThreads, {
-        now: recentNow,
-        days: recentDays,
-        activeIds: activeSidebarIds(activeId, openingId, runningTurns),
-        hold: chatHold,
-      });
-  const visibleChats = ageSplit ? ageSplit.active : chatThreads;
-  const pastChats = ageSplit?.past ?? [];
+  const ageSplit = useMemo(
+    () =>
+      searching
+        ? null
+        : sidebarAgeSections(chatThreads, {
+            now: recentNow,
+            days: recentDays,
+            activeIds: activeSidebarIds(activeId, openingId, runningTurns),
+            hold: chatHold,
+          }),
+    [searching, chatThreads, recentNow, recentDays, activeId, openingId, runningTurns, chatHold],
+  );
+  const visibleChats = useShared(ageSplit ? ageSplit.active : chatThreads, sameItems);
+  const pastChats = useShared(ageSplit?.past ?? NO_CHATS, sameItems);
   function moveThread(id: string, to: "active" | "past") {
     const now = Date.now();
     const hold = loadSidebarChatHold();
@@ -733,6 +741,46 @@ export function ProjectsNav({
     }
   }
 
+  // Stable handlers, so the memoized parts below skip renders that do not concern them.
+  const openChat = useStableCallback((path: string, id: string) => void openSidebarChat(path, id));
+  const openCaptain = useStableCallback((captain: CaptainIcon) => void openSidebarChat(captain.path, captain.id));
+  const openCaptainMenu = useStableCallback((captain: CaptainIcon, x: number, y: number) => setCaptainMenu({ x, y, captain }));
+  const onArchiveThread = useStableCallback(archiveThread);
+  const onDeleteThread = useStableCallback(deleteThread);
+  const toggleCaptains = useStableCallback(() => toggleSection("captains"));
+  const toggleChats = useStableCallback(() => toggleSection("chats"));
+  const togglePast = useStableCallback(() => toggleSection("past"));
+  const changeQuery = useStableCallback((next: string) => {
+    if (!next.trim()) setSearchFolded(false);
+    setQuery(next);
+  });
+  const newChat = useStableCallback(() => void startNewChat());
+  const newDialog = useStableCallback(() => void startNewChat("dialog"));
+  const newCaptain = useStableCallback(() => void startNewChat("captain", activeProject));
+  const onToggleProjects = useStableCallback(toggleProjects);
+  const toggleFavorite = useStableCallback((path: string) => onToggleFavorite?.(path));
+  const changeOrder = useStableCallback((next: SidebarChatOrder) => onChatOrder(next));
+  const goUsage = useStableCallback(() => openUsage());
+  const toggleDocs = useStableCallback(() => (showDocs ? closeDocs() : openDocs()));
+  const toggleSettings = useStableCallback(() => (showSettings ? closeSettings() : openSettings()));
+  const showComponents = useStableCallback(() => setUiKit(true));
+  const toggleDebug = useStableCallback(() => setUiDebug((open) => !open));
+  const startedAt = useStableCallback((id: string) => runningTurns[id]?.startedAt ?? 0);
+  const expand = useStableCallback((filter?: string) => {
+    if (filter) {
+      setQuery("");
+      setProjectFilter(filter);
+    }
+    onExpand?.();
+  });
+  const projectChoices = useShared(
+    sidebarGroups.map((group) => ({
+      path: group.path,
+      name: group.name || folderName(group.path),
+      remote: Boolean(group.remote || group.server),
+    })),
+  );
+
   const listRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   // The list runs under the dock, so it needs the dock's size to make room for it.
@@ -770,13 +818,14 @@ export function ProjectsNav({
       captains: captainIcons(split.captains, captainProfiles),
     };
   }, [railed, allThreads, allProjectGroups, activeId, openingId, runningTurns, unseenFinished, recentNow, recentDays, chatHold, captainProfiles, worktreeTick]);
+  const railMarks = useShared(rail ? railCaptains(rail.captains, captainBoard, badgeOf) : NO_RAIL_CAPTAINS, shareById);
 
   const showPast = !projectsOpen && pastChats.length > 0;
   // With the chats folded, past chats follow their header inside the same scroller.
   const pastPinned = showPast && !chatsClosed;
   const pastSection = showPast ? (
     <div className={pastPinned ? `relative z-20 flex flex-col border-t border-line/40 px-2 pt-1 pb-1 ${folded.past ? "shrink-0" : "min-h-20"}` : ""}>
-      <SidebarSectionHeader label="Past" open={!folded.past} count={pastChats.length} controls="sidebar-past" onToggle={() => toggleSection("past")} />
+      <SidebarSectionHeader label="Past" open={!folded.past} count={pastChats.length} controls="sidebar-past" onToggle={togglePast} />
       <div id="sidebar-past" hidden={folded.past} className={pastPinned ? "no-scrollbar max-h-40 min-h-0 overflow-auto" : ""}>
         {folded.past ? null : (
           <ThreadList
@@ -790,9 +839,9 @@ export function ProjectsNav({
             placement="past"
             faded
             stayingIds={stayingIds}
-            onOpen={(path, id) => void openSidebarChat(path, id)}
-            onArchive={archiveThread}
-            onDelete={deleteThread}
+            onOpen={openChat}
+            onArchive={onArchiveThread}
+            onDelete={onDeleteThread}
             onMove={moveThread}
             onStay={stayThread}
           />
@@ -811,17 +860,11 @@ export function ProjectsNav({
               recent={rail.recent}
               worktrees={worktreesByRepo}
               favorites={favoritePaths}
-              captains={railCaptains(rail.captains, captainBoard, badgeOf)}
-              onExpand={(filter) => {
-                if (filter) {
-                  setQuery("");
-                  setProjectFilter(filter);
-                }
-                onExpand?.();
-              }}
-              onUsage={openUsage}
-              onDocs={() => (showDocs ? closeDocs() : openDocs())}
-              onSettings={() => (showSettings ? closeSettings() : openSettings())}
+              captains={railMarks}
+              onExpand={expand}
+              onUsage={goUsage}
+              onDocs={toggleDocs}
+              onSettings={toggleSettings}
             />,
             railHost,
           )
@@ -830,39 +873,31 @@ export function ProjectsNav({
       {dev && uiDebug ? <UiDebugPanel onClose={() => setUiDebug(false)} /> : null}
       <SidebarToolbar
         query={query}
-        onQuery={(next) => {
-          if (!next.trim()) setSearchFolded(false);
-          setQuery(next);
-        }}
-        projects={sidebarGroups.map((group) => ({
-          path: group.path,
-          name: group.name || folderName(group.path),
-          remote: Boolean(group.remote || group.server),
-        }))}
+        onQuery={changeQuery}
+        projects={projectChoices}
         projectPath={activeProject}
         onProject={setProjectFilter}
-        onNew={() => void startNewChat()}
-        onNewDialog={() => void startNewChat("dialog")}
-        onCaptain={() => void startNewChat("captain", activeProject)}
+        onNew={newChat}
+        onNewDialog={newDialog}
+        onCaptain={newCaptain}
         projectsOpen={projectsOpen}
-        onToggleProjects={toggleProjects}
+        onToggleProjects={onToggleProjects}
         favorites={favoritePaths}
-        onToggleFavorite={onToggleFavorite}
+        onToggleFavorite={onToggleFavorite ? toggleFavorite : undefined}
         chatOrder={chatOrder}
-        onChatOrder={onChatOrder}
+        onChatOrder={changeOrder}
       />
       {captainMarks.length ? (
         <SidebarCaptains
-          rows={family.rows(captainLast)}
+          rows={captainRows}
           onReopen={family.reopen}
-          canReopen={family.canReopen}
           activeId={activeId}
           heldId={captainMenu?.captain.id ?? ""}
           open={!folded.captains}
           roomy={!projectsOpen && chatsClosed}
-          onToggle={() => toggleSection("captains")}
-          onOpen={(captain) => void openSidebarChat(captain.path, captain.id)}
-          onMenu={(captain, x, y) => setCaptainMenu({ x, y, captain })}
+          onToggle={toggleCaptains}
+          onOpen={openCaptain}
+          onMenu={openCaptainMenu}
         >
           {captainMenu ? (
             <AnchoredMenu x={captainMenu.x} y={captainMenu.y} label={captainMenu.captain.name}>
@@ -916,7 +951,7 @@ export function ProjectsNav({
       ) : null}
       {sidebarReady && !projectsOpen ? (
         <div className="relative z-10 shrink-0 px-2">
-          <SidebarSectionHeader label="Chats" open={!chatsClosed} count={visibleChats.length} controls="sidebar-chats" onToggle={() => toggleSection("chats")} />
+          <SidebarSectionHeader label="Chats" open={!chatsClosed} count={visibleChats.length} controls="sidebar-chats" onToggle={toggleChats} />
         </div>
       ) : null}
       <div
@@ -963,9 +998,9 @@ export function ProjectsNav({
                   ? "No chats in this project."
                   : `No chats in the last ${recentDays} ${recentDays === 1 ? "day" : "days"}.`
             }
-            onOpen={(path, id) => void openSidebarChat(path, id)}
-            onArchive={archiveThread}
-            onDelete={deleteThread}
+            onOpen={openChat}
+            onArchive={onArchiveThread}
+            onDelete={onDeleteThread}
             stayingIds={stayingIds}
             onMove={moveThread}
             onStay={stayThread}
@@ -987,10 +1022,11 @@ export function ProjectsNav({
         <div className="sidebar-dock flex flex-col gap-0.5 p-1.5">
           <ActivityDock
             items={visibleActivity}
-            activeId={activeId}
+            activeId={visibleActivity.some((item) => item.id === activeId) ? activeId : ""}
             runningTurns={runningTurns}
-            runningStartedAt={(id) => runningTurns[id]?.startedAt ?? 0}
-            onOpen={(path, id) => void openSidebarChat(path, id)}
+            runningStartedAt={startedAt}
+            providers={dockProviders(visibleActivity)}
+            onOpen={openChat}
           />
           <button
             type="button"
@@ -1003,21 +1039,21 @@ export function ProjectsNav({
           >
             <Symbol name="chart.xyaxis.line" className="size-5 shrink-0" />
             <span>Usage</span>
-            <LiveUsageTeaser hover={usageHover} />
+            <LiveUsageTeaser hover={usageHover} minute={recentNow} />
           </button>
-          <LiveAccountUsage />
-          <UpdateNotice />
-          <PortsPill />
+          <LiveAccountUsage minute={recentNow} />
+          <DockUpdate />
+          <DockPorts />
           <SidebarFooter
             dev={dev}
             showDocs={showDocs}
             showSettings={showSettings}
             uiKit={uiKit}
             uiDebug={uiDebug}
-            onDocs={() => (showDocs ? closeDocs() : openDocs())}
-            onSettings={() => (showSettings ? closeSettings() : openSettings())}
-            onComponents={() => setUiKit(true)}
-            onDebug={() => setUiDebug((open) => !open)}
+            onDocs={toggleDocs}
+            onSettings={toggleSettings}
+            onComponents={showComponents}
+            onDebug={toggleDebug}
           />
         </div>
       </div>
@@ -1060,7 +1096,7 @@ function activeSidebarIds(
 }
 
 /** Dock icons in one flat row at the bottom of the card. The first icon lines up with the Usage icon. */
-function SidebarFooter({
+const SidebarFooter = memo(function SidebarFooter({
   dev,
   showDocs,
   showSettings,
@@ -1100,7 +1136,7 @@ function SidebarFooter({
       </div>
     </div>
   );
-}
+});
 
 /** Icon-only dock control. The name sits in a tip above the mark. */
 function DockIcon({
@@ -1133,10 +1169,27 @@ function DockIcon({
 
 const noRefresh = () => 0;
 
-function LiveUsageTeaser({ hover }: { hover: boolean }) {
-  return <UsageTeaser refresh={useUsageTick()} hover={hover} />;
+const NO_FAVORITES: readonly string[] = [];
+const NO_CHATS: SidebarThread[] = [];
+const NO_RAIL_CAPTAINS: ReturnType<typeof railCaptains<CaptainIcon>> = [];
+
+const shareById = <T extends { id: string }>(prev: T[], next: T[]) => shareRows(prev, next, (row) => row.id);
+
+const shareThreads = (prev: SidebarThread[], next: SidebarThread[]) => shareRows(prev, next, (row) => `${row.path}\t${row.id}`);
+
+function sameItems<T>(prev: T[], next: T[]): T[] {
+  return prev.length === next.length && prev.every((row, i) => row === next[i]) ? prev : next;
 }
 
-function LiveAccountUsage() {
+// These follow their own stores.
+const DockUpdate = memo(UpdateNotice);
+const DockPorts = memo(PortsPill);
+
+/** `minute` moves once a minute, because the usage views read the clock while they render. */
+const LiveUsageTeaser = memo(function LiveUsageTeaser({ hover }: { hover: boolean; minute: number }) {
+  return <UsageTeaser refresh={useUsageTick()} hover={hover} />;
+});
+
+const LiveAccountUsage = memo(function LiveAccountUsage(_: { minute: number }) {
   return <AccountUsageRow refresh={useUsageTick()} />;
-}
+});

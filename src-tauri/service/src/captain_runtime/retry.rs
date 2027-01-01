@@ -5,7 +5,7 @@ use super::*;
 /// Wake that replays the failed automatic turn. Its prompt is the one the user saw fail.
 pub(super) const RETRY: &str = "retry";
 /// Opens the header of a replayed turn. The feed reads it.
-const HEAD: &str = "[Retry requested by the user.";
+pub(crate) const HEAD: &str = "[Retry requested by the user.";
 
 /// Queue a retry. May run outside the process that runs captains.
 pub(super) fn request(dir: &Path, owner: &Captain, prompt: &str) -> Result<Value> {

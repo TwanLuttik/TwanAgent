@@ -1,4 +1,5 @@
 import { captainAvatarColor, type CaptainAvatarType } from "./captain-avatar.ts";
+import { shareRows } from "./captain-share.ts";
 
 export type { CaptainAvatarType };
 
@@ -75,7 +76,7 @@ let connected: CaptainProfile[] | null = null;
 /** Serve this list from now on. Identical lists keep the same array. */
 export function mirrorCaptainProfiles(next: CaptainProfile[]): void {
   if (connected && JSON.stringify(connected) === JSON.stringify(next)) return;
-  connected = next.length ? next : EMPTY;
+  connected = next.length ? shareRows(connected ?? undefined, next, (row) => row.id) : EMPTY;
   if (typeof window !== "undefined") window.dispatchEvent(new Event(CAPTAIN_PROFILES_EVENT));
 }
 

@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
 import { AccountForecastView } from "../../components/AccountForecast";
+import { CaptainAnalyticsPage } from "../../components/captain-analytics/CaptainAnalyticsPage";
 import { Button, InHeader, OptionSelect, ScreenDialogBody, Segmented } from "../../components/ui";
 import { useUsageLog, type AccountForecasts } from "../../hooks/useUsage";
 import { folderName, projectKey } from "../../lib/core";
+import type { UsageTab } from "../../lib/settings-nav";
 import { usageMix, type UsageRange } from "../../lib/usage";
 import { buildUsageReport, type UsageMetric } from "../../lib/usage-report";
 import { UsageOverview, type CloudContext } from "./UsageOverview";
@@ -16,13 +18,13 @@ const RANGES: { id: RangeId; label: string }[] = [
   { id: "90", label: "90d" },
 ];
 
-/** The usage overview and the plan limits, as two pages of Settings. Filters outlive a switch between them. */
+/** The usage overview, captain analytics, and the plan limits, as pages of Settings. Filters outlive a switch between them. */
 export function UsagePane({
   tab,
   forecasts,
   onLimits,
 }: {
-  tab: "usage" | "limits";
+  tab: UsageTab;
   forecasts: AccountForecasts;
   onLimits: () => void;
 }) {
@@ -60,15 +62,17 @@ export function UsagePane({
   const metric: UsageMetric = chosen === "usd" && report.usd <= 0 && report.tokens > 0 ? "tokens" : chosen;
   return (
     <>
-      {tab === "usage" ? (
+      {tab !== "limits" ? (
         <InHeader at="actions">
-          <OptionSelect flat label="Project" value={project} onValueChange={setProject} options={projects} />
+          {tab === "usage" ? <OptionSelect flat label="Project" value={project} onValueChange={setProject} options={projects} /> : null}
           <Segmented look="flat" label="Usage range" value={rangeId} options={RANGES} onChange={setRangeId} />
         </InHeader>
       ) : null}
       <ScreenDialogBody key={tab}>
         {tab === "limits" ? (
           <AccountForecastView {...forecasts} />
+        ) : tab === "captains" ? (
+          <CaptainAnalyticsPage range={range} />
         ) : (
           <div className="grid gap-4">
             {log.error ? (

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type CSSProperties, typ
 import { splitPathLine } from "../../lib/captain-cards";
 import { projectPath } from "../../lib/captain-member";
 import type { CaptainDetail, CaptainApproval, LiveCaptainMember } from "../../lib/captain-settings";
+import { useCaptainSelect } from "../../hooks/useCaptainSelect";
 import { captainError } from "../../lib/captain-store";
 import type { Quote } from "../../lib/captain-timeline";
 import { cn } from "../../lib/cn";
@@ -12,21 +13,28 @@ import { controlTransition, focusRing } from "../ui/styles";
 
 export const FEED_TEXT = "text-[13px] leading-[1.5]";
 
-export type FeedContext = {
-  chatId: string;
-  home: string;
-  captain: string;
-  remote: boolean;
+/** What changes while the team works. Kept apart, so settled rows skip those updates. */
+export type FeedLive = {
   /** The captain is mid-turn. */
   busy: boolean;
-  /** Reports are the final word, because the captain doesn't follow up. */
-  reportsStand: boolean;
   live: LiveCaptainMember[];
   approvals: CaptainApproval[];
   shell: { chatId: string; command: string } | null;
   detail: CaptainDetail | null;
   /** Changes per member whenever that member's cards moved. */
   signals: Map<string, string>;
+  memberNamed: (name: string) => string;
+  /** Feed key of the card holding this member's latest work. */
+  cardOf: (id: string) => string;
+};
+
+export type FeedContext = {
+  chatId: string;
+  home: string;
+  captain: string;
+  remote: boolean;
+  /** Reports are the final word, because the captain doesn't follow up. */
+  reportsStand: boolean;
   /** Undefined while a message can't be sent, such as during an open question. */
   send?: (text: string) => void;
   reply?: (quote: Quote) => void;
@@ -37,9 +45,6 @@ export type FeedContext = {
   openPanel?: (view: "routines" | "memory") => void;
   openSettings: () => void;
   openCaptain?: (id: string, name: string) => (() => void) | undefined;
-  memberNamed: (name: string) => string;
-  /** Feed key of the card holding this member's latest work. */
-  cardOf: (id: string) => string;
   answerShell: (approved: boolean, chatId: string) => void;
 };
 
@@ -49,6 +54,25 @@ export function useFeed(): FeedContext {
   const feed = useContext(FeedCtx);
   if (!feed) throw new Error("useFeed needs a captain feed");
   return feed;
+}
+
+export const FeedLiveCtx = createContext<FeedLive | null>(null);
+
+export function useFeedLive(): FeedLive {
+  const feed = useContext(FeedLiveCtx);
+  if (!feed) throw new Error("useFeedLive needs a captain feed");
+  return feed;
+}
+
+/** Opens another captain, by id or else by name. Undefined when there is nowhere to go. */
+export function useOpenCaptain(id: string, name: string, wanted = true): (() => void) | undefined {
+  const { openCaptain } = useFeed();
+  const target = useCaptainSelect((view) => {
+    if (!wanted || !openCaptain) return "";
+    const row = view.captains.find((c) => (id ? c.id === id : c.name.trim().toLowerCase() === name.trim().toLowerCase()));
+    return row?.home ? `${row.home}\0${row.id}` : "";
+  });
+  return target ? openCaptain?.(id, name) : undefined;
 }
 
 /** The entrance a row mounted with. Later renders neither replay nor cut it. `delay` < 0 means none. */

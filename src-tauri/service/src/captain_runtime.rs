@@ -13,6 +13,7 @@ use crate::capabilities::Scope;
 use crate::captain;
 use crate::captain_cards as cards;
 use crate::captain_db::{self as db, Approval, Captain, Chain, LiveMember, Routine, Rules, Wake};
+use crate::captain_events as events;
 use crate::captain_routines as routines;
 use crate::error::{Error, Result};
 use crate::store::Conversation;
@@ -28,6 +29,7 @@ mod review;
 mod team;
 mod verify;
 pub(crate) use verify::{adopt as adopt_verify, unmark as unmark_verify};
+pub(crate) use retry::HEAD as RETRY_HEAD;
 pub use children::lost_turn;
 pub use choice::{choose_model, current_model, ModelChoice};
 pub(crate) use budget::Pace;
@@ -85,6 +87,7 @@ pub fn start_host(host: Arc<dyn Host>) {
         return;
     }
     let _ = db::reset_live(&dir);
+    events::interrupted(&dir);
     children::recover(&dir);
     let _ = std::thread::Builder::new().name("twanagent-captains".into()).spawn(move || loop {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(host.as_ref(), &dir)));
@@ -251,6 +254,8 @@ pub struct TurnScope {
     watch: Mutex<progress::Watch>,
     family: children::Family,
     hold: review::Hold,
+    /// This turn's row in the analytics record.
+    record: String,
 }
 
 fn scopes() -> &'static Mutex<HashMap<String, Arc<TurnScope>>> {
@@ -303,6 +308,9 @@ pub fn begin(
     if !matches!(request.permission.as_str(), "approve-all" | "read-only") {
         request.permission = "ask".into();
     }
+    let asked = last_prompt(&conversation.messages);
+    let author = if auto { field(asked, "author_kind") } else { "user" };
+    let mut fresh = author != "wake" && !(auto && field(asked, "content").starts_with(retry::HEAD));
     {
         let _guard = chain_lock();
         let mut chain = db::chain(dir, id);
@@ -315,6 +323,8 @@ pub fn begin(
                 let _ = db::drop_followups(dir, id);
             }
             let waiting = captain::pending_ask_id(&conversation.messages).is_some();
+            // An answer carries on with the same job.
+            fresh = !waiting;
             if chain.origin == "handoff" || (waiting && chain.origin == "routine") {
                 // The answer continues that work.
                 chain.wakeups = 0;
@@ -342,6 +352,12 @@ pub fn begin(
     }
     let _ = db::set_busy(dir, id, true);
     let _ = db::set_needs_you(dir, id, false);
+    let opening = match author {
+        "routine" if !field(asked, "author_name").is_empty() => field(asked, "author_name"),
+        "user" => request.prompt.as_str(),
+        _ => crate::captain_plan::body(asked),
+    };
+    let record = events::begin_turn(dir, id, author, fresh.then_some((author, opening)));
     changed(id);
     let mut brief = captain_brief(dir, &service.project, &owner, &request.permission, background);
     let family = children::Family {
@@ -374,6 +390,7 @@ pub fn begin(
             watch: progress::Watch::new(followup),
             family,
             hold,
+            record,
         },
     ))
 }
@@ -429,11 +446,16 @@ impl Turn {
         drop(self);
         choice::settle(&scope.service, &scope.captain);
         let picking = !stopped && scope.family.working && scope.awaits_pick();
-        end_turn(&scope.service, &scope.captain, stopped, error.as_deref(), scope.finished().as_deref(), picking);
+        let outcome = end_turn(&scope.service, &scope.captain, stopped, error.as_deref(), scope.finished().as_deref(), picking);
+        events::end(&scope.service.data_dir, &scope.record, outcome);
     }
 }
 
 impl TurnScope {
+    pub(crate) fn relevel(&self, child: &Conversation) {
+        events::relevel(&self.service.data_dir, &self.member, &self.role, captain::teammate_verify(child));
+    }
+
     pub(crate) fn progress(&self, status: &str) {
         if !self.member.is_empty() {
             db::member_status(&self.service.data_dir, &self.member, status);
@@ -595,10 +617,11 @@ fn abandon(dir: &Path, owner: &Captain, chain: &Chain, why: &str, reply: &str) {
     let _ = db::set_chain(dir, &owner.id, &Chain::default());
 }
 
-fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&str>, finished: Option<&str>, picking: bool) {
+fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&str>, finished: Option<&str>, picking: bool) -> &'static str {
     let dir = &service.data_dir;
+    let mut outcome = if stopped { events::STOPPED } else { events::FAILED };
     let Ok(Some(owner)) = db::get(dir, id) else {
-        return;
+        return outcome;
     };
     let _ = db::set_busy(dir, id, false);
     let guard = chain_lock();
@@ -614,8 +637,13 @@ fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&st
             None => final_text(&conversation.messages),
         };
         let failed = reply.starts_with(crate::turn::FAILURE_PREFIX);
+        events::planned(dir, id, &conversation.messages);
+        if !failed {
+            outcome = events::DONE;
+        }
         if captain::pending_ask_id(&conversation.messages).is_some() {
             let _ = db::set_needs_you(dir, id, true);
+            events::needed(dir, id, "question");
             status(dir, &chain, "Needs you");
             if unwatched && reply.is_empty() {
                 let _ = db::log(dir, id, "needs_you", &children::question(&conversation.messages), true);
@@ -657,6 +685,7 @@ fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&st
     drop(guard);
     changed(id);
     nudge();
+    outcome
 }
 
 /// The caller holds the chain lock. A report back is never dropped.
@@ -704,6 +733,7 @@ fn member_finished(service: &ProjectService, parent: &str, child: &str, name: &s
         if !queue_followup(dir, parent, name, &prompt, false) {
             let chain = db::chain(dir, parent);
             if owner.followups() > 0 {
+                events::needed(dir, parent, "limit");
                 let _ = captain::post_channel(
                     service,
                     parent,
@@ -793,6 +823,7 @@ pub fn run_member<F>(
     }
     let permission = child.permission.clone().unwrap_or_else(|| "ask".into());
     let role = captain::teammate_role(child);
+    let record = events::begin_run(dir, &parent, &child.id, &child.title, &role, captain::teammate_verify(child));
     let turn = register(
         &child.id,
         member_brief(dir, &service.project, child, &permission) + &progress::member_brief(child),
@@ -809,6 +840,7 @@ pub fn run_member<F>(
             watch: progress::Watch::new(false),
             family: children::Family::default(),
             hold: review::Hold::default(),
+            record: record.clone(),
         },
     );
     let mut outcome: Option<Result<String>> = None;
@@ -841,6 +873,8 @@ pub fn run_member<F>(
             text
         }
     };
+    let ended = if cancel.load(Ordering::Relaxed) { events::STOPPED } else { events::outcome_name(crate::captain_plan::outcome(&report)) };
+    events::end(dir, &record, ended);
     {
         let _guard = chain_lock();
         captain::forget_member(&parent, &child.id);
@@ -896,6 +930,9 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
     };
     let unreachable = |why: &str| {
         for item in &items {
+            if item.kind == "routine" {
+                events::routine_started(dir, &item.source, events::FAILED);
+            }
             fail_start(dir, &owner, item, why);
         }
         drop_all();
@@ -974,6 +1011,7 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
         return Ok(());
     }
     let first = &batch[0];
+    let again = restored.is_some();
     let chain = {
         let _guard = chain_lock();
         let chain = if let Some(chain) = restored {
@@ -996,6 +1034,9 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
         db::set_chain(dir, id, &chain)?;
         chain
     };
+    if first.kind == "routine" && !again {
+        events::routine_started(dir, &first.source, events::RUNNING);
+    }
     status(dir, &chain, "Running");
     let label = batch.iter().map(|w| w.label.as_str()).collect::<Vec<_>>().join(", ");
     conversation.messages.push(json!({
@@ -1064,6 +1105,8 @@ fn wait_for_approval(dir: &Path, captain_id: &str, member_id: &str, what: &str, 
     }
     let _ = db::log(dir, captain_id, "needs_you", &format!("{} needs approval: {what}", row.who), true);
     changed(captain_id);
+    events::approval_asked(dir, &row);
+    let mut answered = true;
     let answer = loop {
         match db::approval_state(dir, &row.id) {
             Ok(Some(answer)) => break answer,
@@ -1071,10 +1114,12 @@ fn wait_for_approval(dir: &Path, captain_id: &str, member_id: &str, what: &str, 
             Ok(None) | Err(_) => {}
         }
         if cancel.load(Ordering::Relaxed) || db::now_ms() - row.created_at > limit {
+            answered = false;
             break false;
         }
         std::thread::sleep(Duration::from_millis(250));
     };
+    events::end(dir, &row.id, if !answered { "expired" } else if answer { "allowed" } else { "denied" });
     let _ = db::close_approval(dir, &row.id);
     changed(captain_id);
     answer
@@ -1210,6 +1255,7 @@ pub fn tool_name(tool: &Value) -> &str {
 /// Tell the user a captain's turn is waiting on them.
 pub fn needs_user(dir: &Path, id: &str, text: &str) {
     let _ = db::log(dir, id, "needs_you", text, true);
+    events::needed(dir, id, "input");
     changed(id);
 }
 
@@ -2737,6 +2783,55 @@ mod tests {
         assert_eq!(run("git push origin", "approve-all"), "ask");
         assert_eq!(run("npm test", "read-only"), "");
         assert_eq!(decide(&rules, "builder", "write_file", &json!({"path":"a"}), "ask").0, "deny");
+    }
+
+    #[test]
+    fn the_runtime_records_jobs_runs_routines_and_needs() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, host) = setup(root.path(), "ev");
+        let dir = &service.data_dir;
+        let ws = crate::tools::LocalWorkspace { root: service.project.clone() };
+        db::ensure(dir, "ev-a", "a", &service.project.to_string_lossy()).unwrap();
+        let row = routines::save_routine(dir, Routine { captain_id: "ev-a".into(), title: "CI".into(), prompt: "Check".into(), trigger: "daily 09:00".into(), enabled: true, quiet: true, ..Default::default() }).unwrap();
+        routines::run_now(dir, &row, "").unwrap();
+        deliver_all(&host);
+        let prompt = lock(&host.started)[0].1.clone();
+        let (turn, req) = start(&service, "ev-a", &prompt, "ask");
+        let (child, cancel) = assign(&service, &turn, "ev-a", json!({ "role": "builder", "task": "build", "name": "Bo", "verify": "light" }));
+        reply(&service, turn, &req, "On it");
+        run_member(&service, &ws, &child, cancel, None, |_, run| {
+            let _ = run(&mut |_, _| Ok(round("Built.", None)));
+        });
+        deliver_all(&host);
+        let wake = lock(&host.started)[1].1.clone();
+        let (turn, req) = start(&service, "ev-a", &wake, "ask");
+        let args = json!({ "name": "Bo", "message": "Check it all", "verify": "full" }).to_string();
+        let captain::Early::Assigned(next) = turn.scope.message_member(&args) else { panic!("not continued") };
+        let (next, cancel) = turn.reserve(&next.id).unwrap();
+        reply(&service, turn, &req, "Checking");
+        run_member(&service, &ws, &next, cancel, None, |_, run| {
+            let _ = run(&mut |_, _| Err(err("boom")));
+        });
+        deliver_all(&host);
+        let wake = lock(&host.started)[2].1.clone();
+        let (turn, req) = start(&service, "ev-a", &wake, "ask");
+        reply(&service, turn, &req, "It broke");
+        assert!(!wait_for_approval(dir, "ev-a", "", "make", &AtomicBool::new(true), 5_000));
+        needs_user(dir, "ev-a", "Needs a key");
+        let (turn, _) = start(&service, "ev-a", "Something else", "ask");
+        turn.finish(true, None);
+
+        let rows = db::with(dir, |conn| events::load(conn, 0)).unwrap();
+        let of = |kind: &str| rows.iter().filter(|e| e.kind == kind).collect::<Vec<_>>();
+        let jobs = of(events::JOB);
+        assert_eq!(jobs.iter().map(|e| (e.source.as_str(), e.label.as_str())).collect::<Vec<_>>(), [("routine", "CI"), ("user", "Something else")]);
+        let runs = of(events::RUN);
+        assert_eq!(runs.iter().map(|e| (e.role.as_str(), e.verify.as_str(), e.outcome.as_str())).collect::<Vec<_>>(), [("builder", "light", "done"), ("builder", "full", "failed")]);
+        assert!(runs.iter().all(|e| e.job == jobs[0].key));
+        assert_eq!(of(events::TURN).iter().map(|e| e.outcome.as_str()).collect::<Vec<_>>(), ["done", "done", "done", "stopped"]);
+        assert_eq!(of(events::ROUTINE).iter().map(|e| e.outcome.as_str()).collect::<Vec<_>>(), ["reported"]);
+        assert_eq!(of(events::APPROVAL)[0].outcome, "expired");
+        assert_eq!(of(events::NEEDS)[0].source, "input");
     }
 
     #[test]

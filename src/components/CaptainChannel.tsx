@@ -1,4 +1,5 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCaptainApprovals, useCaptainLive, useCaptainRow, useCaptainSelect, useShared } from "../hooks/useCaptainSelect";
 import { useCaptainUnread } from "../hooks/useCaptainUnread";
 import { useChildClosed } from "../hooks/useChildCaptain";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -11,10 +12,11 @@ import { plainPreview } from "../lib/captain-member.ts";
 import { currentPlan, planInPlay, planView, type PlanView } from "../lib/captain-progress.ts";
 import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
 import { captainRetry, type CaptainRetry } from "../lib/captain-retry.ts";
+import { shareFeed, shareFeedItems, shareMap } from "../lib/captain-share.ts";
 import { buildFeed, starters, withLiveRuns, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
 import { chatScrollerFor } from "../lib/chat-scroller.ts";
-import { captainCan, type CaptainApproval } from "../lib/captain-settings.ts";
-import { answerCaptainApproval, captainError, captainOverview, messageCaptainMember, retryCaptain, subscribeCaptains } from "../lib/captain-store.ts";
+import { captainCan, type CaptainApproval, type CaptainDetail } from "../lib/captain-settings.ts";
+import { answerCaptainApproval, captainError, captainOverview, messageCaptainMember, retryCaptain } from "../lib/captain-store.ts";
 import {
   isGlobalCaptainHome,
   loadCaptainProfiles,
@@ -27,12 +29,12 @@ import { isProviderRetryStatus } from "../lib/turn.ts";
 import { useMainSlice } from "../views/main/context";
 import { CaptainAvatar } from "./CaptainAvatar";
 import { useCaptainDetail } from "./CaptainSettingsPanels";
-import { Chevron, FEED_TEXT as TEXT, FeedBlock, FeedCtx, Panel, Pill, useEntrance, useFeed, type FeedContext } from "./captain/FeedBits";
+import { Chevron, FEED_TEXT as TEXT, FeedBlock, FeedCtx, FeedLiveCtx, Panel, Pill, useEntrance, useFeed, useOpenCaptain, type FeedContext, type FeedLive } from "./captain/FeedBits";
 import { ChildBrief, ChildClosed } from "./captain/ChildBrief";
 import { ChildCard } from "./captain/ChildCard";
 import { ChildHeader } from "./captain/ChildHeader";
 import { EventRow, QuestionCard, QuickReplies, StepsBody, StepsRow } from "./captain/FeedRows";
-import { CurrentPlanCtx, PlanCard, PlanCtx } from "./captain/PlanCard";
+import { PlanCard } from "./captain/PlanCard";
 import { ProgressWidget } from "./captain/ProgressWidget";
 import { DataCard } from "./captain/ResultCards";
 import { shellFor, TeamCard } from "./captain/TeamCard";
@@ -55,16 +57,19 @@ const ACTIONS = ["setChatDraft", "openSidebarChat"] as const;
 
 /** The saved look of one captain, with defaults for captains made before profiles. */
 export function useCaptainProfile(chatId: string, title = "", home = ""): CaptainProfile {
-  const profiles = useSyncExternalStore(subscribeCaptainProfiles, loadCaptainProfiles, loadCaptainProfiles);
-  return (
-    profiles.find((row) => row.id === chatId) ?? {
-      id: chatId,
-      name: title.trim() || "Captain",
-      project: home && !isGlobalCaptainHome(home) ? home : "",
-      avatar: "wave",
-      color: "blue",
-      seed: 0,
-    }
+  const find = () => loadCaptainProfiles().find((row) => row.id === chatId);
+  const saved = useSyncExternalStore(subscribeCaptainProfiles, find, find);
+  return useMemo<CaptainProfile>(
+    () =>
+      saved ?? {
+        id: chatId,
+        name: title.trim() || "Captain",
+        project: home && !isGlobalCaptainHome(home) ? home : "",
+        avatar: "wave",
+        color: "blue",
+        seed: 0,
+      },
+    [saved, chatId, title, home],
   );
 }
 
@@ -72,7 +77,7 @@ function profileName(profile: CaptainProfile): string {
   return profile.name.trim() || "Captain";
 }
 
-function Face({ profile, size, still = true }: { profile: CaptainProfile; size: string; still?: boolean }) {
+const Face = memo(function Face({ profile, size, still = true }: { profile: CaptainProfile; size: string; still?: boolean }) {
   return (
     <CaptainAvatar
       still={still}
@@ -81,10 +86,10 @@ function Face({ profile, size, still = true }: { profile: CaptainProfile; size: 
       className={`${size} shrink-0 [image-rendering:pixelated]`}
     />
   );
-}
+});
 
 /** Floating name above the feed. Opens this captain's settings. */
-export function CaptainHeader({
+export const CaptainHeader = memo(function CaptainHeader({
   chatId,
   title = "",
   home = "",
@@ -98,11 +103,11 @@ export function CaptainHeader({
   /** No MCP or Skills pills share this row. */
   tight?: boolean;
 }) {
-  const board = useSyncExternalStore(subscribeCaptains, captainOverview, captainOverview);
-  const stored = board.captains.find((row) => row.id === chatId);
+  const stored = useCaptainRow(chatId);
   const profile = useCaptainProfile(chatId, title, stored?.home || home);
-  const busy = running || Boolean(stored?.busy) || board.members.some((row) => row.captain_id === chatId);
-  const waiting = board.approvals.some((row) => row.captain_id === chatId);
+  const staffed = useCaptainSelect((board) => board.members.some((row) => row.captain_id === chatId));
+  const busy = running || Boolean(stored?.busy) || staffed;
+  const waiting = useCaptainSelect((board) => board.approvals.some((row) => row.captain_id === chatId));
   const name = (
       <button
         type="button"
@@ -127,7 +132,7 @@ export function CaptainHeader({
       {stored?.child ? <ChildHeader chatId={chatId}>{name}</ChildHeader> : name}
     </div>
   );
-}
+});
 
 /** What the captain is doing, under the last message. */
 export function CaptainWorking({
@@ -192,9 +197,12 @@ export function captainWorkingLabel(profile: CaptainProfile, label: string, writ
   return captainActivityLabel(profileName(profile), label, writing);
 }
 
-export function useCaptainFeed(messages: ChatMessage[]): Feed {
-  return useMemo(() => buildFeed(messages), [messages]);
+export function useCaptainFeed(messages: ChatMessage[], given?: Feed): Feed {
+  const held = useRef<Feed>(undefined);
+  return useMemo(() => (held.current = shareFeed(held.current, given ?? buildFeed(messages))), [given, messages]);
 }
+
+const sharePlans = (prev: Map<string, PlanView>, next: Map<string, PlanView>) => shareMap(prev, next);
 
 export function CaptainChannel({
   messages,
@@ -226,16 +234,15 @@ export function CaptainChannel({
   const profile = useCaptainProfile(chatId, title);
   const captainName = profileName(profile);
   const tint = `rgb(${captainBubbleFill(captainAvatarColor(profile.color)).join(" ")})`;
-  const board = useSyncExternalStore(subscribeCaptains, captainOverview, captainOverview);
-  const stored = board.captains.find((row) => row.id === chatId);
+  const stored = useCaptainRow(chatId);
   const where = stored?.home || home;
   const homeless = isGlobalCaptainHome(where);
   const busy = running || Boolean(stored?.busy);
-  const live = useMemo(() => board.members.filter((row) => row.captain_id === chatId), [board.members, chatId]);
-  const waiting = useMemo(() => board.approvals.filter((row) => row.captain_id === chatId), [board.approvals, chatId]);
+  const live = useCaptainLive(chatId);
+  const waiting = useCaptainApprovals(chatId);
 
-  const built = useMemo(() => given ?? buildFeed(messages), [given, messages]);
-  const items = useMemo(() => withLiveRuns(built.items, live), [built.items, live]);
+  const built = useCaptainFeed(messages, given);
+  const items = useShared(useMemo(() => withLiveRuns(built.items, live), [built.items, live]), shareFeedItems);
   const feed = useRef<HTMLDivElement>(null);
   // Only posts that arrive while the feed is open pop in.
   const [seen, setSeen] = useState({ items, from: -1 });
@@ -253,7 +260,7 @@ export function CaptainChannel({
   const closed = useChildClosed(chatId, messages);
   const layout = useMemo(() => feedSlots(items), [items]);
 
-  const { byName, signals, housed, cards } = useMemo(() => {
+  const index = useMemo(() => {
     const byName = new Map<string, string>();
     const cards = new Map<string, string>();
     const signals = new Map<string, string>();
@@ -270,11 +277,15 @@ export function CaptainChannel({
     }
     return { byName, signals, housed, cards };
   }, [items]);
+  const { housed } = index;
+  const byName = useShared(index.byName, shareMap);
+  const signals = useShared(index.signals, shareMap);
+  const cards = useShared(index.cards, shareMap);
   const loose = waiting.filter((row) => !row.member_id || !housed.has(row.member_id));
   const attached = shell ? items.some((item) => item.kind === "team" && item.runs.some((run) => shellFor(run, shell))) : false;
 
   const needsDetail = Boolean(stored) && !homeless && built.items.some((item) => item.kind === "event" && (item.event.type === "memory" || item.event.type === "routine"));
-  const { detail } = useCaptainDetail(needsDetail ? chatId : "", where, title);
+  const detail = useShared(useCaptainDetail(needsDetail ? chatId : "", where, title).detail);
 
   const { setChatDraft, openSidebarChat } = useMainSlice(FIELDS, ACTIONS);
   const links = useWorkspaceFileLinks();
@@ -309,13 +320,7 @@ export function CaptainChannel({
       home: where,
       captain: captainName,
       remote,
-      busy,
       reportsStand,
-      live,
-      approvals: waiting,
-      shell,
-      detail,
-      signals,
       send: canTalk && !built.asking ? send : undefined,
       reply: canTalk && !built.asking ? reply : undefined,
       compose: canTalk ? compose : undefined,
@@ -325,12 +330,16 @@ export function CaptainChannel({
       openPanel: managed ? (view) => focusCaptainPanel(chatId, view) : undefined,
       openSettings,
       openCaptain,
-      memberNamed: (name) => byName.get(name.trim().toLowerCase()) ?? "",
-      cardOf: (id) => cards.get(id) ?? "",
       answerShell,
     }),
+    [chatId, where, captainName, remote, reportsStand, canTalk, built.asking, direct, files, managed],
+  );
+  const memberNamed = useMemo(() => (name: string) => byName.get(name.trim().toLowerCase()) ?? "", [byName]);
+  const cardOf = useMemo(() => (id: string) => cards.get(id) ?? "", [cards]);
+  const now = useMemo<FeedLive>(
+    () => ({ busy, live, approvals: waiting, shell, detail, signals, memberNamed, cardOf }),
     // `shell` is rebuilt by callers on every render.
-    [chatId, where, captainName, remote, busy, reportsStand, live, waiting, shell?.chatId, shell?.command, detail, signals, canTalk, built.asking, direct, files, managed, byName, cards],
+    [busy, live, waiting, shell?.chatId, shell?.command, detail, signals, memberNamed, cardOf],
   );
 
   const shellId = shell?.chatId ?? "";
@@ -340,8 +349,10 @@ export function CaptainChannel({
     const now = { busy, live, waiting: [...waiting.map((row) => row.member_id), shellId].filter(Boolean) };
     const views = new Map<string, PlanView>();
     for (const item of items) if (item.kind === "plan") views.set(item.key, planView(items, item, now, item === current && inPlay));
-    return { views, current: current?.key ?? "", pinned: current && inPlay ? (views.get(current.key) ?? null) : null };
+    return { views, current: current?.key ?? "", pinned: current && inPlay ? current.key : "" };
   }, [items, live, busy, waiting, shellId]);
+  const planViews = useShared(plans.views, sharePlans);
+  const pinned = plans.pinned ? (planViews.get(plans.pinned) ?? null) : null;
 
   const answer = (row: CaptainApproval) => (approved: boolean) => {
     void answerCaptainApproval(row, approved).catch(() => undefined);
@@ -353,7 +364,7 @@ export function CaptainChannel({
     </Button>
   );
   const job = stored?.settings.job.trim() ?? "";
-  const retry = useMemo(() => captainRetry(messages), [messages]);
+  const retry = useShared(useMemo(() => captainRetry(messages), [messages]));
   const replays = captainCan(stored, "retry");
   const runRetry = useStableCallback(async (again: CaptainRetry) => {
     if (again.auto && replays) await retryCaptain(chatId, again.auto, where);
@@ -362,8 +373,7 @@ export function CaptainChannel({
 
   return (
     <FeedCtx.Provider value={context}>
-      <PlanCtx.Provider value={plans.views}>
-      <CurrentPlanCtx.Provider value={plans.current}>
+      <FeedLiveCtx.Provider value={now}>
       <div ref={feed} className="channel-feed @container flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
         {empty && stored?.child ? (
           <ChildBrief item={{ kind: "brief", key: "brief", row: 0, last: 0, id: stored.child.parent_captain_id, name: "Another captain", text: job }} />
@@ -385,7 +395,7 @@ export function CaptainChannel({
           const nextFresh = Boolean(unread) && items[index + 1]?.key === unread;
           return (
             <Fragment key={item.key}>
-              {place.at ? <Divider at={place.at} delay={delay} /> : null}
+              {place.at ? <Divider at={place.at} {...feedTimeLabel(place.at)} delay={delay} /> : null}
               {fresh ? <UnreadMark /> : null}
               <FeedRow
                 item={item}
@@ -396,6 +406,9 @@ export function CaptainChannel({
                 retry={item.kind === "captain" && item.failed && index === items.length - 1 && !busy ? retry : null}
                 onRetry={runRetry}
                 onAnswer={send}
+                detail={item.kind === "event" && (item.event.type === "memory" || item.event.type === "routine") ? detail : null}
+                view={item.kind === "plan" ? planViews.get(item.key) : undefined}
+                current={item.kind === "plan" && plans.current === item.key}
               />
             </Fragment>
           );
@@ -431,9 +444,8 @@ export function CaptainChannel({
           </div>
         ) : null}
       </div>
-      <ProgressWidget feedRef={feed} view={plans.pinned} asking={built.asking} />
-      </CurrentPlanCtx.Provider>
-      </PlanCtx.Provider>
+      <ProgressWidget feedRef={feed} view={pinned} asking={built.asking} />
+      </FeedLiveCtx.Provider>
     </FeedCtx.Provider>
   );
 }
@@ -477,6 +489,9 @@ const FeedRow = memo(function FeedRow({
   retry,
   onRetry,
   onAnswer,
+  detail,
+  view,
+  current,
 }: {
   item: FeedItem;
   grouped: boolean;
@@ -486,6 +501,9 @@ const FeedRow = memo(function FeedRow({
   retry: CaptainRetry | null;
   onRetry: (retry: CaptainRetry) => Promise<void>;
   onAnswer: (text: string) => void;
+  detail: CaptainDetail | null;
+  view?: PlanView;
+  current: boolean;
 }) {
   switch (item.kind) {
     case "note":
@@ -499,13 +517,13 @@ const FeedRow = memo(function FeedRow({
     case "event":
       return (
         <FeedBlock id={item.key} delay={delay} className="mt-2">
-          <EventRow event={item.event} />
+          <EventRow event={item.event} detail={detail} />
         </FeedBlock>
       );
     case "plan":
       return (
         <FeedBlock id={item.key} delay={delay} label={`Plan: ${item.plan.title}`}>
-          <PlanCard id={item.key} plan={item.plan} />
+          <PlanCard plan={item.plan} view={view} current={current} />
         </FeedBlock>
       );
     case "card":
@@ -626,8 +644,7 @@ function UnreadMark() {
   );
 }
 
-function Divider({ at, delay }: { at: string; delay: number }) {
-  const { day, time } = feedTimeLabel(at);
+const Divider = memo(function Divider({ at, day, time, delay }: { at: string; day: string; time: string; delay: number }) {
   const entrance = useEntrance(delay, "channel-enter");
   return (
     <p style={entrance.style} className={`channel-mark m-0 mt-7 mb-3.5 text-center text-[12px] leading-4 text-muted/80 first:mt-0 ${entrance.className}`}>
@@ -637,7 +654,7 @@ function Divider({ at, delay }: { at: string; delay: number }) {
       </time>
     </p>
   );
-}
+});
 
 /** Scrolls back to the message a quote came from. */
 function jumpToQuote(from: HTMLElement, quote: Quote) {
@@ -668,7 +685,7 @@ function ChannelPost({
   /** The captain behind a handoff, when they have a profile. */
   other?: CaptainProfile;
 }) {
-  const { captain, reply, openCaptain } = useFeed();
+  const { captain, reply } = useFeed();
   const entrance = useEntrance(delay, "channel-pop");
   const mine = item.kind === "user";
   const name = item.kind === "user" ? "You" : item.kind === "captain" ? captain : item.name;
@@ -676,7 +693,7 @@ function ChannelPost({
   const time = at ? formatMessageTime(at) : "";
   const quote = item.kind === "user" ? item.quote : null;
   const images = item.kind === "user" ? item.images : [];
-  const visit = item.kind === "handoff" ? openCaptain?.(item.id, item.name) : undefined;
+  const visit = useOpenCaptain(item.kind === "handoff" ? item.id : "", name, item.kind === "handoff");
   const label =
     item.kind === "handoff" ? (
       <>

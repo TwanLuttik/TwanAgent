@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   goToSection,
+  isUsageTab,
+  SETTINGS_TABS,
   parseSidebarMemory,
   reopenSettings,
   SETTINGS_START,
@@ -27,6 +29,13 @@ describe("settings navigation", () => {
     assert.deepEqual(settingsFlags(false, "usage"), { showServers: false, showUsage: false });
     assert.equal(settingsTitle("usage"), "Usage");
     assert.equal(settingsTitle("limits"), "Limits");
+  });
+
+  it("keeps captain analytics with the usage pages", () => {
+    const group = SETTINGS_TABS.filter((row) => row.group === "Usage").map((row) => row.id);
+    assert.deepEqual(group, ["usage", "captains", "limits"]);
+    assert.deepEqual(SETTINGS_TABS.filter((row) => isUsageTab(row.id)).map((row) => row.id), group);
+    assert.equal(settingsFlags(true, "captains").showUsage, true);
   });
 
   it("remembers a collapsed sidebar for usage apart from the rest", () => {

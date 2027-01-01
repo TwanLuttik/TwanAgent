@@ -345,6 +345,8 @@ fn open(path: &Path) -> Result<Connection> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.execute_batch(SCHEMA)?;
+    // Analytics must not keep captains from working.
+    let _ = conn.execute_batch(crate::captain_events::SCHEMA);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -512,6 +514,9 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
             "captain_children",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE captain_id = ?1"), [id])?;
+        }
+        for table in ["captain_events", "captain_history"] {
+            let _ = tx.execute(&format!("DELETE FROM {table} WHERE captain_id = ?1"), [id]);
         }
         tx.execute("DELETE FROM captains WHERE id = ?1", [id])?;
         tx.commit()?;
@@ -931,7 +936,9 @@ pub(crate) fn routine_status(data_dir: &Path, id: &str, status: &str, ran: Optio
             params![id, clip(status, 200), ran],
         )?;
         Ok(())
-    })
+    })?;
+    crate::captain_events::routine_moved(data_dir, id, status);
+    Ok(())
 }
 
 pub fn remove_routine(data_dir: &Path, id: &str, routine_id: &str) -> Result<bool> {

@@ -115,7 +115,7 @@ describe("storage cleaning", () => {
     assert.deepEqual(pickable(busyGroup, none), []);
   });
 
-  it("scans saved rows once and applies a cleanup", async () => {
+  it("scans saved rows once and keeps the figures after a cleanup", async () => {
     const data = new Map<string, string>();
     const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
     store.setItem(
@@ -124,24 +124,22 @@ describe("storage cleaning", () => {
         local: [{ name: "a", path: "/work/a", bytes: 7, split: { repo: 7, chatData: 0, attachments: 0 }, chats: 1, worktrees: [], at: 1000 }],
       }),
     );
-    let folders = [folder("/work/a/node_modules", 60), folder("/trees/f/dist", 30, "build", "/trees/f")];
+    const folders = [folder("/work/a/node_modules", 60), folder("/trees/f/dist", 30, "build", "/trees/f")];
     let scans = 0;
-    let release = () => {};
-    let gate = Promise.resolve();
     const cache = createStorageCache(
       {
         listProjects: async () => [{ path: "/work/a", name: "a" }],
-        listConversations: async () => [],
-        projectRemoval: async () => {
-          await gate;
-          return { project: 200, worktrees: 0, app: 0, worktree_count: 1, app_managed: true, worktree_sizes: [{ path: "/trees/f", bytes: 50 }] };
-        },
-        gitWorktrees: async () => [],
-        loadCloud: async () => [],
-        scanCleanable: async () => {
+        scan: async () => {
           scans++;
-          return folders;
+          return {
+            size: { project: 200, worktrees: 0, app: 0, worktree_count: 1, app_managed: true, worktree_sizes: [{ path: "/trees/f", bytes: 50 }] },
+            cleanable: folders,
+            branches: [],
+            chats: 0,
+            measured_at: 2000,
+          };
         },
+        loadCloud: async () => [],
       },
       store,
       () => 2000,
@@ -151,16 +149,17 @@ describe("storage cleaning", () => {
     assert.equal(scans, 1);
     assert.equal(cache.get().local?.[0].cleanable?.length, 2);
 
-    folders = folders.slice(0, 1);
-    gate = new Promise((resolve) => (release = resolve));
-    const done = cache.cleaned([{ path: "/work/a", report: { freed: 30, removed: ["/trees/f/dist"], failed: [] } }]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await cache.cleaned([{ path: "/work/a", report: { freed: 35, removed: ["/trees/f/dist"], failed: [] } }]);
+    await cache.sync();
     const row = cache.get().local![0];
     assert.equal(row.bytes, 170);
     assert.equal(row.worktrees[0].bytes, 20);
     assert.equal(row.cleanable?.length, 1);
-    release();
-    await done;
+    assert.equal(scans, 1);
+    assert.equal(JSON.parse(data.get("twanagent.storageCache.v1")!).local[0].bytes, 170);
+
+    // A failed removal leaves the figures uncertain, so that project is measured again.
+    await cache.cleaned([{ path: "/work/a", report: { freed: 0, removed: [], failed: [{ path: "/work/a/node_modules", error: "no" }] } }]);
     assert.equal(scans, 2);
     assert.equal(cache.get().local?.[0].bytes, 200);
   });

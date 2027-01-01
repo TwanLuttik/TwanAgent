@@ -1,45 +1,30 @@
-import { useEffect, useSyncExternalStore } from "react";
-import { folderName } from "../lib/core";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { bumpFileRefresh } from "../lib/file-structure";
 import type { CleanJob } from "../lib/storage-clean";
-import { createStorageCache, type StorageSnapshot } from "../lib/storage-cache";
+import type { StorageSnapshot } from "../lib/storage-cache";
+import { storageCache as cache } from "../lib/storage-store";
 import * as api from "../lib/tauri";
 
-const cache = createStorageCache({
-  listProjects: api.listProjects,
-  listConversations: api.listConversations,
-  projectRemoval: api.projectStorage,
-  gitWorktrees: api.gitWorktrees,
-  scanCleanable: api.projectCleanable,
-  async loadCloud() {
-    const projects = await api.listRemoteProjects();
-    const machines = await api.listMachines().catch(() => []);
-    const hostFor = new Map(machines.map((machine) => [machine.id, machine.host]));
-    return Promise.all(
-      projects.map(async (project) => ({
-        id: project.id,
-        name: project.name || folderName(project.remote_path),
-        path: project.remote_path,
-        host: hostFor.get(project.machine_id) || "",
-      mount: project.mount_path,
-        chats: await api
-          .hostedSidebarCached(project.mount_path)
-          .then((cached) => cached.conversations.length)
-          .catch(() => null),
-      })),
-    );
-  },
-});
-
 const refresh = () => void cache.sync(true);
+const refreshOne = (path: string, name?: string) => void cache.refresh(path, name);
+const cancel = () => cache.cancel();
 
 /** Saved storage figures at once, brought up to date in the background. */
-export function useStorageInventory(): StorageSnapshot & { refresh: () => void } {
+export function useStorageInventory(): StorageSnapshot & {
+  refresh: () => void;
+  refreshOne: (path: string, name?: string) => void;
+  cancel: () => void;
+  /** Moves once a minute so ages stay current. */
+  now: number;
+} {
   const snapshot = useSyncExternalStore(cache.subscribe, cache.get, cache.get);
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
     void cache.sync();
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
   }, []);
-  return { ...snapshot, refresh };
+  return { ...snapshot, refresh, refreshOne, cancel, now };
 }
 
 export type CleanPhase =
@@ -63,7 +48,7 @@ function setClean(next: CleanPhase) {
 /** Removes the planned folders one project at a time. `busy` is asked again before each project. */
 async function startClean(jobs: CleanJob[], busy: (path: string) => boolean) {
   if (cleanPhase.phase === "cleaning" || !jobs.length) return;
-  const reports: { path: string; report: api.CleanReport }[] = [];
+  let any = false;
   const failed: { name: string; path: string; error: string }[] = [];
   let freed = 0;
   let removed = 0;
@@ -75,7 +60,8 @@ async function startClean(jobs: CleanJob[], busy: (path: string) => boolean) {
     }
     try {
       const report = await api.cleanProject(job.path, job.folders.map((folder) => folder.path));
-      reports.push({ path: job.path, report });
+      any = true;
+      void cache.cleaned([{ path: job.path, report }]);
       freed += report.freed;
       removed += report.removed.length;
       failed.push(...report.failed.map((row) => ({ name: job.name, ...row })));
@@ -83,10 +69,7 @@ async function startClean(jobs: CleanJob[], busy: (path: string) => boolean) {
       failed.push({ name: job.name, path: job.path, error: String(err) });
     }
   }
-  if (reports.length) {
-    void cache.cleaned(reports);
-    bumpFileRefresh();
-  }
+  if (any) bumpFileRefresh();
   setClean({ phase: "done", freed, removed, failed });
 }
 

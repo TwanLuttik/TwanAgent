@@ -9,3 +9,4 @@ src-tauri/gen
 .DS_Store
 *.log
 .vite
+scripts/captain-render-scan-results/

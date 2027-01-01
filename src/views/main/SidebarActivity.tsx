@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { GridLoader } from "../../components/GridLoader";
 import { RunningElapsed } from "../../components/RunningElapsed";
@@ -13,22 +13,29 @@ import { isProviderRetryStatus, type RunningTurn } from "../../lib/turn";
 /** One ease for the dock rows and their tips. */
 const DOCK_EASE = [0.22, 1, 0.36, 1] as const;
 
+/** Custom model routes live outside React. Pass this along so a changed route redraws the marks. */
+export function dockProviders(items: readonly SidebarActivityItem[]): string {
+  return items.map((item) => providerProfile(item.model).id).join(",");
+}
+
 /** Running and finished chats, as rows in the dock above Usage. Finished sits under running. */
-export function ActivityDock({
+export const ActivityDock = memo(function ActivityDock({
   items,
   activeId,
   runningTurns,
   runningStartedAt,
+  providers = "",
   onOpen,
 }: {
   items: SidebarActivityItem[];
+  providers?: string;
   activeId: string;
   runningTurns: Readonly<Record<string, RunningTurn>>;
   runningStartedAt: (id: string) => number;
   onOpen: (path: string, id: string) => void;
 }) {
-  const running = items.filter((item) => item.status === "running");
-  const finished = items.filter((item) => item.status === "finished");
+  const running = useMemo(() => items.filter((item) => item.status === "running"), [items]);
+  const finished = useMemo(() => items.filter((item) => item.status === "finished"), [items]);
   const one = running.length === 1 ? running[0] : null;
   return (
     <AnimatePresence initial={false}>
@@ -36,10 +43,11 @@ export function ActivityDock({
         <DockRow
           key="running"
           items={running}
-          activeId={activeId}
+          activeId={among(running, activeId)}
           label={one ? one.title : `${running.length} running`}
           ariaLabel={one ? one.title : `${running.length} running chats`}
           clock={one ? runningStartedAt(one.id) : 0}
+          providers={providers}
           running
           turns={runningTurns}
           onOpen={onOpen}
@@ -49,18 +57,24 @@ export function ActivityDock({
         <DockRow
           key="finished"
           items={finished}
-          activeId={activeId}
+          activeId={among(finished, activeId)}
           label={finished.length === 1 ? finished[0]!.title : `${finished.length} finished`}
           ariaLabel={finished.length === 1 ? finished[0]!.title : `${finished.length} finished chats`}
           clock={0}
+          providers={providers}
           onOpen={onOpen}
         />
       ) : null}
     </AnimatePresence>
   );
+});
+
+/** The open chat only matters to the row that holds it. */
+function among(items: SidebarActivityItem[], id: string): string {
+  return items.some((item) => item.id === id) ? id : "";
 }
 
-function DockRow({
+const DockRow = memo(function DockRow({
   items,
   activeId,
   label,
@@ -75,6 +89,7 @@ function DockRow({
   label: string;
   ariaLabel: string;
   clock: number;
+  providers?: string;
   running?: boolean;
   turns?: Readonly<Record<string, RunningTurn>>;
   onOpen: (path: string, id: string) => void;
@@ -171,7 +186,7 @@ function DockRow({
       </AnimatePresence>
     </div>
   );
-}
+});
 
 /** One provider mark when every running chat uses it. Null when they differ. */
 function badgeModel(running: SidebarActivityItem[]): string | null {

@@ -15,6 +15,8 @@ use super::{emit, service_turn, LocalTurnStart};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
+pub mod analytics;
+
 const EVENT: &str = "dev-captains";
 
 struct DesktopHost {

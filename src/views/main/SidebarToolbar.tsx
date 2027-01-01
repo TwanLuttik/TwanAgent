@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { AnchoredMenu, MenuItem, MenuLabel, MenuSeparator } from "../../components/ContextMenu";
 import { ProjectMark } from "../../components/ProjectMark";
 import { Symbol } from "../../components/Symbol";
@@ -19,7 +19,7 @@ type Menu = "add" | "filter" | "view";
 const iconButtonClass =
   "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] transition-colors duration-150";
 
-export function SidebarToolbar({
+export const SidebarToolbar = memo(function SidebarToolbar({
   query,
   onQuery,
   projects,
@@ -218,7 +218,7 @@ export function SidebarToolbar({
       ) : null}
     </div>
   );
-}
+});
 
 function Choice({
   label,

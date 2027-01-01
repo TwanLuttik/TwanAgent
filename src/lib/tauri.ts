@@ -13,3 +13,4 @@ export * from "./tauri-api/pty.ts";
 export * from "./tauri-api/ports.ts";
 export * from "./tauri-api/browser.ts";
 export * from "./tauri-api/credentials.ts";
+export * from "./tauri-api/captain-analytics.ts";

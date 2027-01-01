@@ -23,6 +23,7 @@ import {
 } from "./captain-settings.ts";
 import type { CaptainModelChoice } from "./captain-model.ts";
 import { reopenedPhase } from "./captain-children.ts";
+import { shareOverview } from "./captain-share.ts";
 import { captainControl, onCaptainsChanged } from "./tauri";
 
 let overview: CaptainOverview = EMPTY_OVERVIEW;
@@ -75,7 +76,7 @@ function publish(next: CaptainOverview): void {
   const raw = JSON.stringify(next);
   if (raw === overviewRaw) return;
   overviewRaw = raw;
-  overview = next;
+  overview = shareOverview(overview, next);
   setBackendCaptainProfiles(next.captains.map(profileFromRecord).filter((row): row is CaptainProfile => Boolean(row)));
   for (const listener of listeners) listener();
 }

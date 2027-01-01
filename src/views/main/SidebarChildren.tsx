@@ -1,29 +1,38 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ChildFace, ChildGlyph, childLabel } from "../../components/captain/ChildBits";
 import { Symbol } from "../../components/Symbol";
 import { Button, Dialog, DialogDescription, DialogFooter, DialogTitle } from "../../components/ui";
 import type { SidebarChild } from "../../hooks/useSidebarChildren";
 import type { CaptainIcon } from "../../lib/captain-profile";
 
-type RowProps = {
-  activeId: string;
-  heldId: string;
+type RowActions = {
   onOpen: (captain: CaptainIcon) => void;
   onMenu: (captain: CaptainIcon, x: number, y: number) => void;
   onReopen?: (captain: CaptainIcon) => void;
-  canReopen?: (id: string) => boolean;
 };
 
+/** `id` when it names one of these children, so a change elsewhere leaves the group alone. */
+export function childAmong(id: string, rows: readonly SidebarChild[], closed: readonly SidebarChild[]): string {
+  return id && (rows.some((row) => row.captain.id === id) || closed.some((row) => row.captain.id === id)) ? id : "";
+}
+
 /** Child captains under their parent, with closed ones behind a disclosure. */
-export function SidebarChildren({ rows, closed, ...props }: RowProps & { rows: readonly SidebarChild[]; closed: readonly SidebarChild[] }) {
+export const SidebarChildren = memo(function SidebarChildren({
+  rows,
+  closed,
+  activeId,
+  heldId,
+  ...actions
+}: RowActions & { rows: readonly SidebarChild[]; closed: readonly SidebarChild[]; activeId: string; heldId: string }) {
   const [shown, setShown] = useState(false);
   if (!rows.length && !closed.length) return null;
-  const unfolded = shown || closed.some((row) => row.captain.id === props.activeId);
+  const unfolded = shown || closed.some((row) => row.captain.id === activeId);
+  const draw = (row: SidebarChild) => (
+    <ChildRow key={row.captain.id} row={row} current={row.captain.id === activeId} held={row.captain.id === heldId} {...actions} />
+  );
   return (
     <div role="group" aria-label="Child captains" className="mt-0.5 mb-1 ml-[23px] flex flex-col gap-px border-l border-ink/10 pl-1.5">
-      {rows.map((row) => (
-        <ChildRow key={row.captain.id} row={row} {...props} />
-      ))}
+      {rows.map(draw)}
       {closed.length ? (
         <>
           <button
@@ -35,23 +44,22 @@ export function SidebarChildren({ rows, closed, ...props }: RowProps & { rows: r
             <Symbol name="chevron.right" className={`mx-1 size-2.5 shrink-0 transition-transform motion-reduce:transition-none ${unfolded ? "rotate-90" : ""}`} />
             {closed.length} closed
           </button>
-          {unfolded ? closed.map((row) => <ChildRow key={row.captain.id} row={row} {...props} />) : null}
+          {unfolded ? closed.map(draw) : null}
         </>
       ) : null}
     </div>
   );
-}
+});
 
-function ChildRow({ row, activeId, heldId, onOpen, onMenu, onReopen, canReopen }: RowProps & { row: SidebarChild }) {
+const ChildRow = memo(function ChildRow({ row, current, held, onOpen, onMenu, onReopen }: RowActions & { row: SidebarChild; current: boolean; held: boolean }) {
   const { captain, badge, status } = row;
-  const current = captain.id === activeId;
   const closed = status === "closed";
   const unread = badge === "unread" && !closed;
   const needs = status === "needs you";
   const label = `${captain.name} · ${childLabel(status).toLowerCase()}${unread ? " · unread" : ""}`;
-  const reopen = closed && onReopen && canReopen?.(captain.id);
+  const reopen = closed && onReopen && row.reopenable;
   return (
-    <div className={`group/child flex min-w-0 items-center rounded-[6px] transition-colors duration-150 motion-reduce:transition-none ${current ? "bg-select" : heldId === captain.id ? "bg-wash" : "hover:bg-wash"}`}>
+    <div className={`group/child flex min-w-0 items-center rounded-[6px] transition-colors duration-150 motion-reduce:transition-none ${current ? "bg-select" : held ? "bg-wash" : "hover:bg-wash"}`}>
       <button
         type="button"
         title={label}
@@ -88,9 +96,9 @@ function ChildRow({ row, activeId, heldId, onOpen, onMenu, onReopen, canReopen }
       ) : null}
     </div>
   );
-}
+});
 
-export function ChildDialogs({
+export const ChildDialogs = memo(function ChildDialogs({
   confirming,
   problem,
   onConfirm,
@@ -131,4 +139,4 @@ export function ChildDialogs({
       </DialogFooter>
     </Dialog>
   );
-}
+});

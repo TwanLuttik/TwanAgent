@@ -5,6 +5,7 @@ import { controlTransition } from "../../components/ui/styles";
 import { StageCheck } from "../../components/workspace/gitBits";
 import { cn } from "../../lib/cn";
 import { activeLabel, countLabel, shortPath } from "../../lib/settings-projects";
+import { rowAgeLabel } from "../../lib/storage-cache";
 import {
   appBytes,
   cleanableOf,
@@ -67,6 +68,7 @@ export function StorageHead({
       <span className={SIZE_COL}>TwanAgent</span>
       {checks ? <span className={FREE_COL}>Can free</span> : null}
       <span className={OPEN_COL} />
+      <span className={OPEN_COL} />
     </div>
   );
 }
@@ -82,6 +84,8 @@ export function StorageLine({
   pickable,
   locked,
   measuring,
+  now,
+  onRefresh,
   onToggle,
 }: {
   item: StorageItem;
@@ -92,7 +96,10 @@ export function StorageLine({
   state: PickState;
   pickable: boolean;
   locked: boolean;
+  /** This row is being measured or waits for it. */
   measuring: boolean;
+  now: number;
+  onRefresh: () => void;
   onToggle: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -109,13 +116,16 @@ export function StorageLine({
   const act = canPick ? onToggle : expandable ? () => setOpen(!open) : undefined;
   const fill = percentOf(totals.bytes ?? 0, largest);
   const freeShare = percentOf(totals.savings, totals.bytes ?? 0);
+  const times = (members ?? [row]).flatMap((item) => (item.storage?.measuredAt ? [item.storage.measuredAt] : []));
+  const measuredAt = times.length ? Math.min(...times) : null;
+  const measured = measuring ? "Measuring…" : rowAgeLabel(measuredAt, now);
 
   return (
     <div className="relative">
       {depth ? <span aria-hidden className="absolute inset-y-0 w-px bg-ink/10" style={{ left: checks ? 61 : 29 }} /> : null}
       <div
         className={cn(
-          "relative flex items-center gap-2.5 rounded-[10px] px-3.5 py-2",
+          "group/row relative flex items-center gap-2.5 rounded-[10px] px-3.5 py-2",
           controlTransition,
           state === "all" && checks ? "bg-ok/[0.07] hover:bg-ok/[0.1]" : "hover:bg-ink/[0.04]",
         )}
@@ -170,9 +180,12 @@ export function StorageLine({
             </span>
             <span
               className={cn("block truncate", detailClass)}
-              title={[isGroup ? "" : row.path, age ? `Active ${age.toLowerCase()}` : ""].filter(Boolean).join(" · ") || undefined}
+              title={[isGroup ? "" : row.path, age ? `Active ${age.toLowerCase()}` : "", measuredAt ? `Measured ${new Date(measuredAt).toLocaleString()}` : ""]
+                .filter(Boolean)
+                .join(" · ") || undefined}
             >
-              {chats} · {where}
+              {chats} · {measured ? `${measured} · ` : ""}
+              {where}
             </span>
           </span>
         </button>
@@ -207,6 +220,23 @@ export function StorageLine({
             {totals.savings > 0 ? formatBytes(totals.savings) : "—"}
           </span>
         ) : null}
+        {row.missing ? (
+          <span className={OPEN_COL} />
+        ) : (
+          <IconButton
+            tone="flat"
+            size="sm"
+            className={cn(
+              "relative z-[1]",
+              !measuring && "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
+            )}
+            label={measuring ? `Measuring ${row.name}` : `Measure ${row.name} again`}
+            disabled={measuring || locked}
+            onClick={onRefresh}
+          >
+            <Symbol name="arrow.clockwise" className={cn("size-3", measuring && "animate-spin motion-reduce:animate-none")} />
+          </IconButton>
+        )}
         {expandable ? (
           <IconButton
             tone="flat"

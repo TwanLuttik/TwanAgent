@@ -22,11 +22,15 @@ mod actions;
 mod cleanup;
 #[path = "git/pull_request.rs"]
 mod pull_request;
+#[path = "git/scan_queue.rs"]
+mod scan_queue;
+#[path = "git/sizes.rs"]
+mod sizes;
 #[path = "git/worktree.rs"]
 mod worktree;
 
 pub use actions::{fetch_action_runs, GitActionRun, GitActionsSnapshot};
-pub use cleanup::{clean_generated, cleanable_folders, CleanReport, CleanableFolder};
+pub use cleanup::{too_broad, clean_generated, cleanable_folders, CleanReport, CleanableFolder};
 pub use pull_request::{
     git_branch_pull_request, git_create_pull_request, git_pull_request_checkout,
     git_pull_request_draft, git_pull_request_page, git_pull_requests, git_remote_url,
@@ -40,10 +44,14 @@ pub use pull_request::{
 };
 pub use worktree::{
     external_worktree_root, git_worktree_add, git_worktree_remove, git_worktree_rename,
-    git_worktrees, project_removal, project_storage, relocate_nested_worktrees,
+    git_worktrees, measure_project, relocate_nested_worktrees,
     remove_project_worktrees,
-    GitWorktreeAdd, ProjectRemoval,
+    GitWorktreeAdd, ProjectRemoval, StorageAsk,
 };
+pub use scan_queue::{ScanMode, ScanQueue};
+pub use sizes::forget_cleaned;
+#[cfg(test)]
+pub use worktree::{project_removal, project_storage};
 #[cfg(test)]
 pub use worktree::{parse_worktree_list, worktree_destination, worktree_home, WorktreeHome};
 
@@ -1948,6 +1956,38 @@ bare
             .attachments;
         assert!(full >= 128 * 1024, "attachments missing: {full}");
         assert!(full < 512 * 1024, "foreign attachment counted: {full}");
+    }
+
+    #[test]
+    fn one_scan_returns_sizes_cleanable_folders_and_branches() {
+        let dir = temp_ws();
+        let (repo, target) = owned_repo(&dir);
+        let linked = git_worktree_add(&target, "feat", true).unwrap().opened;
+        for base in [repo.as_path(), Path::new(&linked)] {
+            fs::write(base.join("package.json"), "{}").unwrap();
+            fs::create_dir_all(base.join("node_modules")).unwrap();
+            fs::write(base.join("node_modules/a.js"), vec![1u8; 16 * 1024]).unwrap();
+        }
+        let data = dir.path().join("app-data");
+        let saved = target.root.to_string_lossy().into_owned();
+        let scan = || {
+            let ask = StorageAsk { saved: &saved, clean: Some(&[]) };
+            measure_project(&target, Some(ask), &data, &[], &sizes::ScanControl::default()).unwrap()
+        };
+        let first = scan();
+        assert!(first.size.breakdown.is_some());
+        assert_eq!(first.cleanable, cleanable_folders(&target, &[]).unwrap());
+        assert_eq!(first.cleanable.len(), 2);
+        assert!(first.branches.iter().any(|row| row.branch.as_deref() == Some("feat")));
+        let again = scan();
+        assert_eq!(again.size, first.size);
+        assert_eq!(again.cleanable, first.cleanable);
+
+        // Asked from the linked checkout, only that checkout's folders are offered.
+        let inner = GitTarget::local(Path::new(&linked)).unwrap();
+        let ask = StorageAsk { saved: &linked, clean: Some(&[]) };
+        let own = measure_project(&inner, Some(ask), &data, &[], &sizes::ScanControl::default()).unwrap();
+        assert_eq!(own.cleanable, cleanable_folders(&inner, &[]).unwrap());
     }
 
     #[test]

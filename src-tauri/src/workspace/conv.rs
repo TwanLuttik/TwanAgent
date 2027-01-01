@@ -282,6 +282,12 @@ pub async fn list_conversations(
     .await
 }
 
+/// How many chats `list_conversations` would return.
+pub(crate) fn count_conversations(state: &AppState, workspace: &str) -> Result<u32> {
+    let remote = remote_workspace(state, workspace);
+    list_conversations_blocking(&state.data_dir, workspace, remote).map(|rows| rows.len() as u32)
+}
+
 fn list_conversations_blocking(
     data_dir: &Path,
     workspace: &str,

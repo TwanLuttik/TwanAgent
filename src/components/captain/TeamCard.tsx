@@ -1,5 +1,7 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMemberRuns } from "../../hooks/useCaptainMember";
+import type { CaptainApproval, LiveCaptainMember } from "../../lib/captain-settings";
+import { shareRows } from "../../lib/captain-share";
 import { teammateRole } from "../../lib/captain";
 import { briefMarkdown, formatSpan, memberActivity, memberWork, plainPreview, QUEUED_STATUS, reportLead, RESUME_TEXT, RETRY_TEXT, type MemberNote, type MemberReport, type RunSummary } from "../../lib/captain-member";
 import { answerCaptainApproval, stopCaptain } from "../../lib/captain-store";
@@ -16,7 +18,7 @@ import { Symbol } from "../Symbol";
 import { LineChangeCounts } from "../ToolBody";
 import { Spinner } from "../ui/spinner";
 import { controlTransition, focusRing } from "../ui/styles";
-import { Chevron, FeedError, Panel, Pill, useFeed, useFeedAction, useLatch, type FeedContext } from "./FeedBits";
+import { Chevron, FeedError, Panel, Pill, useFeed, useFeedAction, useFeedLive, useLatch, type FeedLive } from "./FeedBits";
 import { ChangedFile, StepList } from "./MemberActivity";
 import { MemberIcon, MemberMark } from "./MemberBits";
 import { PlanBar, PlanSteps } from "./PlanCard";
@@ -32,11 +34,28 @@ const GRACE_MS = 20_000;
 type State = "queued" | "working" | "waiting" | "done" | "stopped" | "failed" | "lost";
 type Wait = { key: string; what: string; answer: (allow: boolean) => Promise<void> };
 
-function waitsFor(run: MemberRun, feed: FeedContext): Wait[] {
-  if (!run.id || run.report || run.later) return [];
-  const rows: Wait[] = feed.approvals.filter((row) => row.member_id === run.id).map((row) => ({ key: row.id, what: row.action, answer: (allow) => answerCaptainApproval(row, allow) }));
-  const shell = feed.shell;
-  if (!rows.length && shell && shellFor(run, shell)) rows.push({ key: "shell", what: shell.command, answer: async (allow) => feed.answerShell(allow, shell.chatId) });
+type Shell = NonNullable<FeedLive["shell"]>;
+
+/** The part of the live feed one run reads. */
+type RunNow = { key: string; live: LiveCaptainMember | undefined; approvals: CaptainApproval[]; shell: Shell | null; busy: boolean; signal: string };
+
+const NO_APPROVALS: CaptainApproval[] = [];
+
+function runNow(run: MemberRun, feed: FeedLive): RunNow {
+  const signal = feed.signals.get(run.id) ?? "";
+  const open = Boolean(run.id) && !run.report && !run.later;
+  const live = open ? feed.live.find((row) => row.id === run.id) : undefined;
+  const approvals = open ? feed.approvals.filter((row) => row.member_id === run.id) : NO_APPROVALS;
+  const shell = open && !approvals.length && feed.shell && shellFor(run, feed.shell) ? feed.shell : null;
+  // Only a run that hasn't started depends on whether the captain is mid-turn.
+  const busy = feed.busy && !run.report && !run.later && !live && (!run.id || !run.started);
+  return { key: run.key, live, approvals: approvals.length ? approvals : NO_APPROVALS, shell, busy, signal };
+}
+
+function waitsFor(now: RunNow, answerShell: (approved: boolean, chatId: string) => void): Wait[] {
+  const rows: Wait[] = now.approvals.map((row) => ({ key: row.id, what: row.action, answer: (allow) => answerCaptainApproval(row, allow) }));
+  const shell = now.shell;
+  if (!rows.length && shell) rows.push({ key: "shell", what: shell.command, answer: async (allow) => answerShell(allow, shell.chatId) });
   return rows;
 }
 
@@ -45,42 +64,42 @@ export function shellFor(run: MemberRun, shell: { chatId: string; command: strin
   return run.id === shell.chatId || Boolean(run.asking && shell.command && run.asking.includes(shell.command));
 }
 
-function liveFor(run: MemberRun, feed: FeedContext) {
-  return run.id && !run.report && !run.later ? feed.live.find((row) => row.id === run.id) : undefined;
-}
-
-function stateOf(run: MemberRun, feed: FeedContext, report: MemberReport | null, mountedAt: number): State {
-  if (waitsFor(run, feed).length) return "waiting";
-  const live = liveFor(run, feed);
+function stateOf(run: MemberRun, now: RunNow, report: MemberReport | null, mountedAt: number): State {
+  if (now.approvals.length || now.shell) return "waiting";
+  const live = now.live;
   if (live) return live.status === QUEUED_STATUS ? "queued" : "working";
   if (report) return report.outcome;
   if (run.later) return "lost";
-  if (!run.id) return feed.busy ? "working" : "lost";
+  if (!run.id) return now.busy ? "working" : "lost";
   const since = Date.parse(run.startedAt) || mountedAt;
-  return Date.now() - since < GRACE_MS || (!run.started && feed.busy) ? "working" : "lost";
+  return Date.now() - since < GRACE_MS || (!run.started && now.busy) ? "working" : "lost";
 }
+
+const runKey = (now: RunNow) => now.key;
 
 const active = (state: State) => state === "queued" || state === "working" || state === "waiting";
 
 export function TeamCard({ runs }: { runs: MemberRun[] }) {
-  const feed = useFeed();
+  const feed = useFeedLive();
   const [mountedAt] = useState(() => Date.now());
   const [, expire] = useState(false);
-  const unsettled = runs.some((run) => !run.report && !liveFor(run, feed));
+  const held = useRef<RunNow[]>(undefined);
+  const now = useMemo(() => (held.current = shareRows(held.current, runs.map((run) => runNow(run, feed)), runKey)), [runs, feed]);
+  const unsettled = runs.some((run, i) => !run.report && !now[i].live);
   useEffect(() => {
     if (!unsettled) return;
     const id = window.setTimeout(() => expire(true), GRACE_MS + 500);
     return () => window.clearTimeout(id);
   }, [unsettled]);
   if (runs.length === 1) {
-    const state = stateOf(runs[0], feed, runs[0].report, mountedAt);
+    const state = stateOf(runs[0], now[0], runs[0].report, mountedAt);
     return (
       <Panel compact className={WIDTH} tone={state === "waiting" ? "warn" : undefined}>
-        <Run run={runs[0]} grouped={false} mountedAt={mountedAt} />
+        <Run run={runs[0]} now={now[0]} grouped={false} mountedAt={mountedAt} shown={state} />
       </Panel>
     );
   }
-  const states = runs.map((run) => stateOf(run, feed, run.report, mountedAt));
+  const states = runs.map((run, i) => stateOf(run, now[i], run.report, mountedAt));
   const finished = states.filter((state) => !active(state)).length;
   const working = states.filter((state) => state === "working").length;
   const queued = states.filter((state) => state === "queued").length;
@@ -104,8 +123,8 @@ export function TeamCard({ runs }: { runs: MemberRun[] }) {
         </span>
       </div>
       <div className="divide-y divide-ink/[0.07]">
-        {runs.map((run) => (
-          <Run key={run.key} run={run} grouped mountedAt={mountedAt} />
+        {runs.map((run, i) => (
+          <Run key={run.key} run={run} now={now[i]} grouped mountedAt={mountedAt} shown={states[i]} />
         ))}
       </div>
     </Panel>
@@ -140,11 +159,12 @@ const GLYPH = "size-[15px]";
 
 type Drawer = "" | "task" | "steps" | "files" | "plan" | `check:${string}`;
 
-function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mountedAt: number }) {
+/** `shown` is the card's reading of this run, so the run renders again when its grace period ends. */
+const Run = memo(function Run({ run, now, grouped, mountedAt }: { run: MemberRun; now: RunNow; grouped: boolean; mountedAt: number; shown: State }) {
   const feed = useFeed();
   const [ref, near] = useNear<HTMLDivElement>();
-  const live = liveFor(run, feed);
-  const waits = waitsFor(run, feed);
+  const live = now.live;
+  const waits = waitsFor(now, feed.answerShell);
   const data = useMemberRuns({
     captainId: feed.chatId,
     home: feed.home,
@@ -152,12 +172,12 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
     remote: feed.remote,
     working: Boolean(live) && live?.status !== QUEUED_STATUS,
     enabled: near,
-    signal: feed.signals.get(run.id) ?? "",
+    signal: now.signal,
   });
   const summary = data ? summaryFor(run, data.runs) : null;
   // A report saved by the member counts when its post never arrived.
   const report = run.report ?? (!live && !waits.length && summary?.report && !run.later ? summary.report : null);
-  const state = stateOf(run, feed, report, mountedAt);
+  const state = stateOf(run, now, report, mountedAt);
   const on = active(state);
   const role = teammateRole(run.role || live?.role || data?.instructions || run.name);
   const task = run.task || summary?.task || "";
@@ -382,9 +402,9 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
       <FeedError text={error} className="mt-1.5" />
     </div>
   );
-}
+});
 
-function Glance({ summary }: { summary: RunSummary }) {
+const Glance = memo(function Glance({ summary }: { summary: RunSummary }) {
   const check = summary.checks.find((row) => !row.ok) ?? summary.checks[summary.checks.length - 1];
   const findings = summary.cards.reduce((n, { card }) => n + (card.kind === "findings" ? card.findings.length : 0), 0);
   return (
@@ -394,7 +414,7 @@ function Glance({ summary }: { summary: RunSummary }) {
       {check ? <span className={check.ok ? "text-ok" : "text-err"}>{check.label}</span> : null}
     </span>
   );
-}
+});
 
 const CHIP = cn("inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] px-1.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums disabled:cursor-default disabled:opacity-50", controlTransition, focusRing);
 

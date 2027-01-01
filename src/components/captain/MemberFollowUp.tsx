@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { FollowUp } from "../../lib/captain-member";
 import { followUpMessage } from "../../lib/captain-member";
 import { captainError } from "../../lib/captain-store";
@@ -11,7 +11,7 @@ import { controlTransition, focusRing } from "../ui/styles";
 const drafts = new Map<string, string>();
 
 /** A message to one member, or to the captain about them. */
-export function MemberFollowUp({
+export const MemberFollowUp = memo(function MemberFollowUp({
   id,
   name,
   captain,
@@ -166,4 +166,4 @@ export function MemberFollowUp({
       </div>
     </div>
   );
-}
+});

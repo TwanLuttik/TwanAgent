@@ -283,6 +283,27 @@ pub fn list_since(data_dir: &Path, since: Option<&str>) -> Result<Vec<UsageEvent
     Ok(out)
 }
 
+/// The whole log, oldest first, with only what captain analytics counts.
+pub fn analytics_rows(data_dir: &Path) -> Result<Vec<twanagent_service::captain_analytics::UsageRow>> {
+    let conn = open(data_dir)?;
+    let mut stmt = conn.prepare(
+        "SELECT recorded_at, conversation_id, model, prompt_tokens, completion_tokens, total_tokens, source != ''
+         FROM usage_events ORDER BY recorded_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(twanagent_service::captain_analytics::UsageRow {
+            at: row.get(0)?,
+            conversation: row.get(1)?,
+            model: row.get(2)?,
+            prompt: row.get(3)?,
+            completion: row.get(4)?,
+            total: row.get(5)?,
+            server: row.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 /// Finish stamps for one conversation. Opening a chat only needs these rows,
 /// not the whole usage history.
 pub fn list_for_conversation(

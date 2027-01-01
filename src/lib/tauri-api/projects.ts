@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { expiringStorage } from "../storage-cache";
+import type { GitWorktree } from "./git";
 
 export function projectsRoot(): Promise<string> {
   return invoke("projects_root");
@@ -98,7 +99,7 @@ export type ProjectRemoval = {
   app_managed: boolean;
   /** One size per linked checkout. Missing on a result saved before sizes were split. */
   worktree_sizes?: WorktreeSize[];
-  /** Everything the project and its worktrees take. Only `projectStorage` fills this. */
+  /** Everything the project and its worktrees take. Only `scanProjectStorage` fills this. */
   breakdown?: { repo: number; chats: number; attachments: number };
 };
 
@@ -107,9 +108,26 @@ export function projectRemoval(path: string): Promise<ProjectRemoval> {
   return invoke("project_removal", { path });
 }
 
-/** The same sizes, plus the split between repo files and TwanAgent's own data. */
-export function projectStorage(path: string): Promise<ProjectRemoval> {
-  return invoke("project_removal", { path, breakdown: true });
+/** `background` yields to the others. `force` walks every folder again. */
+export type StorageScanMode = "background" | "auto" | "force";
+
+export type ProjectStorageScan = {
+  /** Sizes with the split between repo files and TwanAgent's own data. */
+  size: ProjectRemoval;
+  cleanable: CleanableFolder[];
+  branches: GitWorktree[];
+  chats: number | null;
+  /** Milliseconds since the epoch when the scan began. */
+  measured_at: number;
+};
+
+export function scanProjectStorage(path: string, mode: StorageScanMode): Promise<ProjectStorageScan> {
+  return invoke("scan_project_storage", { path, mode });
+}
+
+/** Stops one project's scan, or every scan without a path. */
+export function cancelStorageScan(path?: string): Promise<number> {
+  return invoke("cancel_storage_scan", { path: path ?? null });
 }
 
 export type CleanableKind = "deps" | "rust" | "build" | "venv" | "cache";
@@ -131,12 +149,9 @@ export type CleanReport = {
   failed: { path: string; error: string }[];
 };
 
-export function projectCleanable(path: string): Promise<CleanableFolder[]> {
-  return invoke("project_cleanable", { path });
-}
-
+/** The caller applies the report to the saved sizes. */
 export function cleanProject(path: string, folders: string[]): Promise<CleanReport> {
-  return expiringStorage(path, invoke("clean_project", { path, folders }));
+  return invoke("clean_project", { path, folders });
 }
 
 /** Delete every linked worktree. The main checkout stays. Returns the folders that were removed. */

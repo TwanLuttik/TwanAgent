@@ -12,10 +12,12 @@ import {
   type CaptainLast,
   type CaptainRead,
 } from "../lib/captain-sidebar";
+import { shareMap } from "../lib/captain-share";
 import { onCaptainActivity } from "../lib/captain-store";
 import type { ChatMessage } from "../lib/chat-types";
-import { displayProjectMentions, mentionProjectsNow } from "../lib/project-mention";
+import { displayProjectMentions, mentionProjectsNow, useMentionProjects } from "../lib/project-mention";
 import { getConversation } from "../lib/tauri";
+import { useShared } from "./useCaptainSelect";
 
 /** Enough to look past a few quiet routine runs. */
 const TAIL = 40;
@@ -163,13 +165,15 @@ export function useCaptainPreviews({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, key, listed, homes, board, running, read]);
 
-  return useMemo(() => {
+  const mentioned = useMentionProjects();
+  const lasts = useMemo(() => {
     const out = new Map<string, CaptainLast>();
     for (const captain of captains) {
       const last = mergeCaptainLast(listed.get(captain.id), reads.get(captain.id));
-      out.set(captain.id, last.preview ? { ...last, preview: shown(last.preview) } : last);
+      out.set(captain.id, last.preview ? { ...last, preview: displayProjectMentions(last.preview, mentioned) } : last);
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, listed, reads]);
+  }, [key, listed, reads, mentioned]);
+  return useShared(lasts, shareMap);
 }
