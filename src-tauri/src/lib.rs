@@ -52,6 +52,7 @@ pub fn run() {
             // Resolve saved folder grants before any file command can trip a new prompt.
             access::restore_all(&state.data_dir);
             model_providers::custom::load(&state.data_dir);
+            update::clear_old_installers(&state);
             state.allow_persisted_assets(app);
             let attachments = state.data_dir.join("attachments");
             std::fs::create_dir_all(&attachments)?;

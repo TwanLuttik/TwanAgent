@@ -1,8 +1,11 @@
-//! Check GitHub releases for a newer macOS build, download it, and replace this app.
+//! Check GitHub releases for a newer build, download it, and replace this app.
 //!
 //! Releases are published as prereleases (`v1.0.0-beta.1`), so `/releases/latest` is the wrong
 //! endpoint: it skips every prerelease. The asset is `TwanAgent_<version>_universal.app.tar.gz`.
 //! Installing swaps the `.app` this process was launched from, then opens the new copy.
+//! Windows takes `TwanAgent_<version>_x64-setup.exe` instead; see [`windows`].
+
+mod windows;
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -46,6 +49,7 @@ struct UpdateProgress {
 #[derive(Clone, Default)]
 pub struct UpdateGate {
     busy: std::sync::Arc<Mutex<bool>>,
+    installer: std::sync::Arc<Mutex<windows::Staged>>,
 }
 
 impl UpdateGate {
@@ -197,9 +201,45 @@ struct Release {
     asset: Option<ReleaseAsset>,
 }
 
+/// Which release asset updates this app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Platform {
+    MacOs,
+    /// The x64 installer, also on arm64, where Windows runs it emulated.
+    Windows,
+}
+
+impl Platform {
+    const CURRENT: Platform = if cfg!(windows) {
+        Platform::Windows
+    } else {
+        Platform::MacOs
+    };
+
+    fn asset_ok(self, name: &str) -> bool {
+        match self {
+            Platform::MacOs => asset_name_ok(name),
+            Platform::Windows => windows::installer_name_ok(name),
+        }
+    }
+
+    fn notes(self, notes: &str) -> String {
+        match self {
+            Platform::MacOs => notes_preview(notes),
+            Platform::Windows => notes_preview(&windows::notes_for_windows(notes)),
+        }
+    }
+}
+
 /// The newest published release that is ahead of `current` and ships a macOS app archive.
+#[cfg(test)]
 pub fn pick_update(body: &str, current: &str) -> Result<Option<AppUpdate>> {
-    let rows = parse_releases(body)?;
+    pick_update_for(body, current, Platform::MacOs)
+}
+
+/// The newest published release that is ahead of `current` and ships `platform`'s asset.
+fn pick_update_for(body: &str, current: &str, platform: Platform) -> Result<Option<AppUpdate>> {
+    let rows = parse_releases(body, platform)?;
     let mut best: Option<Release> = None;
     for row in rows {
         if row.draft || row.asset.is_none() {
@@ -222,7 +262,7 @@ pub fn pick_update(body: &str, current: &str) -> Result<Option<AppUpdate>> {
             version: version_core(&row.tag).to_string(),
             tag: row.tag,
             name: asset.name,
-            notes: notes_preview(&row.notes),
+            notes: platform.notes(&row.notes),
             url: asset.url,
             bytes: asset.bytes,
             sha256: asset.sha256,
@@ -235,16 +275,19 @@ fn notes_preview(notes: &str) -> String {
     trimmed.chars().take(600).collect()
 }
 
-fn parse_releases(body: &str) -> Result<Vec<Release>> {
+fn parse_releases(body: &str, platform: Platform) -> Result<Vec<Release>> {
     let value: serde_json::Value = serde_json::from_str(body)
         .map_err(|_| Error::Other("Could not read the release list.".into()))?;
     let Some(rows) = value.as_array() else {
         return Err(Error::Other("Could not read the release list.".into()));
     };
-    Ok(rows.iter().filter_map(parse_release).collect())
+    Ok(rows
+        .iter()
+        .filter_map(|row| parse_release(row, platform))
+        .collect())
 }
 
-fn parse_release(value: &serde_json::Value) -> Option<Release> {
+fn parse_release(value: &serde_json::Value, platform: Platform) -> Option<Release> {
     let tag = value.get("tag_name")?.as_str()?.trim().to_string();
     if version_core(&tag).is_empty() {
         return None;
@@ -267,7 +310,11 @@ fn parse_release(value: &serde_json::Value) -> Option<Release> {
     let asset = value
         .get("assets")
         .and_then(|assets| assets.as_array())
-        .and_then(|assets| assets.iter().find_map(parse_asset));
+        .and_then(|assets| {
+            assets
+                .iter()
+                .find_map(|asset| parse_asset_for(asset, platform))
+        });
     Some(Release {
         tag,
         name,
@@ -277,9 +324,14 @@ fn parse_release(value: &serde_json::Value) -> Option<Release> {
     })
 }
 
+#[cfg(test)]
 fn parse_asset(value: &serde_json::Value) -> Option<ReleaseAsset> {
+    parse_asset_for(value, Platform::MacOs)
+}
+
+fn parse_asset_for(value: &serde_json::Value, platform: Platform) -> Option<ReleaseAsset> {
     let name = value.get("name")?.as_str()?.trim().to_string();
-    if !asset_name_ok(&name) {
+    if !platform.asset_ok(&name) {
         return None;
     }
     let url = value
@@ -335,7 +387,7 @@ pub(crate) fn parse_sha256(raw: &str) -> Option<String> {
 }
 
 pub async fn fetch_update(current: &str) -> Result<Option<AppUpdate>> {
-    pick_update(&fetch_releases(None).await?, current)
+    pick_update_for(&fetch_releases(None).await?, current, Platform::CURRENT)
 }
 
 /// The newest GitHub releases, as the API lists them.
@@ -373,7 +425,7 @@ pub async fn download_archive(
     update: &AppUpdate,
     on_progress: impl Fn(u64, u64),
 ) -> Result<PathBuf> {
-    if !download_url_ok(&update.url) || !asset_name_ok(&update.name) {
+    if !download_url_ok(&update.url) || !Platform::CURRENT.asset_ok(&update.name) {
         return Err(Error::Other("That update cannot be downloaded.".into()));
     }
     if update.bytes == 0 || update.bytes > MAX_ARCHIVE_BYTES {
@@ -443,7 +495,10 @@ fn clear_partials(dir: &Path) -> Result<()> {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.ends_with(".partial") || name.ends_with(".app.tar.gz") {
+        if name.ends_with(".partial")
+            || name.ends_with(".app.tar.gz")
+            || windows::installer_name_ok(&name)
+        {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -625,6 +680,13 @@ pub fn relaunch(installed: &Path) -> Result<()> {
     std::process::exit(0);
 }
 
+/// Remove the installer a previous Windows update left behind.
+pub fn clear_old_installers(state: &AppState) {
+    if cfg!(windows) {
+        windows::sweep_later(state.updates.clone(), updates_dir(&state.data_dir));
+    }
+}
+
 fn emit_progress(app: &AppHandle, received: u64, total: u64, phase: &str) {
     let _ = app.emit(
         "app-update",
@@ -638,7 +700,7 @@ fn emit_progress(app: &AppHandle, received: u64, total: u64, phase: &str) {
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn app_update_check() -> Result<Option<AppUpdate>> {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(target_os = "macos", windows)) {
         return Ok(None);
     }
     fetch_update(env!("CARGO_PKG_VERSION")).await
@@ -650,8 +712,8 @@ pub async fn app_update_install(
     state: State<'_, AppState>,
     update: AppUpdate,
 ) -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        return Err(Error::Other("Updates install on macOS.".into()));
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err(Error::Other("Updates install on macOS and Windows.".into()));
     }
     let _busy = state.updates.enter()?;
     let current = env!("CARGO_PKG_VERSION");
@@ -660,6 +722,9 @@ pub async fn app_update_install(
     }
     let exe =
         std::env::current_exe().map_err(|_| Error::Other("Could not find this app.".into()))?;
+    if cfg!(windows) {
+        return windows::stage(&app, &state, &exe, &update).await;
+    }
     let Some(bundle) = installed_bundle(&exe) else {
         return Err(Error::Other(
             "Install TwanAgent from the app before updating it.".into(),
@@ -684,9 +749,12 @@ pub async fn app_update_install(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn app_update_relaunch() -> Result<()> {
+pub fn app_update_relaunch(state: State<'_, AppState>) -> Result<()> {
     let exe =
         std::env::current_exe().map_err(|_| Error::Other("Could not find this app.".into()))?;
+    if cfg!(windows) {
+        return windows::relaunch(&state.updates, &exe);
+    }
     let Some(bundle) = installed_bundle(&exe) else {
         return Err(Error::Other(
             "Install TwanAgent from the app before updating it.".into(),

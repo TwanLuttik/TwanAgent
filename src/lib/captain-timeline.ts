@@ -13,6 +13,7 @@ import {
 import {
   callResults,
   cardShown,
+  parseFindingsRequest,
   pickedChoices,
   planShown,
   readAsk,
@@ -21,6 +22,7 @@ import {
   readReplies,
   repliesShown,
   type Ask,
+  type FindingsRequest,
   type Plan,
   type ResultCard,
 } from "./captain-cards.ts";
@@ -87,7 +89,7 @@ type Base = {
 
 export type FeedItem = Base &
   (
-    | { kind: "user"; quote: Quote | null; images: ChatImage[] }
+    | { kind: "user"; quote: Quote | null; images: ChatImage[]; /** Set when `text` was sent from a findings card. */ request?: FindingsRequest }
     | { kind: "captain"; ask: FeedAsk | null; failed: boolean }
     | { kind: "handoff"; id: string; name: string }
     | { kind: "note"; name: string; detail: string }
@@ -376,7 +378,9 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
       }
       if (item?.kind === "user") {
         const { quote, body: said } = splitQuote(item.text);
-        add({ ...base(`u:${hash(item.text)}`, i, said, item.at), kind: "user", quote, images: message.images ?? [] });
+        // A quoted reply was written by hand.
+        const request = quote ? null : parseFindingsRequest(said);
+        add({ ...base(`u:${hash(item.text)}`, i, said, item.at), kind: "user", quote, images: message.images ?? [], ...(request ? { request } : {}) });
       } else if (item?.kind === "note") add({ ...base(`n:${hash(item.text)}`, i, item.text, item.at), kind: "note", name: item.name, detail: routinePrompt(message) });
       else if (item?.kind === "brief") add({ ...base(`b:${hash(item.text)}`, i, item.text, item.at), kind: "brief", id: item.id, name: item.name });
       else if (item?.kind === "handoff") add({ ...base(`h:${hash(item.text)}`, i, item.text, item.at), kind: "handoff", id: item.id, name: item.name });

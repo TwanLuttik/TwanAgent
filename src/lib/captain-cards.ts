@@ -122,6 +122,89 @@ export function findingsRequest(card: { title: string; action: string }, picked:
   return `${card.action} ${picked.length === 1 ? "this" : "these"} from ${source}:\n${lines.join("\n")}`;
 }
 
+export type RequestedFinding = { title: string; path: string };
+/** `source` is the card's title. `from` is the member whose card it was, or empty. */
+export type FindingsRequest = { action: string; source: string; from: string; items: RequestedFinding[] };
+
+const REQUEST_HEAD = /^([^\n]+?) (this|these) from "([^\n]+):$/;
+/** `captain_cards.rs` takes no more findings than this. */
+const MOST_FINDINGS = 20;
+const BARE_FILES = /^(?:Makefile|Dockerfile|Justfile|Rakefile|Gemfile|Procfile|LICENSE|README|CHANGELOG)$/i;
+
+/** Index of the `(` that opens the group closing `value`, or -1. */
+function openingParen(value: string): number {
+  if (!value.endsWith(")")) return -1;
+  let depth = 0;
+  for (let i = value.length - 1; i >= 0; i--) {
+    if (value[i] === "\n") return -1;
+    if (value[i] === ")") depth++;
+    else if (value[i] === "(" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Whether the words in parentheses after a title read as a file rather than part of the title. */
+function looksLikePath(raw: string): boolean {
+  if (!raw || raw !== raw.trim() || /:\/\//.test(raw)) return false;
+  const { path, line } = splitPathLine(raw);
+  const slashed = /[/\\]/.test(path);
+  const name = path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? "";
+  if (!/\p{L}/u.test(name) || /[,;!?"'<>|*=]/.test(path)) return false;
+  const extended = /[^.]\.[a-z][a-z0-9_+-]{0,9}$/i.test(name) || /^\.[a-z][\w.-]*$/i.test(name);
+  if (/\s/.test(path)) return slashed && extended && Boolean(line) && path.split(/\s/).length <= 4 && !/^(?:see|in|at|e\.g\.|via|from|and|or)\s/i.test(path);
+  if (line) return extended || slashed || BARE_FILES.test(name) || /^[\w-]+$/.test(name);
+  if (extended || BARE_FILES.test(name)) return true;
+  if (!slashed) return false;
+  // `read/write` is prose. `src/lib/`, `./bin`, and `src/lib/tests` are folders.
+  return /^(?:\.{0,2}|~|[a-z]:)[/\\]/i.test(path) || /[/\\]$/.test(path) || path.split(/[/\\]/).length > 2;
+}
+
+function requestedFinding(value: string): RequestedFinding {
+  const open = openingParen(value);
+  if (open > 1 && value[open - 1] === " ") {
+    const path = value.slice(open + 1, -1);
+    const title = value.slice(0, open - 1);
+    if (title === title.trimEnd() && looksLikePath(path)) return { title, path };
+  }
+  return { title: value, path: "" };
+}
+
+/** Reads back what `findingsRequest` wrote. Null for anything else, so it stays a plain message. */
+export function parseFindingsRequest(raw: string): FindingsRequest | null {
+  if (!raw.includes(' from "')) return null;
+  const body = raw.trim().replace(/\r\n?/g, "\n");
+  const [first, ...lines] = body.split("\n");
+  const head = REQUEST_HEAD.exec(first);
+  if (!head || !lines[0]?.startsWith("- ")) return null;
+  const [, action, which, rest] = head;
+  // An action is a button label, not a sentence.
+  if (action.length > 40 || action.split(/\s+/).length > 5 || /[.!?:;,"]/.test(action)) return null;
+
+  let source = "";
+  let from = "";
+  if (rest.endsWith('"')) source = rest.slice(0, -1);
+  else {
+    const open = openingParen(rest);
+    if (open < 0 || rest.slice(open - 2, open) !== '" ') return null;
+    source = rest.slice(0, open - 2);
+    from = rest.slice(open + 1, -1);
+    if (!from) return null;
+  }
+  if (!source || source !== source.trim() || from !== from.trim() || action !== action.trim()) return null;
+
+  const entries: string[] = [];
+  for (const line of lines) {
+    // A blank line starts a new paragraph, which a finding's title doesn't have.
+    if (!line.trim()) return null;
+    if (line.startsWith("- ")) entries.push(line.slice(2));
+    else entries[entries.length - 1] += `\n${line}`;
+  }
+  if (entries.length > MOST_FINDINGS || (which === "this") !== (entries.length === 1)) return null;
+  const items = entries.map(requestedFinding);
+  if (items.some((row) => !row.title || row.title !== row.title.trim())) return null;
+  return { action, source, from, items };
+}
+
 /** Compact axis and value text: `1.2k`, `3.4`. */
 export function chartValue(value: number, unit = ""): string {
   const size = Math.abs(value);

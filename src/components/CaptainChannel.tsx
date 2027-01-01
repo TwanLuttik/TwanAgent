@@ -36,6 +36,7 @@ import { ChildBrief, ChildClosed } from "./captain/ChildBrief";
 import { ChildCard } from "./captain/ChildCard";
 import { ChildHeader } from "./captain/ChildHeader";
 import { EventRow, QuestionCard, QuickReplies, StepsBody, StepsRow } from "./captain/FeedRows";
+import { FindingsRequestCard } from "./captain/FindingsRequestCard";
 import { MacroFeedCard } from "./captain/MacroCards";
 import { MacroLauncher } from "./captain/MacroList";
 import { PlanCard } from "./captain/PlanCard";
@@ -712,6 +713,7 @@ function ChannelPost({
   const time = at ? formatMessageTime(at) : "";
   const quote = item.kind === "user" ? item.quote : null;
   const images = item.kind === "user" ? item.images : [];
+  const request = item.kind === "user" ? item.request : undefined;
   const visit = useOpenCaptain(item.kind === "handoff" ? item.id : "", name, item.kind === "handoff");
   const label =
     item.kind === "handoff" ? (
@@ -734,7 +736,7 @@ function ChannelPost({
       data-feed={item.key}
       style={entrance.style}
       data-mine={mine ? "" : undefined}
-      data-tall={item.text.length > TALL_POST ? "" : undefined}
+      data-tall={request || item.text.length > TALL_POST ? "" : undefined}
       className={`flex flex-col ${mine ? "items-end" : "items-start"} ${grouped ? "mt-1" : "mt-3.5 first:mt-0"} ${entrance.className}`}
     >
       {label ? (
@@ -754,7 +756,7 @@ function ChannelPost({
       ) : null}
       {item.text || quote ? (
         <div className={`channel-post group/post flex w-full items-end ${mine ? "flex-row-reverse" : ""}`}>
-          <div className={`channel-bubble min-w-0 ${TEXT}`} data-mine={mine ? "" : undefined} data-prev={grouped ? "" : undefined} data-next={hasNext ? "" : undefined}>
+          {request ? <FindingsRequestCard request={request} /> : <div className={`channel-bubble min-w-0 ${TEXT}`} data-mine={mine ? "" : undefined} data-prev={grouped ? "" : undefined} data-next={hasNext ? "" : undefined}>
             {quote ? (
               <button
                 type="button"
@@ -773,7 +775,7 @@ function ChannelPost({
             ) : (
               <ChatMarkdown text={item.text} className={`${TEXT} text-ink`} />
             )}
-          </div>
+          </div>}
           <PostActions text={item.text} at={at} time={time} flip={mine} onReply={!mine && reply ? () => reply({ who: name, text: plainPreview(item.text, 240) }) : undefined} />
         </div>
       ) : null}

@@ -12,10 +12,12 @@ export type FeedSlot = {
   joinsNext: boolean;
 };
 
-type FeedPost = { kind: string; text: string; at?: string; id?: string; name?: string };
+type FeedPost = { kind: string; text: string; at?: string; id?: string; name?: string; request?: object };
 
 function sameSpeaker(left: FeedPost, right: FeedPost): boolean {
   if (left.kind !== right.kind) return false;
+  // A request drawn as a card stands apart from bubbles.
+  if (left.request || right.request) return false;
   if (left.kind === "teammate") return left.id === right.id && left.name === right.name;
   return left.kind === "user" || left.kind === "captain";
 }

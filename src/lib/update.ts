@@ -236,6 +236,15 @@ export function failDemo(model: UpdateModel): UpdateModel {
   return { ...model, phase: "error", error: DEMO_FAIL };
 }
 
+/**
+ * A Windows installer waits on disk until relaunch, so it can go missing or be blocked.
+ * Offer a fresh download then. A macOS update is already in place and stays ready.
+ */
+export function failRelaunch(model: UpdateModel, error: string): UpdateModel {
+  if (model.demo || model.phase !== "ready" || !model.update?.name.endsWith("-setup.exe")) return model;
+  return { ...model, phase: "error", error };
+}
+
 /** Advance a playing demo. Idle and failed demos stay where they are. */
 export function tickDemo(model: UpdateModel, elapsedMs: number): UpdateModel {
   const parked = model.phase === "idle" || model.phase === "error" || model.phase === "ready" || model.phase === "checking";

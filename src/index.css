@@ -219,6 +219,41 @@ html[data-theme-mode="light"] .macro-surface {
 .channel-bubble[role="button"]:hover {
   background: var(--bubble-hover);
 }
+/* Findings the user sent from a card. A card in the color of their bubbles. */
+.channel-bubble.channel-request[data-mine] {
+  --mine: var(--bubble-mine, var(--color-accent));
+  --mine-ink: color-mix(in srgb, var(--mine) 60%, var(--color-ink));
+  --mine-line: color-mix(in srgb, var(--mine) 24%, transparent);
+  --r: calc(16px * var(--ui-radius));
+  width: 35rem;
+  padding: 0;
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--mine) 22%, transparent), transparent 90px),
+    color-mix(in srgb, var(--mine) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mine) 50%, transparent);
+  color: var(--color-ink);
+}
+.channel-bubble.channel-request[data-single] { width: fit-content; min-width: min(18rem, calc(100% - 6rem)); }
+.channel-post > .channel-request { max-width: min(35rem, calc(100% - 6rem)); }
+.channel-bubble.channel-request[data-mine] ::selection { background: color-mix(in srgb, var(--mine) 50%, transparent); }
+.channel-request-head { border-bottom: 1px solid var(--mine-line); }
+.channel-request-badge {
+  background: var(--mine);
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
+.channel-request-row + .channel-request-row,
+ul + .channel-request-row { border-top: 1px solid color-mix(in srgb, var(--mine-line) 65%, transparent); }
+.channel-request-mark { background: var(--mine-ink); }
+.channel-request-source { color: color-mix(in srgb, var(--mine-ink) 35%, var(--color-ink)); opacity: 0.78; }
+html[data-theme-mode="light"] .channel-bubble.channel-request[data-mine] {
+  --mine-ink: var(--mine);
+  --mine-line: color-mix(in srgb, var(--mine) 16%, transparent);
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--mine) 10%, transparent), transparent 90px),
+    color-mix(in srgb, var(--mine) 5%, var(--color-panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mine) 30%, transparent), 0 2px 8px -4px rgb(0 0 0 / 0.12);
+}
 /* Questions, approvals, and teammate work read as cards. */
 .channel-card {
   padding: 12px 14px;

@@ -32,12 +32,12 @@ export function appUpdateCheck(): Promise<AppUpdate | null> {
   return invoke("app_update_check");
 }
 
-/** Download the release and replace this app. Relaunch afterwards. */
+/** Download the release and replace this app, or keep its Windows installer ready. Relaunch afterwards. */
 export function appUpdateInstall(update: AppUpdate): Promise<void> {
   return invoke("app_update_install", { update });
 }
 
-/** Open the updated app and quit this one. */
+/** Open the updated app and quit this one. On Windows the installer does both. */
 export function appUpdateRelaunch(): Promise<void> {
   return invoke("app_update_relaunch");
 }

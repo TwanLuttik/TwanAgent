@@ -127,6 +127,8 @@ addition to CI packaging.
 
 A signed build checks GitHub releases when the sidebar opens. If a newer prerelease has a `TwanAgent_*.app.tar.gz` asset, the version row shows Update. That downloads the archive, replaces this `.app`, and restarts. `tauri dev` can see the update but cannot install it, because it is not running from `TwanAgent.app`.
 
+Windows uses the same Update flow with the `TwanAgent_<version>_x64-setup.exe` asset, on arm64 too. `twanagent-server-*.exe` assets are never picked. A release whose installer is not attached yet is skipped in favor of an older complete one. Update downloads the installer to `updates` in the app data folder and checks its SHA-256 against GitHub. Restart checks the digest again, starts the installer detached with `/P /UPDATE /R`, and quits. Those flags of Tauri's NSIS template skip the wizard, install over the current copy, and reopen the app. The next start deletes the used installer. Debug builds and builds running from a cargo target folder can see the update but cannot install it. The logic is in `src-tauri/src/update/windows.rs`, and its tests run on macOS as well. Copies installed before this feature need one manual install.
+
 ## Release
 
 The desktop version and the server version are two numbers.

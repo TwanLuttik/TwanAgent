@@ -4,6 +4,7 @@ import {
   applyCheckedRelease,
   closeDemo,
   failDemo,
+  failRelaunch,
   openDemo,
   tickDemo,
   type UpdateCheckOutcome,
@@ -163,7 +164,11 @@ export function relaunchAppUpdate(): Promise<void> {
     stopUpdateDemo();
     return Promise.resolve();
   }
-  return api.appUpdateRelaunch();
+  return api.appUpdateRelaunch().catch((err) => {
+    const next = failRelaunch(model, String(err));
+    if (next !== model) publish(next);
+    throw err;
+  });
 }
 
 export function toggleUpdateDemo(): void {

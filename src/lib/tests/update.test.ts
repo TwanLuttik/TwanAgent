@@ -9,6 +9,7 @@ import {
   demoFrame,
   demoRelease,
   failDemo,
+  failRelaunch,
   openDemo,
   tickDemo,
   updateButtonLabel,
@@ -223,5 +224,21 @@ describe("update demo", () => {
     assert.equal(openDemo(busy), busy);
     assert.equal(openDemo(model({ phase: "installing" })).phase, "installing");
     assert.equal(openDemo(model({ phase: "ready" })).phase, "ready");
+  });
+});
+
+describe("failed relaunch", () => {
+  it("offers a retry for a Windows installer", () => {
+    const update = { ...demoRelease(), name: "TwanAgent_1.0.0-beta.76_x64-setup.exe" };
+    const next = failRelaunch(model({ phase: "ready", update }), "The downloaded update is gone.");
+    assert.equal(next.phase, "error");
+    assert.equal(next.error, "The downloaded update is gone.");
+    assert.equal(updateButtonLabel(next.phase), "Retry");
+  });
+
+  it("leaves a macOS update ready", () => {
+    const update = { ...demoRelease(), name: "TwanAgent_1.0.0-beta.76_universal.app.tar.gz" };
+    const ready = model({ phase: "ready", update });
+    assert.equal(failRelaunch(ready, "Could not reopen TwanAgent"), ready);
   });
 });
