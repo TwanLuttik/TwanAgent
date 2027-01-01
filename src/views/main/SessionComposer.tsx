@@ -17,9 +17,10 @@ import {
 import { contextWindowForModel } from "../../lib/context";
 import { providerProfile, providerReadyFor, providerSetupPrompt } from "../../lib/provider";
 import { requestProviderSetup } from "../../lib/provider-setup";
-import { fileToBase64, imagesForChat, setImagesForChat } from "../../lib/image";
+import { imagesForChat, setImagesForChat } from "../../lib/image";
 import { folderName, projectKey, type ChatImage } from "../../lib/core";
-import { dictationFilename, insertTranscript } from "../../lib/speech";
+import { insertTranscript } from "../../lib/speech";
+import { speechReady, transcribeClip } from "../../hooks/useSpeech";
 import { todosFromMessages } from "../../lib/todo";
 import { setNewThreadOpen } from "../../lib/new-thread-open";
 import { chatProviderAccount, pendingChatAccount, subscribePendingChatAccount } from "../../lib/provider-account";
@@ -80,7 +81,6 @@ export const SessionComposer = memo(function SessionComposer({
     setDraftImages,
     stop,
     workspace,
-    dictate,
   } = useMain();
   const { setFlash } = useApp();
   const groupMembers = useGroupMembers(workspace);
@@ -202,21 +202,23 @@ export const SessionComposer = memo(function SessionComposer({
   }, [blocked, recheckRuntime]);
   const ask = `Ask ${profile.agentName}…`;
   const message = captain ? `Message ${captainName}` : `Message ${profile.agentName}…`;
+  const openVoiceSettings = () => {
+    if (thread) setNewThreadOpen(false);
+    setSettingsTab("voice");
+    openSettings();
+  };
   return (
     <Composer
-      onDictate={async (blob, mime) => {
-        const filename = dictationFilename(mime);
-        if (!filename) {
-          setFlash({ kind: "err", text: "This browser recorded a format the local model cannot read." });
-          return null;
-        }
-        try {
-          const text = await dictate(await fileToBase64(blob), filename);
-          return (draft, start, end) => insertTranscript(draft, start, end, text);
-        } catch (err) {
-          setFlash({ kind: "err", text: String(err) });
-          return null;
-        }
+      dictationOwner={draftKey}
+      onVoiceSettings={openVoiceSettings}
+      onDictateCheck={async () => {
+        if (await speechReady()) return true;
+        openVoiceSettings();
+        return false;
+      }}
+      onDictate={async (blob) => {
+        const text = await transcribeClip(blob);
+        return (draft, start, end) => insertTranscript(draft, start, end, text);
       }}
       onDictateError={(message) => setFlash({ kind: "err", text: message })}
       draft={boundDraft}

@@ -25,8 +25,8 @@ import { openaiSpeedChoice, openaiSpeedLabel, openaiSpeedsFor } from "../lib/ope
 import { loadOpenAiSpeed, saveOpenAiSpeed } from "../lib/prefs";
 import { shouldRemeasureComposer, textareaFitHeight } from "../lib/composer-size";
 import { PERMISSION_MODES, permissionLabel, parsePermissionMode } from "../lib/permission";
-import { openMicCapture, pushVoiceTrace, VOICE_TRACE, type MicCapture } from "../lib/mic-capture";
-import { audioInputDevices, encodeWav, loadMicDevice, micAudioConstraints, saveMicDevice, type MicDevice } from "../lib/speech";
+import { useDictation } from "../hooks/useDictation";
+import { isMacOS } from "./WindowButtons";
 import { todosAreOpen, type AgentTodo } from "../lib/todo";
 import type { Model } from "../lib/tauri";
 import { CommandDock } from "./CommandRunPill";
@@ -35,7 +35,8 @@ import { PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
 import { composerIconClass, composerShellClass } from "./ui/styles";
 import { TodoSteps } from "./TodoSteps";
-import { ChipSelect, MicSelect, PlanToggle, VoiceWave } from "./composer/ComposerChips";
+import { ChipSelect, PlanToggle } from "./composer/ComposerChips";
+import { ComposerDictation, MicButton } from "./composer/DictationBar";
 import { MentionField, MentionMenu, type MentionMenuRow } from "./composer/MentionField";
 import { ModelSelect, orderModels } from "./composer/ModelSelect";
 import { ProjectSelect, type CreatedProject } from "./composer/ProjectSelect";
@@ -105,6 +106,9 @@ export function Composer({
   todos = [],
   onDictate,
   onDictateError,
+  onDictateCheck,
+  onVoiceSettings,
+  dictationOwner = "",
   commandChatId = "",
 }: {
   draft: string;
@@ -183,6 +187,11 @@ export function Composer({
   todos?: AgentTodo[];
   onDictate?: (blob: Blob, mime: string) => Promise<((draft: string, start: number, end: number) => { text: string; cursor: number }) | null>;
   onDictateError?: (message: string) => void;
+  /** Asked before the microphone opens. False stops there. */
+  onDictateCheck?: () => Promise<boolean>;
+  onVoiceSettings?: () => void;
+  /** Chat the draft belongs to, so dictated words stay with it. */
+  dictationOwner?: string;
   /** Chat whose running command is pinned above this input. Empty hides it. */
   commandChatId?: string;
 }) {
@@ -196,7 +205,6 @@ export function Composer({
   const box = useRef<HTMLFormElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
-  const micRef = useRef<HTMLButtonElement>(null);
   const [usageHover, setUsageHover] = useState(false);
   const [speed, setSpeed] = useState(() => openaiSpeedChoice(model, loadOpenAiSpeed()));
   useEffect(() => {
@@ -207,21 +215,6 @@ export function Composer({
   }, [model, speed]);
   const [dragOver, setDragOver] = useState(false);
   const dragDepth = useRef(0);
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
-  const [micMenu, setMicMenu] = useState(false);
-  const [micDevices, setMicDevices] = useState<MicDevice[]>([]);
-  const [micDeviceId, setMicDeviceId] = useState(loadMicDevice);
-  const recordStream = useRef<MediaStream | null>(null);
-  const recordContext = useRef<AudioContext | null>(null);
-  const recordCapture = useRef<MicCapture | null>(null);
-  const recordChunks = useRef<Float32Array[]>([]);
-  const recordSelection = useRef({ start: 0, end: 0 });
-  const discardRecording = useRef(false);
-  const recordingRef = useRef(false);
-  const recordGeneration = useRef(0);
-  const voiceTrace = useRef<Float32Array | null>(null);
-  const voiceWritten = useRef(0);
   const [cursor, setCursor] = useState(0);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionClosed, setMentionClosed] = useState(false);
@@ -249,204 +242,18 @@ export function Composer({
   const canSend = canSendPrompt(expandPasteTokens(draft, pastes), images) && ready;
   const showUsage = Boolean(usage && usageWindow);
 
-  function stopMic() {
-    recordCapture.current?.stop();
-    recordCapture.current = null;
-    recordStream.current?.getTracks().forEach((track) => track.stop());
-    recordStream.current = null;
-    const ctx = recordContext.current;
-    recordContext.current = null;
-    if (ctx && ctx.state !== "closed") void ctx.close();
-  }
-
-  function finishRecording() {
-    recordGeneration.current += 1;
-    if (!recordingRef.current) return;
-    recordingRef.current = false;
-    const chunks = recordChunks.current;
-    const rate = recordCapture.current?.sampleRate ?? recordContext.current?.sampleRate ?? 48_000;
-    const keep = !discardRecording.current;
-    stopMic();
-    setRecording(false);
-    voiceWritten.current = 0;
-    recordChunks.current = [];
-    if (!keep || !onDictate) return;
-    const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    if (!length) {
-      onDictateError?.("The microphone did not pick up any audio.");
-      return;
-    }
-    const samples = new Float32Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-      samples.set(chunk, offset);
-      offset += chunk.length;
-    }
-    const blob = encodeWav(samples, rate);
-    const selection = recordSelection.current;
-    setTranscribing(true);
-    void onDictate(blob, "audio/wav")
-      .then((apply) => {
-        if (!apply) return;
-        const current = area.current?.value ?? draft;
-        const next = apply(current, selection.start, selection.end);
-        onDraft(next.text);
-        requestAnimationFrame(() => {
-          const node = area.current;
-          if (!node) return;
-          node.focus();
-          node.setSelectionRange(next.cursor, next.cursor);
-        });
-      })
-      .catch((err) => onDictateError?.(String(err)))
-      .finally(() => setTranscribing(false));
-  }
-
-  async function startRecording() {
-    if (recordingRef.current || transcribing || !onDictate) return;
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      onDictateError?.("Allow the microphone to dictate.");
-      return;
-    }
-    const generation = recordGeneration.current + 1;
-    recordGeneration.current = generation;
-    const chosen = loadMicDevice();
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: micAudioConstraints(chosen) });
-    } catch {
-      if (!chosen) {
-        onDictateError?.("Allow the microphone to dictate.");
-        return;
-      }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: micAudioConstraints("") });
-      } catch {
-        onDictateError?.("Allow the microphone to dictate.");
-        return;
-      }
-    }
-    if (recordGeneration.current !== generation) {
-      stream.getTracks().forEach((track) => track.stop());
-      return;
-    }
-    const AudioCtx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
-      stream.getTracks().forEach((track) => track.stop());
-      onDictateError?.("Could not open the microphone.");
-      return;
-    }
-    const ctx = new AudioCtx();
-    recordChunks.current = [];
-    voiceTrace.current = new Float32Array(VOICE_TRACE);
-    voiceWritten.current = 0;
-    let capture: MicCapture;
-    try {
-      capture = await openMicCapture(
-        ctx,
-        stream,
-        (samples) => {
-          if (!recordingRef.current) return;
-          recordChunks.current.push(samples);
-        },
-        (level) => {
-          const trace = voiceTrace.current;
-          if (!trace || !recordingRef.current) return;
-          voiceWritten.current = pushVoiceTrace(trace, voiceWritten.current, level);
-        },
-      );
-    } catch {
-      stream.getTracks().forEach((track) => track.stop());
-      void ctx.close();
-      onDictateError?.("Could not open the microphone.");
-      return;
-    }
-    if (recordGeneration.current !== generation) {
-      capture.stop();
-      stream.getTracks().forEach((track) => track.stop());
-      void ctx.close();
-      return;
-    }
-    const el = area.current;
-    recordSelection.current = {
-      start: el?.selectionStart ?? draft.length,
-      end: el?.selectionEnd ?? draft.length,
-    };
-    discardRecording.current = false;
-    recordCapture.current = capture;
-    recordStream.current = stream;
-    recordContext.current = ctx;
-    recordingRef.current = true;
-    setRecording(true);
-  }
-
-  useEffect(() => {
-    if (!recording) return;
-    function onKey(ev: globalThis.KeyboardEvent) {
-      if (ev.key !== "Escape") return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      discardRecording.current = true;
-      finishRecording();
-    }
-    const timer = window.setTimeout(() => finishRecording(), 60_000);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [recording]);
-
-  useEffect(() => {
-    return () => {
-      discardRecording.current = true;
-      recordGeneration.current += 1;
-      recordingRef.current = false;
-      stopMic();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!micMenu) return;
-    function close() {
-      setMicMenu(false);
-    }
-    function onKey(ev: globalThis.KeyboardEvent) {
-      if (ev.key === "Escape") setMicMenu(false);
-    }
-    document.addEventListener("mousedown", close);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [micMenu]);
-
-  async function openMicMenu() {
-    setMicDeviceId(loadMicDevice());
-    setMicMenu(true);
-    const devices = navigator.mediaDevices;
-    if (!devices?.enumerateDevices) return;
-    try {
-      const listed = audioInputDevices(await devices.enumerateDevices());
-      const unlabeled = listed.length > 0 && listed.every((row) => /^Microphone \d+$/.test(row.label));
-      if (!unlabeled) {
-        setMicDevices(listed);
-        return;
-      }
-      const probe = await devices.getUserMedia({ audio: true });
-      probe.getTracks().forEach((track) => track.stop());
-      setMicDevices(audioInputDevices(await devices.enumerateDevices()));
-    } catch {
-      setMicDevices([]);
-    }
-  }
-
-  function pickMic(id: string) {
-    saveMicDevice(id);
-    setMicDeviceId(id);
-    setMicMenu(false);
-  }
+  const dictation = useDictation({
+    box,
+    area,
+    draft,
+    owner: dictationOwner,
+    mac: isMacOS(),
+    onDictate,
+    onCheck: onDictateCheck,
+    onDraft,
+    onSend: () => submit(),
+    onError: onDictateError,
+  });
 
   function takeImageFiles(list: File[]) {
     if (!list.length) return;
@@ -808,7 +615,7 @@ export function Composer({
           inline={inline}
           area={area}
           mirror={mirror}
-          placeholder={placeholder}
+          placeholder={dictation.recording ? "Listening…" : placeholder}
           autoFocus={autoFocus}
           onDraft={onDraft}
           onCursor={(next) => setCursor(next)}
@@ -827,6 +634,11 @@ export function Composer({
           }}
           onMouseLeave={() => setUsageHover(false)}
         />
+        {dictation.recording ? (
+          <div className={inline ? "flex shrink-0 items-center" : "@container flex items-center px-2 pb-2"}>
+            <ComposerDictation dictation={dictation} compact={Boolean(inline)} />
+          </div>
+        ) : (
         <div className={inline ? "flex shrink-0 items-center gap-0.5" : "flex items-center gap-0.5 px-2 pb-2"}>
           {inline ? (
             <button
@@ -856,55 +668,7 @@ export function Composer({
                 : projects?.find((row) => projectKey(row.path) === projectKey(workspace))?.name || folderName(workspace)}
             </span>
           ) : null}
-          <AnimatePresence initial={false}>
-            {recording ? (
-              <motion.div
-                key="voice-wave"
-                initial={{ opacity: 0, width: 0 }}
-                animate={{ opacity: 1, width: 44 }}
-                exit={{ opacity: 0, width: 0 }}
-                transition={{ duration: TODO_DURATION, ease: TODO_EASE }}
-                className="flex min-w-0 shrink-0 justify-end overflow-hidden"
-              >
-                <VoiceWave trace={voiceTrace} written={voiceWritten} />
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-          {onDictate ? (
-            <button
-              type="button"
-              onClick={() => {
-                if (recording) finishRecording();
-                else void startRecording();
-              }}
-              ref={micRef}
-              onContextMenu={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                void openMicMenu();
-              }}
-              disabled={transcribing}
-              aria-label={recording ? "Stop dictation" : "Dictate"}
-              title={recording ? "Stop dictation" : transcribing ? "Transcribing" : "Dictate. Right-click to choose a microphone."}
-              className={`${composerIconClass} disabled:opacity-60 ${
-                recording
-                  ? "bg-accent/15 text-accent"
-                  : micLeads
-                    ? "ml-0.5 bg-ink text-canvas hover:opacity-85"
-                    : "text-muted hover:bg-wash hover:text-ink"
-              }`}
-            >
-              <Symbol name={recording ? "mic.fill" : "mic"} className="size-3.5" />
-            </button>
-          ) : null}
-          <MicSelect
-            open={micMenu}
-            devices={micDevices}
-            value={micDeviceId}
-            anchor={micRef}
-            onPick={pickMic}
-            onClose={() => setMicMenu(false)}
-          />
+          {onDictate ? <MicButton dictation={dictation} leads={micLeads} compact={Boolean(inline)} onSettings={onVoiceSettings} /> : null}
           {showProject ? (
             <ProjectSelect
               workspace={workspace}
@@ -941,6 +705,7 @@ export function Composer({
           </button>
           )}
         </div>
+        )}
         </div>
         {inline && pinnedChips ? <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">{chips}</div> : null}
       </div>

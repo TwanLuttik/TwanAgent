@@ -12,11 +12,10 @@ import {
   useProviderStatus,
 } from "../lib/provider-status";
 import { useApp } from "../state/app-state";
-import { SPEECH_MODELS, type SpeechModelInfo } from "../lib/speech";
 import { AppearancePane } from "./settings/AppearancePane";
 import { Block, FlatChromeProvider, Group, Line, Page } from "./settings/SettingsChrome";
 import { ProvidersPane, PROVIDER_CARDS, type ProviderCard, type ProviderCardId } from "./settings/ProvidersPane";
-import { MicTest, VoiceModelCard, VoiceModelDialog } from "./settings/VoiceSettings";
+import { VoicePane } from "./settings/VoiceSettings";
 import { StorageInventory } from "./settings/StorageInventory";
 import { PermissionsPane } from "./settings/PermissionsPane";
 import { McpPane } from "./settings/McpPane";
@@ -27,23 +26,11 @@ export function SettingsView({
   tab: tabProp,
   permission: permissionProp,
   onPermission,
-  speechModel,
-  speechModels = [],
-  speechProgress,
-  speechDownloading,
-  onSpeechModel,
-  onSpeechDownload,
   onKeyChange,
 }: {
   tab?: SettingsTab;
   permission?: PermissionMode;
   onPermission?: (id: PermissionMode) => void;
-  speechModel?: string;
-  speechModels?: SpeechModelInfo[];
-  speechProgress?: { id?: string; received: number; total: number } | null;
-  speechDownloading?: boolean;
-  onSpeechModel?: (id: string) => void;
-  onSpeechDownload?: (id: string) => void;
   onKeyChange?: (force?: boolean) => void;
 } = {}) {
   const { setFlash } = useApp();
@@ -69,7 +56,6 @@ export function SettingsView({
   const [permissionLocal, setPermissionLocal] = useState<PermissionMode>(() => parsePermissionMode(permissionProp));
   const permission = permissionProp ?? permissionLocal;
   const tab: SettingsTab = tabProp ?? "providers";
-  const [voicePicker, setVoicePicker] = useState(false);
 
   function updateProvider(card: ProviderCard) {
     if (!card.cli) return Promise.resolve();
@@ -171,45 +157,7 @@ export function SettingsView({
             />
           )}
 
-          {tab === "voice" && (
-            <Page
-              title="Voice"
-              text="Dictate into the message box. A model downloads once and runs on this Mac."
-              action={
-                <Button size="sm" variant="primary" onClick={() => setVoicePicker(true)}>
-                  Add model
-                </Button>
-              }
-            >
-              <Group title="Model">
-                <VoiceModelCard
-                  modelId={speechModel || SPEECH_MODELS[0].id}
-                  models={speechModels}
-                  progress={speechProgress}
-                  downloading={speechDownloading}
-                />
-              </Group>
-              <Group title="Microphone">
-                <Block>
-                  <MicTest />
-                </Block>
-              </Group>
-              {voicePicker ? (
-                <VoiceModelDialog
-                  currentId={speechModel || SPEECH_MODELS[0].id}
-                  models={speechModels}
-                  progress={speechProgress}
-                  downloading={Boolean(speechDownloading)}
-                  onClose={() => setVoicePicker(false)}
-                  onUse={(id) => {
-                    onSpeechModel?.(id);
-                    setVoicePicker(false);
-                  }}
-                  onDownload={(id) => onSpeechDownload?.(id)}
-                />
-              ) : null}
-            </Page>
-          )}
+          {tab === "voice" && <VoicePane />}
 
           {tab === "storage" && (
             <Page

@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import {
   exportThemeText,
+  flipCustomTheme,
+  relativeLuminance,
+  themeBlend,
+  themeShare,
   generateTheme,
   importThemeText,
   loadTheme,
@@ -15,6 +19,20 @@ import {
   themeForShell,
   toCustom,
 } from "../theme.ts";
+import { hueTurn, rgbToLch } from "../oklch.ts";
+
+function seeded(seed: number) {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+}
+
+const lch = (hex: string) => rgbToLch(parseHex(hex)!);
+const contrast = (a: string, b: string) => {
+  const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
 
 function luma(hex: string): number {
   const c = parseHex(hex);
@@ -123,30 +141,68 @@ describe("randomCustomTheme", () => {
     assert.notEqual(again.accent, theme.accent);
   });
 
-  it("stays in the agents blue and the neutral ramp", () => {
-    let n = 0.05;
-    const rand = () => {
-      n += 0.13;
-      return n % 1;
-    };
+  it("covers the whole color wheel with readable palettes", () => {
+    const rand = seeded(7);
     for (const mode of ["dark", "light"] as const) {
-      const theme = randomCustomTheme(mode, rand);
-      const accent = parseHex(theme.accent)!;
-      const canvas = parseHex(theme.canvas ?? "")!;
-      const sidebar = parseHex(theme.sidebar ?? "")!;
-      assert.ok(accent.b > accent.r + 30 && accent.b > accent.g, `${theme.accent} left the agents blue`);
-      const canvasSpread = Math.max(canvas.r, canvas.g, canvas.b) - Math.min(canvas.r, canvas.g, canvas.b);
-      const sidebarSpread = Math.max(sidebar.r, sidebar.g, sidebar.b) - Math.min(sidebar.r, sidebar.g, sidebar.b);
-      assert.ok(canvasSpread < 20, `canvas ${theme.canvas} is too chromatic`);
-      assert.ok(sidebarSpread < 24, `sidebar ${theme.sidebar} is too chromatic`);
-      if (mode === "dark") {
-        assert.ok(luma(theme.canvas ?? "") < 0.12);
-        assert.ok(luma(theme.sidebar ?? "") <= luma(theme.canvas ?? "") + 0.001);
-      } else {
-        assert.ok(luma(theme.canvas ?? "") > 0.9);
-        assert.ok(luma(theme.sidebar ?? "") <= luma(theme.canvas ?? "") + 0.001);
+      const sectors = new Set<number>();
+      for (let i = 0; i < 200; i++) {
+        const theme = themeShare(randomCustomTheme(mode, rand));
+        const tokens = generateTheme(mode, theme);
+        sectors.add(Math.floor(lch(theme.accent).h / 60));
+        assert.equal(tokens.accent, theme.accent, "the shown accent is the generated one");
+        assert.ok(lch(theme.canvas).c < 0.04, `canvas ${theme.canvas} is too chromatic`);
+        assert.ok(lch(theme.sidebar).c < 0.05, `sidebar ${theme.sidebar} is too chromatic`);
+        assert.ok(lch(theme.sidebar).l < lch(theme.canvas).l);
+        assert.ok(contrast(tokens.ink, tokens.canvas) > 12);
+        assert.ok(contrast(tokens.muted, tokens.canvas) > 4, `muted ${tokens.muted} on ${tokens.canvas}`);
+        assert.ok(contrast(tokens.accent, tokens.canvas) > 3, `accent ${tokens.accent} on ${tokens.canvas}`);
+        if (mode === "dark") assert.ok(luma(theme.canvas) < 0.2);
+        else assert.ok(luma(theme.canvas) > 0.9);
       }
+      assert.equal(sectors.size, 6);
     }
+  });
+
+  it("moves away from the accent shown now", () => {
+    const rand = seeded(3);
+    let accent = PRESETS.agents.accent;
+    for (let i = 0; i < 50; i++) {
+      const next = randomCustomTheme("dark", rand, accent).accent;
+      assert.ok(Math.abs(hueTurn(lch(accent).h, lch(next).h)) > 50);
+      accent = next;
+    }
+  });
+});
+
+describe("changing themes", () => {
+  it("keeps hues when flipping between light and dark", () => {
+    const dark = { mode: "dark" as const, accent: "#c08cf5", canvas: "#1c1724", sidebar: "#130f1a" };
+    const light = themeShare(flipCustomTheme(dark, "light"));
+    assert.equal(light.mode, "light");
+    assert.ok(Math.abs(hueTurn(lch(dark.accent).h, lch(light.accent).h)) < 8);
+    assert.ok(luma(light.canvas) > 0.9 && luma(light.sidebar) < luma(light.canvas));
+    const plain = flipCustomTheme(themeShare({ id: "carbon" }), "light");
+    assert.equal(plain.canvas, PRESETS.day.canvas);
+    assert.equal(plain.sidebar, PRESETS.day.sidebar);
+  });
+
+  it("leaves neutral custom surfaces neutral", () => {
+    const tokens = generateTheme("dark", themeShare({ id: "agents" }));
+    assert.equal(tokens.ink, PRESETS.agents.ink);
+    assert.equal(tokens.muted, PRESETS.agents.muted);
+    assert.equal(tokens.panel, PRESETS.agents.panel);
+  });
+
+  it("blends from one palette to the next", () => {
+    const from = generateTheme("dark", { accent: "#ff5a5a", canvas: "#101010" });
+    const to = generateTheme("dark", { accent: "#4a8cff", canvas: "#202020" });
+    const blend = themeBlend(from, to);
+    assert.equal(blend(0).accent, from.accent);
+    assert.equal(blend(0).canvas, from.canvas);
+    assert.equal(blend(1), to);
+    const mid = blend(0.5);
+    assert.ok(luma(mid.canvas) > luma(from.canvas) && luma(mid.canvas) < luma(to.canvas));
+    assert.ok(lch(mid.accent).c > 0.1, `mid accent ${mid.accent} went gray`);
   });
 });
 

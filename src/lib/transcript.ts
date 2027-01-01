@@ -676,6 +676,33 @@ function windowedTranscript(messages: ChatMessage[], rowBudget: number): Windowe
   return entry;
 }
 
+/** A row budget that still parses the turn at message `from`, however much was added after it. */
+export function rowBudgetKeeping(messages: readonly ChatMessage[], rowBudget: number, from: number): number {
+  if (from < 0 || from >= messages.length) return rowBudget;
+  let rows = 0;
+  for (let i = from; i < messages.length; i++) rows += estimatedRows(messages[i]!);
+  return Math.max(rowBudget, rows);
+}
+
+const startsByWindow = new WeakMap<WindowedTranscript, number[]>();
+
+/** Message index at which each turn of `splitLiveTranscript(messages, …, rowBudget)` begins. */
+export function transcriptTurnStarts(messages: ChatMessage[], rowBudget: number): readonly number[] {
+  const windowed = windowedTranscript(messages, rowBudget);
+  const known = startsByWindow.get(windowed);
+  if (known) return known;
+  const starts = new Array<number>(windowed.turns.length).fill(windowed.start);
+  let at = messages.length - 1;
+  for (let t = windowed.turns.length - 1; t >= 0; t--) {
+    if (!windowed.turns[t]!.user) break;
+    while (at > windowed.start && messages[at]!.role !== "user") at--;
+    starts[t] = at;
+    at--;
+  }
+  startsByWindow.set(windowed, starts);
+  return starts;
+}
+
 /**
  * Settled turns are keyed by the messages array. Callers replace that array when history
  * changes, so the same reference means the committed turns have not changed.

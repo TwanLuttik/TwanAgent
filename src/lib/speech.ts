@@ -11,25 +11,97 @@ export const SPEECH_MODELS: SpeechModel[] = [
   { id: "base.en", label: "Base English", file: "ggml-base.en.bin", bytes: 147_964_211, english: true },
   { id: "small.en", label: "Small English", file: "ggml-small.en.bin", bytes: 487_614_201, english: true },
   { id: "tiny", label: "Tiny multilingual", file: "ggml-tiny.bin", bytes: 77_691_713, english: false },
+  { id: "base", label: "Base multilingual", file: "ggml-base.bin", bytes: 147_951_465, english: false },
+  { id: "small", label: "Small multilingual", file: "ggml-small.bin", bytes: 487_601_967, english: false },
 ];
 
-const SPEECH_NOTES: Record<string, string> = {
-  "tiny.en": "Fastest. Good for short English notes.",
-  "base.en": "Better English, still quick on this Mac.",
-  "small.en": "Clearest English. Slower to run.",
-  tiny: "Many languages. Less accurate than the English models.",
+/** Speed and accuracy run from 1 to 3. */
+export type SpeechTraits = { tier: string; note: string; speed: number; accuracy: number; recommended?: boolean };
+
+const SPEECH_TRAITS: Record<string, SpeechTraits> = {
+  "tiny.en": { tier: "Tiny", note: "Fastest. Fine for short notes.", speed: 3, accuracy: 1 },
+  "base.en": { tier: "Base", note: "A good balance for everyday dictation.", speed: 2, accuracy: 2, recommended: true },
+  "small.en": { tier: "Small", note: "Most accurate. Takes longer to transcribe.", speed: 1, accuracy: 3 },
+  tiny: { tier: "Tiny", note: "Fastest, but often misses words.", speed: 3, accuracy: 1 },
+  base: { tier: "Base", note: "Quick, with fair accuracy.", speed: 2, accuracy: 2 },
+  small: { tier: "Small", note: "Best for languages other than English.", speed: 1, accuracy: 3, recommended: true },
 };
 
+export function speechTraits(id: string): SpeechTraits {
+  return SPEECH_TRAITS[id] ?? { tier: id, note: "", speed: 1, accuracy: 1 };
+}
+
 export function speechNote(id: string): string {
-  return SPEECH_NOTES[id] ?? "";
+  return SPEECH_TRAITS[id]?.note ?? "";
 }
 
 export const DEFAULT_SPEECH_MODEL = SPEECH_MODELS[0].id;
-export const TRANSCRIPT_CAP = 8_000;
+export const TRANSCRIPT_CAP = 12_000;
+/** The recorder stops here. The backend allows a little more. */
+export const MAX_DICTATION_MS = 5 * 60_000;
 
 export type SpeechModelStatus = "missing" | "partial" | "ready";
 
-export type SpeechModelInfo = SpeechModel & { status: SpeechModelStatus };
+export type SpeechModelInfo = SpeechModel & { status: SpeechModelStatus; stored?: number };
+
+/** The model dictation will use. Mirrors the backend, which falls back to another downloaded one. */
+export function activeSpeechModel(chosen: string, rows: readonly SpeechModelInfo[]): SpeechModel | null {
+  const ready = (model: SpeechModel) => rows.some((row) => row.id === model.id && row.status === "ready");
+  const picked = speechModel(chosen);
+  return ready(picked) ? picked : ([...SPEECH_MODELS].reverse().find(ready) ?? null);
+}
+
+export const SPEECH_LANGUAGES: { value: string; label: string }[] = [
+  { value: "auto", label: "Detect automatically" },
+  ...[
+    ["ar", "Arabic"], ["zh", "Chinese"], ["cs", "Czech"], ["da", "Danish"], ["nl", "Dutch"], ["en", "English"],
+    ["fi", "Finnish"], ["fr", "French"], ["de", "German"], ["el", "Greek"], ["he", "Hebrew"], ["hi", "Hindi"],
+    ["hu", "Hungarian"], ["id", "Indonesian"], ["it", "Italian"], ["ja", "Japanese"], ["ko", "Korean"],
+    ["no", "Norwegian"], ["pl", "Polish"], ["pt", "Portuguese"], ["ro", "Romanian"], ["ru", "Russian"],
+    ["es", "Spanish"], ["sv", "Swedish"], ["tr", "Turkish"], ["uk", "Ukrainian"], ["vi", "Vietnamese"],
+  ].map(([value, label]) => ({ value: value!, label: label! })),
+];
+
+export function speechLanguageLabel(code: string): string {
+  return SPEECH_LANGUAGES.find((row) => row.value === code)?.label ?? SPEECH_LANGUAGES[0]!.label;
+}
+
+/** How dictation behaves in the composer. */
+export type VoicePrefs = {
+  /** Seconds of quiet after speaking that end a recording. 0 waits for the user. */
+  autoStop: number;
+  autoSend: boolean;
+  noiseSuppression: boolean;
+  shortcut: boolean;
+};
+
+export const DEFAULT_VOICE_PREFS: VoicePrefs = { autoStop: 0, autoSend: false, noiseSuppression: true, shortcut: true };
+export const VOICE_PREFS_KEY = "twanagent.voice";
+export const AUTO_STOP_CHOICES = [0, 2, 3, 5];
+
+export function parseVoicePrefs(raw: string | null | undefined): VoicePrefs {
+  let saved: Partial<Record<keyof VoicePrefs, unknown>> = {};
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === "object") saved = parsed;
+  } catch {
+    // Unreadable prefs fall back to the defaults.
+  }
+  const flag = (key: "autoSend" | "noiseSuppression" | "shortcut") =>
+    typeof saved[key] === "boolean" ? (saved[key] as boolean) : DEFAULT_VOICE_PREFS[key];
+  return {
+    autoStop: AUTO_STOP_CHOICES.includes(saved.autoStop as number) ? (saved.autoStop as number) : 0,
+    autoSend: flag("autoSend"),
+    noiseSuppression: flag("noiseSuppression"),
+    shortcut: flag("shortcut"),
+  };
+}
+
+/** "1:05" */
+export function clockLabel(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
 
 export function normalizeSpeechModel(id: string | null | undefined): string {
   const trimmed = id?.trim() ?? "";
@@ -105,11 +177,15 @@ export function insertTranscript(draft: string, start: number, end: number, text
   const before = draft.slice(0, from);
   const prev = before.slice(-1);
   const nextChar = draft.slice(to, to + 1);
-  const lead = /[A-Za-z0-9]/.test(prev) ? " " : "";
-  const trail = /^\s/.test(nextChar) ? "" : " ";
+  const lead = prev && !/[\s([{"'“‘/@#`\-–—]/.test(prev) && !isUnspaced(prev) ? " " : "";
+  const trail = /^[\s.,;:!?)\]}”’]/.test(nextChar) || isUnspaced(cleaned.slice(-1)) ? "" : " ";
   const chunk = `${lead}${cleaned}${trail}`;
   const next = `${before}${chunk}${draft.slice(to)}`;
   return { text: next, cursor: before.length + chunk.length };
+}
+
+function isUnspaced(char: string): boolean {
+  return /[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]/.test(char);
 }
 
 function clampOffset(draft: string, offset: number): number {
@@ -188,10 +264,10 @@ export function audioInputDevices(rows: Array<{ kind: string; deviceId: string; 
     }));
 }
 
-export function micAudioConstraints(deviceId: string): MediaTrackConstraints {
+export function micAudioConstraints(deviceId: string, clean = true): MediaTrackConstraints {
   const audio: MediaTrackConstraints = {
-    echoCancellation: true,
-    noiseSuppression: true,
+    echoCancellation: clean,
+    noiseSuppression: clean,
   };
   if (deviceId) audio.deviceId = { exact: deviceId };
   return audio;

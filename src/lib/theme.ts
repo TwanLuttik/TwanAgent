@@ -1,3 +1,4 @@
+import { colorBlend, hueTurn, lchToRgb, rgbToLch } from "./oklch.ts";
 import { reapplyUiDebug } from "./ui-debug.ts";
 
 export type ThemeMode = "light" | "dark";
@@ -30,9 +31,9 @@ export type CustomColors = {
   sidebar?: string;
 };
 
-export type ThemeSelection =
-  | { id: PresetId }
-  | ({ id: "custom"; mode: ThemeMode } & CustomColors);
+export type CustomTheme = { id: "custom"; mode: ThemeMode } & CustomColors;
+
+export type ThemeSelection = { id: PresetId } | CustomTheme;
 
 export type Rgb = { r: number; g: number; b: number };
 
@@ -199,26 +200,6 @@ function usableAccent(rgb: Rgb, mode: ThemeMode): Rgb {
   return rgb;
 }
 
-function hslToRgb(h: number, s: number, l: number): Rgb {
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const hp = ((h % 360) + 360) % 360 / 60;
-  const x = c * (1 - Math.abs((hp % 2) - 1));
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  if (hp < 1) [r, g, b] = [c, x, 0];
-  else if (hp < 2) [r, g, b] = [x, c, 0];
-  else if (hp < 3) [r, g, b] = [0, c, x];
-  else if (hp < 4) [r, g, b] = [0, x, c];
-  else if (hp < 5) [r, g, b] = [x, 0, c];
-  else [r, g, b] = [c, 0, x];
-  const m = l - c / 2;
-  return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 };
-}
-
-/** Agents blue. Random accents stay on this hue instead of walking the color wheel. */
-const AGENTS_HUE = 222;
-
 /** How far Agents lifts panel, line, and inset off its canvas. */
 const AGENTS_STEP = {
   panel: 7 / 245,
@@ -232,29 +213,101 @@ const DAY_STEP = {
   inset: (232 - 245) / 245,
 } as const;
 
+const lch = (l: number, c: number, h: number) => toHex(lchToRgb({ l, c, h: ((h % 360) + 360) % 360 }));
+
+/** Relative luminance of a hex color, as the contrast formula uses it. */
+export function relativeLuminance(hex: string): number {
+  return luminance(parseHex(hex) ?? { r: 0, g: 0, b: 0 });
+}
+
 /**
- * A fresh custom palette in the Agents family.
- * Accents orbit #346bf1. Surfaces stay on the neutral ramp: near-black with a
- * darker sidebar, or daylight with a sidebar under the page.
+ * An accent of this hue that reads on the mode's surfaces and that
+ * `generateTheme` shows unchanged.
+ */
+function accentFor(mode: ThemeMode, h: number, l: number, c: number): string {
+  const [lo, hi] = mode === "light" ? [0.08, 0.24] : [0.23, 0.62];
+  let at = l;
+  let hex = lch(at, c, h);
+  for (let i = 0; i < 40; i++) {
+    const L = relativeLuminance(hex);
+    if (L < lo) at += 0.01;
+    else if (L > hi) at -= 0.01;
+    else break;
+    hex = lch(at, c, h);
+  }
+  return hex;
+}
+
+/** How far the surfaces' hue sits from the accent's, and how much tint that distance can carry. */
+function harmony(rand: () => number): { turn: number; weight: number } {
+  const roll = rand();
+  const side = rand() < 0.5 ? -1 : 1;
+  if (roll < 0.5) return { turn: (rand() - 0.5) * 16, weight: 1 };
+  if (roll < 0.85) return { turn: side * (25 + rand() * 25), weight: 0.9 };
+  return { turn: 180 + (rand() - 0.5) * 40, weight: 0.55 };
+}
+
+/**
+ * A fresh custom palette from anywhere on the color wheel.
+ * The accent is vivid at an even perceived lightness. Background and sidebar
+ * share one soft tint that agrees with it, the sidebar a step darker.
+ * `avoid` is the accent shown now, so the next one looks clearly different.
  */
 export function randomCustomTheme(
   mode?: ThemeMode,
   rand: () => number = Math.random,
-): Extract<ThemeSelection, { id: "custom" }> {
+  avoid?: string,
+): CustomTheme {
   const chosen: ThemeMode = mode ?? (rand() < 0.5 ? "light" : "dark");
   const light = chosen === "light";
-  const hue = AGENTS_HUE + (rand() - 0.5) * 24;
-  const surfaceSat = rand() * 0.04;
-  const canvasL = light ? 0.955 + rand() * 0.02 : 0.032 + rand() * 0.04;
-  const sidebarL = light
-    ? Math.max(0.9, canvasL - 0.028 - rand() * 0.025)
-    : Math.max(0, canvasL - 0.02 - rand() * 0.02);
+  const before = avoid ? parseHex(avoid) : null;
+  const prev = before ? rgbToLch(before) : null;
+  const hue = prev && prev.c > 0.04 ? prev.h + 60 + rand() * 240 : rand() * 360;
+
+  const accent = light
+    ? accentFor(chosen, hue, 0.52 + rand() * 0.08, 0.12 + rand() * 0.08)
+    : accentFor(chosen, hue, 0.68 + rand() * 0.12, 0.1 + rand() * 0.09);
+
+  const { turn, weight } = harmony(rand);
+  const tintHue = hue + turn;
+  // Yellow-green grays turn muddy sooner than blues and reds.
+  const muddy = Math.max(0, 1 - Math.abs(hueTurn(tintHue, 110)) / 40);
+  const strength = weight * (1 - 0.45 * muddy);
+  const tint = (light ? 0.006 + rand() * 0.014 : 0.01 + rand() * 0.022) * strength;
+  const canvasL = light ? 0.965 + rand() * 0.015 : 0.16 + rand() * 0.08;
+  const drop = light ? 0.025 + rand() * 0.02 : 0.03 + rand() * 0.02;
   return {
     id: "custom",
     mode: chosen,
-    accent: toHex(hslToRgb(hue, 0.8 + rand() * 0.12, light ? 0.5 + rand() * 0.06 : 0.54 + rand() * 0.08)),
-    canvas: toHex(hslToRgb(hue, surfaceSat, canvasL)),
-    sidebar: toHex(hslToRgb(hue, Math.min(0.05, surfaceSat + 0.012), sidebarL)),
+    accent,
+    canvas: lch(canvasL, tint, tintHue),
+    sidebar: lch(canvasL - drop, tint * 1.25, tintHue),
+  };
+}
+
+/** The same palette carried over to the other mode, keeping its hues. */
+export function flipCustomTheme(theme: ThemeShare, mode: ThemeMode): CustomTheme {
+  const light = mode === "light";
+  const accent = rgbToLch(parseHex(theme.accent) ?? parseHex(DEFAULT_ACCENT)!);
+  const canvas = rgbToLch(parseHex(theme.canvas) ?? { r: 0, g: 0, b: 0 });
+  const sidebar = rgbToLch(parseHex(theme.sidebar) ?? { r: 0, g: 0, b: 0 });
+  const plain = surfacesFor(mode);
+  const tinted = Math.max(canvas.c, sidebar.c) >= 0.004;
+  const carry = (from: typeof canvas, fallback: string, darkL: number) => {
+    if (!tinted) return fallback;
+    // Pure black holds no tint, so tinted dark surfaces sit a little above it.
+    const l = light ? rgbToLch(parseHex(fallback)!).l : darkL;
+    return lch(l, Math.min(light ? 0.03 : 0.045, from.c * (light ? 0.7 : 1.4)), from.h);
+  };
+  return {
+    id: "custom",
+    mode,
+    accent:
+      accent.c < 0.04
+        ? theme.accent
+        : accentFor(mode, accent.h, light ? Math.min(accent.l, 0.58) : Math.max(accent.l, 0.7), accent.c),
+    canvas: carry(canvas, plain.canvas, 0.2),
+    sidebar: carry(sidebar, plain.sidebar, 0.16),
   };
 }
 
@@ -265,24 +318,31 @@ export function surfacesFor(mode: ThemeMode): { canvas: string; sidebar: string 
 
 function surfacesFromCanvas(canvas: Rgb) {
   const dark = luminance(canvas) < 0.45;
+  const { c, h } = rgbToLch(canvas);
+  // Text and cards pick up a little of a tinted background. Neutral grays stay as they are.
+  const tinted = (hex: string, share: number, cap: number, lift = 0) => {
+    if (c < 0.004) return hex;
+    const base = rgbToLch(parseHex(hex)!);
+    return lch(base.l + lift, Math.min(cap, c * share), h);
+  };
   if (dark) {
     return {
       canvas: toHex(canvas),
       panel: toHex(shift(canvas, AGENTS_STEP.panel)),
       inset: toHex(shift(canvas, AGENTS_STEP.inset)),
       line: toHex(shift(canvas, AGENTS_STEP.line)),
-      ink: AGENTS_NEUTRALS.ink,
-      muted: AGENTS_NEUTRALS.muted,
+      ink: tinted(AGENTS_NEUTRALS.ink, 0.4, 0.012),
+      muted: tinted(AGENTS_NEUTRALS.muted, 1, 0.03, 0.06),
       ...AGENTS_WASH,
     };
   }
   return {
     canvas: toHex(canvas),
-    panel: toHex(shift(canvas, 1)),
+    panel: tinted(toHex(shift(canvas, 1)), 0.4, 0.008, -0.008),
     inset: toHex(shift(canvas, DAY_STEP.inset)),
     line: toHex(shift(canvas, DAY_STEP.line)),
-    ink: DAY_NEUTRALS.ink,
-    muted: DAY_NEUTRALS.muted,
+    ink: tinted(DAY_NEUTRALS.ink, 1, 0.025, 0.06),
+    muted: tinted(DAY_NEUTRALS.muted, 1.2, 0.035, -0.03),
     ...DAY_WASH,
   };
 }
@@ -304,7 +364,7 @@ export function generateTheme(mode: ThemeMode, colors: string | CustomColors): T
     ...(sidebar ? { sidebar } : {}),
     accent: toHex(accent),
     accentHover: toHex(hover),
-    onAccent: luminance(accent) > 0.55 ? "#1c1c1e" : "#ffffff",
+    onAccent: luminance(accent) > 0.4 ? "#1c1c1e" : "#ffffff",
     select: selectFill(accent, canvasRgb, darkSurface),
   };
 }
@@ -419,17 +479,83 @@ const VAR_MAP: { token: keyof ThemeTokens; css: string }[] = [
   { token: "shadowCard", css: "--shadow-card" },
 ];
 
-export function applyTheme(sel: ThemeSelection): void {
+export const THEME_FADE_MS = 600;
+
+/** Blends every color token. Tokens that are not hex, such as washes, switch at once. */
+export function themeBlend(from: ThemeTokens, to: ThemeTokens): (t: number) => ThemeTokens {
+  const blends = VAR_MAP.flatMap(({ token }) => {
+    if (from[token] === to[token]) return [];
+    const a = parseHex(from[token]);
+    const b = parseHex(to[token]);
+    return a && b ? [{ token, at: colorBlend(a, b) }] : [];
+  });
+  return (t) => {
+    if (t >= 1) return to;
+    const out = { ...to };
+    for (const { token, at } of blends) out[token] = toHex(at(Math.max(0, t)));
+    return out;
+  };
+}
+
+/** What the root shows now, which mid-fade is between two themes. */
+let painted: ThemeTokens | null = null;
+let fade = 0;
+
+function paint(tokens: ThemeTokens) {
   const root = document.documentElement;
-  const tokens = tokensFor(sel);
-  const mode = modeOf(sel);
   for (const { token, css } of VAR_MAP) {
-    root.style.setProperty(css, tokens[token]);
+    if (painted?.[token] !== tokens[token] || !fade) root.style.setProperty(css, tokens[token]);
   }
+  painted = tokens;
+  reapplyUiDebug();
+}
+
+function stopFade() {
+  if (fade) cancelAnimationFrame(fade);
+  fade = 0;
+}
+
+function mark(sel: ThemeSelection) {
+  const root = document.documentElement;
+  const mode = modeOf(sel);
   root.style.colorScheme = mode;
   root.dataset.theme = sel.id;
   root.dataset.themeMode = mode;
-  reapplyUiDebug();
+}
+
+export function applyTheme(sel: ThemeSelection): void {
+  stopFade();
+  paint(tokensFor(sel));
+  mark(sel);
+}
+
+/**
+ * Eases the whole app into the next theme. A switch between light and dark is
+ * immediate, because text and background would meet in the middle.
+ */
+export function fadeTheme(sel: ThemeSelection): void {
+  const to = tokensFor(sel);
+  const from = painted;
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const sameSide = from != null && (relativeLuminance(from.ink) > 0.5) === (relativeLuminance(to.ink) > 0.5);
+  if (!from || still || !sameSide || document.hidden || document.documentElement.dataset.themeMode !== modeOf(sel)) {
+    applyTheme(sel);
+    return;
+  }
+  stopFade();
+  mark(sel);
+  const blend = themeBlend(from, to);
+  const start = performance.now();
+  const step = (now: number) => {
+    const t = Math.min(1, Math.max(0, (now - start) / THEME_FADE_MS));
+    if (t >= 1) {
+      applyTheme(sel);
+      return;
+    }
+    paint(blend(t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2));
+    fade = requestAnimationFrame(step);
+  };
+  fade = requestAnimationFrame(step);
 }
 
 type StoredCustom = { mode: ThemeMode } & CustomColors;
@@ -531,9 +657,10 @@ export function saveTheme(sel: ThemeSelection): void {
   localStorage.setItem(KEY, serializeTheme(sel));
 }
 
-export function setTheme(sel: ThemeSelection): void {
+export function setTheme(sel: ThemeSelection, { smooth = false }: { smooth?: boolean } = {}): void {
   saveTheme(sel);
-  applyTheme(sel);
+  if (smooth) fadeTheme(sel);
+  else applyTheme(sel);
   void import("./tauri.ts")
     .then((api) => api.setAppSetting(THEME_SETTING_KEY, serializeTheme(sel)))
     .catch(() => undefined);

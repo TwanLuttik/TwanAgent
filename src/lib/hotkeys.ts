@@ -33,6 +33,15 @@ export function isCommandPaletteHotkey(ev: HotkeyEvent, mac: boolean): boolean {
 /** Opens the command palette from a button. */
 export const OPEN_COMMAND_PALETTE_EVENT = "twanagent-open-palette";
 
+/** Mod+Shift+D starts or finishes dictation. */
+export function isDictationHotkey(ev: HotkeyEvent, mac: boolean): boolean {
+  return isModHotkey(ev, mac, "d", true);
+}
+
+export function dictationHotkeyLabel(mac: boolean): string {
+  return mac ? "⇧⌘D" : "Ctrl+Shift+D";
+}
+
 export function isCloseTabHotkey(ev: HotkeyEvent, mac: boolean): boolean {
   return isModHotkey(ev, mac, "w");
 }

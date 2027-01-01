@@ -14,6 +14,7 @@ import { isMacOS } from "../WindowButtons";
 import { Symbol } from "../Symbol";
 import { composerChipClass } from "../ui/styles";
 import { menuFixedStyle, MODEL_MENU_EASE, readMenuAnchor, sameMenuAnchor, scrollMenuRow, type MenuAnchor } from "./menuEase";
+import { PickerCheck, pickerFooterClass, pickerHeadClass, pickerHeight, pickerListClass, pickerMetaClass, pickerRowClass, pickerRowsClass, PickerSearch } from "./PickerMenu";
 
 const PROVIDER_ORDER: ProviderId[] = ["xai", "anthropic", "minimax", "openai", "deepseek"];
 
@@ -26,8 +27,8 @@ const PROVIDERS: { id: ProviderId; label: string; icon: string; tint: string }[]
 ];
 
 const FAVORITES_KEY = "twanagent.model-favorites";
-const MENU_WIDTH = 420;
-const MENU_HEIGHT = 400;
+const MENU_WIDTH = 380;
+const MENU_HEIGHT = 360;
 
 export function orderModels(models: Model[]): Model[] {
   return [...models].sort((a, b) => {
@@ -308,7 +309,7 @@ export function ModelSelect({
     const groups = node ? [...node.querySelectorAll<HTMLElement>("[data-section]")] : [];
     const target = groups.find((group) => group.dataset.section === key);
     if (!node || !target) return;
-    const top = target === groups[0] ? 0 : node.scrollTop + target.getBoundingClientRect().top - node.getBoundingClientRect().top - 8;
+    const top = target === groups[0] ? 0 : node.scrollTop + target.getBoundingClientRect().top - node.getBoundingClientRect().top - 6;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     holdScroll.current = Date.now() + (reduce ? 100 : 700);
     setActiveSection(key);
@@ -384,7 +385,7 @@ export function ModelSelect({
   // Sized for the full list, so the menu holds still while search narrows it.
   const pinnedCount = shown.filter((row) => favorites.includes(row.id)).length;
   const fullGroups = new Set(shown.map(modelProvider)).size + (pinnedCount ? 1 : 0);
-  const wanted = Math.max(260, Math.min(MENU_HEIGHT, 90 + (shown.length + pinnedCount) * 33 + fullGroups * 40));
+  const wanted = Math.max(230, Math.min(MENU_HEIGHT, pickerHeight(shown.length + pinnedCount, fullGroups)));
 
   return (
     <div className="relative" ref={ref}>
@@ -414,7 +415,7 @@ export function ModelSelect({
               ...menuFixedStyle({ ...anchor, left: Math.min(anchor.left, window.innerWidth - MENU_WIDTH - 8) }, menuAbove, "left"),
               width: MENU_WIDTH,
               maxWidth: "calc(100vw - 16px)",
-              height: Math.min(wanted, Math.max(240, (menuAbove ? anchor.top : window.innerHeight - anchor.bottom) - 16)),
+              height: Math.min(wanted, Math.max(220, (menuAbove ? anchor.top : window.innerHeight - anchor.bottom) - 16)),
               [menuAbove ? "marginBottom" : "marginTop"]: 6,
             }}
             onMouseDown={(event) => {
@@ -422,36 +423,9 @@ export function ModelSelect({
             }}
             className={`model-menu z-[70] flex flex-col overflow-hidden ${menuAbove ? "origin-bottom-left" : "origin-top-left"}`}
           >
-            <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-ink/8 px-4">
-              <Symbol name="magnifyingglass" className="size-3.5 shrink-0 text-muted" />
-              <input
-                ref={search}
-                value={query}
-                onChange={(event) => searchFor(event.target.value)}
-                onKeyDown={onSearchKey}
-                placeholder="Search models"
-                aria-label="Search models"
-                role="combobox"
-                aria-expanded
-                aria-controls="model-menu-list"
-                spellCheck={false}
-                autoComplete="off"
-                autoCorrect="off"
-                className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted"
-              />
-              {query ? (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => searchFor("")}
-                  className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-wash text-muted hover:text-ink"
-                >
-                  <Symbol name="xmark" className="size-2.5" />
-                </button>
-              ) : null}
-            </div>
+            <PickerSearch inputRef={search} value={query} label="Search models" controls="model-menu-list" onChange={searchFor} onKeyDown={onSearchKey} />
             <div className="flex min-h-0 flex-1">
-              <div className="no-scrollbar flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-ink/8 py-2.5" role="group" aria-label="Model providers">
+              <div className="no-scrollbar flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-ink/8 py-1.5" role="group" aria-label="Model providers">
                 {rail.map((item, index) => {
                   const on = activeSection === item.key;
                   const locked = item.key !== FAVORITES_SECTION && lockedProviders != null && !lockedProviders.includes(item.key);
@@ -463,18 +437,18 @@ export function ModelSelect({
                         aria-label={item.label}
                         title={locked ? `${item.label} is not available on this server` : item.label}
                         onClick={() => jumpTo(item.key)}
-                        className={`flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] transition-colors duration-150 ${
+                        className={`flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] transition-colors duration-150 ${
                           on ? `bg-wash-strong ${item.tint || "text-ink"}` : locked ? "text-muted/35 hover:bg-wash" : "text-muted hover:bg-wash hover:text-ink"
                         }`}
                       >
-                        <Symbol name={item.icon} colored={item.key === "minimax"} className="size-4" />
+                        <Symbol name={item.icon} colored={item.key === "minimax"} className="size-[15px]" />
                       </button>
-                      {item.key === FAVORITES_SECTION && index < rail.length - 1 ? <span className="my-0.5 h-px w-5 shrink-0 bg-ink/10" aria-hidden /> : null}
+                      {item.key === FAVORITES_SECTION && index < rail.length - 1 ? <span className="my-0.5 h-px w-4 shrink-0 bg-ink/10" aria-hidden /> : null}
                     </div>
                   );
                 })}
               </div>
-              <div id="model-menu-list" ref={list} onScroll={followScroll} role="listbox" aria-label="Models" className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-2.5">
+              <div id="model-menu-list" ref={list} onScroll={followScroll} role="listbox" aria-label="Models" className={pickerListClass}>
                 {sections.length ? (
                   sections.map((section) => {
                     const isPinned = section.key === FAVORITES_SECTION;
@@ -485,16 +459,16 @@ export function ModelSelect({
                     const expanded = accountOpen === section.key;
                     return (
                       <div key={section.key} data-section={section.key} role="group" aria-label={section.label} className="shrink-0">
-                        <div className="flex h-6 items-center gap-1.5 px-2.5 pb-1">
+                        <div className={pickerHeadClass}>
                           {isPinned ? <Symbol name="star.fill" className="size-3 shrink-0 text-warn" /> : <ModelIcon model={section.models[0]} className="size-3" />}
-                          <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-muted">{section.label}</span>
+                          <span className="min-w-0 flex-1 truncate">{section.label}</span>
                           {accounts.length > 1 && chosen ? (
                             <button
                               type="button"
                               aria-expanded={expanded}
                               aria-label={`${section.label} account`}
                               onClick={() => setAccountOpen(expanded ? null : section.key)}
-                              className="flex h-5 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-wash px-2 text-[11px] text-ink/80 hover:bg-wash-strong hover:text-ink"
+                              className="flex h-5 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-wash px-2 text-[11px] font-normal text-ink/80 hover:bg-wash-strong hover:text-ink"
                             >
                               <span className="truncate">{chosen.label}</span>
                               <Symbol name="chevron.down" className={`size-2.5 shrink-0 opacity-60 transition-transform ${expanded ? "rotate-180" : ""}`} />
@@ -502,13 +476,13 @@ export function ModelSelect({
                           ) : null}
                         </div>
                         {expanded && accounts.length > 1 ? (
-                          <div className="mb-1.5 rounded-[10px] bg-wash p-1">
+                          <div className="mb-1 rounded-[8px] bg-wash p-0.5">
                             {accounts.map((choice) => (
                               <button
                                 key={choice.id}
                                 type="button"
                                 onClick={() => pickAccount(provider, choice.id)}
-                                className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[8px] px-2 text-left text-[12px] text-ink hover:bg-wash-strong"
+                                className="flex h-6.5 w-full cursor-pointer items-center gap-2 rounded-[6px] px-2 text-left text-[12px] text-ink hover:bg-wash-strong"
                               >
                                 <span className="min-w-0 flex-1 truncate">{choice.label}</span>
                                 {choice.id === chosen?.id ? <Symbol name="checkmark" className="size-3 shrink-0 text-accent" /> : null}
@@ -516,7 +490,7 @@ export function ModelSelect({
                             ))}
                           </div>
                         ) : null}
-                        <div className="flex flex-col gap-px">
+                        <div className={pickerRowsClass}>
                           {section.models.map((model, index) => {
                             const key = rowKey(section.key, model.id);
                             return (
@@ -545,7 +519,7 @@ export function ModelSelect({
                 )}
               </div>
             </div>
-            <div className="flex h-8 shrink-0 items-center gap-3 border-t border-ink/8 px-4 text-[11px] text-muted">
+            <div className={pickerFooterClass}>
               <span>{favorites.length ? "↑↓ move · ↵ select" : "Star a model to pin it on top"}</span>
               <span className="ml-auto">In / Out per 1M tokens</span>
             </div>
@@ -591,9 +565,7 @@ function ModelRow({
       onMouseMove={() => {
         if (!hot) onHover();
       }}
-      className={`group/model flex h-8 items-center rounded-[8px] pr-1.5 text-[13px] transition-colors duration-100 ${
-        locked ? "text-muted/45" : hot ? "bg-wash-strong text-ink" : current ? "bg-wash text-ink" : "text-ink/90"
-      }`}
+      className={`group/model pr-1 ${pickerRowClass({ hot, current, off: locked })}`}
     >
       <button
         type="button"
@@ -603,18 +575,18 @@ function ModelRow({
         disabled={locked}
         title={locked ? "This server does not have this provider key" : undefined}
         onClick={onPick}
-        className={`flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 text-left ${locked ? "cursor-not-allowed" : "cursor-pointer"}`}
+        className={`flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-left ${locked ? "cursor-not-allowed" : "cursor-pointer"}`}
       >
         {showIcon ? <ModelIcon model={model} className="size-3.5" /> : null}
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className={`min-w-0 truncate ${current ? "font-medium" : ""}`}>{model.name}</span>
-          {current ? <Symbol name="checkmark" className="size-3 shrink-0 text-accent" /> : null}
+          {current ? <PickerCheck /> : null}
           {context ? <span className="shrink-0 text-[11px] text-muted/80 tabular-nums">{context}</span> : null}
         </span>
         {hint && hot ? (
           <span className="shrink-0 rounded-[5px] bg-wash-strong px-1.5 text-[11px] leading-[18px] text-muted">{hint}</span>
         ) : price ? (
-          <span title={modelPriceTitle(price)} className="shrink-0 text-[11px] text-muted tabular-nums">
+          <span title={modelPriceTitle(price)} className={pickerMetaClass}>
             {formatTokenPrice(price.input)} <span className="opacity-50">/</span> {formatTokenPrice(price.output)}
           </span>
         ) : null}
@@ -626,11 +598,11 @@ function ModelRow({
         aria-label={favorite ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`}
         title={favorite ? "Remove from favorites" : "Add to favorites"}
         onClick={onFavorite}
-        className={`ml-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] transition-opacity hover:bg-wash-strong ${
+        className={`ml-1 flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-[6px] transition-opacity hover:bg-wash-strong ${
           favorite ? "text-warn" : hot ? "text-muted hover:text-ink" : "text-muted opacity-0 group-hover/model:opacity-100"
         }`}
       >
-        <Symbol name={favorite ? "star.fill" : "star"} className="size-3.5" />
+        <Symbol name={favorite ? "star.fill" : "star"} className="size-3" />
       </button>
     </div>
   );

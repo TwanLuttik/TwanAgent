@@ -1,8 +1,10 @@
-use std::fs::{self, File};
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::Serialize;
@@ -14,9 +16,15 @@ use crate::state::AppState;
 
 const SETTING_KEY: &str = "speech.model";
 const DEFAULT_ID: &str = "tiny.en";
-const MAX_CLIP_SECONDS: f32 = 60.0;
+const LANGUAGE_KEY: &str = "speech.language";
+const TRANSLATE_KEY: &str = "speech.translate";
+const VOCABULARY_KEY: &str = "speech.vocabulary";
+/// The recorder stops itself at five minutes. The margin covers a late timer.
+const MAX_CLIP_SECONDS: f32 = 310.0;
 const SAMPLE_RATE: u32 = 16_000;
-const TRANSCRIPT_CAP: usize = 8_000;
+const TRANSCRIPT_CAP: usize = 12_000;
+const VOCABULARY_CAP: usize = 600;
+const CANCELLED: &str = "Download cancelled.";
 
 const HF_HOSTS: &[&str] = &[
     "huggingface.co",
@@ -62,6 +70,20 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         bytes: 77_691_713,
         english: false,
     },
+    SpeechModel {
+        id: "base",
+        label: "Base multilingual",
+        file: "ggml-base.bin",
+        bytes: 147_951_465,
+        english: false,
+    },
+    SpeechModel {
+        id: "small",
+        label: "Small multilingual",
+        file: "ggml-small.bin",
+        bytes: 487_601_967,
+        english: false,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -80,6 +102,8 @@ pub struct SpeechModelInfo {
     pub bytes: u64,
     pub english: bool,
     pub status: ModelStatus,
+    /// Bytes on disk, including an unfinished download.
+    pub stored: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,8 +116,9 @@ struct DownloadEvent {
 
 #[derive(Clone)]
 pub struct SpeechEngine {
-    loaded: std::sync::Arc<Mutex<Option<LoadedModel>>>,
-    downloads: std::sync::Arc<Mutex<std::collections::HashSet<String>>>,
+    loaded: Arc<Mutex<Option<LoadedModel>>>,
+    /// Downloads in flight. Setting the flag stops one.
+    downloads: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 struct LoadedModel {
@@ -104,8 +129,8 @@ struct LoadedModel {
 impl SpeechEngine {
     pub fn new() -> Self {
         Self {
-            loaded: std::sync::Arc::new(Mutex::new(None)),
-            downloads: std::sync::Arc::new(Mutex::new(std::collections::HashSet::new())),
+            loaded: Arc::new(Mutex::new(None)),
+            downloads: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -179,9 +204,38 @@ pub fn list_models(data_dir: &Path) -> Result<Vec<SpeechModelInfo>> {
                 bytes: model.bytes,
                 english: model.english,
                 status: model_status(data_dir, model.id)?,
+                stored: stored_bytes(&model_path(data_dir, model.id)?),
             })
         })
         .collect()
+}
+
+fn file_len(path: &Path) -> u64 {
+    fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+fn stored_bytes(path: &Path) -> u64 {
+    file_len(path) + file_len(&partial_path(path))
+}
+
+fn model_info(data_dir: &Path, id: &str) -> Result<SpeechModelInfo> {
+    list_models(data_dir)?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or_else(|| Error::Other("Unknown voice model.".into()))
+}
+
+/// Remove a model and any unfinished download of it.
+pub fn remove_model(data_dir: &Path, id: &str) -> Result<()> {
+    let path = model_path(data_dir, id)?;
+    for file in [partial_path(&path), path] {
+        match fs::remove_file(file) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
 }
 
 pub fn download_url(model: &SpeechModel) -> String {
@@ -218,10 +272,26 @@ fn http_client() -> &'static reqwest::Client {
     })
 }
 
+/// Resolves once `stop` is set.
+async fn stopped(stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The server answered a range request with the rest of the file from `from`.
+fn continues_from(status: u16, content_range: Option<&str>, from: u64) -> bool {
+    from > 0
+        && status == 206
+        && content_range.is_some_and(|range| range.trim().starts_with(&format!("bytes {from}-")))
+}
+
+/// Downloads a model, continuing an unfinished file. Stopping keeps what arrived.
 pub async fn download_model(
     data_dir: &Path,
     id: &str,
-    on_progress: impl Fn(u64, u64),
+    stop: &AtomicBool,
+    mut on_progress: impl FnMut(u64, u64),
 ) -> Result<PathBuf> {
     let model = catalog_model(id).ok_or_else(|| Error::Other("Unknown voice model.".into()))?;
     let path = model_path(data_dir, model.id)?;
@@ -230,29 +300,53 @@ pub async fn download_model(
         return Ok(path);
     }
     fs::create_dir_all(speech_dir(data_dir))?;
+    // Only a file of the wrong size is still here.
+    let _ = fs::remove_file(&path);
     let partial = partial_path(&path);
-    let mut resp = http_client()
-        .get(download_url(model))
-        .send()
-        .await
-        .map_err(|err| Error::Other(format!("Could not download the voice model: {err}")))?;
+    let mut have = file_len(&partial);
+    if have >= model.bytes {
+        let _ = fs::remove_file(&partial);
+        have = 0;
+    }
+    let mut request = http_client().get(download_url(model));
+    if have > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
+    }
+    let mut resp = tokio::select! {
+        resp = request.send() => resp.map_err(|err| Error::Other(format!("Could not download the voice model: {err}")))?,
+        _ = stopped(stop) => return Err(Error::Other(CANCELLED.into())),
+    };
     if !resp.status().is_success() {
         let status = resp.status();
-        let _ = fs::remove_file(&partial);
+        if status.as_u16() == 416 {
+            let _ = fs::remove_file(&partial);
+        }
         return Err(Error::Other(format!(
             "Could not download the voice model ({status})."
         )));
     }
-    let mut file = File::create(&partial)?;
-    let mut received = 0u64;
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|err| Error::Other(format!("Could not download the voice model: {err}")))?
-    {
+    let range = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok());
+    let resume = continues_from(resp.status().as_u16(), range, have);
+    let mut file = if resume {
+        OpenOptions::new().append(true).open(&partial)?
+    } else {
+        File::create(&partial)?
+    };
+    let mut received = if resume { have } else { 0 };
+    on_progress(received, model.bytes);
+    loop {
+        let next = tokio::select! {
+            next = resp.chunk() => next.map_err(|err| Error::Other(format!("Could not download the voice model: {err}")))?,
+            _ = stopped(stop) => return Err(Error::Other(CANCELLED.into())),
+        };
+        let Some(chunk) = next else { break };
         file.write_all(&chunk)?;
         received += chunk.len() as u64;
         if received > model.bytes {
+            drop(file);
             let _ = fs::remove_file(&partial);
             return Err(Error::Other(
                 "The voice model download was larger than expected.".into(),
@@ -292,7 +386,7 @@ pub fn clean_transcript(text: &str) -> String {
     }
     stripped.push_str(rest);
     let trimmed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-    if trimmed.is_empty() || is_blank_phrase(&trimmed) {
+    if trimmed.is_empty() || is_blank_phrase(&trimmed) || only_sound_marks(&trimmed) {
         return String::new();
     }
     trimmed.chars().take(TRANSCRIPT_CAP).collect()
@@ -302,8 +396,45 @@ fn is_timestamp_token(token: &str) -> bool {
     token.starts_with('[') && token.ends_with(']') && token.contains("-->")
 }
 
+/// Whisper writes sounds it hears as `[MUSIC]` or `[ Silence ]`.
 fn is_blank_token(token: &str) -> bool {
-    token.eq_ignore_ascii_case("[BLANK_AUDIO]")
+    let inner = token.trim_matches(['[', ']']).trim();
+    if inner.is_empty() || inner.len() > 40 {
+        return false;
+    }
+    let shouted = inner.chars().any(char::is_alphabetic)
+        && inner.chars().all(|c| c.is_uppercase() || matches!(c, ' ' | '_' | '-'));
+    shouted || is_sound_word(inner)
+}
+
+fn is_sound_word(text: &str) -> bool {
+    const SOUNDS: &[&str] = &[
+        "blank audio", "blank_audio", "silence", "music", "noise", "static", "inaudible",
+        "cough", "coughs", "coughing", "sigh", "sighs", "laughs", "laughter", "laughing",
+        "breathing", "clicking", "typing", "keyboard clicking", "background noise",
+        "clears throat", "throat clearing", "applause", "wind", "beep", "beeping",
+    ];
+    let lower = text.trim().to_lowercase();
+    SOUNDS.contains(&lower.as_str()) || lower.ends_with(" music") || lower.ends_with(" noise")
+}
+
+/// Nothing but marks such as `(music)`, `*coughs*` or `♪`, or bare punctuation.
+fn only_sound_marks(text: &str) -> bool {
+    let mut close: Option<char> = None;
+    for c in text.chars() {
+        match close {
+            Some(end) if c == end => close = None,
+            Some(_) => {}
+            None => match c {
+                '(' => close = Some(')'),
+                '[' => close = Some(']'),
+                '*' => close = Some('*'),
+                c if c.is_alphanumeric() => return false,
+                _ => {}
+            },
+        }
+    }
+    close.is_none()
 }
 
 fn is_blank_phrase(text: &str) -> bool {
@@ -323,7 +454,7 @@ pub fn decode_to_pcm(bytes: &[u8], filename: &str) -> Result<Vec<f32>> {
     }
     let seconds = samples.len() as f32 / SAMPLE_RATE as f32;
     if seconds > MAX_CLIP_SECONDS {
-        return Err(Error::Other("Keep a dictation under 60 seconds.".into()));
+        return Err(Error::Other("Keep a dictation under 5 minutes.".into()));
     }
     Ok(samples)
 }
@@ -446,6 +577,16 @@ fn resample_linear(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     let mut out = Vec::with_capacity(out_len);
     let scale = from as f64 / to as f64;
     let last = input.len() - 1;
+    if scale > 1.0 {
+        // Averaging each span keeps high tones from folding into the speech band.
+        for i in 0..out_len {
+            let start = ((i as f64 * scale) as usize).min(last);
+            let end = (((i + 1) as f64 * scale) as usize).clamp(start + 1, input.len());
+            let span = &input[start..end];
+            out.push(span.iter().sum::<f32>() / span.len() as f32);
+        }
+        return out;
+    }
     for i in 0..out_len {
         let pos = i as f64 * scale;
         let idx = pos.floor() as usize;
@@ -457,32 +598,126 @@ fn resample_linear(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     out
 }
 
-pub fn selected_model_id(data_dir: &Path) -> String {
+/// Loudness of each 20 ms of audio.
+const FRAME: usize = (SAMPLE_RATE / 50) as usize;
+
+fn frame_levels(pcm: &[f32]) -> Vec<f32> {
+    pcm.chunks(FRAME)
+        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
+        .collect()
+}
+
+/// Cut the silence around speech and lift a quiet voice. `None` when nothing was said,
+/// because Whisper invents words for silence.
+fn prepare_clip(pcm: &[f32]) -> Option<Vec<f32>> {
+    let levels = frame_levels(pcm);
+    let mut sorted = levels.clone();
+    sorted.sort_by(f32::total_cmp);
+    let loud = *sorted.get(sorted.len().saturating_sub(1) * 95 / 100)?;
+    let peak = sorted.last().copied().unwrap_or(0.0);
+    if peak < 0.0015 {
+        return None;
+    }
+    let floor = sorted[sorted.len() / 10];
+    let gate = (floor * 2.5).min(loud * 0.5).max(loud * 0.06).max(0.001);
+    let first = levels.iter().position(|level| *level >= gate)?;
+    let last = levels.iter().rposition(|level| *level >= gate)?;
+    let pad = 15; // 300 ms
+    let start = first.saturating_sub(pad) * FRAME;
+    let end = ((last + 1 + pad) * FRAME).min(pcm.len());
+    let mut clip = pcm[start..end].to_vec();
+    let top = clip.iter().fold(0f32, |top, s| top.max(s.abs()));
+    if top > 0.0 && top < 0.5 {
+        let gain = (0.7 / top).min(12.0);
+        clip.iter_mut().for_each(|s| *s *= gain);
+    }
+    // Whisper skips clips shorter than a second.
+    let least = (SAMPLE_RATE as usize) * 5 / 4;
+    if clip.len() < least {
+        clip.resize(least, 0.0);
+    }
+    Some(clip)
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct SpeechOptions {
+    model: String,
+    /// A language code, or empty to detect it.
+    language: String,
+    translate: bool,
+    vocabulary: String,
+}
+
+fn speech_options(data_dir: &Path) -> SpeechOptions {
     let Ok(conn) = appdb::open(data_dir) else {
-        return DEFAULT_ID.into();
+        return SpeechOptions {
+            model: DEFAULT_ID.into(),
+            ..Default::default()
+        };
     };
-    match appdb::get_setting(&conn, SETTING_KEY) {
-        Ok(Some(value)) => normalize_model_id(&value).into(),
-        _ => DEFAULT_ID.into(),
+    let read = |key: &str| {
+        appdb::get_setting(&conn, key)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+    SpeechOptions {
+        model: normalize_model_id(&read(SETTING_KEY)).into(),
+        language: read(LANGUAGE_KEY).trim().to_lowercase(),
+        translate: read(TRANSLATE_KEY).trim() == "on",
+        vocabulary: read(VOCABULARY_KEY),
     }
 }
 
-fn transcribe_pcm(engine: &SpeechEngine, data_dir: &Path, pcm: &[f32]) -> Result<String> {
-    if pcm.is_empty() {
-        return Err(Error::Other("The recording was empty.".into()));
+/// The chosen model, or another downloaded one when that is missing.
+fn usable_model(data_dir: &Path, chosen: &str) -> Result<&'static SpeechModel> {
+    let ready = |model: &&SpeechModel| matches!(model_status(data_dir, model.id), Ok(ModelStatus::Ready));
+    catalog_model(chosen)
+        .filter(ready)
+        .or_else(|| SPEECH_MODELS.iter().rev().find(ready))
+        .ok_or_else(|| Error::Other("Download a voice model in Settings.".into()))
+}
+
+/// `None` lets Whisper detect the language and then transcribe it.
+fn language_for(model: &SpeechModel, chosen: &str) -> Option<&'static str> {
+    if model.english {
+        return Some("en");
     }
-    let id = selected_model_id(data_dir);
-    let model = catalog_model(&id).ok_or_else(|| Error::Other("Unknown voice model.".into()))?;
-    if model_status(data_dir, model.id)? != ModelStatus::Ready {
-        return Err(Error::Other("Download a voice model in Settings.".into()));
+    if chosen.is_empty() || chosen == "auto" || chosen.contains('\0') {
+        return None;
     }
-    let path = model_path(data_dir, model.id)?;
-    let mut slot = engine.loaded.lock().unwrap_or_else(|err| err.into_inner());
-    let reload = slot
-        .as_ref()
-        .map(|loaded| loaded.id != model.id)
-        .unwrap_or(true);
-    if reload {
+    whisper_rs::get_lang_id(chosen).and_then(whisper_rs::get_lang_str)
+}
+
+/// Names and terms as a hint Whisper leans toward.
+fn vocabulary_prompt(raw: &str) -> String {
+    let terms: Vec<String> = raw
+        .split([',', '\n', ';'])
+        .map(|term| term.replace('\0', "").split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|term| !term.is_empty())
+        .collect();
+    let joined: String = terms.join(", ").chars().take(VOCABULARY_CAP).collect();
+    if joined.is_empty() {
+        joined
+    } else {
+        format!("{joined}.")
+    }
+}
+
+fn worker_threads() -> i32 {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    (cores.saturating_sub(2)).clamp(2, 8) as i32
+}
+
+fn load_model<'a>(
+    slot: &'a mut Option<LoadedModel>,
+    data_dir: &Path,
+    model: &SpeechModel,
+) -> Result<&'a LoadedModel> {
+    if slot.as_ref().map(|loaded| loaded.id != model.id).unwrap_or(true) {
+        let path = model_path(data_dir, model.id)?;
+        // Free the old model before the next one takes memory.
+        *slot = None;
         let ctx = whisper_rs::WhisperContext::new_with_params(
             path.to_string_lossy().as_ref(),
             whisper_rs::WhisperContextParameters::new(),
@@ -493,30 +728,52 @@ fn transcribe_pcm(engine: &SpeechEngine, data_dir: &Path, pcm: &[f32]) -> Result
             ctx,
         });
     }
-    let loaded = slot
-        .as_ref()
-        .ok_or_else(|| Error::Other("Could not load the voice model.".into()))?;
-    let mut state = loaded
-        .ctx
+    slot.as_ref()
+        .ok_or_else(|| Error::Other("Could not load the voice model.".into()))
+}
+
+fn transcribe_pcm(engine: &SpeechEngine, data_dir: &Path, pcm: &[f32]) -> Result<String> {
+    if pcm.is_empty() {
+        return Err(Error::Other("The recording was empty.".into()));
+    }
+    let options = speech_options(data_dir);
+    let model = usable_model(data_dir, &options.model)?;
+    let Some(clip) = prepare_clip(pcm) else {
+        return Ok(String::new());
+    };
+    let mut slot = engine.loaded.lock().unwrap_or_else(|err| err.into_inner());
+    let loaded = load_model(&mut slot, data_dir, model)?;
+    run_whisper(&loaded.ctx, model, &options, &clip)
+}
+
+fn run_whisper(
+    ctx: &whisper_rs::WhisperContext,
+    model: &SpeechModel,
+    options: &SpeechOptions,
+    clip: &[f32],
+) -> Result<String> {
+    let mut state = ctx
         .create_state()
         .map_err(|err| Error::Other(format!("Could not transcribe: {err}")))?;
     let mut params =
-        whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
-    params.set_translate(false);
-    params.set_single_segment(true);
+        whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 2 });
+    params.set_n_threads(worker_threads());
+    params.set_translate(options.translate && !model.english);
+    params.set_no_context(true);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
     params.set_suppress_blank(true);
-    if model.english {
-        params.set_language(Some("en"));
-    } else {
-        params.set_language(None);
-        params.set_detect_language(true);
+    params.set_suppress_nst(true);
+    // `set_detect_language` would stop after detecting, without any text.
+    params.set_language(language_for(model, &options.language));
+    let prompt = vocabulary_prompt(&options.vocabulary);
+    if !prompt.is_empty() {
+        params.set_initial_prompt(&prompt);
     }
     state
-        .full(params, pcm)
+        .full(params, clip)
         .map_err(|err| Error::Other(format!("Could not transcribe: {err}")))?;
     let count = state.full_n_segments();
     let mut text = String::new();
@@ -527,12 +784,23 @@ fn transcribe_pcm(engine: &SpeechEngine, data_dir: &Path, pcm: &[f32]) -> Result
         let piece = segment
             .to_str_lossy()
             .map_err(|err| Error::Other(format!("Could not transcribe: {err}")))?;
-        if !text.is_empty() && !piece.is_empty() {
+        let piece = clean_transcript(&piece);
+        if piece.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !unspaced(&text) {
             text.push(' ');
         }
-        text.push_str(piece.trim());
+        text.push_str(&piece);
     }
     Ok(clean_transcript(&text))
+}
+
+/// Chinese and Japanese put no spaces between sentences.
+fn unspaced(text: &str) -> bool {
+    text.chars()
+        .last()
+        .is_some_and(|c| matches!(c, '\u{3000}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}'))
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -554,7 +822,9 @@ pub fn microphone_info() -> MicrophoneInfo {
         "NSMicrophoneUsageDescription is missing. macOS aborts microphone access.".into()
     };
     let info = MicrophoneInfo { ready, exe, reason };
-    log_microphone(&info);
+    if !info.ready {
+        log_microphone(&info);
+    }
     info
 }
 
@@ -595,6 +865,10 @@ pub fn microphone_ready() -> bool {
 }
 
 fn microphone_usage_declared() -> bool {
+    // Only macOS needs the declaration.
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
@@ -676,29 +950,37 @@ pub async fn speech_download(
     id: String,
 ) -> Result<SpeechModelInfo> {
     let model = catalog_model(&id).ok_or_else(|| Error::Other("Unknown voice model.".into()))?;
+    let stop = Arc::new(AtomicBool::new(false));
     {
         let mut active = state
             .speech
             .downloads
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if !active.insert(model.id.into()) {
+        if active.contains_key(model.id) {
             return Err(Error::Other(
                 "That voice model is already downloading.".into(),
             ));
         }
+        active.insert(model.id.into(), stop.clone());
     }
     let data_dir = state.data_dir.clone();
     let app_for_progress = app.clone();
     let model_id = model.id.to_string();
-    let result = download_model(&data_dir, model.id, |received, total| {
+    let mut shown = None::<Instant>;
+    let result = download_model(&data_dir, model.id, &stop, |received, total| {
+        // Chunks arrive far faster than a progress bar needs.
+        if shown.is_some_and(|at| at.elapsed() < Duration::from_millis(120)) {
+            return;
+        }
+        shown = Some(Instant::now());
         let _ = app_for_progress.emit(
             "speech-download",
             DownloadEvent {
                 id: model_id.clone(),
                 received,
                 total,
-                done: received >= total && total > 0,
+                done: false,
             },
         );
     })
@@ -719,10 +1001,53 @@ pub async fn speech_download(
             done: true,
         },
     );
-    Ok(list_models(&data_dir)?
-        .into_iter()
-        .find(|row| row.id == model.id)
-        .ok_or_else(|| Error::Other("Unknown voice model.".into()))?)
+    model_info(&data_dir, model.id)
+}
+
+/// Stops a download. What arrived stays for the next try.
+#[tauri::command(rename_all = "snake_case")]
+pub fn speech_cancel_download(state: State<'_, AppState>, id: String) {
+    let active = state.speech.downloads.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(stop) = active.get(id.trim()) {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn speech_remove(state: State<'_, AppState>, id: String) -> Result<SpeechModelInfo> {
+    let model = catalog_model(&id).ok_or_else(|| Error::Other("Unknown voice model.".into()))?;
+    let data_dir = state.data_dir.clone();
+    let engine = state.speech.clone();
+    crate::state::run_blocking(move || {
+        let busy = engine
+            .downloads
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .contains_key(model.id);
+        if busy {
+            return Err(Error::Other("Stop the download first.".into()));
+        }
+        let mut slot = engine.loaded.lock().unwrap_or_else(|err| err.into_inner());
+        if slot.as_ref().is_some_and(|loaded| loaded.id == model.id) {
+            *slot = None;
+        }
+        remove_model(&data_dir, model.id)?;
+        model_info(&data_dir, model.id)
+    })
+    .await
+}
+
+/// Loads the model while the user is still speaking.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn speech_prepare(state: State<'_, AppState>) -> Result<()> {
+    let data_dir = state.data_dir.clone();
+    let engine = state.speech.clone();
+    crate::state::run_blocking(move || {
+        let model = usable_model(&data_dir, &speech_options(&data_dir).model)?;
+        let mut slot = engine.loaded.lock().unwrap_or_else(|err| err.into_inner());
+        load_model(&mut slot, &data_dir, model).map(|_| ())
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -731,13 +1056,16 @@ pub async fn transcribe(
     bytes_base64: String,
     filename: String,
 ) -> Result<String> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(bytes_base64.trim())
-        .map_err(|_| Error::Other("Could not read the recording.".into()))?;
-    let pcm = decode_to_pcm(&bytes, &filename)?;
     let data_dir = state.data_dir.clone();
     let engine = state.speech.clone();
-    crate::state::run_blocking(move || transcribe_pcm(&engine, &data_dir, &pcm)).await
+    crate::state::run_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(bytes_base64.trim())
+            .map_err(|_| Error::Other("Could not read the recording.".into()))?;
+        let pcm = decode_to_pcm(&bytes, &filename)?;
+        transcribe_pcm(&engine, &data_dir, &pcm)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -857,11 +1185,94 @@ mod tests {
     }
 
     #[test]
-    fn decode_rejects_a_clip_over_sixty_seconds() {
-        let samples = vec![0f32; 16_000 * 61];
+    fn decode_rejects_a_clip_over_five_minutes() {
+        let samples = vec![0f32; 16_000 * 311];
         let wav = wav_bytes(16_000, &samples);
         let err = decode_to_pcm(&wav, "long.wav").unwrap_err();
-        assert!(err.to_string().contains("60"));
+        assert!(err.to_string().contains("5 minutes"));
+    }
+
+    #[test]
+    fn sound_marks_are_not_speech() {
+        assert_eq!(clean_transcript("[MUSIC] hello [ Silence ]"), "hello");
+        assert_eq!(clean_transcript("(upbeat music)"), "");
+        assert_eq!(clean_transcript("*coughs*"), "");
+        assert_eq!(clean_transcript(" . "), "");
+        assert_eq!(clean_transcript("Call it (twice)."), "Call it (twice).");
+        assert_eq!(clean_transcript("items[0]"), "items[0]");
+    }
+
+    #[test]
+    fn downloads_resume_only_from_the_right_byte() {
+        assert!(continues_from(206, Some("bytes 100-999/1000"), 100));
+        assert!(!continues_from(206, Some("bytes 0-999/1000"), 100));
+        assert!(!continues_from(200, None, 100));
+    }
+
+    #[test]
+    fn removing_a_model_clears_its_files() {
+        let data = tempfile::tempdir().unwrap();
+        let path = model_path(data.path(), "base").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(partial_path(&path), b"part").unwrap();
+        assert_eq!(model_info(data.path(), "base").unwrap().stored, 4);
+        remove_model(data.path(), "base").unwrap();
+        remove_model(data.path(), "base").unwrap();
+        assert_eq!(model_status(data.path(), "base").unwrap(), ModelStatus::Missing);
+    }
+
+    #[test]
+    fn a_missing_choice_falls_back_to_a_downloaded_model() {
+        let data = tempfile::tempdir().unwrap();
+        let model = catalog_model("tiny").unwrap();
+        let path = model_path(data.path(), model.id).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        File::create(&path).unwrap().set_len(model.bytes).unwrap();
+        assert_eq!(usable_model(data.path(), "tiny.en").unwrap().id, "tiny");
+    }
+
+    #[test]
+    fn clips_lose_silence_and_gain_volume() {
+        assert!(prepare_clip(&vec![0.0; 32_000]).is_none());
+        let mut pcm = vec![0.0f32; 16_000 * 6];
+        for (i, s) in pcm[32_000..64_000].iter_mut().enumerate() {
+            *s = (i as f32 * 0.1).sin() * 0.1;
+        }
+        let clip = prepare_clip(&pcm).unwrap();
+        assert!(clip.len() > 32_000 && clip.len() < 48_000);
+        assert!(clip.iter().any(|s| *s > 0.6));
+        let short = prepare_clip(&pcm[32_000..36_000]).unwrap();
+        assert!(short.len() >= 16_000);
+    }
+
+    #[test]
+    fn language_and_vocabulary_settings() {
+        let multi = catalog_model("base").unwrap();
+        assert_eq!(language_for(multi, "nl"), Some("nl"));
+        assert_eq!(language_for(multi, "auto"), None);
+        assert_eq!(language_for(multi, "nonsense"), None);
+        assert_eq!(language_for(catalog_model("base.en").unwrap(), "nl"), Some("en"));
+        assert_eq!(vocabulary_prompt("Tauri,\n TwanAgent ,,"), "Tauri, TwanAgent.");
+        assert_eq!(vocabulary_prompt(" "), "");
+    }
+
+    /// TWANAGENT_WHISPER_MODEL=... TWANAGENT_WHISPER_WAV=... cargo test -- --ignored --nocapture speak
+    #[test]
+    #[ignore]
+    fn speak_a_sample() {
+        let path = std::env::var("TWANAGENT_WHISPER_MODEL").unwrap();
+        let wav = fs::read(std::env::var("TWANAGENT_WHISPER_WAV").unwrap()).unwrap();
+        let model = SPEECH_MODELS.iter().find(|m| path.ends_with(m.file)).unwrap();
+        let ctx = whisper_rs::WhisperContext::new_with_params(&path, Default::default()).unwrap();
+        let clip = prepare_clip(&decode_to_pcm(&wav, "a.wav").unwrap()).unwrap();
+        let options = SpeechOptions {
+            vocabulary: std::env::var("TWANAGENT_WHISPER_WORDS").unwrap_or_default(),
+            ..Default::default()
+        };
+        let began = Instant::now();
+        let text = run_whisper(&ctx, model, &options, &clip).unwrap();
+        println!("SPOKE {:?}: {text}", began.elapsed());
+        assert!(!text.is_empty());
     }
 
     #[test]

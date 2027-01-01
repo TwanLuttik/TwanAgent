@@ -1,86 +1,8 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
-import { orderedVoiceTrace } from "../../lib/mic-capture";
-import type { MicDevice } from "../../lib/speech";
+import { useRef, useState } from "react";
 import type { Effort } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
 import { chipStateClass, composerChipClass } from "../ui/styles";
 import { PopChoice, PopMenu } from "./PopMenu";
-
-/** Bars drawn beside the mic. The capture buffer is longer than this. */
-const WAVE_BARS = 7;
-
-/** Live microphone levels, a short meter beside the mic button. */
-export function VoiceWave({
-  trace,
-  written,
-}: {
-  trace: RefObject<Float32Array | null>;
-  written: RefObject<number>;
-}) {
-  const [levels, setLevels] = useState<number[]>(() => shownVoiceLevels(trace.current ?? [], written.current));
-  useEffect(() => {
-    const tick = () => setLevels(shownVoiceLevels(trace.current ?? [], written.current));
-    tick();
-    const timer = window.setInterval(tick, 50);
-    return () => window.clearInterval(timer);
-  }, [trace, written]);
-  return (
-    <div className="flex h-7 w-11 items-center justify-end gap-[3px] pr-0.5" aria-hidden>
-      {levels.map((level, index) => (
-        <span
-          key={index}
-          className="w-[3px] shrink-0 rounded-full bg-accent transition-[height,opacity] duration-150 ease-out motion-reduce:transition-none"
-          style={{
-            height: `${Math.max(3, Math.round(3 + level * 11))}px`,
-            opacity: level > 0.05 ? 0.45 + level * 0.55 : 0.32,
-          }}
-        />
-      ))}
-    </div>
-  );
-}
-
-function shownVoiceLevels(trace: ArrayLike<number>, written: number): number[] {
-  const levels = orderedVoiceTrace(trace, written);
-  if (levels.length <= WAVE_BARS) return levels;
-  return levels.slice(levels.length - WAVE_BARS);
-}
-
-export function MicSelect({
-  open,
-  devices,
-  value,
-  anchor,
-  onPick,
-  onClose,
-}: {
-  open: boolean;
-  devices: MicDevice[];
-  value: string;
-  anchor: RefObject<HTMLButtonElement | null>;
-  onPick: (id: string) => void;
-  onClose: () => void;
-}) {
-  return (
-    <PopMenu open={open} anchor={anchor} label="Microphone" align="end" width={240} onClose={onClose}>
-      <PopChoice
-        label="System default"
-        icon="mic"
-        selected={value === ""}
-        onPick={() => onPick("")}
-      />
-      {devices.map((device) => (
-        <PopChoice
-          key={device.id}
-          label={device.label}
-          icon="mic"
-          selected={device.id === value}
-          onPick={() => onPick(device.id)}
-        />
-      ))}
-    </PopMenu>
-  );
-}
 
 export function ChipSelect({
   label,
@@ -184,7 +106,7 @@ function effortIcon(id: string): string {
   return "brain";
 }
 
-function permissionIcon(id: string): string {
+function permissionIcon(id: string): string | undefined {
   if (id === "approve-all") return "bolt";
   if (id === "read-only") return "eye";
   return "lock";

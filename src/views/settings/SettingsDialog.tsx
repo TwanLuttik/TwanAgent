@@ -36,17 +36,11 @@ export function SettingsDialog() {
 function OpenSettingsDialog({ onClose, motion }: { onClose?: () => void; motion: ScreenDialogMotion }) {
   const {
     applyWorkspace,
-    downloadSpeech,
     permission,
     pickPermission,
-    pickSpeechModel,
     reloadRuntime,
     settingsTab,
     setSettingsTab,
-    speechDownloading,
-    speechModel,
-    speechModels,
-    speechProgress,
   } = useMain();
   const forecasts = useAccountForecasts();
   const [memory, setMemory] = useState(() => parseSidebarMemory(loadSettingsSidebar()));
@@ -130,12 +124,6 @@ function OpenSettingsDialog({ onClose, motion }: { onClose?: () => void; motion:
             tab={settingsTab}
             permission={permission}
             onPermission={pickPermission}
-            speechModel={speechModel}
-            speechModels={speechModels}
-            speechProgress={speechProgress}
-            speechDownloading={speechDownloading}
-            onSpeechModel={pickSpeechModel}
-            onSpeechDownload={downloadSpeech}
             onKeyChange={reloadRuntime}
           />
         </ScreenDialogBody>

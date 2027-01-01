@@ -402,6 +402,9 @@ html[data-theme-mode="light"] .new-thread-dialog .composer-shell::before {
   --menu-lift: 0 24px 56px -16px rgb(0 0 0 / 0.8), 0 4px 12px -4px rgb(0 0 0 / 0.4);
   isolation: isolate;
   position: relative;
+  border-radius: calc(14px * var(--ui-radius));
+}
+.model-menu.rail-card-surface {
   border-radius: calc(18px * var(--ui-radius));
 }
 :where(html[data-theme-mode="light"]) .model-menu {

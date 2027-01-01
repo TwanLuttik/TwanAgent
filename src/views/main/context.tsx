@@ -116,14 +116,6 @@ export type MainModel = {
   pickPlanMode: MainFn;
   planMode: "off" | "pending" | "on";
   draftPlanPending: boolean;
-  pickSpeechModel: MainFn;
-  dictate: MainFn;
-  speechModel: any;
-  speechModels: any;
-  speechProgress: any;
-  speechDownloading: any;
-  refreshSpeech: MainFn;
-  downloadSpeech: MainFn;
   overlay: AppOverlay;
   projectMenu: any;
   projectSettings: any;

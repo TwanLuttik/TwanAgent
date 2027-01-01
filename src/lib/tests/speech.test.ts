@@ -40,7 +40,7 @@ describe("speech catalog", () => {
   it("lists free downloadable ggml files", () => {
     assert.deepEqual(
       SPEECH_MODELS.map((model) => model.id),
-      ["tiny.en", "base.en", "small.en", "tiny"],
+      ["tiny.en", "base.en", "small.en", "tiny", "base", "small"],
     );
     for (const model of SPEECH_MODELS) {
       assert.match(model.file, /^ggml-.*\.bin$/);
@@ -66,7 +66,14 @@ describe("insert transcript", () => {
     assert.equal(next.cursor, 12);
   });
 
-  it("adds a leading space only after a letter or digit", () => {
+  it("spaces after punctuation and other alphabets", () => {
+    assert.equal(insertTranscript("Done.", 5, 5, "Next").text, "Done. Next ");
+    assert.equal(insertTranscript("café", 4, 4, "noir").text, "café noir ");
+    assert.equal(insertTranscript("(", 1, 1, "aside").text, "(aside ");
+    assert.equal(insertTranscript("Say .", 4, 4, "hi").text, "Say hi.");
+  });
+
+  it("adds a leading space after a letter or digit", () => {
     assert.equal(insertTranscript("Say", 3, 3, "hi").text, "Say hi ");
     assert.equal(insertTranscript("Say ", 4, 4, "hi").text, "Say hi ");
     assert.equal(insertTranscript("", 0, 0, "hi").text, "hi ");

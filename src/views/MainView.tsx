@@ -115,7 +115,6 @@ import { MainProvider } from "./main/context";
 import { MainShell } from "./main/MainShell";
 import { useOverlays } from "../hooks/useOverlays";
 import { useRuntime } from "../hooks/useRuntime";
-import { useSpeech } from "../hooks/useSpeech";
 
 /** The split pane under a window drag. Positions arrive in physical pixels. */
 function dropChatAt(x: number, y: number): string {
@@ -183,16 +182,6 @@ export function MainView() {
   const [workspace, setWorkspace] = useState(loadWorkspace);
   const { runtime, model, setModel, effort, setEffort, contextWindow, setContextWindow, reloadRuntime, recheckRuntime } = useRuntime();
   const [permission, setPermission] = useState<PermissionMode>(() => parsePermissionMode(loadPermission()));
-  const {
-    speechModelId,
-    speechRows,
-    speechProgress,
-    speechDownloading,
-    refreshSpeech,
-    pickSpeechModel,
-    downloadSpeech,
-    dictate,
-  } = useSpeech(setFlash);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeId, setActiveId] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -1828,14 +1817,6 @@ export function MainView() {
       if (plan.state === "Pending") return "pending" as const;
       return planModeEngaged(plan.state) ? ("on" as const) : ("off" as const);
     })(),
-    pickSpeechModel,
-    dictate,
-    speechModel: speechModelId,
-    speechModels: speechRows,
-    speechProgress,
-    speechDownloading,
-    refreshSpeech,
-    downloadSpeech,
     overlay,
     projectMenu,
     projectSettings,

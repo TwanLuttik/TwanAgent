@@ -10,6 +10,7 @@ export type SpeechModelInfo = {
   bytes: number;
   english: boolean;
   status: SpeechModelStatus;
+  stored?: number;
 };
 
 export type SpeechDownloadEvent = {
@@ -39,6 +40,19 @@ export function speechModels(): Promise<SpeechModelInfo[]> {
 
 export function speechDownload(id: string): Promise<SpeechModelInfo> {
   return invoke("speech_download", { id });
+}
+
+export function speechCancelDownload(id: string): Promise<void> {
+  return invoke("speech_cancel_download", { id });
+}
+
+export function speechRemove(id: string): Promise<SpeechModelInfo> {
+  return invoke("speech_remove", { id });
+}
+
+/** Loads the model ahead of the first transcription. */
+export function speechPrepare(): Promise<void> {
+  return invoke("speech_prepare");
 }
 
 export function onSpeechDownload(fn: (event: SpeechDownloadEvent) => void): Promise<UnlistenFn> {

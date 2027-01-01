@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as api from "../../lib/tauri";
 import type { AgentServer } from "../../lib/tauri";
 import { Symbol } from "../Symbol";
-import { menuItemClass } from "../ui/styles";
-import { PopChoice, PopMenu } from "./PopMenu";
+import { filterPicker, PickerMenu, type PickerSection } from "./PickerMenu";
 
 const LOCAL = "";
 
@@ -49,6 +48,55 @@ export function ServerSelect({
     };
   }, []);
 
+  const pick = (id: string) => () => {
+    onChange(id);
+    setOpen(false);
+  };
+
+  const sections: PickerSection[] = [
+    {
+      key: "local",
+      label: "Local",
+      items: [
+        {
+          key: "local",
+          label: "This Mac",
+          keywords: "local computer",
+          icon: "desktopcomputer",
+          current: value === LOCAL,
+          onPick: pick(LOCAL),
+        },
+      ],
+    },
+    {
+      key: "servers",
+      label: "Servers",
+      count: servers.length || undefined,
+      items: servers.length
+        ? servers.map((row) => {
+            const up = online[row.id] ?? null;
+            const where = row.host && row.host !== row.name ? row.host : "";
+            return {
+              key: `server:${row.id}`,
+              label: row.name,
+              keywords: `${row.host} ${row.user} server ${reachTitle(up)}`,
+              title: [where, reachTitle(up)].filter(Boolean).join(" · "),
+              icon: "server.rack",
+              current: value === row.id,
+              disabled: up !== true,
+              meta: (
+                <>
+                  {reachTitle(up)}
+                  <ReachDot online={up} />
+                </>
+              ),
+              onPick: pick(row.id),
+            };
+          })
+        : [{ key: "none", label: "No paired servers", keywords: "", icon: "server.rack", disabled: true, action: true, onPick: () => undefined }],
+    },
+  ];
+
   return (
     <>
       <button
@@ -68,80 +116,19 @@ export function ServerSelect({
         {picked ? <ReachDot online={pickedUp} /> : <span className="size-1.5 shrink-0 rounded-full bg-ok" aria-hidden />}
         <Symbol name="chevron.down" className="size-2.5 shrink-0 opacity-70" />
       </button>
-      <PopMenu
-        open={open}
-        anchor={button}
-        label="Run on"
-        align="end"
-        width={240}
-        placement="below"
-        onClose={() => setOpen(false)}
-      >
-        <PopChoice
-          label="This Mac"
-          icon="desktopcomputer"
-          selected={value === LOCAL}
-          onPick={() => {
-            onChange(LOCAL);
-            setOpen(false);
-          }}
+      {open ? (
+        <PickerMenu
+          anchor={button}
+          label="Run on"
+          placeholder="Search machines"
+          empty={(query) => `No machines match “${query}”`}
+          align="right"
+          width={280}
+          sections={(query) => filterPicker(sections, query)}
+          onClose={() => setOpen(false)}
         />
-        {servers.map((row) => (
-          <ServerChoice
-            key={row.id}
-            name={row.name}
-            online={online[row.id] ?? null}
-            selected={value === row.id}
-            onPick={() => {
-              onChange(row.id);
-              setOpen(false);
-            }}
-          />
-        ))}
-        {servers.length === 0 ? <p className="px-2 py-1.5 text-[11px] text-muted">No paired servers</p> : null}
-      </PopMenu>
+      ) : null}
     </>
-  );
-}
-
-function ServerChoice({
-  name,
-  online,
-  selected,
-  onPick,
-}: {
-  name: string;
-  online: boolean | null;
-  selected: boolean;
-  onPick: () => void;
-}) {
-  const up = online === true;
-  return (
-    <button
-      type="button"
-      role="menuitemradio"
-      aria-checked={selected}
-      aria-disabled={!up}
-      disabled={!up}
-      title={reachTitle(online)}
-      onClick={() => {
-        if (up) onPick();
-      }}
-      className={`${menuItemClass} h-auto py-1.5 ${selected ? "bg-select font-medium" : ""}`}
-    >
-      <Symbol name="server.rack" className="size-3.5 shrink-0 text-muted" />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5">
-          <span className="min-w-0 truncate text-[12px]">{name}</span>
-          <ReachDot online={online} />
-        </span>
-        <span className="mt-0.5 block text-[11px] leading-snug font-normal text-muted">{reachTitle(online)}</span>
-      </span>
-      <Symbol
-        name="checkmark"
-        className={`size-3 shrink-0 text-accent transition-opacity duration-150 ${selected ? "opacity-100" : "opacity-0"}`}
-      />
-    </button>
   );
 }
 

@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type RefObject } from "react";
 import type { ThoughtSource } from "../lib/live-stream";
-import { shareTranscriptTurns, thoughtLayout } from "../lib/transcript";
+import { rowBudgetKeeping, shareTranscriptTurns, thoughtLayout, transcriptTurnStarts } from "../lib/transcript";
+import { HELD_GROWTH, findHeldTop, heldRows, holdTop, type HeldTop } from "../lib/chat-hold";
 import { letteredChoice, type LetteredChoice } from "../lib/lettered-choice";
 import { ChatMarkdown, PlainLinks } from "./ChatMarkdown";
 import { OptionSelector } from "./OptionSelector";
@@ -371,12 +372,14 @@ export function ChatTranscript({
   const [revealed, setRevealed] = useState(0);
   /** Rows mounted so far inside `limit`. The first frame mounts about a screenful. */
   const [fill, setFill] = useState(0);
-  const fillRef = useRef({ rows: 0, total: 0, head: null as ChatMessage | null });
+  /** First mounted row. Rows added at the end grow the window instead of moving it. */
+  const heldRef = useRef<{ top: HeldTop | null; rows: number }>({ top: null, rows: 0 });
   const revealingRef = useRef(false);
   /** The full list was committed from a scroll-up. Reveal one page after it paints. */
   const armRevealRef = useRef(false);
   const chatRef = useRef<string | null>(null);
   let fillRows = fill;
+  let pages = revealed;
   if (chatRef.current !== conversationId) {
     // A running chat keeps the signature from the last time it was on screen.
     // Leaving that in place makes this open stagger every call that already finished.
@@ -389,48 +392,52 @@ export function ChatTranscript({
     const anchor = scrollerRef ? chatAnchorFor(conversationId) : null;
     const saved = anchor?.limit ?? 0;
     const start = saved > TRANSCRIPT_PAGE_MESSAGES ? saved : 0;
+    pages = start;
     if (revealed !== start) setRevealed(start);
-    fillRef.current = { rows: 0, total: 0, head: null };
+    heldRef.current = { top: null, rows: 0 };
     fillRows = anchor || !scrollerRef ? Infinity : 0;
     if (fill !== fillRows) setFill(fillRows);
   }
-  const limit = revealed > 0 ? revealed : TRANSCRIPT_PAGE_MESSAGES;
+  const limit = pages > 0 ? pages : TRANSCRIPT_PAGE_MESSAGES;
+  const held = heldRef.current;
+  const heldAt = held.top ? findHeldTop(messages, held.top) : -1;
+  const budget = useMemo(() => rowBudgetKeeping(messages, limit, heldAt), [messages, limit, heldAt]);
   const layoutThought = () =>
-    thoughtSource ? thoughtLayout(messages, limit, thoughtSource.get()) : givenReasoning;
+    thoughtSource ? thoughtLayout(messages, budget, thoughtSource.get()) : givenReasoning;
   const streamReasoning = useSyncExternalStore(thoughtSource?.subscribe ?? noSubscription, layoutThought, layoutThought);
   // History above this page stays unparsed. A wider page parses only the new gap.
   const split = useMemo(
-    () => splitLiveTranscript(messages, streamText, liveTools, streamReasoning, limit),
-    [messages, streamText, liveTools, streamReasoning, limit],
+    () => splitLiveTranscript(messages, streamText, liveTools, streamReasoning, budget),
+    [messages, streamText, liveTools, streamReasoning, budget],
   );
   const sharedRef = useRef<{ id: string; settled: TranscriptTurn[]; tail: TranscriptItem[] } | null>(null);
   const shared = useMemo(() => {
-    const next = splitLiveTranscript(messages, "", [], "", limit);
+    const next = splitLiveTranscript(messages, "", [], "", budget);
     const prev = sharedRef.current;
     return shareTranscriptTurns(prev && prev.id === conversationId ? prev : next, next);
-  }, [messages, limit, conversationId]);
+  }, [messages, budget, conversationId]);
   useLayoutEffect(() => {
     sharedRef.current = { id: conversationId, settled: shared.settled, tail: shared.tail };
   }, [shared, conversationId]);
-  const rowCount = useMemo(() => {
-    let total = split.tail.length;
-    for (const turn of split.settled) total += (turn.user ? 1 : 0) + turn.rest.length;
-    return total;
+  const sizes = useMemo(() => {
+    const out = split.settled.map((turn) => (turn.user ? 1 : 0) + turn.rest.length);
+    if (split.tail.length) out.push(split.tail.length);
+    return out;
   }, [split]);
-  let mounted = limit;
-  if (fillRows !== Infinity) {
-    const held = fillRef.current;
-    const head = messages[0] ?? null;
-    if (!held.rows) {
-      if (rowCount > 0) held.rows = rowsForHeight(shared.settled, split.tail, 0, FIRST_PAINT_PX, limit);
-    } else if (held.head && head && held.head.content === head.content && rowCount > held.total) {
-      // Rows a running turn adds must not push the top ones out.
-      held.rows += rowCount - held.total;
-    }
-    held.total = rowCount;
-    held.head = head;
-    if (held.rows) mounted = Math.min(limit, held.rows);
+  const rowCount = sizes.reduce((sum, size) => sum + size, 0);
+  const starts = transcriptTurnStarts(messages, budget);
+  let mounted = held.top && heldAt >= 0 ? heldRows(held.top, heldAt, starts, sizes) : -1;
+  let grown = held.top && mounted > 0 ? Math.max(0, mounted - held.top.base) : 0;
+  // Nobody sees rows far above a view that follows the end.
+  const trim = grown > HELD_GROWTH && Boolean(chatScrollerFor(scrollerRef?.current)?.following());
+  if (mounted < 0 || trim) {
+    if (fillRows === Infinity || trim) mounted = limit;
+    else if (held.rows) mounted = Math.min(limit, held.rows);
+    else mounted = rowCount > 0 ? rowsForHeight(shared.settled, split.tail, 0, FIRST_PAINT_PX, limit) : limit;
+    held.top = holdTop(messages, starts, sizes, mounted);
+    grown = 0;
   }
+  if (held.top) held.rows = mounted;
   const visible = useMemo(() => {
     const view = visibleTranscriptEnd(shared.settled, split.tail, mounted);
     if (shared.swap.size) view.tail = view.tail.map((item) => shared.swap.get(item) ?? item);
@@ -443,14 +450,17 @@ export function ChatTranscript({
     }
     return ids.size ? ids : NO_OPEN_IDS;
   }, [subagents]);
-  const filling = mounted < limit && visible.hidden;
+  const cap = limit + grown;
+  const filling = fillRows !== Infinity && mounted < cap && visible.hidden;
   const fillMore = (px = FILL_STEP_PX) => {
     if (revealingRef.current) return;
     revealingRef.current = true;
-    const next = rowsForHeight(shared.settled, split.tail, mounted, px, limit);
-    fillRef.current = { rows: next, total: rowCount, head: messages[0] ?? null };
+    const next = rowsForHeight(shared.settled, split.tail, mounted, px, cap);
+    const top = holdTop(messages, starts, sizes, next);
+    if (top) top.base = next - grown;
+    heldRef.current = { top, rows: Math.min(limit, next - grown) };
     chatScrollerFor(scrollerRef?.current)?.beforeOlder();
-    setFill(next >= limit ? Infinity : next);
+    setFill(next >= cap ? Infinity : next);
     if (next === fill) revealingRef.current = false;
   };
   const fillMoreRef = useRef(fillMore);
@@ -461,13 +471,19 @@ export function ChatTranscript({
       return;
     }
     // Parsed rows stop at this page. Older messages still count, or the window never grows.
-    const length = split.moreAbove ? limit + TRANSCRIPT_PAGE_MESSAGES : rowCount;
-    const next = nextTranscriptLimit(length, revealed);
-    const current = revealed > 0 ? revealed : TRANSCRIPT_PAGE_MESSAGES;
+    const current = Math.max(TRANSCRIPT_PAGE_MESSAGES, mounted);
+    const length = split.moreAbove ? current + TRANSCRIPT_PAGE_MESSAGES : rowCount;
+    const next = nextTranscriptLimit(length, current);
     if (next <= current || revealingRef.current) return;
     revealingRef.current = true;
+    const reach = split.moreAbove ? Math.max(next, limit, budget + TRANSCRIPT_PAGE_MESSAGES) : Math.max(next, limit);
+    const wider = splitLiveTranscript(messages, streamText, liveTools, streamReasoning, reach);
+    const widerSizes = wider.settled.map((turn) => (turn.user ? 1 : 0) + turn.rest.length);
+    if (wider.tail.length) widerSizes.push(wider.tail.length);
+    heldRef.current = { top: holdTop(messages, transcriptTurnStarts(messages, reach), widerSizes, next), rows: next };
+    if (fill !== Infinity) setFill(Infinity);
     chatScrollerFor(scrollerRef?.current)?.beforeOlder();
-    setRevealed(next);
+    setRevealed(Math.max(next, limit + 1));
   };
   const hasOlder = visible.hidden || split.moreAbove;
   const revealRef = useRef(revealOnePage);
@@ -516,7 +532,8 @@ export function ChatTranscript({
     revealingRef.current = false;
     const el = scrollerRef?.current;
     if (!el) return;
-    noteChatLimit(el, limit, hasOlder);
+    // Enough to mount these rows again when the chat is reopened.
+    noteChatLimit(el, Math.max(limit, mounted, budget), hasOlder);
     if (armRevealRef.current) {
       armRevealRef.current = false;
       if (hasOlder) revealOnePage();

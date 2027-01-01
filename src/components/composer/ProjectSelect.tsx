@@ -20,12 +20,13 @@ import { Symbol } from "../Symbol";
 import { Button } from "../ui/button";
 import { chipStateClass, composerChipClass } from "../ui/styles";
 import { menuFixedStyle, MODEL_MENU_EASE, readMenuAnchor, sameMenuAnchor, scrollMenuRow, type MenuAnchor } from "./menuEase";
+import { PICKER, pickerActionBarClass, PickerCheck, pickerHeadClass, pickerHeight, pickerListClass, pickerRowClass, pickerRowsClass, PickerSearch } from "./PickerMenu";
 
 const LOCAL = "local";
-const MENU_WIDTH = 340;
-const MENU_HEIGHT = 400;
-const CREATE_HEIGHT = 200;
-const formFieldClass = "h-9 w-full rounded-[10px] bg-wash px-3 text-[13px] text-ink outline-none transition-[background-color,box-shadow] duration-150";
+const MENU_WIDTH = 320;
+const MENU_HEIGHT = 360;
+const CREATE_HEIGHT = 180;
+const formFieldClass = "h-8 w-full rounded-[8px] bg-wash px-2.5 text-[12.5px] text-ink outline-none transition-[background-color,box-shadow] duration-150";
 type CreateKind = "local" | "server" | "clone";
 
 export type CreatedProject = { name: string; remote: boolean };
@@ -134,7 +135,7 @@ export function ProjectSelect({
     const all = menuRows(projects, groups, starred, "");
     const heads = (all.pinned.length ? 1 : 0) + (all.rest.length ? 1 : 0);
     // Search and footer, list padding, section heads, and the rows themselves.
-    setWanted(Math.min(MENU_HEIGHT, Math.max(CREATE_HEIGHT, 114 + heads * 36 + all.rows.length * 31)));
+    setWanted(Math.min(MENU_HEIGHT, Math.max(CREATE_HEIGHT, pickerHeight(all.rows.length, heads, PICKER.action))));
     setFavorites(starred);
     setQuery("");
     setCreating(false);
@@ -207,7 +208,7 @@ export function ProjectSelect({
               right: Math.max(8, Math.min(window.innerWidth - anchor.right, window.innerWidth - MENU_WIDTH - 8)),
               width: MENU_WIDTH,
               maxWidth: "calc(100vw - 16px)",
-              height: creating ? undefined : Math.min(wanted, Math.max(220, room)),
+              height: creating ? undefined : Math.min(wanted, Math.max(200, room)),
               maxHeight: Math.max(220, room),
               [menuAbove ? "marginBottom" : "marginTop"]: 6,
             }}
@@ -220,12 +221,12 @@ export function ProjectSelect({
               <NewProjectCard projects={projects} initial={shown.length && !looksLikeGitUrl(needle) ? "" : needle} onBack={() => setCreating(false)} onCreated={created} />
             ) : (
               <>
-                <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-ink/8 px-4">
-                  <Symbol name="magnifyingglass" className="size-3.5 shrink-0 text-muted" />
-                  <input
-                    ref={search}
+                <PickerSearch
+                    inputRef={search}
                     value={query}
-                    onChange={(event) => searchFor(event.target.value)}
+                    label="Search projects"
+                    controls="project-menu-list"
+                    onChange={searchFor}
                     onKeyDown={(event) => {
                       if (event.key === "ArrowDown") {
                         event.preventDefault();
@@ -242,43 +243,23 @@ export function ProjectSelect({
                         searchFor("");
                       }
                     }}
-                    placeholder="Search projects"
-                    aria-label="Search projects"
-                    role="combobox"
-                    aria-expanded
-                    aria-controls="project-menu-list"
-                    spellCheck={false}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted"
                   />
-                  {query ? (
-                    <button
-                      type="button"
-                      aria-label="Clear search"
-                      onClick={() => searchFor("")}
-                      className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-wash text-muted hover:text-ink"
-                    >
-                      <Symbol name="xmark" className="size-2.5" />
-                    </button>
-                  ) : null}
-                </div>
                 <div
                   id="project-menu-list"
                   ref={list}
                   role="listbox"
                   aria-label="Projects"
-                  className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 py-2.5"
+                  className={pickerListClass}
                 >
                   {sections.length ? (
                     sections.map((section) => (
                       <div key={section.key} role="group" aria-label={section.label} className="shrink-0">
-                        <div className="flex h-6 items-center gap-1.5 px-2.5 pb-1 text-[11px] font-semibold text-muted">
+                        <div className={pickerHeadClass}>
                           {section.key === "pinned" ? <Symbol name="star.fill" className="size-3 shrink-0 text-warn" /> : null}
                           <span className="min-w-0 flex-1 truncate">{section.label}</span>
                           <span className="font-normal text-muted/70 tabular-nums">{section.rows.length}</span>
                         </div>
-                        <div className="flex flex-col gap-px">
+                        <div className={pickerRowsClass}>
                           {section.rows.map(({ row, depth }, offset) => {
                             const index = section.start + offset;
                             const selected = projectKey(row.path) === projectKey(workspace);
@@ -299,24 +280,22 @@ export function ProjectSelect({
                                   if (!hot) setCursor(index);
                                 }}
                                 onClick={() => pick(index)}
-                                className={`relative flex h-[30px] w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-[8px] pr-2.5 text-left text-[13px] transition-colors duration-100 ${
-                                  child ? "pl-9" : "pl-2.5"
-                                } ${hot ? "bg-wash-strong text-ink" : selected ? "bg-wash text-ink" : "text-ink/90"}`}
+                                className={`relative w-full shrink-0 cursor-pointer gap-2 pr-2 text-left ${pickerRowClass({ hot, current: selected })} ${child ? "pl-7.5" : "pl-2"}`}
                               >
-                                {child ? <span aria-hidden className="absolute inset-y-[-1px] left-[17px] w-px bg-ink/12" /> : null}
+                                {child ? <span aria-hidden className="absolute inset-y-[-1px] left-[15px] w-px bg-ink/12" /> : null}
                                 {group ? (
-                                  <Symbol name="rectangle.stack" className={`size-4 shrink-0 ${selected ? "text-accent" : "text-muted"}`} />
+                                  <Symbol name="rectangle.stack" className={`size-[15px] shrink-0 ${selected ? "text-accent" : "text-muted"}`} />
                                 ) : (
-                                  <ProjectMark path={row.path} remote={Boolean(row.remote)} active={selected} className="size-4" />
+                                  <ProjectMark path={row.path} remote={Boolean(row.remote)} active={selected} className="size-[15px]" />
                                 )}
                                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                                   <span className={`min-w-0 truncate ${selected ? "font-medium" : ""}`}>{row.name}</span>
-                                  {selected ? <Symbol name="checkmark" className="size-3 shrink-0 text-accent" /> : null}
+                                  {selected ? <PickerCheck /> : null}
                                 </span>
                                 {row.missing ? (
                                   <span className="shrink-0 text-[11px] text-warn">Folder missing</span>
                                 ) : row.remote ? (
-                                  <span className="flex max-w-[110px] shrink-0 items-center gap-1 rounded-full bg-wash px-2 text-[11px] leading-5 text-muted">
+                                  <span className="flex max-w-[110px] shrink-0 items-center gap-1 rounded-full bg-wash px-1.5 text-[11px] leading-[18px] text-muted">
                                     <Symbol name="server.rack" className="size-3 shrink-0" />
                                     <span className="truncate">{where || "Server"}</span>
                                   </span>
@@ -333,7 +312,7 @@ export function ProjectSelect({
                     </p>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-2 border-t border-ink/8 px-2 py-2">
+                <div className={pickerActionBarClass}>
                   <button
                     type="button"
                     tabIndex={-1}
@@ -341,11 +320,9 @@ export function ProjectSelect({
                       if (!onCreate) setCursor(shown.length);
                     }}
                     onClick={() => pick(shown.length)}
-                    className={`flex h-[30px] min-w-0 cursor-pointer items-center gap-2.5 rounded-[max(0px,calc(18px*var(--ui-radius)-8px))] px-2.5 text-[13px] transition-colors duration-100 ${
-                      onCreate ? "bg-wash-strong text-ink" : "text-ink/90"
-                    }`}
+                    className={`min-w-0 cursor-pointer gap-2 px-2 ${pickerRowClass({ hot: onCreate })}`}
                   >
-                    <Symbol name="plus" className="mx-px size-3.5 shrink-0 text-accent" />
+                    <Symbol name="plus" className="size-3.5 shrink-0 text-accent" />
                     <span className="truncate">{needle && !shown.length ? `Create “${needle}”` : "New project"}</span>
                   </button>
                   <span className="ml-auto shrink-0 pr-2 text-[11px] text-muted">↑↓ move · ↵ select</span>
@@ -493,22 +470,22 @@ function NewProjectCard({
 
   return (
     <motion.div initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.16, ease: MODEL_MENU_EASE }} className="flex min-h-0 flex-col">
-      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-ink/8 px-2">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-ink/8 px-1.5">
         <button
           type="button"
           aria-label="Back to projects"
           title="Back"
           disabled={busy}
           onClick={onBack}
-          className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-muted hover:bg-wash hover:text-ink disabled:opacity-40"
+          className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted hover:bg-wash hover:text-ink disabled:opacity-40"
         >
           <Symbol name="chevron.left" className="size-3.5" />
         </button>
         <span className="text-[13px] font-medium text-ink">New project</span>
       </div>
-      <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-3">
+      <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto p-2.5">
         <div>
-          <div role="group" aria-label="Kind of project" className="grid grid-cols-3 gap-0.5 rounded-[11px] bg-wash p-0.5">
+          <div role="group" aria-label="Kind of project" className="grid grid-cols-3 gap-0.5 rounded-[9px] bg-wash p-0.5">
             {choices.map((row) => {
               const on = kind === row.id;
               return (
@@ -518,7 +495,7 @@ function NewProjectCard({
                   aria-pressed={on}
                   disabled={busy}
                   onClick={() => chooseKind(row.id)}
-                  className={`flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-[9px] text-[12px] transition-colors duration-150 ${
+                  className={`flex h-6.5 cursor-pointer items-center justify-center gap-1.5 rounded-[7px] text-[12px] transition-colors duration-150 ${
                     on ? "bg-wash-strong font-medium text-ink shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-ink)_8%,transparent)]" : "text-muted hover:text-ink"
                   }`}
                 >
@@ -594,14 +571,15 @@ function NewProjectCard({
           {error ? <p role="alert" className="m-0 px-1 pt-1.5 text-[11px] break-words text-err">{error}</p> : null}
         </div>
       </div>
-      <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-ink/8 px-3 py-2.5">
-        <Button type="button" variant="toolbar" disabled={busy} onClick={onBack}>
+      <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-ink/8 px-2.5 py-2">
+        <Button type="button" size="sm" disabled={busy} onClick={onBack}>
           Cancel
         </Button>
         <Button
           type="button"
           variant="primary"
-          className="min-w-20"
+          size="sm"
+          className="min-w-18"
           disabled={busy || !draft.trim()}
           onClick={(event) => {
             event.preventDefault();
