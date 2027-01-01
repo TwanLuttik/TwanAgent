@@ -138,7 +138,7 @@ pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
     if os.contains("windows") || os.contains("mingw") || os.contains("msys") {
         if matches!(arch.to_ascii_lowercase().as_str(), "aarch64" | "arm64") {
             let triple = "aarch64-pc-windows-msvc";
-            let native = newest_binary(&[
+            let native = newest_ctl_binary(&[
                 candidate_path(&["target", triple, "release", "twanagent-server.exe"]),
                 candidate_path(&["service", "target", triple, "release", "twanagent-server.exe"]),
             ]);
@@ -147,7 +147,7 @@ pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
                 return Ok(path);
             }
         }
-        let found = newest_binary(&[
+        let found = newest_ctl_binary(&[
             candidate_path(&["target", "release", "twanagent-server.exe"]),
             candidate_path(&[
                 "target",
@@ -211,6 +211,27 @@ fn newest_binary(paths: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
     let mut found: Vec<&std::path::PathBuf> = paths.iter().filter(|path| path.is_file()).collect();
     found.sort_by(|left, right| binary_rank(right).cmp(&binary_rank(left)));
     found.first().map(|path| (*path).clone())
+}
+
+/// Windows hosts need `ctl`, so a build without it is passed over.
+fn newest_ctl_binary(paths: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    let usable: Vec<std::path::PathBuf> = paths
+        .iter()
+        .filter(|path| std::fs::read(path).is_ok_and(|bytes| twanagent_service::ctl::wire::mark_in(&bytes).is_some()))
+        .cloned()
+        .collect();
+    newest_binary(&usable)
+}
+
+#[cfg(test)]
+#[test]
+fn windows_builds_without_ctl_are_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old.exe"), dir.path().join("new.exe"));
+    std::fs::write(&old, "twanagent-server 9.0.0\0").unwrap();
+    std::fs::write(&new, format!("twanagent-server 1.0.0\0{}", twanagent_service::ctl::wire::CTL_MARK)).unwrap();
+    assert_eq!(newest_ctl_binary(&[old.clone(), new.clone()]), Some(new));
+    assert_eq!(newest_ctl_binary(&[old]), None);
 }
 
 fn binary_rank(path: &std::path::Path) -> (Vec<u64>, u8, u64, bool, std::time::SystemTime) {

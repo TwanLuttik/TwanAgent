@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { sidebarProjects } from "../lib/all-projects";
+import { joinRemotePath, typedWindowsProject } from "../lib/remote-path";
 import {
   FOLDER_ACTIONS,
   filterProjectRows,
@@ -62,6 +63,8 @@ export function FolderDialog({
   const visibleProjects = showProjects && !onServer ? filterProjectRows(projects, query) : [];
   const nameTaken = !onServer && isExistingProjectName(query, projects);
   const createName = sanitizeProjectName(query);
+  const typedRemote = onServer ? typedWindowsProject(query) : null;
+  const actionReady = (id: FolderActionId) => (id === "create" && typedRemote !== null) || folderActionEnabled(id, query);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -272,7 +275,7 @@ export function FolderDialog({
   async function remoteHomePath(name: string): Promise<string> {
     if (!server?.machine_id) throw new Error("Pair this server again before creating a project.");
     const home = await api.remoteHome(server.machine_id);
-    return `${home.replace(/\/$/, "")}/projects/${name}`;
+    return joinRemotePath(home, "projects", name);
   }
 
   async function run(id: FolderActionId) {
@@ -291,6 +294,11 @@ export function FolderDialog({
       if (id === "create") {
         if (looksLikeGitUrl(query)) {
           await run("clone");
+          return;
+        }
+        if (typedRemote && server?.machine_id) {
+          setBusy(true);
+          onPick(await api.createRemoteProject(typedRemote.name, server.machine_id, typedRemote.path));
           return;
         }
         if (!folderActionEnabled("create", query)) {
@@ -473,7 +481,7 @@ export function FolderDialog({
                   const createConflict = action.id === "create" && nameTaken;
                   const ready =
                     action.id === "create"
-                      ? folderActionEnabled("create", query) && !nameTaken
+                      ? actionReady("create") && !nameTaken
                       : action.id === "clone"
                         ? folderActionEnabled("clone", query)
                         : true;
@@ -483,7 +491,9 @@ export function FolderDialog({
                   const hint =
                     createConflict && createName
                       ? `${createName} already exists`
-                      : folderActionHint(action.id, query, placeName);
+                      : action.id === "create" && typedRemote
+                        ? `Open or create ${typedRemote.path} on ${placeName}`
+                        : folderActionHint(action.id, query, placeName);
                   return (
                     <div key={action.id}>
                       <div
@@ -501,7 +511,7 @@ export function FolderDialog({
                           onClick={() => {
                             const id = folderClickAction(action.id, query);
                             if (id === "clone" || id === "create") {
-                              if (folderActionEnabled(id, query) && !(id === "create" && nameTaken)) {
+                              if (actionReady(id) && !(id === "create" && nameTaken)) {
                                 void run(id);
                               } else {
                                 selectAction(id);

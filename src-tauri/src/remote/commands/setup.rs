@@ -14,6 +14,7 @@ use crate::remote::client;
 use crate::remote::config::{self, AuthMethod, Machine, NewMachine};
 use crate::remote::host_check::{self, Access, KeyCheck, KeyVerdict};
 use crate::remote::identity::{self, Evidence, Facts, Remembered, Seen, Verdict};
+use crate::remote::{platform, windows};
 use crate::remote::ssh::{self, ExecRequest, HostKeyDecision, HostPrompt, KnownHost, KnownHosts, SshSession};
 use crate::state::AppState;
 
@@ -235,9 +236,20 @@ struct Probe {
 fn probe(work: &ServerWork, login: &Login) -> Result<Probe> {
     let host = &login.machine.host;
     let (session, host_key) = work.ssh_pool.probe(&login.machine, login.secret.as_deref())?;
-    let version = run(&session, host, &agent_server::version_check_script(), 20)?;
+    let (version, facts) = platform::either(
+        session.as_ref(),
+        || run(&session, host, &agent_server::version_check_script(), 20).map(|out| (out, None)),
+        |(out, _)| has_status(out),
+        |found| {
+            let out = windows::status(session.as_ref(), found)?;
+            let facts = identity::parse_facts(&out);
+            Ok((out, Some(facts)))
+        },
+    )?;
     let status = agent_server::parse_version_check(&version);
-    let facts = identity::parse_facts(&run(&session, host, &identity::facts_script(), 15).unwrap_or_default());
+    let facts = facts.unwrap_or_else(|| {
+        identity::parse_facts(&run(&session, host, &identity::facts_script(), 15).unwrap_or_default())
+    });
     let seen = Seen {
         user: login.machine.user.clone(),
         identity: facts.identity.clone(),
@@ -251,6 +263,31 @@ fn probe(work: &ServerWork, login: &Login) -> Result<Probe> {
         facts,
         seen,
     })
+}
+
+fn has_status(stdout: &str) -> bool {
+    stdout.lines().any(|line| line.trim().starts_with("status "))
+}
+
+/// On Windows only the installed program can store a token, so pairing waits for the install.
+fn pairs_later(probe: &Probe) -> bool {
+    !probe.status.installed && platform::known(probe.session.as_ref()).is_some_and(platform::Platform::is_windows)
+}
+
+fn remember_platform(conn: &Connection, probe: &Probe, machine: &Machine) {
+    if let Some(found) = platform::known(probe.session.as_ref()) {
+        let _ = platform::save(conn, &machine.id, found);
+    }
+}
+
+fn ensure_identity(session: &Arc<dyn SshSession>, host: &str, fresh: &str) -> Result<String> {
+    let script = identity::ensure_identity_script(fresh)?;
+    platform::either(
+        session.as_ref(),
+        || run(session, host, &script, 10),
+        |_| true,
+        |found| windows::ctl_text(session.as_ref(), found, "identity", serde_json::json!({"fresh": fresh}), 15),
+    )
 }
 
 fn remembered(conn: &Connection, known: &KnownHosts) -> Result<Vec<Remembered>> {
@@ -294,7 +331,9 @@ pub(super) fn record_identity(
     let saved = identity::saved_identity(conn, server_id)?;
     let fresh = if saved.is_empty() { identity::new_identity() } else { saved.clone() };
     let script = identity::ensure_identity_script(&fresh)?;
-    let found = identity::parse_identity(&super::require_exec(work, machine, &script, 10)?);
+    let found = identity::parse_identity(&super::either_exec(work, machine, &script, 10, |session, host| {
+        windows::ctl_text(session, host, "identity", serde_json::json!({"fresh": fresh}), 15)
+    })?);
     if !found.is_empty() && found != saved {
         identity::remember_identity(conn, server_id, &found)?;
     }
@@ -303,10 +342,12 @@ pub(super) fn record_identity(
 
 fn settle_identity(conn: &Connection, probe: &Probe, server_id: &str, keep: &str) {
     let mut found = probe.seen.identity.clone();
-    if found.is_empty() {
+    if found.is_empty() && pairs_later(probe) {
+        // The install after this writes the remembered id.
+        found = keep.to_string();
+    } else if found.is_empty() {
         let fresh = if keep.is_empty() { identity::new_identity() } else { keep.to_string() };
-        found = identity::ensure_identity_script(&fresh)
-            .and_then(|script| run(&probe.session, &probe.seen.host_key.host, &script, 10))
+        found = ensure_identity(&probe.session, &probe.seen.host_key.host, &fresh)
             .map(|out| identity::parse_identity(&out))
             .unwrap_or_default();
     }
@@ -315,6 +356,10 @@ fn settle_identity(conn: &Connection, probe: &Probe, server_id: &str, keep: &str
 
 fn wake(probe: &Probe) {
     if probe.status.installed && !probe.facts.running {
+        if let Some(host) = platform::known(probe.session.as_ref()).filter(|host| host.is_windows()) {
+            let _ = windows::start(probe.session.as_ref(), host);
+            return;
+        }
         let _ = run(
             &probe.session,
             &probe.seen.host_key.host,
@@ -557,7 +602,12 @@ pub async fn check_agent_host(
                 })
                 .and_then(|session| {
                 let session: Arc<dyn SshSession> = Arc::from(session);
-                run(&session, &target.host, &format!("sh -c {}", ssh::shell_single_quote(&script)), 20)
+                platform::either(
+                    session.as_ref(),
+                    || run(&session, &target.host, &format!("sh -c {}", ssh::shell_single_quote(&script)), 20),
+                    |out| has_status(out),
+                    |_| windows::preview(session.as_ref()),
+                )
             })
         };
         match read.and_then(|stdout| preview_of(&work.data_dir, &stdout)) {
@@ -655,6 +705,7 @@ pub async fn add_agent_server(state: State<'_, AppState>, name: String, login: S
         };
         store_secret(&machine, existing.as_ref(), login.secret.as_deref())?;
         work.ssh_pool.drop_machine(&machine.id);
+        remember_platform(&conn, &probe, &machine);
         let server = agent_server::insert_server(
             &conn,
             NewAgentServer {
@@ -665,9 +716,11 @@ pub async fn add_agent_server(state: State<'_, AppState>, name: String, login: S
                 machine_id: Some(machine.id.clone()),
             },
         )?;
-        if let Err(err) = write_token_mode(&work, &machine, &server.id, "add") {
-            let _ = agent_server::delete_server(&conn, &server.id);
-            return Err(err);
+        if !pairs_later(&probe) {
+            if let Err(err) = write_token_mode(&work, &machine, &server.id, "add") {
+                let _ = agent_server::delete_server(&conn, &server.id);
+                return Err(err);
+            }
         }
         settle_identity(&conn, &probe, &server.id, "");
         let _ = agent_server::set_server_provider_keys(&conn, &server.id, &probe.facts.providers);
@@ -713,8 +766,13 @@ pub async fn repoint_agent_server(
             crate::remote::hosted::drop_live_tunnel(&other.id);
         }
         work.ssh_pool.drop_machine(&machine.id);
+        remember_platform(&conn, &probe, &machine);
         let paired = if probe.seen.holds(&row.token_hash) {
             Ok(())
+        } else if pairs_later(&probe) {
+            // The old token belongs to the old machine. Installing here pairs again.
+            let _ = crate::secrets::delete_agent_token(&id);
+            agent_server::clear_server_token(&conn, &id)
         } else {
             write_token_mode(&work, &machine, &id, "add")
         };

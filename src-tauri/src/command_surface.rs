@@ -214,6 +214,7 @@ const REGISTERED: &[&str] = &[
     "server_provider_keys",
     "update_server_cli",
     "copy_server_provider_keys",
+    "server_github_token",
     "workspace_server_id",
     "workspace_capabilities",
     "server_capabilities",

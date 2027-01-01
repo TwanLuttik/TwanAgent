@@ -53,6 +53,33 @@ pub(super) fn exec_on(
     )
 }
 
+pub(super) fn session_on(work: &ServerWork, machine: &Machine) -> Result<std::sync::Arc<dyn super::ssh::SshSession>> {
+    let secret = machine_secret(machine);
+    work.ssh_pool.session(machine, secret.as_deref())
+}
+
+/// Run a Unix script, or its Windows counterpart on a Windows host.
+pub(super) fn either_exec(
+    work: &ServerWork,
+    machine: &Machine,
+    command: &str,
+    timeout_secs: u64,
+    windows: impl FnOnce(&dyn super::ssh::SshSession, super::platform::Platform) -> Result<String>,
+) -> Result<String> {
+    let session = session_on(work, machine)?;
+    super::platform::either(
+        session.as_ref(),
+        || require_exec(work, machine, command, timeout_secs),
+        |_| true,
+        |host| windows(session.as_ref(), host),
+    )
+}
+
+/// The installed version and pairing hashes, on any system.
+pub(super) fn version_check(work: &ServerWork, machine: &Machine) -> Result<String> {
+    either_exec(work, machine, &super::agent_server::version_check_script(), 20, super::windows::status)
+}
+
 pub(super) fn require_exec(
     work: &ServerWork,
     machine: &Machine,
@@ -125,6 +152,7 @@ pub use capabilities::{
 };
 
 pub use servers::{
+    __cmd__server_github_token, __tauri_command_name_server_github_token, server_github_token,
     __cmd__agent_server_online, __cmd__agent_server_status, __cmd__copy_server_provider_keys,
     __cmd__install_agent_binary, __cmd__install_agent_server, __cmd__install_server_git,
     __cmd__list_agent_servers, __cmd__pair_agent_server, __cmd__probe_agent_server,

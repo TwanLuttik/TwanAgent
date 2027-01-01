@@ -5,6 +5,9 @@ use crate::error::{Error, Result};
 /// Join a remote project root and a model-supplied relative path. Absolute paths and `..` are rejected.
 pub fn remote_join(root: &str, rel: &str) -> Result<String> {
     let root = super::config::validate_remote_path(root)?;
+    if super::config::is_windows_path(&root) {
+        return Ok(twanagent_service::winpath::join(&root, rel)?);
+    }
     if rel.contains("..") || rel.trim().starts_with('/') || rel.trim().starts_with('\\') {
         return Err(Error::Other("path is outside the workspace".into()));
     }

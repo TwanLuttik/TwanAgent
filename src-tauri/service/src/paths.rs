@@ -59,10 +59,82 @@ pub fn native_source(source: &str) -> String {
     }
 }
 
+/// The user's home folder. Windows keeps it in `USERPROFILE`; a `HOME` set there by
+/// another tool is often a POSIX-style path, so it only counts when that is missing.
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    pick_home(cfg!(windows), |name| std::env::var_os(name)).map(std::path::PathBuf::from)
+}
+
+fn pick_home(
+    windows: bool,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    let get = |name: &str| var(name).filter(|value| !value.is_empty());
+    if !windows {
+        return get("HOME").or_else(|| get("USERPROFILE"));
+    }
+    get("USERPROFILE").or_else(|| get("HOME")).or_else(|| {
+        let mut joined = get("HOMEDRIVE")?;
+        joined.push(get("HOMEPATH")?);
+        Some(joined)
+    })
+}
+
+/// Expand a leading `$HOME`, or on Windows `~`, `$env:USERPROFILE`, and `%USERPROFILE%`.
+pub fn expand_home(raw: &str) -> std::path::PathBuf {
+    expand_home_in(raw, cfg!(windows), home_dir().as_deref())
+}
+
+fn expand_home_in(raw: &str, windows: bool, home: Option<&Path>) -> std::path::PathBuf {
+    let plain = || std::path::PathBuf::from(raw);
+    let Some(home) = home else { return plain() };
+    if !windows {
+        return match raw.strip_prefix("$HOME") {
+            Some(rest) => home.join(rest.trim_start_matches('/')),
+            None => plain(),
+        };
+    }
+    for mark in ["$HOME", "~", "$env:USERPROFILE", "%USERPROFILE%"] {
+        let Some(head) = raw.get(..mark.len()) else { continue };
+        let rest = &raw[mark.len()..];
+        if head.eq_ignore_ascii_case(mark) && (rest.is_empty() || rest.starts_with(['/', '\\'])) {
+            let mut out = home.to_path_buf();
+            out.extend(rest.split(['/', '\\']).filter(|part| !part.is_empty()));
+            return out;
+        }
+    }
+    plain()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn windows_prefers_the_profile_folder() {
+        let vars = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| set.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).into())
+        };
+        let both = vars(&[("HOME", "/home/dev"), ("USERPROFILE", r"C:\Users\dev")]);
+        assert_eq!(pick_home(true, both).unwrap(), r"C:\Users\dev");
+        assert_eq!(pick_home(false, both).unwrap(), "/home/dev");
+        let drive = vars(&[("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\dev")]);
+        assert_eq!(pick_home(true, drive).unwrap(), r"C:\Users\dev");
+        assert!(pick_home(true, vars(&[("HOME", "")])).is_none());
+    }
+
+    #[test]
+    fn home_marks_expand() {
+        let home = Path::new("home");
+        let want = home.join(".twanagent");
+        for raw in ["$HOME/.twanagent", "~/.twanagent", r"%USERPROFILE%\.twanagent", "$env:USERPROFILE/.twanagent"] {
+            assert_eq!(expand_home_in(raw, true, Some(home)), want);
+        }
+        assert_eq!(expand_home_in("~other", true, Some(home)), Path::new("~other"));
+        assert_eq!(expand_home_in("$HOME/.twanagent", false, Some(home)), want);
+        assert_eq!(expand_home_in("$HOME/x", false, None), Path::new("$HOME/x"));
+    }
 
     #[test]
     fn slash_path_strips_extended_prefix_and_backslashes() {

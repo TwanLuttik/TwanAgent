@@ -12,10 +12,13 @@ pub mod hosted;
 pub mod identity;
 pub mod machine_card;
 pub mod mount;
+pub mod platform;
 pub mod seed;
 pub mod server_release;
 pub mod socket;
 pub mod ssh;
+pub mod windows;
+pub mod winproj;
 
 use std::path::Path;
 

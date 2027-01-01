@@ -1,4 +1,5 @@
 import { folderName, projectKey, type ProjectRow } from "./core.ts";
+import { sameRemotePath } from "./remote-path.ts";
 import type { ConversationSummary, Journey as JourneySummary } from "./tauri.ts";
 import {
   isLocalCloudDraft,
@@ -189,7 +190,7 @@ function sameProjectServer(
     a.host === b.host &&
     a.user === b.user &&
     a.port === b.port &&
-    a.remotePath === b.remotePath &&
+    sameRemotePath(a.remotePath, b.remotePath) &&
     a.online === b.online &&
     sameProviders(a.providers, b.providers)
   );

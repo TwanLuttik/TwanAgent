@@ -2,6 +2,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::super::config::{self, AuthMethod, Machine, NewMachine, RemoteProject};
 use super::super::ssh::{HostKeyDecision, HostPrompt, KnownHost, KnownHosts};
+use super::super::winproj::Host as WinHost;
 use super::ServerWork;
 use crate::error::{Error, Result};
 use crate::state::AppState;
@@ -44,22 +45,49 @@ fn remote_home_now(state: &AppState, id: String) -> Result<String> {
         .secret_account
         .as_deref()
         .and_then(crate::secrets::get_ssh_secret);
-    let out = state.ssh_pool.exec(
-        &machine,
-        secret.as_deref(),
-        &super::super::ssh::ExecRequest {
-            cwd: "/".into(),
-            command: "printf %s \"$HOME\"".into(),
-            timeout_secs: 15,
+    let session = state.ssh_pool.session(&machine, secret.as_deref())?;
+    super::super::platform::either(
+        session.as_ref(),
+        || {
+            let out = state.ssh_pool.exec(
+                &machine,
+                secret.as_deref(),
+                &super::super::ssh::ExecRequest {
+                    cwd: "/".into(),
+                    command: "printf %s \"$HOME\"".into(),
+                    timeout_secs: 15,
+                },
+            )?;
+            let home = out.stdout.trim();
+            if !home.starts_with('/') || home.contains('\n') {
+                return Err(Error::Other(
+                    "could not read the home folder on that server".into(),
+                ));
+            }
+            Ok(home.to_string())
         },
-    )?;
-    let home = out.stdout.trim();
-    if !home.starts_with('/') || home.contains('\n') {
-        return Err(Error::Other(
-            "could not read the home folder on that server".into(),
-        ));
+        |_| true,
+        |host| WinHost::new(session.as_ref(), host).home(),
+    )
+}
+
+/// Run a project step through ctl when the path is a Windows one.
+fn on_windows(
+    work: &ServerWork,
+    machine: &config::Machine,
+    path: &str,
+    step: impl FnOnce(&WinHost) -> Result<String>,
+) -> Result<Option<String>> {
+    if !config::is_windows_path(path) {
+        let saved = super::super::platform::load(&*super::work_db(work)?, &machine.id)?
+                .is_some_and(|found| found.is_windows());
+        if saved && super::super::platform::detect(super::session_on(work, machine)?.as_ref())?.is_windows() {
+            return Err(Error::Other("use a Windows path such as C:/projects/app on this machine".into()));
+        }
+        return Ok(None);
     }
-    Ok(home.to_string())
+    let secret = super::machine_secret(machine);
+    super::super::winproj::with(&work.ssh_pool, machine, secret.as_deref(), step).map(Some)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -277,6 +305,9 @@ pub async fn clone_remote_repo(
         let machine = config::machine_by_id(&conn, &machine_id)?
             .ok_or_else(|| Error::NotFound("machine not found".into()))?;
         require_trusted_host(&work, &machine)?;
+        if let Some(made) = on_windows(&work, &machine, &remote_path, |host| host.clone_repo(&url, &remote_path))? {
+            return register_remote_project(&app, &machine, &name, &made);
+        }
         let command = super::super::mount::clone_remote_command(&remote_path, &url)?;
         let _ = super::require_exec(&work, &machine, &command, 600)?;
         register_remote_project(&app, &machine, &name, &remote_path)
@@ -300,6 +331,9 @@ pub async fn create_remote_project(
         let machine = config::machine_by_id(&conn, &machine_id)?
             .ok_or_else(|| Error::NotFound("machine not found".into()))?;
         require_trusted_host(&work, &machine)?;
+        if let Some(made) = on_windows(&work, &machine, &remote_path, |host| host.create(&remote_path))? {
+            return register_remote_project(&app, &machine, &name, &made);
+        }
         let _ = super::require_exec(
             &work,
             &machine,
@@ -332,7 +366,7 @@ fn register_remote_project(
     // Opening a folder that already exists on the server must not add a second sidebar row.
     if let Some(existing) = config::list_remote_projects(&conn)?
         .into_iter()
-        .find(|row| row.machine_id == machine.id && row.remote_path == remote_path)
+        .find(|row| row.machine_id == machine.id && config::same_remote_path(&row.remote_path, remote_path))
     {
         let mount = std::path::PathBuf::from(&existing.mount_path);
         super::super::mount::ensure_mount_point(&mount)?;
@@ -376,17 +410,28 @@ pub async fn seed_project_on_server(
         }
         let machine = super::machine_for_server(&work, &server)?;
         require_trusted_host(&work, &machine)?;
-        let home = super::require_exec(&work, &machine, "printf %s \"$HOME\"", 15)?;
+        let home = super::either_exec(&work, &machine, "printf %s \"$HOME\"", 15, |session, host| {
+            WinHost::new(session, host).home()
+        })?;
         let home = home.trim();
+        let folder = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project");
+        if config::is_windows_path(home) {
+            let name = super::super::seed::seed_name(folder)?;
+            super::super::seed::seed_remote_dir(home, folder)?;
+            let secret = super::machine_secret(&machine);
+            let session = work.ssh_pool.fresh(&machine, secret.as_deref())?;
+            let made = WinHost::on(session.as_ref())?.seed(&root, &name)?;
+            let workspace = register_remote_project(&app, &machine, &name, &made)?;
+            return Ok(super::super::seed::SeededProject { workspace, name });
+        }
         if !home.starts_with('/') || home.contains('\n') {
             return Err(Error::Other(
                 "could not read the home folder on that server".into(),
             ));
         }
-        let folder = root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("project");
         let remote_path = super::super::seed::seed_remote_dir(home, folder)?;
         let name = super::super::seed::seed_name(folder)?;
         let bytes = super::super::seed::gzip_project(&root)?;
@@ -483,15 +528,7 @@ pub async fn warm_workspace_link(state: State<'_, AppState>, workspace: String) 
         let _session = work.ssh_pool.session(&machine, secret.as_deref())?;
         // The live socket has to belong to the process that will run the turn.
         // Starting it here means the first send does not have to wait for it.
-        let _ = work.ssh_pool.exec(
-            &machine,
-            secret.as_deref(),
-            &super::super::ssh::ExecRequest {
-                cwd: "/".into(),
-                command: "$HOME/.twanagent/bin/twanagent-server --serve --data \"$HOME/.twanagent\" >/dev/null 2>&1 &".into(),
-                timeout_secs: 8,
-            },
-        );
+        super::super::hosted::start_resident(&work.ssh_pool, &machine, secret.as_deref());
         Ok(true)
     })
     .await

@@ -3,11 +3,13 @@ import { useGuardedEdit, type ReportEdit } from "../../hooks/useServersGuard";
 import { cn } from "../../lib/cn";
 import { formatTokenCount } from "../../lib/context";
 import type { DetectedMcpServer } from "../../lib/mcp";
+import { WINDOWS_GIT_NOTE, WINDOWS_SYNC_NOTE } from "../../lib/remote-path";
 import { hostLabel, loginLabel, machineKind } from "../../lib/server-add";
 import type { AgentServer, ServerCli, ServerHost, ServerProject, ServerProviderKeys, ServerStorage } from "../../lib/tauri";
 import * as api from "../../lib/tauri";
 import { formatBytes, formatUsd, rangeStartMs, serverUsage, type UsageEvent, type UsageRange } from "../../lib/usage";
 import { GridLoader } from "../GridLoader";
+import { GithubTokenRow } from "./GithubTokenRow";
 import { Symbol } from "../Symbol";
 import { Button, IconButton, searchFieldClass, Segmented } from "../ui";
 import { useInnerEscape } from "../ui/dialog";
@@ -168,6 +170,7 @@ export function ServerDetail({
   openingPath,
   storage,
   git,
+  windows = false,
   keys,
   localKeys,
   busy,
@@ -205,6 +208,8 @@ export function ServerDetail({
   openingPath: string | null;
   storage: ServerStorage | null;
   git: boolean | "checking";
+  /** A Windows host, where git is installed by hand. */
+  windows?: boolean;
   keys: ServerProviderKeys | null;
   localKeys: LocalKeys;
   busy: boolean;
@@ -415,7 +420,7 @@ export function ServerDetail({
                     <Button size="sm" disabled={busy} onClick={act("all", () => onCopyKeys(waiting.map((row) => row.id)))}>
                       {working("all") ? "Copying…" : waiting.length === 1 ? "Copy key" : "Copy keys"}
                     </Button>
-                  ) : (
+                  ) : windows ? undefined : (
                     <Button size="sm" disabled={busy} onClick={act("git", onInstallGit)}>
                       {working("git") ? "Installing…" : "Install git"}
                     </Button>
@@ -424,7 +429,9 @@ export function ServerDetail({
               >
                 {waiting.length
                   ? `${listOf(waiting.map((row) => row.label))} ${waiting.length === 1 ? "is" : "are"} set up on ${thisComputer()}, but not here.`
-                  : "Git is not installed on this server."}
+                  : windows
+                    ? `Git is not installed on this server. ${WINDOWS_GIT_NOTE}`
+                    : "Git is not installed on this server."}
               </Notice>
             ) : null}
             {host?.latest && !unreachable ? (
@@ -516,22 +523,31 @@ export function ServerDetail({
                       "Checking…"
                     ) : git ? (
                       <span className="text-ok">Installed</span>
+                    ) : windows ? (
+                      WINDOWS_GIT_NOTE
                     ) : (
                       "Needed to clone and commit on this server."
                     )
                   }
                 >
                   {online && git === false ? (
-                    <Button size="sm" className="shrink-0" disabled={busy} onClick={act("git", onInstallGit)}>
+                    <Button
+                      size="sm"
+                      className="shrink-0"
+                      disabled={busy || windows}
+                      title={windows ? WINDOWS_GIT_NOTE : undefined}
+                      onClick={act("git", onInstallGit)}
+                    >
                       {working("git") ? "Installing…" : "Install git"}
                     </Button>
                   ) : null}
                 </Item>
+                {windows ? <GithubTokenRow key={row.id} serverId={row.id} online={Boolean(online)} /> : null}
                 <div>
                   <Item
                     icon={<Tile icon="rectangle.stack" />}
                     title="MCP servers and skills"
-                    detail={`Sends the ones set up on ${thisComputer()}.`}
+                    detail={`Sends the ones set up on ${thisComputer()}.${windows ? ` ${WINDOWS_SYNC_NOTE}` : ""}`}
                   >
                     <Button size="sm" className="shrink-0" disabled={busy || !online} onClick={act("sync", onSyncCapabilities)}>
                       {working("sync") ? "Syncing…" : "Sync"}

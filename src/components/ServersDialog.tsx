@@ -92,6 +92,7 @@ export function ServersPane({
   const [hostById, setHostById] = useState<Record<string, ServerHost | null>>({});
   const [hostPending, setHostPending] = useState<Record<string, boolean>>({});
   const [gitById, setGitById] = useState<Record<string, boolean | "checking">>({});
+  const [windowsById, setWindowsById] = useState<Record<string, boolean>>({});
   const [keysById, setKeysById] = useState<Record<string, ServerProviderKeys>>({});
   const [clisById, setClisById] = useState<Record<string, ServerCli[]>>({});
   const [updatingCli, setUpdatingCli] = useState("");
@@ -227,7 +228,11 @@ export function ServersPane({
     setGitById((prev) => ({ ...prev, [id]: "checking" }));
     void api
       .serverGit(id)
-      .then((row) => fresh() && setGitById((prev) => ({ ...prev, [id]: row.installed })))
+      .then((row) => {
+        if (!fresh()) return;
+        setGitById((prev) => ({ ...prev, [id]: row.installed }));
+        setWindowsById((prev) => ({ ...prev, [id]: row.windows === true }));
+      })
       .catch(() => fresh() && setGitById((prev) => ({ ...prev, [id]: false })));
     void api
       .serverStorage(id)
@@ -254,6 +259,7 @@ export function ServersPane({
     drop(setProjectsLoading, id);
     drop(setStorageById, id);
     drop(setGitById, id);
+    drop(setWindowsById, id);
     drop(setKeysById, id);
     drop(setClisById, id);
     drop(setCopyById, id);
@@ -296,6 +302,11 @@ export function ServersPane({
       rememberServerStatus(row.id, status);
       setInstalls((prev) => ({ ...prev, [row.id]: status }));
       if (status.installed) loadStorage(row.id);
+      // Windows hosts pair as part of the install.
+      if (!row.paired && status.paired) {
+        markPaired(row.id);
+        loadHost(row.id);
+      }
     } catch (err) {
       setError(String(err));
       void checkInstall(row.id);
@@ -521,6 +532,7 @@ export function ServersPane({
               host={hostById[selected.id]}
               hostPending={hostPending[selected.id] === true}
               git={gitById[selected.id] ?? "checking"}
+              windows={windowsById[selected.id] === true}
               onInstallGit={() =>
                 void run(async () => {
                   const row = await api.installServerGit(selected.id);

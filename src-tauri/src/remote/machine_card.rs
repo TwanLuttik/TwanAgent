@@ -187,15 +187,18 @@ fn ssh_sample(work: &ServerWork, machine: &Machine) -> Option<String> {
     // A running chat holds the shared session. A second connection can still read the card.
     let secret = super::commands::machine_secret(machine);
     let session = work.ssh_pool.fresh(machine, secret.as_deref()).ok()?;
-    session
-        .exec_channel(&super::ssh::ExecRequest {
-            cwd: "/".into(),
-            command,
-            timeout_secs: 6,
-        })
-        .ok()
-        .filter(|made| !made.timed_out)
-        .map(|made| made.stdout)
+    super::platform::either(
+        session.as_ref(),
+        || {
+            let made = session.exec_channel(&super::platform::raw(&command, 6))?;
+            Ok((!made.timed_out).then_some(made.stdout))
+        },
+        // A Mac prints an empty sample here. Only a shell that refused the script is probed.
+        |out| out.as_ref().is_none_or(|text| text.contains("cpus=")),
+        |host| super::windows::ctl_text(session.as_ref(), host, "sample", serde_json::json!({}), 10).map(Some),
+    )
+    .ok()
+    .flatten()
 }
 
 fn config_u64(key: &str) -> u64 {

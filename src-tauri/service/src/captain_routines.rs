@@ -363,6 +363,7 @@ pub(crate) fn exec(project: &Path, program: &str, args: &[&str]) -> Result<Strin
         use std::os::windows::process::CommandExt;
         // Background checks must not flash a console window.
         cmd.creation_flags(0x0800_0000);
+        crate::github::apply(&mut cmd);
     }
     let mut child = cmd
         .spawn()

@@ -171,8 +171,22 @@ pub fn validate_name(raw: &str) -> Result<String> {
     Ok(name)
 }
 
+/// A project path on a Windows host. These are stored as `C:/…` and reached through ctl.
+pub fn is_windows_path(path: &str) -> bool {
+    twanagent_service::winpath::has_drive(path)
+}
+
+/// Whether two stored paths name one folder. Windows ignores case.
+pub fn same_remote_path(a: &str, b: &str) -> bool {
+    a == b || (is_windows_path(a) && is_windows_path(b) && twanagent_service::winpath::same(a, b))
+}
+
 /// Absolute remote directory. Rejects `..`, whitespace, and anything that is not a single path.
+/// A Windows drive path is kept as `C:/…` and may hold spaces.
 pub fn validate_remote_path(raw: &str) -> Result<String> {
+    if is_windows_path(raw) || raw.trim().starts_with("\\\\") || raw.trim().starts_with("\\??\\") {
+        return Ok(twanagent_service::winpath::project(raw)?);
+    }
     let path = raw.trim().replace('\\', "/");
     if path.is_empty() || !path.starts_with('/') {
         return Err(Error::Other("remote path must be absolute".into()));
@@ -346,6 +360,11 @@ pub fn update_machine(
     } else {
         None
     };
+    conn.execute(
+        "UPDATE machines SET os = '', shell = ''
+         WHERE id = ?4 AND (user != ?1 OR host != ?2 OR port != ?3)",
+        params![user, host, port as i64, existing.id],
+    )?;
     conn.execute(
         "UPDATE machines
          SET name = ?1, user = ?2, host = ?3, port = ?4, auth = ?5, key_path = ?6, secret_account = ?7
@@ -571,6 +590,24 @@ mod tests {
             validate_remote_path("/srv/apps/billing/").unwrap(),
             "/srv/apps/billing"
         );
+    }
+
+    #[test]
+    fn windows_paths_are_stored_normalized() {
+        assert_eq!(validate_remote_path(r"c:\Users\dev\My App\").unwrap(), "C:/Users/dev/My App");
+        assert!(validate_remote_path(r"\\server\share\app").is_err());
+        assert!(validate_remote_path(r"\\?\C:\app").is_err());
+        assert!(validate_remote_path("C:/app/../x").is_err());
+        assert!(validate_remote_path("C:/app/con").is_err());
+        assert!(validate_remote_path("/srv/my app").is_err());
+        assert!(same_remote_path("C:/App", "c:/app"));
+        assert!(!same_remote_path("/srv/App", "/srv/app"));
+        let (dir, conn) = conn();
+        let saved = insert_machine(&conn, machine("Win")).unwrap();
+        let mount = mount_point(dir.path(), "id");
+        let row = insert_remote_project(&conn, &saved.id, "App", r"d:\work\app", &mount).unwrap();
+        assert_eq!(row.remote_path, "D:/work/app");
+        assert!(Path::new(&row.mount_path).starts_with(dir.path().join("mounts")));
     }
 
     #[test]

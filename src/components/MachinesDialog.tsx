@@ -6,6 +6,7 @@ import { IconButton } from "./ui/button";
 import { fieldClass } from "./ui/field";
 import { useDialogMotion } from "./ui/dialog-motion";
 import { dialogPanelClass, dialogScrimClass } from "./ui/styles";
+import { machineProject } from "../lib/remote-path";
 import * as api from "../lib/tauri";
 import type { HostPrompt, LanHost, Machine } from "../lib/tauri";
 
@@ -157,8 +158,8 @@ export function MachinesDialog({
     setError(null);
     try {
       const home = await api.remoteHome(machine.id);
-      const folder = projectName.trim().replace(/^\/+|\/+$/g, "");
-      const path = await api.createRemoteProject(folder, machine.id, `${home.replace(/\/$/, "")}/${folder}`);
+      const target = machineProject(home, projectName);
+      const path = await api.createRemoteProject(target.name, machine.id, target.path);
       onOpenProject(path);
     } catch (e) {
       setError(String(e));

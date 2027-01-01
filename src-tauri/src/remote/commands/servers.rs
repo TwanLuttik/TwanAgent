@@ -3,6 +3,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::super::config::{self, AuthMethod, Machine, NewMachine};
 use super::super::ssh::KnownHosts;
+use super::super::winproj::Host as WinHost;
+use super::super::{platform, windows};
 use super::ServerWork;
 use crate::error::{Error, Result};
 use crate::state::AppState;
@@ -77,12 +79,7 @@ fn status_for(
         return Ok(offline_status());
     }
     let machine = super::machine_for_server(work, server)?;
-    let stdout = match super::require_exec(
-        work,
-        &machine,
-        &super::super::agent_server::version_check_script(),
-        20,
-    ) {
+    let stdout = match super::version_check(work, &machine) {
         Ok(text) => text,
         // Tailscale can accept the TCP check and then drop the login. That is still "down",
         // not a failure of whatever other server the dialog is showing.
@@ -95,11 +92,16 @@ fn status_for(
     // The offer is the program this app would copy, probed from `uname`: a local build or the
     // one on GitHub. A crate that is newer than both must not tell the row an update is ready.
     if status.installed {
-        let probed = super::require_exec(
+        let probed = super::either_exec(
             work,
             &machine,
             &super::super::agent_server::target_probe_script(),
             15,
+            // `ctl status` already named the system.
+            |_, _| {
+                let facts = super::super::identity::parse_facts(&stdout);
+                Ok(format!("{}\n{}", facts.arch, facts.os))
+            },
         )
         .unwrap_or_default();
         let mut lines = probed.lines();
@@ -211,12 +213,26 @@ fn copy_binary(
     server_id: &str,
     machine: &Machine,
 ) -> Result<super::super::agent_server::ServerInstallStatus> {
-    let probe = super::require_exec(
-        work,
-        machine,
-        &super::super::agent_server::target_probe_script(),
-        15,
+    let session = super::session_on(work, machine)?;
+    let mut on_windows = None;
+    let probe = platform::either(
+        session.as_ref(),
+        || {
+            super::require_exec(
+                work,
+                machine,
+                &super::super::agent_server::target_probe_script(),
+                15,
+            )
+        },
+        |out| !platform::looks_like_windows_layer(out),
+        |host| {
+            on_windows = Some(host);
+            let (arch, os) = windows::target(session.as_ref())?;
+            Ok(format!("{arch}\n{os}"))
+        },
     )?;
+    drop(session);
     let mut lines = probe.lines();
     let arch = lines.next().unwrap_or("").trim();
     let os = lines.next().unwrap_or("").trim();
@@ -224,12 +240,13 @@ fn copy_binary(
     let (bytes, built) = super::super::server_release::program(&work.data_dir, arch, os, |got, total| {
         emit_install(app, server_id, "downloading", got, total)
     })?;
-    let current = super::super::agent_server::parse_version_check(&super::require_exec(
-        work,
-        machine,
-        &super::super::agent_server::version_check_script(),
-        20,
-    )?);
+    if on_windows.is_some() {
+        windows::require_ctl(&bytes, &built)?;
+    }
+    let current = super::super::agent_server::parse_version_check(&super::version_check(work, machine)?);
+    if let Some(host) = on_windows {
+        return copy_windows_binary(app, work, server_id, machine, host, &current, &bytes, &built);
+    }
     if current.installed && version_matches(&current.version, &built) {
         return Err(Error::Other(format!(
             "{built} is already on {}, and no newer twanagent-server is available.",
@@ -301,6 +318,14 @@ fn copy_binary(
             if reported.is_empty() { "nothing" } else { reported }
         )));
     }
+    let status = installed_status(&built);
+    // The file is new. The process that already has the socket is not, until it is replaced.
+    drop(session);
+    let _ = crate::remote::hosted::restart_resident(&work.ssh_pool, machine, secret.as_deref());
+    Ok(status)
+}
+
+fn installed_status(built: &str) -> super::super::agent_server::ServerInstallStatus {
     let mut status = super::super::agent_server::parse_version_check(&format!(
         "status installed twanagent-server {built}\n"
     ));
@@ -315,9 +340,60 @@ fn copy_binary(
         status.update = false;
         status.available.clear();
     }
-    // The file is new. The process that already has the socket is not, until it is replaced.
-    drop(session);
-    let _ = crate::remote::hosted::restart_resident(&work.ssh_pool, machine, secret.as_deref());
+    status
+}
+
+/// `ctl install` swaps the program and starts it. Pairing waited for this, because only
+/// the installed program can store a token on Windows.
+#[allow(clippy::too_many_arguments)]
+fn copy_windows_binary(
+    app: &AppHandle,
+    work: &ServerWork,
+    server_id: &str,
+    machine: &Machine,
+    host: platform::Platform,
+    current: &super::super::agent_server::ServerInstallStatus,
+    bytes: &[u8],
+    built: &str,
+) -> Result<super::super::agent_server::ServerInstallStatus> {
+    let conn = super::work_db(work)?;
+    let paired = stored_token(&conn, server_id)
+        .is_ok_and(|token| token_hash_matches(&current.token_hashes, &token));
+    let total = bytes.len() as u64;
+    let session = super::session_on(work, machine)?;
+    if current.installed && version_matches(&current.version, built) {
+        if paired {
+            return Err(Error::Other(format!(
+                "{built} is already on {}, and no newer twanagent-server is available.",
+                machine.host
+            )));
+        }
+        // An earlier install landed but its pairing did not. Finish that.
+        windows::start(session.as_ref(), host)?;
+    } else {
+        emit_install(app, server_id, "copying", 0, total);
+        let reported = windows::install(
+            session.as_ref(),
+            host,
+            bytes,
+            built,
+            &mut |sent| emit_install(app, server_id, "copying", sent, total),
+            &mut || emit_install(app, server_id, "installing", total, total),
+        )?;
+        if !version_matches(&reported, built) {
+            return Err(Error::Other(format!(
+                "copied {built} to {}, but the server there reports {reported}.",
+                machine.host
+            )));
+        }
+        crate::remote::hosted::drop_live_tunnel(&machine.id);
+    }
+    if !paired {
+        write_token_mode(work, machine, server_id, "add")?;
+    }
+    let _ = super::setup::record_identity(work, &conn, machine, server_id);
+    let mut status = installed_status(built);
+    status.paired = true;
     Ok(status)
 }
 
@@ -335,7 +411,16 @@ pub(super) fn write_token_mode(
     let conn = super::work_db(work)?;
     let token = super::super::agent_server::new_token();
     let script = super::super::agent_server::install_script(mode)?;
-    let _ = require_stdin(work, machine, &script, token.as_bytes(), 20)?;
+    let session = super::session_on(work, machine)?;
+    platform::either(
+        session.as_ref(),
+        || require_stdin(work, machine, &script, token.as_bytes(), 20),
+        |_| true,
+        |host| {
+            let request = serde_json::json!({"token": token, "mode": mode});
+            windows::ctl_text(session.as_ref(), host, "pair", request, 20)
+        },
+    )?;
     let keychain_saved = crate::secrets::set_agent_token(server_id, &token).is_ok();
     match crate::secrets::secret_plaintext(keychain_saved, &token) {
         Some(fallback) => {
@@ -363,11 +448,12 @@ pub(super) fn provider_keys_on_server(
         return Ok(saved);
     }
     // A failed login is not "this project is local". The last keys we stored still describe the machine.
-    let stdout = match super::require_exec(
+    let stdout = match super::either_exec(
         work,
         machine,
         super::super::agent_server::provider_keys_present_script(),
         15,
+        |session, host| windows::ctl_text(session, host, "keys.list", serde_json::json!({}), 15),
     ) {
         Ok(text) => text,
         Err(_) => return Ok(saved),
@@ -508,6 +594,9 @@ pub async fn list_agent_servers(
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ServerGit {
     pub installed: bool,
+    /// A Windows host. Git is installed there by hand.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub windows: bool,
 }
 
 /// A folder that already exists on the server. It may not be in this Mac's sidebar yet.
@@ -532,13 +621,24 @@ pub async fn server_projects(
         let server = agent_server_by_id(&conn, &id)?;
         let machine = super::machine_for_server(&work, &server)?;
         let saved = config::list_remote_projects(&conn)?;
-        let stdout = super::require_exec(
-            &work,
-            &machine,
-            &super::super::files::remote_projects_command(),
-            20,
-        )?;
-        Ok(super::server_projects_from(&stdout, &machine.id, &saved))
+        let session = super::session_on(&work, &machine)?;
+        platform::either(
+            session.as_ref(),
+            || {
+                let stdout = super::require_exec(
+                    &work,
+                    &machine,
+                    &super::super::files::remote_projects_command(),
+                    20,
+                )?;
+                Ok(super::server_projects_from(&stdout, &machine.id, &saved))
+            },
+            |_| true,
+            |host| {
+                let paths = WinHost::new(session.as_ref(), host).projects()?;
+                Ok(server_project_rows(paths, &machine.id, &saved))
+            },
+        )
     })
     .await
 }
@@ -548,13 +648,21 @@ pub(crate) fn server_projects_from(
     machine_id: &str,
     saved: &[config::RemoteProject],
 ) -> Vec<super::ServerProject> {
-    super::super::files::parse_remote_projects(stdout)
+    server_project_rows(super::super::files::parse_remote_projects(stdout), machine_id, saved)
+}
+
+fn server_project_rows(
+    paths: Vec<String>,
+    machine_id: &str,
+    saved: &[config::RemoteProject],
+) -> Vec<super::ServerProject> {
+    paths
         .into_iter()
         .filter_map(|path| {
             let name = path.rsplit('/').find(|part| !part.is_empty())?.to_string();
             let known = saved
                 .iter()
-                .any(|row| row.machine_id == machine_id && row.remote_path == path);
+                .any(|row| row.machine_id == machine_id && config::same_remote_path(&row.remote_path, &path));
             Some(super::ServerProject {
                 name,
                 remote_path: path,
@@ -593,21 +701,48 @@ pub async fn install_server_git(
             return Ok(current);
         }
         let script = "if command -v apt-get >/dev/null 2>&1; then sudo -n DEBIAN_FRONTEND=noninteractive apt-get update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y git; elif command -v dnf >/dev/null 2>&1; then sudo -n dnf install -y git; elif command -v yum >/dev/null 2>&1; then sudo -n yum install -y git; elif command -v apk >/dev/null 2>&1; then sudo -n apk add git; elif command -v pacman >/dev/null 2>&1; then sudo -n pacman -Sy --noconfirm git; elif command -v brew >/dev/null 2>&1; then brew install git; else echo 'no package manager found' >&2; exit 1; fi";
-        let _ = super::require_exec(&work, &machine, script, 180)?;
+        let _ = super::either_exec(&work, &machine, script, 180, |_, _| {
+            Err(Error::Other("Install Git for Windows on that machine, then check again.".into()))
+        })?;
         git_on(&work, &machine)
     })
     .await
 }
 
+/// Whether a Windows server holds a GitHub token. `token` replaces it, and an empty one
+/// removes it. The token itself is never read back or kept here.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn server_github_token(state: State<'_, AppState>, id: String, token: Option<String>) -> Result<bool> {
+    let work = super::server_work(&state);
+    crate::state::run_blocking(move || {
+        let conn = super::work_db(&work)?;
+        let server = agent_server_by_id(&conn, &id)?;
+        let machine = super::machine_for_server(&work, &server)?;
+        let session = super::session_on(&work, &machine)?;
+        let host = platform::detect(session.as_ref())?;
+        if !host.is_windows() {
+            return Err(Error::Other("a GitHub token is only kept on Windows servers".into()));
+        }
+        WinHost::new(session.as_ref(), host).github_token(token.as_deref())
+    })
+    .await
+}
+
 fn git_on(work: &ServerWork, machine: &Machine) -> Result<super::ServerGit> {
-    let stdout = super::require_exec(
+    let mut on_windows = false;
+    let stdout = super::either_exec(
         work,
         machine,
         "command -v git >/dev/null 2>&1 && git --version || true",
         15,
+        |session, host| {
+            on_windows = true;
+            WinHost::new(session, host).git_version()
+        },
     )?;
     Ok(super::ServerGit {
         installed: stdout.to_ascii_lowercase().contains("git version"),
+        windows: on_windows,
     })
 }
 
@@ -631,12 +766,7 @@ pub async fn probe_agent_server(
         if !super::machine_reachable(&machine.host, machine.port) {
             return Ok(offline_status());
         }
-        let stdout = match super::require_exec(
-            &work,
-            &machine,
-            &super::super::agent_server::version_check_script(),
-            20,
-        ) {
+        let stdout = match super::version_check(&work, &machine) {
             Ok(text) => text,
             Err(err) if crate::remote::client::host_did_not_answer(&err.to_string()) => {
                 return Ok(offline_status());
@@ -813,12 +943,13 @@ fn install_agent_on_host(
             },
         )?
     };
-    let present = super::super::agent_server::parse_version_check(&super::require_exec(
-        work,
-        &machine,
-        &super::super::agent_server::version_check_script(),
-        20,
-    )?);
+    let present = super::super::agent_server::parse_version_check(&super::version_check(work, &machine)?);
+    if !present.installed
+        && platform::known(super::session_on(work, &machine)?.as_ref()).is_some_and(platform::Platform::is_windows)
+    {
+        // Windows pairs once the program is installed.
+        return agent_server_by_id(&conn, &server.id);
+    }
     if present.paired {
         // A row just inserted reports paired before any token exists.
         if created || !server.paired {
@@ -898,11 +1029,12 @@ pub async fn remove_agent_server(
         if wipe {
             if let Ok(server) = agent_server_by_id(&conn, &id) {
                 if let Ok(machine) = super::machine_for_server(&work, &server) {
-                    let _ = super::require_exec(
+                    let _ = super::either_exec(
                         &work,
                         &machine,
                         &super::super::agent_server::forget_token_script(false),
                         20,
+                        |session, host| windows::ctl_text(session, host, "forget", serde_json::json!({}), 20),
                     );
                 }
             }
@@ -1090,7 +1222,9 @@ fn query_server_storage(work: &ServerWork, machine: &Machine) -> Result<super::S
     let script = "data=\"$HOME/.twanagent\"; \
 if [ -d \"$data\" ]; then du -sk \"$data\" | awk '{print $1}'; else echo 0; fi; \
 find \"$data\" -name 'store.db' -type f -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END {print s+0}'";
-    let stdout = super::require_exec(work, machine, script, 20)?;
+    let stdout = super::either_exec(work, machine, script, 20, |session, host| {
+        windows::ctl_text(session, host, "storage", serde_json::json!({}), 20)
+    })?;
     let mut lines = stdout.lines();
     let total_kb: u64 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
     let conv_kb: u64 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
@@ -1137,12 +1271,23 @@ fn copy_provider_keys(
 ) -> Result<super::ServerProviderKeys> {
     let keys = provider_keys_for(work, providers);
     let payload = super::super::agent_server::provider_keys_payload_with(&keys, keep)?;
-    let stdout = require_stdin(
-        work,
-        machine,
-        super::super::agent_server::provider_keys_script(),
-        &payload,
-        20,
+    let session = super::session_on(work, machine)?;
+    let stdout = platform::either(
+        session.as_ref(),
+        || {
+            require_stdin(
+                work,
+                machine,
+                super::super::agent_server::provider_keys_script(),
+                &payload,
+                20,
+            )
+        },
+        |_| true,
+        |host| {
+            let request = serde_json::json!({"keys": keys.trimmed(), "keep": keep});
+            windows::ctl_text(session.as_ref(), host, "keys.set", request, 20)
+        },
     )?;
     if !stdout.lines().any(|line| line.trim() == "copied") {
         let detail = stdout.trim();
@@ -1235,7 +1380,9 @@ fn cli_update_script(provider: &str) -> Result<String> {
 }
 
 fn probe_server_clis(work: &ServerWork, machine: &Machine) -> Result<Vec<(String, bool, String)>> {
-    let stdout = super::require_exec(work, machine, &cli_probe_script(), 20)?;
+    let stdout = super::either_exec(work, machine, &cli_probe_script(), 20, |session, host| {
+        WinHost::new(session, host).cli_probe()
+    })?;
     Ok(parse_cli_probe(&stdout))
 }
 
@@ -1340,6 +1487,7 @@ pub async fn update_server_cli(
         };
         let id = id.clone();
         let script = script.clone();
+        let provider = provider.clone();
         move || {
             let conn = super::work_db(&work)?;
             let server = agent_server_by_id(&conn, &id)?;
@@ -1347,11 +1495,14 @@ pub async fn update_server_cli(
             let secret = super::machine_secret(&machine);
             // A chat can hold the shared session for the whole turn. The updater gets its own.
             let session = work.ssh_pool.fresh(&machine, secret.as_deref())?;
-            let made = session.exec_channel(&super::super::ssh::ExecRequest {
-                cwd: "/".into(),
-                command: script,
-                timeout_secs: 180,
-            })?;
+            let made = windows::script_or_ctl(
+                session.as_ref(),
+                &script,
+                180,
+                "cli.update",
+                serde_json::json!({"provider": provider}),
+                190,
+            )?;
             if !super::super::ssh::command_succeeded(made.exit_code, made.timed_out) {
                 if made.timed_out {
                     return Err(Error::Other(format!(

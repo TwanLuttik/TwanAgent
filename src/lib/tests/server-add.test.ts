@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  afterInstall,
   fingerprintCommand,
   foundMachines,
   hasProgram,
   initialKeys,
+  isWindowsHost,
   loginLabel,
   parseAddress,
   presenceView,
@@ -153,5 +155,13 @@ describe("reviewing a server", () => {
     assert.equal(suggestedName(seen(), "dev@orb", "dev · OrbStack"), "dev");
     assert.equal(suggestedName({ hostname: "" }, "10.0.0.1", "Gateway"), "10.0.0.1");
     assert.deepEqual(initialKeys(["xai", "openai"], ["xai"]), ["openai"]);
+  });
+
+  it("takes the pairing a Windows install made", () => {
+    assert.ok(isWindowsHost("Windows"));
+    assert.ok(!isWindowsHost("Darwin"));
+    assert.equal(afterInstall({ paired: false }, "Windows", { paired: true }).paired, true);
+    const unix = { paired: true };
+    assert.equal(afterInstall(unix, "Linux", { paired: false }), unix);
   });
 });

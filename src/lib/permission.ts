@@ -1,3 +1,5 @@
+import { isWindowsRemotePath, WINDOWS_SHELL_NOTE } from "./remote-path.ts";
+
 export const PERMISSION_MODES = [
   {
     id: "ask",
@@ -87,7 +89,8 @@ export type RemoteWorkspace = {
 
 export function remoteWorkspaceLine(remote: RemoteWorkspace | null | undefined): string {
   if (!remote?.machineName || !remote.remotePath) return "";
-  return `This folder is on ${remote.machineName} at ${remote.remotePath}. File tools read and write that project. Shell commands run on that server in that directory.`;
+  const line = `This folder is on ${remote.machineName} at ${remote.remotePath}. File tools read and write that project. Shell commands run on that server in that directory.`;
+  return isWindowsRemotePath(remote.remotePath) ? `${line} ${WINDOWS_SHELL_NOTE}` : line;
 }
 
 export function shellApprovalLabel(_command: string, machineName?: string | null): string {

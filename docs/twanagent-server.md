@@ -87,3 +87,37 @@ twanagent-server --version
 | `--frame` | That request, base64-encoded. A pipe never reaches a command run through a shell. |
 | `--live` | Bind the socket and wait. Does not run turns. |
 | `--version` | Print the version and exit. |
+
+## Windows hosts
+
+The app installs and manages the server on Windows 10 and 11 over Win32-OpenSSH, with `cmd.exe` or PowerShell as the default shell. macOS and Linux hosts keep using the shell scripts.
+
+- **Detection** (`src-tauri/src/remote/platform.rs`). The SSH banner is a hint. `echo %OS% $env:OS` tells cmd from PowerShell and `cmd /d /c ver` confirms Windows. The result is cached on the session and saved in `machines.os` and `machines.shell`. Use `platform::detect`, or `platform::either` to try the Unix path first.
+- **Install** (`src-tauri/src/remote/windows.rs`). A short encoded PowerShell command stages the `.exe` in `%USERPROFILE%\.twanagent\bin`. That program runs `ctl install`, which checks it, stops the old server, swaps, starts, and rolls back on failure. Pairing follows the install. Builds without the `twanagent-ctl-version` mark are skipped when choosing one. `1.0.0-beta.36` is the first release that has it.
+- **Keepalive.** A per-user scheduled task `TwanAgent Server <SID>` (S4U, at boot, least privilege). A second trigger repeats every five minutes from install time to restart a crashed server, one copy at a time. `ctl stop` and updates write `keepalive.hold` and disable the task, so it stays down until the next start. If it cannot be registered, usually for a standard user, the server is started through `Win32_Process.Create` and does not return after a reboot until the app connects.
+- **Data.** `%USERPROFILE%\.twanagent` has a protected access list for the user and SYSTEM.
+- **Runtime.** Commands run through `cmd.exe /D /S /C` inside a job object. Several lines run as a temporary batch file, and the model is told the shell is cmd.exe. Every external command in it gets `call`, so a `.cmd` or `.bat` shim returns to the next line. A command that cannot be adapted is refused, and a script that ends before its last line is reported as an error. `serve.inbox` replaces the fifo. Both Windows builds link the C runtime statically.
+- **Projects** (`src-tauri/src/remote/winproj.rs`). Paths are stored as `C:/…`, may contain spaces, and compare without case. `..`, UNC and device paths, streams, and reserved names are refused (`src-tauri/service/src/winpath.rs`). A stored drive path sends file, git, exec, and seed calls through ctl. The local mount folder is named by id, never by the remote path.
+- **Terminal.** An encoded PowerShell command opens in the project folder.
+- **Limits.** Git must be installed on the host by hand. Only `~/projects` and `~/twanagent/projects` are listed. MCP sync leaves out servers that start a program by a Unix path. Seeding refuses file names Windows cannot store.
+
+### GitHub token
+
+An S4U logon cannot open Windows Credential Manager, so `gh` and Git Credential Manager have no sign-in inside turns. Save a GitHub personal access token in the server's settings in the app, under Keys & tools, or on the PC itself:
+
+```powershell
+gh auth token | & "$env:USERPROFILE\.twanagent\bin\twanagent-server.exe" github-token set
+& "$env:USERPROFILE\.twanagent\bin\twanagent-server.exe" github-token status   # or clear
+```
+
+The token is kept in `github-token` in the protected data folder. Commands the server starts get it as `GH_TOKEN`, and git gets a credential helper for `https://github.com` only, passed through `GIT_CONFIG_*` variables. No restart is needed. The app and ctl only report whether a token is saved. Any command a turn runs can read it, so prefer a fine-grained token limited to the repositories needed. Removing the server from the app leaves the token in place, like provider keys. Unix hosts are not affected.
+
+### ctl
+
+`twanagent-server ctl <op> [--data <dir>]` reads one request from stdin: eight hex digits of length, then ASCII JSON. It answers `TWANCTL:` plus the same framing, holding `{ok, text, data, error, code}`. `text` matches what the Unix script prints. Neither side waits for EOF.
+
+Ops: `hello`, `status`, `install`, `pair`, `forget`, `keys.set`, `keys.list`, `identity`, `start`, `stop`, `restart`, `sample`, `storage`, `call`, `forward`, `selftest`, `project.{home,list,browse,create}`, `fs.{list,tree,read,write,mkdir,move,delete,grep,glob}`, `git.{run,version,clone}`, `exec.run`, `seed.{begin,put,finish,abort}`, `cli.{probe,update}`, `caps.{read,write}`, `github.{set,clear,status}`.
+
+To add ops, put an `OPS` table in a module under `src-tauri/service/src/ctl/`, list it in `GROUPS`, and call `remote::windows::ctl` from the app. `hello` lists the ops a build has, and an unknown op returns `unknown_op`.
+
+`pwsh scripts/smoke-server.ps1 <binary>` checks a build end to end.

@@ -160,6 +160,18 @@ impl StdioSession {
         env: &[(String, String)],
     ) -> Result<Self, String> {
         let mut cmd = Command::new(command);
+        // `npx` is `npx.cmd` on Windows, which a bare name does not find.
+        #[cfg(windows)]
+        {
+            let home = crate::paths::home_dir().unwrap_or_default();
+            let dirs = crate::ctl::run::search_dirs(&home);
+            if let Some(found) = crate::ctl::run::find_program(command, &dirs) {
+                cmd = Command::new(found);
+                if let Ok(path) = std::env::join_paths(&dirs) {
+                    cmd.env("PATH", path);
+                }
+            }
+        }
         cmd.args(args)
             .current_dir(workspace)
             .stdin(Stdio::piped())

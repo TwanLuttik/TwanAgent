@@ -40,6 +40,8 @@ impl Handler for AcceptHandler {
 struct ChildSlot {
     child: StdMutex<Option<tokio::process::Child>>,
     alive: Arc<AtomicBool>,
+    /// The first bytes the server sent, which hold its SSH banner.
+    greeting: StdMutex<Vec<u8>>,
 }
 
 impl Default for ChildSlot {
@@ -47,6 +49,7 @@ impl Default for ChildSlot {
         Self {
             child: StdMutex::new(None),
             alive: Arc::new(AtomicBool::new(true)),
+            greeting: StdMutex::new(Vec::new()),
         }
     }
 }
@@ -111,6 +114,7 @@ pub struct LiveSession {
     channel: Arc<StdMutex<()>>,
     alive: Arc<AtomicBool>,
     child: Arc<ChildSlot>,
+    host: super::platform::HostCache,
 }
 
 impl Drop for LiveSession {
@@ -120,6 +124,10 @@ impl Drop for LiveSession {
 }
 
 impl SshSession for LiveSession {
+    fn host_cache(&self) -> Option<&super::platform::HostCache> {
+        Some(&self.host)
+    }
+
     fn exec_channel(&self, request: &ExecRequest) -> Result<ExecResult> {
         self.exec_stream(request, &mut |_| {})
     }
@@ -163,6 +171,8 @@ impl SshSession for LiveSession {
         on_sent: &mut dyn FnMut(u64),
     ) -> Result<ExecResult> {
         let command = ssh::remote_shell_command(&request.cwd, &request.command)?;
+        // PowerShell can wait for the end of its input. Unix keeps stdin open as before.
+        let close_stdin = !stdin.is_empty() || self.host.is_windows();
         let timeout = Duration::from_secs(request.timeout_secs.max(1));
         let handle = self.handle.clone();
         let alive = self.alive.clone();
@@ -171,7 +181,7 @@ impl SshSession for LiveSession {
         let body = stdin.to_vec();
         ssh_runtime().spawn(async move {
             let handle = handle.lock().await;
-            if !run_exec_stream(&handle, &command, &body, timeout, tx).await {
+            if !run_exec_stream(&handle, &command, &body, close_stdin, timeout, tx).await {
                 alive.store(false, Ordering::SeqCst);
             }
         });
@@ -242,6 +252,7 @@ async fn run_exec_stream(
     handle: &client::Handle<AcceptHandler>,
     command: &str,
     stdin: &[u8],
+    close_stdin: bool,
     timeout: Duration,
     tx: std::sync::mpsc::Sender<StreamPiece>,
 ) -> bool {
@@ -324,7 +335,7 @@ async fn run_exec_stream(
             }
         }
     }
-    if !stdin.is_empty() {
+    if close_stdin {
         let _ = tokio::time::timeout(Duration::from_secs(15), writer.shutdown()).await;
     }
     drop(writer);
@@ -534,12 +545,14 @@ async fn open_live(
         key_type: presented.key_type,
         fingerprint: presented.fingerprint,
     };
+    let banner = super::platform::banner_in(&child.greeting.lock().unwrap_or_else(|err| err.into_inner()));
     Ok((
         Box::new(LiveSession {
             handle: Arc::new(Mutex::new(handle)),
             channel: Arc::new(StdMutex::new(())),
             alive,
             child,
+            host: super::platform::HostCache::new(banner, &machine.id),
         }),
         host,
     ))
@@ -773,7 +786,15 @@ impl tokio::io::AsyncRead for SshProcess {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.read).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.read).poll_read(cx, buf);
+        let got = &buf.filled()[before..];
+        if !got.is_empty() {
+            let mut greeting = self.child.greeting.lock().unwrap_or_else(|err| err.into_inner());
+            let room = 1024usize.saturating_sub(greeting.len());
+            greeting.extend_from_slice(&got[..got.len().min(room)]);
+        }
+        polled
     }
 }
 

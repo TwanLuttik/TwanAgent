@@ -161,6 +161,14 @@ pub fn ensure_started(data_dir: &Path) -> Result<(SocketAddr, bool)> {
     let listener = match std::net::TcpListener::bind(addr) {
         Ok(listener) => listener,
         Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => return Ok((addr, false)),
+        // Windows answers "access denied" when another account holds the port.
+        Err(err)
+            if cfg!(windows)
+                && err.kind() == std::io::ErrorKind::PermissionDenied
+                && std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500)).is_ok() =>
+        {
+            return Ok((addr, false))
+        }
         Err(err) => return Err(Error::Io(err)),
     };
     listener.set_nonblocking(true).map_err(Error::Io)?;

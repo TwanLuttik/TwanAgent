@@ -289,7 +289,7 @@ fn private_file(path: &Path) {
 #[cfg(not(unix))]
 fn private_file(_path: &Path) {}
 
-fn capture(data_dir: &Path) -> HostSample {
+pub(crate) fn capture(data_dir: &Path) -> HostSample {
     let mut sys = System::new();
     sys.refresh_cpu_usage();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);

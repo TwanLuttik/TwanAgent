@@ -43,12 +43,18 @@ pub fn seed_name(raw: &str) -> Result<String> {
 pub fn seed_remote_dir(home: &str, name: &str) -> Result<String> {
     let home = validate_remote_path(home)?;
     let name = seed_name(name)?;
+    if super::config::is_windows_path(&home) {
+        return Ok(twanagent_service::winpath::join(&home, &format!("projects/{name}"))?);
+    }
     Ok(format!("{home}/projects/{name}"))
 }
 
 /// Replace that project folder with the archive on stdin. Refuses any other directory.
 pub fn seed_extract_command(remote_path: &str) -> Result<String> {
     let remote = validate_remote_path(remote_path)?;
+    if super::config::is_windows_path(&remote) {
+        return Err(Error::Other("a Windows path needs a Windows machine".into()));
+    }
     let marker = "/projects/";
     let Some(at) = remote.rfind(marker) else {
         return Err(Error::Other(
@@ -287,6 +293,16 @@ pub fn gzip_project(root: &Path) -> Result<Vec<u8>> {
     encoder
         .finish()
         .map_err(|err| Error::Other(format!("could not pack the project: {err}")))
+}
+
+/// The files `gzip_project` would pack.
+pub fn copyable_files(root: &Path) -> Result<Vec<String>> {
+    let mut files = project_files(root)?;
+    files.retain(|relative| {
+        let path = root.join(relative);
+        path.is_file() && stays_inside(root, &path)
+    });
+    Ok(files)
 }
 
 fn stays_inside(root: &Path, path: &Path) -> bool {

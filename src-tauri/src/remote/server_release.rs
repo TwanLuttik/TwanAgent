@@ -105,6 +105,24 @@ fn program_ok(bytes: &[u8], version: &str, target: &str) -> bool {
     (MIN_BYTES..=MAX_BYTES).contains(&len)
         && header_target(bytes) == Some(target)
         && agent_server::binary_version(bytes) == version
+        && speaks_for(bytes, target)
+}
+
+/// The first published server with `ctl`. The release list shows only versions.
+const FIRST_CTL: &str = "1.0.0-beta.36";
+
+/// Checksums of downloaded Windows builds that turned out to lack `ctl`.
+static UNMARKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn usable(asset: &Asset) -> bool {
+    !asset.target.contains("windows")
+        || (!version_is_newer(FIRST_CTL, &asset.version)
+            && !UNMARKED.lock().unwrap_or_else(|err| err.into_inner()).contains(&asset.sha256))
+}
+
+/// Windows hosts are managed through `ctl`, which older builds lack.
+fn speaks_for(bytes: &[u8], target: &str) -> bool {
+    !target.contains("windows") || twanagent_service::ctl::wire::mark_in(bytes).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,7 +189,7 @@ fn pick<'a>(assets: &'a [Asset], targets: &[&str], wanted: &str, app: &str) -> O
     };
     assets
         .iter()
-        .filter(|asset| targets.contains(&asset.target) && !version_is_newer(&asset.version, wanted))
+        .filter(|asset| targets.contains(&asset.target) && !version_is_newer(&asset.version, wanted) && usable(asset))
         .fold(None, |best: Option<&Asset>, asset| match best {
             Some(prev) if !better(asset, prev) => Some(prev),
             _ => Some(asset),
@@ -238,6 +256,9 @@ fn local_build(arch: &str, os: &str, targets: &[&str]) -> Option<(PathBuf, Strin
             return None;
         }
     }
+    if !speaks_for(&bytes, targets[0]) {
+        return None;
+    }
     Some((path, agent_server::binary_version(&bytes)))
 }
 
@@ -270,7 +291,9 @@ fn source(
         return Ok(Source::Local(path.clone(), version.clone()));
     }
     let cached = cached_path(data_dir, targets[0]);
-    if fs::metadata(&cached).is_ok_and(|meta| (MIN_BYTES..=MAX_BYTES).contains(&meta.len())) {
+    if fs::metadata(&cached).is_ok_and(|meta| (MIN_BYTES..=MAX_BYTES).contains(&meta.len()))
+        && (!targets[0].contains("windows") || fs::read(&cached).is_ok_and(|bytes| speaks_for(&bytes, targets[0])))
+    {
         return Ok(Source::Cached(cached));
     }
     match (lookup(targets), local) {
@@ -328,14 +351,43 @@ pub fn program(data_dir: &Path, arch: &str, os: &str, mut progress: impl FnMut(u
     match found {
         Source::Local(path, version) => Ok((read_program(&path)?, version)),
         Source::Cached(path) => Ok((read_program(&path)?, server_version().to_string())),
-        Source::Remote(asset) => {
-            progress(0, asset.bytes);
-            let bytes = tauri::async_runtime::block_on(download(&asset, &mut progress))?;
-            verify(&asset, &bytes)?;
-            // The copy in memory is enough for this install, so a failed save is not fatal.
-            let _ = keep(&cache_dir(data_dir), &asset, &bytes);
-            Ok((bytes, asset.version))
+        Source::Remote(asset) => fetch(
+            data_dir,
+            asset,
+            |asset| {
+                progress(0, asset.bytes);
+                tauri::async_runtime::block_on(download(asset, &mut progress))
+            },
+            || source(data_dir, arch, os, |targets| published(targets, false)),
+        ),
+    }
+}
+
+/// Download a build. A Windows build without `ctl` is remembered and the next choice tried.
+fn fetch(
+    data_dir: &Path,
+    mut asset: Asset,
+    mut get: impl FnMut(&Asset) -> Result<Vec<u8>>,
+    mut next: impl FnMut() -> Result<Source>,
+) -> Result<(Vec<u8>, String)> {
+    loop {
+        let bytes = get(&asset)?;
+        intact(&asset, &bytes)?;
+        if !speaks_for(&bytes, asset.target) {
+            UNMARKED.lock().unwrap_or_else(|err| err.into_inner()).push(asset.sha256.clone());
+            match next() {
+                Ok(Source::Remote(other)) if other.sha256 != asset.sha256 => {
+                    asset = other;
+                    continue;
+                }
+                Ok(Source::Local(path, version)) => return Ok((read_program(&path)?, version)),
+                _ => verify(&asset, &bytes)?,
+            }
         }
+        verify(&asset, &bytes)?;
+        // The copy in memory is enough for this install, so a failed save is not fatal.
+        let _ = keep(&cache_dir(data_dir), &asset, &bytes);
+        return Ok((bytes, asset.version));
     }
 }
 
@@ -367,12 +419,20 @@ async fn download(asset: &Asset, progress: &mut impl FnMut(u64, u64)) -> Result<
     Ok(bytes)
 }
 
-fn verify(asset: &Asset, bytes: &[u8]) -> Result<()> {
+fn intact(asset: &Asset, bytes: &[u8]) -> Result<()> {
     if bytes.len() as u64 != asset.bytes {
         return Err(Error::Other("The twanagent-server download was incomplete. Try again.".into()));
     }
     if !hex::encode(Sha256::digest(bytes)).eq_ignore_ascii_case(&asset.sha256) {
         return Err(Error::Other("The twanagent-server download did not match GitHub. Try again.".into()));
+    }
+    Ok(())
+}
+
+fn verify(asset: &Asset, bytes: &[u8]) -> Result<()> {
+    intact(asset, bytes)?;
+    if asset.target.contains("windows") {
+        super::windows::require_ctl(bytes, &asset.version)?;
     }
     if !program_ok(bytes, &asset.version, asset.target) {
         return Err(Error::Other(format!("{} on GitHub is not the program its name says.", asset.name)));
@@ -466,7 +526,7 @@ mod tests {
         let tag = |app: &str| pick(&assets, &[LINUX_ARM], "1.0.0-beta.5", app).unwrap().tag.clone();
         assert_eq!(tag("1.0.0-beta.11"), "v1.0.0-beta.11");
         assert_eq!(tag("1.0.0-beta.13"), "v1.0.0-beta.12");
-        assert_eq!(pick(&assets, &[WINDOWS_ARM, WINDOWS_X64], "1.0.0-beta.4", "").unwrap().target, WINDOWS_X64);
+        assert!(pick(&assets, &[WINDOWS_ARM, WINDOWS_X64], "1.0.0-beta.4", "").is_none());
         assert!(pick(&assets, &[MAC_ARM], "1.0.0-beta.5", "").is_none());
         assert!(parse_assets("{\"message\":\"rate limit\"}").is_err());
     }
@@ -505,6 +565,64 @@ mod tests {
         pe[60..64].fill(0xff);
         assert_eq!(header_target(&pe), None);
         assert_eq!(header_target(b"MZ"), None);
+    }
+
+    #[test]
+    fn only_windows_builds_need_ctl() {
+        assert!(speaks_for(b"old", LINUX_ARM));
+        assert!(!speaks_for(b"old", WINDOWS_X64));
+        assert!(speaks_for(twanagent_service::ctl::wire::CTL_MARK.as_bytes(), WINDOWS_ARM));
+    }
+
+    fn fake_exe(version: &str, marked: bool) -> Vec<u8> {
+        let mut bytes = fake(version);
+        bytes[..64].fill(0);
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60] = 64;
+        bytes[64..68].copy_from_slice(b"PE\0\0");
+        bytes[68..70].copy_from_slice(&[0x64, 0x86]);
+        if marked {
+            let mark = twanagent_service::ctl::wire::CTL_MARK.as_bytes();
+            bytes[200..200 + mark.len()].copy_from_slice(mark);
+        }
+        bytes
+    }
+
+    #[test]
+    fn windows_builds_without_ctl_are_skipped() {
+        let body = json!([
+            release("v3", vec![row("1.0.0-beta.37", WINDOWS_X64)]),
+            release("v2", vec![row(FIRST_CTL, WINDOWS_X64)]),
+            release("v1", vec![row("1.0.0-beta.35", WINDOWS_ARM)]),
+        ]);
+        let mut assets = parse_assets(&body.to_string()).unwrap();
+        let both = [WINDOWS_ARM, WINDOWS_X64];
+        assert!(pick(&assets, &both, "1.0.0-beta.35", "").is_none());
+        assert_eq!(pick(&assets, &both, FIRST_CTL, "").unwrap().target, WINDOWS_X64);
+
+        let (bare, good) = (fake_exe("1.0.0-beta.37", false), fake_exe(FIRST_CTL, true));
+        for (asset, bytes) in assets.iter_mut().zip([&bare, &good]) {
+            asset.bytes = bytes.len() as u64;
+            asset.sha256 = hex::encode(Sha256::digest(bytes));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let choose = || pick(&assets, &both, "1.0.0-beta.37", "").cloned();
+        let first = choose().unwrap();
+        assert_eq!(first.version, "1.0.0-beta.37");
+        let get = |asset: &Asset| Ok(if asset.version == FIRST_CTL { good.clone() } else { bare.clone() });
+        let next = || choose().map(Source::Remote).ok_or_else(|| Error::Other("none".into()));
+        assert_eq!(fetch(dir.path(), first.clone(), get, next).unwrap().1, FIRST_CTL);
+        assert_eq!(choose().unwrap().version, FIRST_CTL);
+        assert!(fetch(dir.path(), first, get, || Err(Error::Other("none".into()))).is_err());
+
+        let saved = cached_path(dir.path(), WINDOWS_X64);
+        fs::write(&saved, fake_exe(server_version(), false)).unwrap();
+        let mut asked = false;
+        let _ = source(dir.path(), "x86_64", "Windows", |_| {
+            asked = true;
+            Ok(None)
+        });
+        assert!(asked || local_build("x86_64", "Windows", &[WINDOWS_X64]).is_some());
     }
 
     #[test]

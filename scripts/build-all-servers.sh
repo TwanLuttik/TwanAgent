@@ -193,9 +193,9 @@ compile() {
   triple=$1
   set -- --manifest-path "$manifest" --target-dir "$build_dir" --locked --target "$triple" --bin twanagent-server
   [ "$profile" = debug ] || set -- --release "$@"
-  # CI links the C runtime into the Windows arm64 binary.
+  # CI links the C runtime into the Windows binaries.
   crt=
-  [ "$triple" != aarch64-pc-windows-msvc ] || crt="-C target-feature=+crt-static"
+  case "$triple" in *-pc-windows-msvc) crt="-C target-feature=+crt-static" ;; esac
   case "$(builder_for "$triple")" in
     cargo)
       RUSTFLAGS=$crt cargo build "$@"
@@ -211,8 +211,8 @@ compile() {
         PATH="$llvm_path$PATH"
         export PATH
         if [ -n "$crt" ]; then
-          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS=$crt
-          export CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS
+          flags="CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
+          export "$flags=$crt"
         fi
         cargo xwin build --cross-compiler "$compiler" "$@"
       )

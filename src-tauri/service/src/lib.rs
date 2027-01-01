@@ -14,12 +14,17 @@ mod captain_events;
 mod captain_plan;
 pub mod captain_routines;
 pub mod captain_runtime;
+#[cfg(any(windows, test))]
+mod cmd_batch;
 mod codec;
 pub mod compact;
+pub mod ctl;
 mod edit;
 mod error;
 mod files;
+pub mod github;
 pub mod host;
+mod inbox;
 mod keys;
 mod live;
 mod model;
@@ -35,6 +40,9 @@ pub mod tool_paths;
 pub mod tools;
 mod turn;
 mod usage_log;
+pub mod winpath;
+#[cfg(windows)]
+mod win;
 
 pub use providers::{anthropic, deepseek, minimax, openai, registry, xai};
 
@@ -50,7 +58,7 @@ pub use shell_guard::{
 pub use keys::{provider_keys_from_env, KeyFile, ProviderKeys};
 pub use live::LiveFrame;
 pub use model::{Round, RoundUsage, ToolCall};
-pub use paths::{is_under, native_source, relative_to, same_dir, slash_path};
+pub use paths::{expand_home, home_dir, is_under, native_source, relative_to, same_dir, slash_path};
 pub use realtime::{
     ensure_started, subscribe_text, subscribe_text_with, LIVE_PORT, SOCKET_VERSION,
 };
@@ -222,6 +230,28 @@ fn decode_call_frame(
         .get(4..4 + len)
         .ok_or_else(|| Error::Other("frame body is short".into()))?;
     let value = serde_json::from_slice::<serde_json::Value>(body)?;
+    decode_call(service, keys, &value)
+}
+
+/// Answer one resident-shaped call without a project named on the command line.
+fn answer_call(data_dir: &Path, keys: &KeyFile, value: &serde_json::Value) -> Result<ServerFrame> {
+    let base = ProjectService {
+        project: data_dir.to_path_buf(),
+        store_dir: data_dir.to_path_buf(),
+        data_dir: data_dir.to_path_buf(),
+    };
+    let (frame, service) = decode_call(&base, keys, value)?;
+    if matches!(frame, ClientFrame::SubmitPrompt(_)) {
+        return Err(Error::Other("a turn is sent to the resident server".into()));
+    }
+    Ok(session::handle_frame(&service, keys, frame, None))
+}
+
+fn decode_call(
+    service: &ProjectService,
+    keys: &KeyFile,
+    value: &serde_json::Value,
+) -> Result<(ClientFrame, ProjectService)> {
     // A bare client frame has no token. Anyone who can run the binary could send one,
     // so a call is accepted only in the resident shape that carries the pairing token.
     if value.get("frame").is_none() {
@@ -329,7 +359,7 @@ pub fn serve_frame(service: &ProjectService, keys: &KeyFile, bytes: &[u8]) -> Re
 pub fn serve_once(service: &ProjectService, keys: &KeyFile) -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut header = [0u8; 4];
-    if input.read(&mut header)? != 4 {
+    if input.read_exact(&mut header).is_err() {
         return Err(Error::Other("frame header is short".into()));
     }
     let len = u32::from_be_bytes(header) as usize;
@@ -357,6 +387,25 @@ pub fn serve_resident(data_dir: &Path, keys: &KeyFile) -> Result<()> {
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
     session::serve_projects(data_dir, keys, &mut input, &mut output)
+}
+
+/// The resident server for this platform: a fifo on Unix, an inbox folder on Windows.
+pub fn serve_resident_here(data_dir: &Path, keys: &KeyFile) -> Result<()> {
+    if cfg!(windows) {
+        serve_resident_inbox(data_dir, keys)
+    } else {
+        serve_resident_fifo(data_dir, keys, &data_dir.join("serve.stdin"))
+    }
+}
+
+/// Read frames dropped into `<data>/serve.inbox` until `ctl stop` asks this process to end.
+pub fn serve_resident_inbox(data_dir: &Path, keys: &KeyFile) -> Result<()> {
+    inbox::prepare(data_dir)?;
+    host::start(data_dir);
+    captain_runtime::start_server(data_dir);
+    inbox::serve(data_dir, keys)?;
+    let _ = std::fs::remove_file(data_dir.join("serve.pid"));
+    Ok(())
 }
 
 /// Read frames from a fifo. A writer closing it is not the end. The next prompt opens it again.

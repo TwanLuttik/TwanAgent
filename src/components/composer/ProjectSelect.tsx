@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { motion } from "motion/react";
 import { isSameProject, projectMenuRows, projectMenuSections, type ProjectGroupRow } from "../../lib/all-projects";
 import { isGlobalCaptainHome } from "../../lib/captain-profile";
+import { joinRemotePath, typedWindowsProject } from "../../lib/remote-path";
 import {
   folderName,
   isExistingProjectName,
@@ -425,12 +426,19 @@ function NewProjectCard({
           const name = repoNameFromUrl(url);
           if (!name) throw new Error("Could not read a folder name from that URL.");
           const home = await api.remoteHome(server.machine_id);
-          const path = await api.cloneRemoteRepo(url, server.machine_id, `${home.replace(/\/$/, "")}/projects/${name}`);
+          const path = await api.cloneRemoteRepo(url, server.machine_id, joinRemotePath(home, "projects", name));
           onCreated(path, { name, remote: true });
           return;
         }
         const path = await api.cloneRepo(url);
         onCreated(path, { name: folderName(path), remote: false });
+        return;
+      }
+      const typed = kind === "server" ? typedWindowsProject(draft) : null;
+      if (typed && server?.machine_id) {
+        setBusy(true);
+        const path = await api.createRemoteProject(typed.name, server.machine_id, typed.path);
+        onCreated(path, { name: typed.name, remote: true });
         return;
       }
       const name = sanitizeProjectName(draft);
@@ -450,7 +458,7 @@ function NewProjectCard({
           return;
         }
         const home = await api.remoteHome(server.machine_id);
-        const path = await api.createRemoteProject(name, server.machine_id, `${home.replace(/\/$/, "")}/projects/${name}`);
+        const path = await api.createRemoteProject(name, server.machine_id, joinRemotePath(home, "projects", name));
         onCreated(path, { name, remote: true });
         return;
       }

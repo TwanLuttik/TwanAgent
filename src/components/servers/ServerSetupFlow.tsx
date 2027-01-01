@@ -3,7 +3,8 @@ import { useServerSetup, type SetupDone } from "../../hooks/useServerSetup";
 import { useGuardedEdit, type ReportEdit } from "../../hooks/useServersGuard";
 import { cn } from "../../lib/cn";
 import type { DetectedMcpServer } from "../../lib/mcp";
-import { hostLabel, initialKeys } from "../../lib/server-add";
+import { WINDOWS_SYNC_NOTE } from "../../lib/remote-path";
+import { hostLabel, initialKeys, isWindowsHost } from "../../lib/server-add";
 import { setupStage } from "../../lib/server-guard";
 import * as api from "../../lib/tauri";
 import type { AgentServer, ServerInspection, ServerProviderKeys, SshDefaults } from "../../lib/tauri";
@@ -265,7 +266,7 @@ function KeysStep({
             onToggle={() => setMcp((value) => !value)}
             icon={<Tile icon="rectangle.stack" />}
             title="MCP servers and skills"
-            detail={`Send the ones set up on ${thisComputer()}`}
+            detail={isWindowsHost(found.os) ? `Send the ones set up on ${thisComputer()}. ${WINDOWS_SYNC_NOTE}` : `Send the ones set up on ${thisComputer()}`}
           />
           {mcp && localMcp.some((row) => row.transport === "http") ? (
             <div className="py-3 pr-3.5 pl-[58px]">

@@ -212,6 +212,16 @@ export function osLabel(os: string, arch = ""): string {
   return [name, arch].filter(Boolean).join(" · ");
 }
 
+/** A native Windows host. It pairs after the install. */
+export function isWindowsHost(os: string): boolean {
+  return os.trim().toLowerCase() === "windows";
+}
+
+/** The saved row after an install. A Windows host that was added unpaired is paired by then. */
+export function afterInstall<T extends { paired?: boolean }>(server: T, os: string, status: { paired?: boolean }): T {
+  return isWindowsHost(os) && !server.paired && status.paired ? { ...server, paired: true } : server;
+}
+
 export function hasProgram(found: ServerInspection): boolean {
   return found.presence === "running" || found.presence === "stopped";
 }

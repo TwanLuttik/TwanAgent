@@ -199,6 +199,193 @@ pub fn run_command(workspace: &Path, command: &str) -> Result<String> {
     outcome
 }
 
+/// `cmd.exe`, the same shell the desktop app uses on Windows.
+#[cfg(windows)]
+fn run_command_timed(
+    workspace: &Path,
+    command: &str,
+    cancel: Option<&Arc<AtomicBool>>,
+    timeout: Duration,
+) -> Result<String> {
+    use std::process::Stdio;
+
+    let (mut cmd, script) = cmd_shell(workspace, command)?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::tool_paths::apply_scratch_env(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| Error::Other(format!("could not start command: {err}")))?;
+    let job = crate::win::Job::hold(&child);
+    let mut stdout = child.stdout.take().map(ThreadedPipe::new);
+    let mut stderr = child.stderr.take().map(ThreadedPipe::new);
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let started = std::time::Instant::now();
+    let mut noted_at = std::time::Instant::now();
+    let mut noted_len = 0usize;
+    let status = loop {
+        drain_pipe(stdout.as_mut(), &mut out);
+        drain_pipe(stderr.as_mut(), &mut err);
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            job.kill(&mut child);
+            return Ok("Skipped: stopped.".into());
+        }
+        note_command_output(&out, &err, &mut noted_at, &mut noted_len);
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > timeout => {
+                job.kill(&mut child);
+                return Ok(format!("command timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(error) => {
+                job.kill(&mut child);
+                return Err(Error::Other(error.to_string()));
+            }
+        }
+    };
+    // The readers may lag a moment behind the exit. A background child can hold a pipe open.
+    let settle = std::time::Instant::now() + Duration::from_millis(500);
+    for (pipe, buf) in [(stdout.as_mut(), &mut out), (stderr.as_mut(), &mut err)] {
+        if let Some(pipe) = pipe {
+            pipe.finish(settle);
+            drain_pipe(Some(pipe), buf);
+        }
+    }
+    note_command_output(&out, &err, &mut noted_at, &mut noted_len);
+    let text = format_output(&out, &err, &status)?.replace("\r\n", "\n");
+    Ok(if script.cut_short() { format!("{text}\nError: {CUT_SHORT}") } else { text })
+}
+
+/// A temporary batch file, removed when dropped.
+#[cfg(windows)]
+pub(crate) struct CmdScript {
+    path: Option<PathBuf>,
+    /// Written by the last line, when the script is expected to get there.
+    marker: Option<PathBuf>,
+}
+
+#[cfg(windows)]
+pub(crate) const CUT_SHORT: &str = "the multiline command stopped before its last line, so later lines did not run";
+
+#[cfg(windows)]
+impl CmdScript {
+    pub(crate) fn cut_short(&self) -> bool {
+        self.marker.as_ref().is_some_and(|marker| !marker.exists())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CmdScript {
+    fn drop(&mut self) {
+        for path in [&self.path, &self.marker].into_iter().flatten() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// `cmd.exe` set up to run `command` in `workspace`. Keep the script until it ends.
+#[cfg(windows)]
+pub(crate) fn cmd_shell(workspace: &Path, command: &str) -> Result<(std::process::Command, CmdScript)> {
+    use std::os::windows::process::CommandExt;
+    let cwd = PathBuf::from(crate::paths::native_source(&workspace.to_string_lossy()));
+    let mut script = CmdScript { path: None, marker: None };
+    let path = std::env::temp_dir().join(format!("twanagent-{}.cmd", uuid::Uuid::new_v4().simple()));
+    let marker = path.with_extension("done");
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let find = |name: &str| crate::cmd_batch::resolve(name, &cwd, &dirs, &exts);
+    let line = match crate::cmd_batch::script(command, &marker.to_string_lossy(), &find)? {
+        Some(made) => {
+            fs::write(&path, made.body)?;
+            let line = format!("\"{}\"", path.display());
+            script.path = Some(path);
+            script.marker = made.reaches_end.then_some(marker);
+            line
+        }
+        None => command.trim().to_string(),
+    };
+    let mut cmd = std::process::Command::new(crate::win::system32("cmd.exe"));
+    // cmd.exe has its own quoting. `/S` strips only the outer pair added here.
+    cmd.args(["/D", "/S", "/C"])
+        .raw_arg(format!("\"{line}\""))
+        .current_dir(cwd)
+        .creation_flags(crate::win::CREATE_NO_WINDOW);
+    crate::github::apply(&mut cmd);
+    Ok((cmd, script))
+}
+
+/// Reads a blocking pipe on its own thread. `read` answers `WouldBlock` when nothing is waiting.
+#[cfg(any(windows, test))]
+struct ThreadedPipe {
+    chunks: std::sync::mpsc::Receiver<Vec<u8>>,
+    held: std::collections::VecDeque<u8>,
+    done: bool,
+}
+
+#[cfg(any(windows, test))]
+impl ThreadedPipe {
+    fn new(mut source: impl Read + Send + 'static) -> Self {
+        let (tx, chunks) = std::sync::mpsc::sync_channel(64);
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match source.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(chunk[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { chunks, held: Default::default(), done: false }
+    }
+
+    /// Collect what is left until the pipe closes or `until` passes.
+    fn finish(&mut self, until: std::time::Instant) {
+        while !self.done {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match self.chunks.recv_timeout(left) {
+                Ok(chunk) => {
+                    if self.held.len() < 80_001 {
+                        self.held.extend(chunk);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                Err(_) => self.done = true,
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Read for ThreadedPipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.held.is_empty() && !self.done {
+            match self.chunks.try_recv() {
+                Ok(chunk) => self.held.extend(chunk),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    return Err(std::io::ErrorKind::WouldBlock.into())
+                }
+                Err(_) => self.done = true,
+            }
+        }
+        self.held.read(buf)
+    }
+}
+
+/// Run one command with a chosen limit. Used by `ctl selftest`.
+pub(crate) fn run_command_within(workspace: &Path, command: &str, timeout: Duration) -> Result<String> {
+    run_command_timed(workspace, command, None, timeout)
+}
+
+#[cfg(not(windows))]
 fn run_command_timed(
     workspace: &Path,
     command: &str,
@@ -401,6 +588,7 @@ fn format_output(
     Ok(text)
 }
 
+#[cfg(not(windows))]
 fn kill_child(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
@@ -555,7 +743,7 @@ mod tests {
         let started = std::time::Instant::now();
         let text = run_command_timed(
             root.path(),
-            "sleep 30",
+            if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" },
             Some(&flag),
             Duration::from_secs(60),
         )
@@ -568,6 +756,55 @@ mod tests {
         assert!(text.contains("Skipped: stopped."), "{text}");
     }
 
+    #[test]
+    fn a_threaded_pipe_does_not_block_and_keeps_the_tail() {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        struct Source(std::sync::mpsc::Receiver<Vec<u8>>);
+        impl Read for Source {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Ok(chunk) = self.0.recv() else { return Ok(0) };
+                buf[..chunk.len()].copy_from_slice(&chunk);
+                Ok(chunk.len())
+            }
+        }
+        let mut pipe = ThreadedPipe::new(Source(rx));
+        let mut out = Vec::new();
+        drain_pipe(Some(&mut pipe), &mut out);
+        assert!(out.is_empty());
+        tx.send(b"tail".to_vec()).unwrap();
+        drop(tx);
+        pipe.finish(std::time::Instant::now() + Duration::from_secs(5));
+        drain_pipe(Some(&mut pipe), &mut out);
+        assert_eq!(out, b"tail");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_commands_keep_quotes_and_time_out() {
+        let root = tempfile::tempdir().unwrap();
+        let text = run_command_timed(root.path(), "echo \"a b\"", None, Duration::from_secs(20)).unwrap();
+        assert_eq!(text.trim(), "\"a b\"");
+        let text = run_command_timed(root.path(), "exit 3", None, Duration::from_secs(20)).unwrap();
+        assert!(text.contains("exit 3"), "{text}");
+        let text = run_command_timed(root.path(), "set A=1\necho got%A%\ncmd /c exit 4", None, Duration::from_secs(20)).unwrap();
+        assert!(text.contains("got1") && text.contains("exit 4"), "{text}");
+        fs::create_dir(root.path().join("app")).unwrap();
+        fs::write(root.path().join("app").join("shim.cmd"), "@echo shimmed\r\n").unwrap();
+        let text = run_command_timed(root.path(), "cd app && shim\n.\\shim\necho after", None, Duration::from_secs(20)).unwrap();
+        assert!(text.contains("after") && !text.contains(CUT_SHORT), "{text}");
+        let started = std::time::Instant::now();
+        let text = run_command_timed(
+            root.path(),
+            "cmd /d /c ping -n 60 127.0.0.1 >nul",
+            None,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(text.contains("timed out"), "{text}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn stop_kills_the_pipeline_not_just_the_shell() {
         let root = tempfile::tempdir().unwrap();

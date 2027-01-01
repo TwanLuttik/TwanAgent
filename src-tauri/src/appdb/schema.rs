@@ -579,6 +579,12 @@ fn migrate_remote_tables(conn: &Connection) -> Result<()> {
         );
         ",
     )?;
+    // The system and shell detected over SSH. Empty until the first login that looked.
+    for column in ["os", "shell"] {
+        if !column_exists(conn, "machines", column)? {
+            conn.execute_batch(&format!("ALTER TABLE machines ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"))?;
+        }
+    }
     ensure_provider_keys(conn)?;
     Ok(())
 }

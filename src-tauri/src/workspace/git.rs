@@ -548,6 +548,12 @@ pub(super) fn kill_git(child: &mut std::process::Child) {
 
 fn remote_git(remote: &RemoteGit, args: &[&str]) -> Result<String> {
     let command = crate::remote::git::git_command(args)?;
+    if crate::remote::config::is_windows_path(&remote.project.remote_path) {
+        let result = crate::remote::winproj::with(&remote.pool, &remote.machine, remote.secret.as_deref(), |host| {
+            host.git(&remote.project.remote_path, args, GIT_TIMEOUT_SECS)
+        })?;
+        return remote_git_result(result);
+    }
     let script = crate::remote::ssh::remote_shell_command(&remote.project.remote_path, &command)?;
     let result = remote.pool.exec(
         &remote.machine,
@@ -558,6 +564,10 @@ fn remote_git(remote: &RemoteGit, args: &[&str]) -> Result<String> {
             timeout_secs: GIT_TIMEOUT_SECS,
         },
     )?;
+    remote_git_result(result)
+}
+
+fn remote_git_result(result: crate::remote::ssh::ExecResult) -> Result<String> {
     if result.timed_out {
         return Err(Error::Other(format!(
             "git timed out after {GIT_TIMEOUT_SECS}s"

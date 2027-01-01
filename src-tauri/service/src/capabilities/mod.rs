@@ -903,6 +903,9 @@ fn cap_text(text: &str) -> String {
 }
 
 pub fn user_home() -> PathBuf {
+    if cfg!(windows) {
+        return crate::paths::home_dir().unwrap_or_default();
+    }
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)

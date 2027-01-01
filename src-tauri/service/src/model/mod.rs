@@ -191,6 +191,9 @@ pub fn run_round_with(
     if stopped(cancel) {
         return Err(Error::Other("Stopped.".into()));
     }
+    #[cfg(windows)]
+    let messages = Value::Array(with_shell_note(messages));
+    #[cfg(not(windows))]
     let messages = Value::Array(messages.to_vec());
     match provider {
         ProviderId::Xai => xai::round(&token, model, effort, &messages, tools, cancel, on_delta),
@@ -212,6 +215,22 @@ pub fn run_round_with(
             deepseek::round(&token, model, effort, &messages, tools, cancel, on_delta)
         }
     }
+}
+
+#[cfg(any(windows, test))]
+const SHELL_NOTE: &str = "This server runs Windows. run_command uses cmd.exe, not a Unix shell. Use cmd syntax such as dir, type, where, and %VAR%, or wrap PowerShell in powershell -NoProfile -Command \"...\". Several lines run as a batch file.";
+
+/// Tell the model which shell a server-run turn has.
+#[cfg(any(windows, test))]
+fn with_shell_note(messages: &[Value]) -> Vec<Value> {
+    let mut out = messages.to_vec();
+    let first = out.first().filter(|m| m["role"] == "system").and_then(|m| m["content"].as_str()).map(str::to_string);
+    match first {
+        Some(text) if text.starts_with("Reply with the summary only.") || text.contains(SHELL_NOTE) => {}
+        Some(text) => out[0]["content"] = Value::String(format!("{text}\n\n{SHELL_NOTE}")),
+        None => out.insert(0, serde_json::json!({"role": "system", "content": SHELL_NOTE})),
+    }
+    out
 }
 
 fn key_for(keys: &ProviderKeys, provider: ProviderId) -> Result<String> {
@@ -732,6 +751,17 @@ pub(super) fn failed(name: &str, status: reqwest::StatusCode, body: &str) -> Rou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shell_note_joins_the_system_message_once() {
+        let user = serde_json::json!({"role": "user", "content": "hi"});
+        let out = with_shell_note(std::slice::from_ref(&user));
+        assert_eq!(out[0]["content"], SHELL_NOTE);
+        assert_eq!(with_shell_note(&out), out);
+        let out = with_shell_note(&[serde_json::json!({"role": "system", "content": "brief"}), user]);
+        assert_eq!(out.len(), 2);
+        assert!(out[0]["content"].as_str().unwrap().starts_with("brief\n\nThis server runs Windows"));
+    }
 
     #[test]
     fn provider_follows_the_model_id() {

@@ -280,6 +280,7 @@ pub fn run() {
             remote::commands::server_provider_keys,
             remote::commands::update_server_cli,
             remote::commands::copy_server_provider_keys,
+            remote::commands::server_github_token,
             remote::commands::workspace_server_id,
             remote::commands::workspace_capabilities,
             remote::commands::server_capabilities,

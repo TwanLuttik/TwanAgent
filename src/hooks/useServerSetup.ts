@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createMachineScan } from "../lib/machine-scan";
-import { hasProgram, parseAddress, suggestedName, validPort } from "../lib/server-add";
+import { afterInstall, hasProgram, parseAddress, suggestedName, validPort } from "../lib/server-add";
 import * as api from "../lib/tauri";
 import type { AgentServer, HostPrompt, ServerInspection, ServerLogin, SshDefaults } from "../lib/tauri";
 
@@ -167,11 +167,13 @@ export function useServerSetup({
     setPhase({ ...phase, work: { kind: "adding", serverId: null, install } });
     let server: AgentServer | null = null;
     try {
+      // Unix hosts pair here. Windows hosts pair at the end of the install below.
       server = await api.addAgentServer(name.trim(), login);
       if (install) {
         setPhase({ ...phase, work: { kind: "adding", serverId: server.id, install } });
         const status = await api.installAgentBinary(server.id);
         if (!status.installed) throw new Error("TwanAgent was copied but did not start on this machine.");
+        server = afterInstall(server, seen.os, status);
       }
       setPassword("");
       setPhase({ kind: "keys", found: seen, login: { ...login, secret: null }, server, saving: false });

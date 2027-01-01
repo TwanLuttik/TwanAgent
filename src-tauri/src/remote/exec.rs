@@ -22,6 +22,11 @@ pub trait ExecBackend {
         secret: Option<&str>,
         request: &ExecRequest,
     ) -> Result<ExecResult>;
+
+    /// A command in a Windows project, through ctl.
+    fn exec_windows(&self, _machine: &Machine, _secret: Option<&str>, _request: &ExecRequest) -> Result<ExecResult> {
+        Err(crate::error::Error::Other("Windows commands are not available here".into()))
+    }
 }
 
 impl ExecBackend for Pool {
@@ -32,6 +37,10 @@ impl ExecBackend for Pool {
         request: &ExecRequest,
     ) -> Result<ExecResult> {
         Pool::exec(self, machine, secret, request)
+    }
+
+    fn exec_windows(&self, machine: &Machine, secret: Option<&str>, request: &ExecRequest) -> Result<ExecResult> {
+        super::winproj::with(self, machine, secret, |host| host.exec(&request.cwd, &request.command, request.timeout_secs))
     }
 }
 
@@ -51,6 +60,20 @@ pub fn run_workspace_command(
             remote: false,
         });
     };
+    if super::config::is_windows_path(&project.remote_path) {
+        let request = ExecRequest {
+            cwd: project.remote_path.clone(),
+            command: command.trim().to_string(),
+            timeout_secs: REMOTE_TIMEOUT_SECS,
+        };
+        let result = backend.exec_windows(machine, secret, &request)?;
+        return Ok(CommandOutput {
+            text: format_remote_output(&result),
+            exit_code: result.exit_code,
+            timed_out: result.timed_out,
+            remote: true,
+        });
+    }
     let script = ssh::remote_shell_command(&project.remote_path, command)?;
     let result = backend.exec(
         machine,
@@ -178,6 +201,16 @@ mod tests {
         assert_eq!(calls[0].command, "cd '/srv/billing' && npm test");
         assert_eq!(calls[0].timeout_secs, REMOTE_TIMEOUT_SECS);
         assert!(!calls[0].command.contains("/tmp/mounts"));
+    }
+
+    #[test]
+    fn a_windows_project_never_gets_a_posix_command() {
+        let (machine, mut project) = pair();
+        project.remote_path = "C:/work/app".into();
+        let backend = Rec { calls: Mutex::new(Vec::new()) };
+        let out = run_workspace_command(Path::new("/tmp/m"), "dir", Some((&machine, &project, None)), &backend);
+        assert!(out.is_err());
+        assert!(backend.calls.lock().unwrap().is_empty());
     }
 
     #[test]

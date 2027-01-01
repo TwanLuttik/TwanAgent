@@ -186,7 +186,19 @@ fn remote_files(state: &AppState, root: &Path) -> Result<Option<RemoteFiles>> {
     }))
 }
 
+type WinHost<'a> = crate::remote::winproj::Host<'a>;
+
 impl RemoteFiles {
+    fn on_windows(&self) -> bool {
+        crate::remote::config::is_windows_path(&self.project.remote_path)
+    }
+
+    fn win<T>(&self, work: impl FnOnce(&WinHost, &str) -> Result<T>) -> Result<T> {
+        crate::remote::winproj::with(&self.pool, &self.machine, self.secret.as_deref(), |host| {
+            work(host, &self.project.remote_path)
+        })
+    }
+
     fn exec(&self, command: &str) -> Result<String> {
         self.exec_at(&self.project.remote_path, command)
     }
@@ -213,6 +225,9 @@ impl RemoteFiles {
     }
 
     fn grep(&self, pattern: &str, rel: &str, glob: &str) -> Result<String> {
+        if self.on_windows() {
+            return self.win(|host, root| host.grep(root, pattern, rel, glob));
+        }
         let command = crate::remote::files::remote_grep_command(
             &self.project.remote_path,
             pattern,
@@ -223,12 +238,18 @@ impl RemoteFiles {
     }
 
     fn glob(&self, pattern: &str, rel: &str) -> Result<String> {
+        if self.on_windows() {
+            return self.win(|host, root| host.glob(root, pattern, rel));
+        }
         let command =
             crate::remote::files::remote_glob_command(&self.project.remote_path, pattern, rel)?;
         self.exec_at("/", &command)
     }
 
     fn read(&self, rel: &str) -> Result<String> {
+        if self.on_windows() {
+            return self.win(|host, root| host.read(root, rel));
+        }
         let command = crate::remote::files::remote_read_command(&self.project.remote_path, rel)?;
         self.exec(&command)
     }
@@ -236,6 +257,9 @@ impl RemoteFiles {
     fn write(&self, rel: &str, contents: &str) -> Result<()> {
         if contents.len() > 2_000_000 {
             return Err(Error::Other("write is larger than 2000000 bytes".into()));
+        }
+        if self.on_windows() {
+            return self.win(|host, root| host.write(root, rel, contents));
         }
         let script = crate::remote::files::remote_write_script(&self.project.remote_path, rel)?;
         // File bytes stay base64 inside single quotes. They are not interpolated into the shell.
@@ -248,6 +272,14 @@ impl RemoteFiles {
             return Err(Error::Other("old_string is empty".into()));
         }
         let current = self.read(rel)?;
+        // Windows files often end lines with CRLF, which a model writes as LF.
+        let crlf;
+        let (old, new) = if self.on_windows() && old.contains('\n') && !old.contains('\r') && current.contains("\r\n") {
+            crlf = (old.replace('\n', "\r\n"), new.replace("\r\n", "\n").replace('\n', "\r\n"));
+            (crlf.0.as_str(), crlf.1.as_str())
+        } else {
+            (old, new)
+        };
         let matches = current.matches(old).count();
         if matches == 0 {
             return Err(Error::Other("old_string was not found".into()));
@@ -261,9 +293,13 @@ impl RemoteFiles {
     }
 
     fn tree_snapshot(&self) -> Result<TreeSnapshot> {
-        let command = crate::remote::files::remote_tree_command(&self.project.remote_path)?;
-        let text = self.exec_at("/", &command)?;
-        let rows = crate::remote::files::parse_remote_tree(&text);
+        let rows = if self.on_windows() {
+            self.win(|host, root| host.tree(root))?
+        } else {
+            let command = crate::remote::files::remote_tree_command(&self.project.remote_path)?;
+            let text = self.exec_at("/", &command)?;
+            crate::remote::files::parse_remote_tree(&text)
+        };
         let mut hasher = sha2::Sha256::new();
         let mut dirs = Vec::new();
         for (path, dir) in &rows {
@@ -287,6 +323,9 @@ impl RemoteFiles {
     }
 
     fn rename(&self, rel: &str, name: &str) -> Result<String> {
+        if self.on_windows() {
+            return self.win(|host, root| host.rename(root, rel, name));
+        }
         let (command, dest) =
             crate::remote::files::remote_rename_command(&self.project.remote_path, rel, name)?;
         if !command.is_empty() {
@@ -296,6 +335,9 @@ impl RemoteFiles {
     }
 
     fn move_path(&self, from: &str, to: &str) -> Result<String> {
+        if self.on_windows() {
+            return self.win(|host, root| host.move_path(root, from, to));
+        }
         let (command, dest) =
             crate::remote::files::remote_move_command(&self.project.remote_path, from, to)?;
         if !command.is_empty() {
@@ -305,12 +347,18 @@ impl RemoteFiles {
     }
 
     fn delete(&self, rels: &[String]) -> Result<()> {
+        if self.on_windows() {
+            return self.win(|host, root| host.delete(root, rels));
+        }
         let command = crate::remote::files::remote_delete_command(&self.project.remote_path, rels)?;
         self.exec(&command)?;
         Ok(())
     }
 
     fn create_dir(&self, parent: &str, name: &str) -> Result<String> {
+        if self.on_windows() {
+            return self.win(|host, root| host.mkdir(root, parent, name));
+        }
         let (command, rel) =
             crate::remote::files::remote_mkdir_command(&self.project.remote_path, parent, name)?;
         self.exec(&command)?;
@@ -318,10 +366,15 @@ impl RemoteFiles {
     }
 
     fn list(&self, rel: &str) -> Result<Vec<DevEntry>> {
-        let command = crate::remote::files::remote_list_command(&self.project.remote_path, rel)?;
-        // The command already names the remote folder. Don't cd into it first: a missing folder would fail the cd.
-        let text = self.exec_at("/", &command)?;
-        Ok(crate::remote::files::parse_remote_list(&text, rel)
+        let rows = if self.on_windows() {
+            self.win(|host, root| host.list(root, rel))?
+        } else {
+            let command = crate::remote::files::remote_list_command(&self.project.remote_path, rel)?;
+            // The command already names the remote folder. Don't cd into it first: a missing folder would fail the cd.
+            let text = self.exec_at("/", &command)?;
+            crate::remote::files::parse_remote_list(&text, rel)
+        };
+        Ok(rows
             .into_iter()
             .map(|(path, dir)| {
                 let name = std::path::Path::new(&path)

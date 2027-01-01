@@ -419,10 +419,14 @@ fn spawn_remote_pty(
     let host = crate::remote::config::validate_host(&machine.host)?;
     let (ssh_user, ssh_host) = crate::remote::config::ssh_login(&user, &host);
     let known = crate::remote::ssh::ensure_openssh_known_hosts(&state.data_dir)?;
-    let remote = format!(
-        "mkdir -p {dir} && cd {dir} && exec ${{SHELL:-/bin/bash}} -l",
-        dir = crate::remote::ssh::shell_single_quote(&project.remote_path)
-    );
+    let remote = if crate::remote::config::is_windows_path(&project.remote_path) {
+        crate::remote::winproj::terminal_command(&project.remote_path)?
+    } else {
+        format!(
+            "mkdir -p {dir} && cd {dir} && exec ${{SHELL:-/bin/bash}} -l",
+            dir = crate::remote::ssh::shell_single_quote(&project.remote_path)
+        )
+    };
     let mut cmd = CommandBuilder::new("ssh");
     cmd.arg("-tt");
     cmd.arg("-p");

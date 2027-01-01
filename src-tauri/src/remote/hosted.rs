@@ -624,19 +624,28 @@ pub(crate) async fn wake_live(
         }
     }
     crate::state::run_blocking(move || {
-        // `--serve` exits immediately when the socket is already taken, so this is safe to repeat.
-        let _ = pool.exec(
-            &machine,
-            secret.as_deref(),
-            &crate::remote::ssh::ExecRequest {
-                cwd: "/".into(),
-                command: "$HOME/.twanagent/bin/twanagent-server --serve --data \"$HOME/.twanagent\" >/dev/null 2>&1 &".into(),
-                timeout_secs: 8,
-            },
-        );
+        start_resident(&pool, &machine, secret.as_deref());
         Ok(())
     })
     .await
+}
+
+/// `--serve` exits immediately when the socket is already taken, so this is safe to repeat.
+pub(crate) fn start_resident(
+    pool: &crate::remote::ssh::Pool,
+    machine: &crate::remote::config::Machine,
+    secret: Option<&str>,
+) {
+    if let Ok(session) = pool.session(machine, secret) {
+        let _ = crate::remote::windows::script_or_ctl(
+            session.as_ref(),
+            "$HOME/.twanagent/bin/twanagent-server --serve --data \"$HOME/.twanagent\" >/dev/null 2>&1 &",
+            8,
+            "start",
+            serde_json::json!({}),
+            crate::remote::windows::START_TIMEOUT,
+        );
+    }
 }
 
 fn tunnel_alive(tunnel: &LiveTunnel) -> bool {
@@ -688,15 +697,16 @@ sleep 0.2; \
 \"$HOME/.twanagent/bin/twanagent-server\" --serve --data \"$HOME/.twanagent\" >/dev/null 2>&1 &",
         port = twanagent_service::LIVE_PORT,
     );
-    let _ = pool.exec(
-        machine,
-        secret,
-        &crate::remote::ssh::ExecRequest {
-            cwd: "/".into(),
-            command,
-            timeout_secs: 8,
-        },
-    );
+    if let Ok(session) = pool.session(machine, secret) {
+        let _ = crate::remote::windows::script_or_ctl(
+            session.as_ref(),
+            &command,
+            8,
+            "restart",
+            serde_json::json!({}),
+            crate::remote::windows::START_TIMEOUT,
+        );
+    }
     Ok(())
 }
 
@@ -1227,14 +1237,12 @@ pub async fn hosted_call(
     let data_dir = state.data_dir.clone();
     let remember_workspace = workspace.clone();
     crate::state::run_blocking(move || {
-        let result = pool.exec(
-            &machine,
-            secret.as_deref(),
-            &crate::remote::ssh::ExecRequest {
-                cwd: "/".into(),
-                command,
-                timeout_secs: 60,
-            },
+        let session = pool.session(&machine, secret.as_deref())?;
+        let result = crate::remote::platform::either(
+            session.as_ref(),
+            || session.exec_channel(&crate::remote::platform::raw(&command, 60)),
+            |made| made.timed_out || crate::remote::platform::succeeded(made) || made.stdout_bytes.len() >= 4,
+            |found| crate::remote::windows::call(session.as_ref(), found, &bytes, 60),
         )?;
         if result.timed_out {
             return Err(Error::Other(format!("timed out talking to {host}")));

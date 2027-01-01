@@ -484,6 +484,11 @@ export function updateServerCli(id: string, provider: string): Promise<ServerCli
 }
 
 /** `keep` leaves keys of the other providers on the server. */
+/** Whether a Windows server holds a GitHub token. Pass one to save it, or "" to remove it. */
+export function serverGithubToken(id: string, token?: string): Promise<boolean> {
+  return invoke("server_github_token", { id, token: token ?? null });
+}
+
 export function copyServerProviderKeys(id: string, providers: string[], keep = false): Promise<ServerProviderKeys> {
   return invoke("copy_server_provider_keys", { id, providers, keep });
 }
@@ -514,11 +519,11 @@ export function serverProjects(id: string): Promise<ServerProject[]> {
   return invoke("server_projects", { id });
 }
 
-export function serverGit(id: string): Promise<{ installed: boolean }> {
+export function serverGit(id: string): Promise<{ installed: boolean; windows?: boolean }> {
   return invoke("server_git", { id });
 }
 
-export function installServerGit(id: string): Promise<{ installed: boolean }> {
+export function installServerGit(id: string): Promise<{ installed: boolean; windows?: boolean }> {
   return invoke("install_server_git", { id });
 }
 

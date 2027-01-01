@@ -433,6 +433,11 @@ pub trait SshSession: Send + Sync {
         let _ = (stdin, on_sent);
         self.exec_channel(request)
     }
+
+    /// What this connection knows about the remote system. `None` is always a Unix host.
+    fn host_cache(&self) -> Option<&super::platform::HostCache> {
+        None
+    }
 }
 
 pub trait SshConnector: Send + Sync {
@@ -544,6 +549,9 @@ pub fn remote_shell_command(cwd: &str, command: &str) -> Result<String> {
         return Ok(command.to_string());
     }
     let cwd = super::config::validate_remote_path(cwd)?;
+    if super::config::is_windows_path(&cwd) {
+        return Err(Error::Other("this action is not available for a project on Windows".into()));
+    }
     let command = command.trim();
     if command.is_empty() {
         return Err(Error::Other("command is empty".into()));

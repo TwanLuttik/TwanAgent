@@ -5,14 +5,23 @@ use super::config::validate_remote_path;
 use super::ssh::shell_single_quote;
 use crate::error::{Error, Result};
 
+/// These scripts are POSIX. A Windows folder goes through `winproj`.
+fn posix_path(raw: &str) -> Result<String> {
+    let remote = validate_remote_path(raw)?;
+    if super::config::is_windows_path(&remote) {
+        return Err(Error::Other("a Windows path needs a Windows machine".into()));
+    }
+    Ok(remote)
+}
+
 pub fn mkdir_remote_command(remote_path: &str) -> Result<String> {
-    let remote = validate_remote_path(remote_path)?;
+    let remote = posix_path(remote_path)?;
     Ok(format!("mkdir -p {}", shell_single_quote(&remote)))
 }
 
 /// `git clone` into an absolute folder. The URL is already checked by the caller.
 pub fn clone_remote_command(remote_path: &str, url: &str) -> Result<String> {
-    let remote = validate_remote_path(remote_path)?;
+    let remote = posix_path(remote_path)?;
     let url = url.trim();
     if url.is_empty()
         || url.contains('\'')

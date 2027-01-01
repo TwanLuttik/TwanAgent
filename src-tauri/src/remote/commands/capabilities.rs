@@ -1,6 +1,8 @@
 use tauri::State;
 
 use super::super::config::{self, Machine};
+use super::super::platform;
+use super::super::winproj::Host as WinHost;
 use super::ServerWork;
 use crate::error::{Error, Result};
 use crate::state::AppState;
@@ -74,7 +76,9 @@ pub async fn server_capabilities(
 
 fn read_capabilities(work: &ServerWork, machine: &Machine) -> Result<super::RemoteCapabilities> {
     let script = capabilities_command();
-    let stdout = super::require_exec(work, machine, &script, 30)?;
+    let stdout = super::either_exec(work, machine, &script, 30, |session, host| {
+        WinHost::new(session, host).capabilities()
+    })?;
     let parsed: serde_json::Value =
         serde_json::from_str(stdout.trim()).map_err(|err| Error::Other(err.to_string()))?;
     let mcp = parsed
@@ -139,7 +143,10 @@ pub async fn write_workspace_grok_config(
     let work = super::server_work(&state);
     crate::state::run_blocking(move || {
         let script = grok_config_copy_command(&contents)?;
-        let _ = super::require_exec(&work, &machine, &script, 60)?;
+        let _ = super::either_exec(&work, &machine, &script, 60, |session, host| {
+            WinHost::new(session, host).write_capabilities(serde_json::json!({"mcp": {".grok/config.toml": contents}}))?;
+            Ok(String::new())
+        })?;
         Ok(())
     })
     .await
@@ -165,8 +172,16 @@ pub async fn sync_server_capabilities(
         let conn = super::work_db(&work)?;
         let server = super::servers::agent_server_by_id(&conn, &id)?;
         let machine = super::machine_for_server(&work, &server)?;
-        let script = capability_copy_script(&bundle)?;
-        let _ = super::require_exec(&work, &machine, &script, 60)?;
+        let session = super::session_on(&work, &machine)?;
+        platform::either(
+            session.as_ref(),
+            || super::require_exec(&work, &machine, &capability_copy_script(&bundle)?, 60),
+            |_| true,
+            |host| {
+                WinHost::new(session.as_ref(), host).write_capabilities(windows_bundle(bundle.clone()))?;
+                Ok(String::new())
+            },
+        )?;
         read_capabilities(&work, &machine)
     })
     .await
@@ -392,6 +407,70 @@ fn clear_mcp_servers_json(text: &str) -> Option<String> {
     serde_json::to_string(&value).ok()
 }
 
+/// A path or program that only exists on a Unix machine.
+fn unix_only(value: &str) -> bool {
+    let value = value.trim();
+    value.starts_with('/') || value.starts_with("~/") || matches!(value, "sh" | "bash" | "zsh" | "osascript")
+}
+
+fn unix_only_line(line: &str) -> bool {
+    let Some((key, value)) = line.split_once('=') else { return false };
+    matches!(key.trim(), "command" | "args")
+        && value.split(['"', '\'']).skip(1).step_by(2).any(unix_only)
+}
+
+fn mcp_table(line: &str) -> Option<&str> {
+    let inner = line.trim().strip_prefix("[mcp_servers.")?.strip_suffix(']')?;
+    Some(inner.strip_suffix(".env").or_else(|| inner.strip_suffix(".headers")).unwrap_or(inner))
+}
+
+/// Leave out MCP servers that start a program by a Unix path. They cannot run on Windows.
+fn windows_grok_config(text: &str) -> String {
+    let mut dropped = std::collections::HashSet::new();
+    let mut table = None;
+    for line in text.lines() {
+        if line.trim_start().starts_with('[') && line.trim_end().ends_with(']') && !line.contains('=') {
+            table = mcp_table(line).filter(|_| !line.trim().ends_with(".env]") && !line.trim().ends_with(".headers]"));
+        } else if let Some(name) = table.filter(|_| unix_only_line(line)) {
+            dropped.insert(name);
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut skip = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') && line.trim_end().ends_with(']') && !line.contains('=') {
+            skip = mcp_table(line).is_some_and(|name| dropped.contains(name));
+        }
+        if !skip {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn windows_json_config(text: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else { return text.into() };
+    for key in ["mcpServers", "servers"] {
+        if let Some(map) = value.get_mut(key).and_then(|map| map.as_object_mut()) {
+            map.retain(|_, server| {
+                let args = server["args"].as_array().into_iter().flatten();
+                !std::iter::once(&server["command"]).chain(args).filter_map(|v| v.as_str()).any(unix_only)
+            });
+        }
+    }
+    value.to_string()
+}
+
+fn windows_bundle(mut bundle: serde_json::Value) -> serde_json::Value {
+    if let Some(map) = bundle.get_mut("mcp").and_then(|map| map.as_object_mut()) {
+        for (rel, body) in map.iter_mut() {
+            let text = body.as_str().unwrap_or("");
+            *body = if rel.ends_with(".toml") { windows_grok_config(text) } else { windows_json_config(text) }.into();
+        }
+    }
+    bundle
+}
+
 /// One home file for a dock toggle. No credentials and no skills, so OAuth stays where it is.
 fn grok_config_copy_command(contents: &str) -> Result<String> {
     let bundle = serde_json::json!({
@@ -403,6 +482,18 @@ fn grok_config_copy_command(contents: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{clear_mcp_servers_json, grok_config_copy_command};
+
+    #[test]
+    fn windows_sync_leaves_out_unix_only_servers() {
+        let text = "disabled_mcp_servers = [\n  \"x\",\n]\n\n[mcp_servers.a]\ncommand = \"/opt/bin/a\"\n\n[mcp_servers.a.env]\nK = \"v\"\n\n[mcp_servers.b]\ncommand = \"npx\"\nargs = [\"-y\", \"pkg\"]\n\n[mcp_servers.c]\ncommand = \"node\"\nargs = [\"/Users/dev/c.js\"]\n\n[cli]\nauto_update = true\n";
+        let kept = super::windows_grok_config(text);
+        assert!(!kept.contains("mcp_servers.a") && !kept.contains("mcp_servers.c") && !kept.contains("K ="));
+        assert!(kept.contains("mcp_servers.b") && kept.contains("[cli]") && kept.contains("\"x\""));
+        let json = super::windows_json_config(r#"{"mcpServers":{"a":{"command":"/bin/a"},"b":{"url":"https://example.com"}}}"#);
+        assert!(!json.contains("/bin/a") && json.contains("example.com"));
+        let creds = serde_json::json!({"credentials": "{}"});
+        assert_eq!(super::windows_bundle(creds.clone()), creds);
+    }
 
     #[test]
     fn grok_config_toggle_writes_only_that_file_and_leaves_oauth() {
