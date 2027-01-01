@@ -119,7 +119,16 @@ pub fn binary_version(bytes: &[u8]) -> String {
     String::new()
 }
 
-/// Pick the server binary that matches `uname`. On Linux only arm64 is supported.
+/// The server build a Linux machine with this `uname -m` runs.
+pub fn linux_triple(arch: &str) -> Option<&'static str> {
+    match arch.trim() {
+        "aarch64" | "arm64" => Some("aarch64-unknown-linux-gnu"),
+        "x86_64" | "amd64" => Some("x86_64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+/// Pick the server binary that matches `uname`. On Linux arm64 and x86_64 are supported.
 pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
     let os = os.trim().to_ascii_lowercase();
     let arch = arch.trim();
@@ -173,12 +182,11 @@ pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
         ));
     }
     if os.contains("linux") {
-        if !matches!(arch, "aarch64" | "arm64") {
+        let Some(triple) = linux_triple(arch) else {
             return Err(Error::Other(format!(
-                "this machine is Linux {arch}. Install supports arm64 on Linux."
+                "this machine is Linux {arch}. Install supports arm64 and x86_64 on Linux."
             )));
-        }
-        let triple = "aarch64-unknown-linux-gnu";
+        };
         // Cargo only honours `target-dir` from the workspace root. A build that missed that
         // config wrote the binary under the service crate instead, so check both.
         let found = newest_binary(&[
@@ -194,7 +202,7 @@ pub fn binary_for_target(arch: &str, os: &str) -> Result<std::path::PathBuf> {
         });
     }
     Err(Error::Other(format!(
-        "this machine is {os} {arch}. Install supports macOS, Windows, and Linux arm64."
+        "this machine is {os} {arch}. Install supports macOS, Windows, and Linux."
     )))
 }
 
@@ -1008,22 +1016,27 @@ mod tests {
     }
 
     #[test]
-    fn linux_arm_does_not_ask_for_the_mac_binary() {
-        for arch in ["aarch64", "arm64"] {
+    fn linux_does_not_ask_for_the_mac_binary() {
+        for (arch, triple) in [
+            ("aarch64", "aarch64-unknown-linux-gnu"),
+            ("arm64", "aarch64-unknown-linux-gnu"),
+            ("x86_64", "x86_64-unknown-linux-gnu"),
+            ("amd64", "x86_64-unknown-linux-gnu"),
+        ] {
             let seen = match binary_for_target(arch, "Linux") {
                 Ok(path) => path.display().to_string(),
                 Err(err) => err.to_string(),
             };
-            assert!(seen.contains("aarch64-unknown-linux-gnu"), "{seen}");
+            assert!(seen.contains(triple), "{seen}");
         }
-        let err = binary_for_target("x86_64", "Linux")
+        let err = binary_for_target("armv7l", "Linux")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("arm64 on Linux"));
+        assert!(err.contains("arm64 and x86_64 on Linux"));
         let other = binary_for_target("aarch64", "FreeBSD")
             .unwrap_err()
             .to_string();
-        assert!(other.contains("macOS, Windows, and Linux arm64"));
+        assert!(other.contains("macOS, Windows, and Linux."));
     }
 
     #[test]

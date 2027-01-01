@@ -12,6 +12,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 targets="mac-arm64:aarch64-apple-darwin
 mac-x64:x86_64-apple-darwin
 linux-arm64:aarch64-unknown-linux-gnu
+linux-x64:x86_64-unknown-linux-gnu
 windows-arm64:aarch64-pc-windows-msvc
 windows-x64:x86_64-pc-windows-msvc"
 
@@ -25,6 +26,7 @@ Targets:
   mac-arm64      aarch64-apple-darwin
   mac-x64        x86_64-apple-darwin
   linux-arm64    aarch64-unknown-linux-gnu
+  linux-x64      x86_64-unknown-linux-gnu
   windows-arm64  aarch64-pc-windows-msvc
   windows-x64    x86_64-pc-windows-msvc
 
@@ -235,7 +237,10 @@ target_of() {
       esac
       ;;
     7f454c46)
-      [ "$(hex_at "$1" 18 2)" != b700 ] || echo aarch64-unknown-linux-gnu
+      case "$(hex_at "$1" 18 2)" in
+        b700) echo aarch64-unknown-linux-gnu ;;
+        3e00) echo x86_64-unknown-linux-gnu ;;
+      esac
       ;;
     4d5a*)
       pe=$(od -An -tu4 -j 60 -N 4 "$1" | tr -d ' \n')

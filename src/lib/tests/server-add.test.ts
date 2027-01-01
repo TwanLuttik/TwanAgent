@@ -115,6 +115,9 @@ describe("checking before trusting", () => {
 
   it("says what can be installed on an empty machine", () => {
     assert.match(previewView({ ...base, presence: "missing" }).text, /1\.3\.0 can be installed/);
+    const linux = previewView({ ...base, presence: "missing", os: "Linux", arch: "x86_64" });
+    assert.notEqual(linux.tone, "warn");
+    assert.match(linux.text, /Linux · x86_64.*1\.3\.0 can be installed/);
     const blocked = previewView({ ...base, presence: "missing", installable: "", install_blocker: "not supported" });
     assert.deepEqual([blocked.tone, blocked.text], ["warn", "Not supported"]);
   });

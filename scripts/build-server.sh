@@ -4,6 +4,7 @@
 #
 #   scripts/build-server.sh            this machine, release
 #   scripts/build-server.sh linux      Linux arm64
+#   scripts/build-server.sh linux-x64  Linux x86_64
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -19,14 +20,15 @@ target_dir=src-tauri/target
 kind=${1:-host}
 
 usage() {
-  echo "usage: scripts/build-server.sh [host|linux]" >&2
+  echo "usage: scripts/build-server.sh [host|linux|linux-x64]" >&2
   exit 2
 }
 
 if [ "$kind" = "-h" ] || [ "$kind" = "--help" ]; then
-  echo "usage: scripts/build-server.sh [host|linux]"
+  echo "usage: scripts/build-server.sh [host|linux|linux-x64]"
   echo "  host       this machine, release (default)"
   echo "  linux      Linux arm64"
+  echo "  linux-x64  Linux x86_64"
   exit 0
 fi
 
@@ -62,7 +64,8 @@ build_host() {
 }
 
 build_linux() {
-  triple=aarch64-unknown-linux-gnu
+  triple=$1
+  label=$2
   if ! command -v cargo-zigbuild >/dev/null 2>&1; then
     echo "Linux builds need cargo-zigbuild and Zig." >&2
     echo "  brew install zig && cargo install cargo-zigbuild" >&2
@@ -76,11 +79,12 @@ build_linux() {
   echo ""
   echo "Built $bin"
   echo "twanagent-server $TWANAGENT_SERVER_VERSION"
-  echo "The app copies this file when you install or update a Linux arm64 server."
+  echo "The app copies this file when you install or update a Linux $label server."
 }
 
 case "$kind" in
   host | mac | macos | darwin) build_host ;;
-  linux | linux-arm | linux-arm64 | aarch64-unknown-linux-gnu) build_linux ;;
+  linux | linux-arm | linux-arm64 | aarch64-unknown-linux-gnu) build_linux aarch64-unknown-linux-gnu arm64 ;;
+  linux-x64 | linux-x86_64 | linux-amd64 | x86_64-unknown-linux-gnu) build_linux x86_64-unknown-linux-gnu x86_64 ;;
   *) usage ;;
 esac

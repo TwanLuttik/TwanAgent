@@ -113,7 +113,7 @@ function ServerDoc() {
   return (
     <Page
       title="Server"
-      text="The program on a server is separate from this app. Install and Update in Servers download it from GitHub. To try your own changes, build one here."
+      text="The program on a server is separate from this app. Install and Update in Servers download it from GitHub. It runs on macOS, Windows, and Linux on arm64 or x86_64. To try your own changes, build one here."
     >
       <Group title="Build a version" text="Open Terminal in the TwanAgent folder and run the command that matches the machine.">
         <Command
@@ -122,9 +122,14 @@ function ServerDoc() {
           command="scripts/build-server.sh"
         />
         <Command
-          label="Linux"
+          label="Linux arm64"
           text="Use this when the server is Linux on arm64, such as an OrbStack machine."
           command="scripts/build-server.sh linux"
+        />
+        <Command
+          label="Linux x86_64"
+          text="Use this when the server is Linux on an Intel or AMD processor."
+          command="scripts/build-server.sh linux-x64"
         />
         <p className="m-0 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">
           The first Linux build may ask you to install a helper. Run the command Terminal prints, then try again.

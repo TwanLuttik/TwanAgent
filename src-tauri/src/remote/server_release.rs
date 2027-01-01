@@ -17,9 +17,10 @@ use crate::update::{self, version_core, version_is_newer};
 const MAC_ARM: &str = "aarch64-apple-darwin";
 const MAC_X64: &str = "x86_64-apple-darwin";
 const LINUX_ARM: &str = "aarch64-unknown-linux-gnu";
+const LINUX_X64: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS_ARM: &str = "aarch64-pc-windows-msvc";
 const WINDOWS_X64: &str = "x86_64-pc-windows-msvc";
-const TARGETS: [&str; 5] = [MAC_ARM, MAC_X64, LINUX_ARM, WINDOWS_ARM, WINDOWS_X64];
+const TARGETS: [&str; 6] = [MAC_ARM, MAC_X64, LINUX_ARM, LINUX_X64, WINDOWS_ARM, WINDOWS_X64];
 
 /// The version check on the machine calls anything smaller broken.
 const MIN_BYTES: u64 = 5_000_000;
@@ -47,8 +48,12 @@ fn targets_for(arch: &str, os: &str) -> Result<&'static [&'static str]> {
         // Windows 11 on arm64 also runs the x64 build.
         return Ok(if arm { &[WINDOWS_ARM, WINDOWS_X64] } else { &[WINDOWS_X64] });
     }
-    if system.contains("linux") && matches!(arch.trim(), "aarch64" | "arm64") {
-        return Ok(&[LINUX_ARM]);
+    if system.contains("linux") {
+        match agent_server::linux_triple(arch) {
+            Some(LINUX_ARM) => return Ok(&[LINUX_ARM]),
+            Some(LINUX_X64) => return Ok(&[LINUX_X64]),
+            _ => {}
+        }
     }
     // The local lookup already words why this machine is not supported.
     Err(agent_server::binary_for_target(arch, os)
@@ -57,7 +62,7 @@ fn targets_for(arch: &str, os: &str) -> Result<&'static [&'static str]> {
 }
 
 pub fn is_linux(arch: &str, os: &str) -> bool {
-    targets_for(arch, os).is_ok_and(|targets| targets[0] == LINUX_ARM)
+    targets_for(arch, os).is_ok_and(|targets| matches!(targets[0], LINUX_ARM | LINUX_X64))
 }
 
 fn asset_suffix(target: &str) -> String {
@@ -84,7 +89,11 @@ fn header_target(bytes: &[u8]) -> Option<&'static str> {
             [0x07, 0, 0, 0x01] => Some(MAC_X64),
             _ => None,
         },
-        [0x7f, b'E', b'L', b'F'] => (bytes.get(18..20)? == [0xb7, 0]).then_some(LINUX_ARM),
+        [0x7f, b'E', b'L', b'F'] => match bytes.get(18..20)? {
+            [0xb7, 0] => Some(LINUX_ARM),
+            [0x3e, 0] => Some(LINUX_X64),
+            _ => None,
+        },
         [b'M', b'Z', ..] => {
             let at = u32::from_le_bytes(bytes.get(60..64)?.try_into().ok()?) as usize;
             if bytes.get(at..at.checked_add(4)?)? != b"PE\0\0" {
@@ -492,9 +501,47 @@ mod tests {
         assert_eq!(targets_for("x86_64", "Darwin").unwrap(), [MAC_X64]);
         assert_eq!(targets_for("aarch64", "MINGW64_NT-10.0").unwrap(), [WINDOWS_ARM, WINDOWS_X64]);
         assert_eq!(targets_for("x86_64", "MSYS_NT-10.0").unwrap(), [WINDOWS_X64]);
-        assert!(targets_for("x86_64", "Linux").unwrap_err().to_string().contains("arm64 on Linux"));
+        assert_eq!(targets_for("arm64", "Linux").unwrap(), [LINUX_ARM]);
+        assert_eq!(targets_for("x86_64", "Linux").unwrap(), [LINUX_X64]);
+        assert_eq!(targets_for("amd64", "Linux").unwrap(), [LINUX_X64]);
+        assert!(targets_for("armv7l", "Linux").unwrap_err().to_string().contains("arm64 and x86_64 on Linux"));
         assert!(targets_for("aarch64", "FreeBSD").is_err());
         assert!(is_linux("aarch64", "Linux") && !is_linux("arm64", "Darwin"));
+        assert!(is_linux("x86_64", "Linux") && is_linux("amd64", "Linux"));
+        assert!(!is_linux("x86_64", "Darwin") && !is_linux("x86_64", "Windows"));
+    }
+
+    #[test]
+    fn linux_x64_gets_only_its_own_build() {
+        assert_eq!(asset_name("1.0.0-beta.3", LINUX_X64), "twanagent-server-1.0.0-beta.3-x86_64-unknown-linux-gnu");
+        let targets = targets_for("x86_64", "Linux").unwrap();
+        let before = release("v1.0.0-beta.10", vec![row("1.0.0-beta.3", LINUX_ARM), row("1.0.0-beta.3", MAC_X64)]);
+        let assets = parse_assets(&json!([before.clone()]).to_string()).unwrap();
+        assert!(pick(&assets, targets, "1.0.0-beta.3", "").is_none());
+
+        // The first x64 build can carry the same server version as earlier releases.
+        let after = release("v1.0.0-beta.11", vec![row("1.0.0-beta.3", LINUX_ARM), row("1.0.0-beta.3", LINUX_X64)]);
+        let assets = parse_assets(&json!([after, before]).to_string()).unwrap();
+        let mut asset = pick(&assets, targets, "1.0.0-beta.3", "").unwrap().clone();
+        assert_eq!((asset.target, asset.tag.as_str()), (LINUX_X64, "v1.0.0-beta.11"));
+
+        let arm = fake("1.0.0-beta.3");
+        asset.bytes = arm.len() as u64;
+        asset.sha256 = hex::encode(Sha256::digest(&arm));
+        assert!(verify(&asset, &arm).is_err());
+        let mut x64 = arm;
+        x64[18] = 0x3e;
+        asset.sha256 = hex::encode(Sha256::digest(&x64));
+        verify(&asset, &x64).unwrap();
+        assert!(verify(&Asset { target: LINUX_ARM, ..asset.clone() }, &x64).is_err());
+        assert!(verify(&Asset { version: "1.0.0-beta.4".into(), ..asset.clone() }, &x64).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(asset_name("1.0.0-beta.2", LINUX_ARM)), b"other").unwrap();
+        fs::write(dir.path().join(asset_name("1.0.0-beta.2", LINUX_X64)), b"old").unwrap();
+        keep(dir.path(), &asset, &x64).unwrap();
+        assert!(dir.path().join(asset_name("1.0.0-beta.2", LINUX_ARM)).is_file());
+        assert!(!dir.path().join(asset_name("1.0.0-beta.2", LINUX_X64)).exists());
     }
 
     #[test]
@@ -556,6 +603,14 @@ mod tests {
     fn headers_name_their_target() {
         assert_eq!(header_target(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1]), Some(MAC_ARM));
         assert_eq!(header_target(&[0xcf, 0xfa, 0xed, 0xfe, 0x07, 0, 0, 1]), Some(MAC_X64));
+        let mut elf = vec![0u8; 20];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        assert_eq!(header_target(&elf), None);
+        elf[18] = 0xb7;
+        assert_eq!(header_target(&elf), Some(LINUX_ARM));
+        elf[18] = 0x3e;
+        assert_eq!(header_target(&elf), Some(LINUX_X64));
+        assert_eq!(header_target(&elf[..19]), None);
         let mut pe = vec![0u8; 80];
         pe[..2].copy_from_slice(b"MZ");
         pe[60] = 64;
@@ -570,6 +625,7 @@ mod tests {
     #[test]
     fn only_windows_builds_need_ctl() {
         assert!(speaks_for(b"old", LINUX_ARM));
+        assert!(speaks_for(b"old", LINUX_X64));
         assert!(!speaks_for(b"old", WINDOWS_X64));
         assert!(speaks_for(twanagent_service::ctl::wire::CTL_MARK.as_bytes(), WINDOWS_ARM));
     }
