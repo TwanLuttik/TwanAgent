@@ -68,17 +68,115 @@ pub(crate) fn author(row: &Value) -> &str {
     }
 }
 
+/// The post that marks a member's start. The chat and analytics read it; the
+/// model learns the same from the tool result and its status note.
+pub(crate) fn is_start(body: &str) -> bool {
+    let body = body.trim();
+    body.eq_ignore_ascii_case("working.") || body.eq_ignore_ascii_case("working")
+}
+
 /// A report reaches the model as incoming text, so it is not mistaken for the
 /// captain's own words and never ends the prompt on an assistant turn.
 pub(crate) fn report_for_model(row: &Value) -> Option<Value> {
     let body = text(row, "content").trim();
-    if body.is_empty() {
+    if body.is_empty() || is_start(body) {
         return None;
     }
     Some(json!({
         "role": "user",
         "content": format!("{REPORT_HEAD} {}. Not a message from the user.]\n\n{body}", author(row)),
     }))
+}
+
+fn is_result(row: &Value) -> bool {
+    let body = text(row, "content").trim();
+    is_report(row) && !body.is_empty() && !crate::captain_plan::lifecycle(body)
+}
+
+/// Rows of the reports the follow-up at `at` is about, oldest first: all that
+/// came in since the turn before it began, and the latest of each member it names.
+pub(crate) fn concerned(rows: &[Value], at: usize) -> Vec<usize> {
+    let wake = &rows[at];
+    if !is_followup(wake) {
+        return Vec::new();
+    }
+    let retry = |row: &Value| is_followup(row) && text(row, "content").starts_with(crate::captain_runtime::RETRY_HEAD);
+    // A retry is about the same reports as the turn it repeats.
+    let mut end = at;
+    while retry(&rows[end]) {
+        match rows[..end].iter().rposition(|row| text(row, "role") == "user") {
+            Some(before) if is_followup(&rows[before]) => end = before,
+            _ => break,
+        }
+    }
+    let from = rows[..end].iter().rposition(|row| text(row, "role") == "user").map_or(0, |i| i + 1);
+    let mut out: Vec<usize> = (from..at).filter(|&i| is_result(&rows[i])).collect();
+    let labels = format!(", {}, ", text(wake, "author_name"));
+    let body = text(wake, "content").split_once("]\n\n").map_or(text(wake, "content"), |(_, body)| body);
+    let mut seen: Vec<&str> = Vec::new();
+    for i in (0..at).rev() {
+        if !is_result(&rows[i]) {
+            continue;
+        }
+        let name = author(&rows[i]);
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let named = labels.contains(&format!(", {name}, "))
+            || [" has finished.", " failed before finishing", " ran out of steps", " was stopped before"].iter().any(|end| {
+                let said = format!("{name}{end}");
+                body.starts_with(&said) || body.contains(&format!("\n{said}"))
+            });
+        if i < from && named {
+            out.push(i);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Reports folded away at `through` that a follow-up around the cut still
+/// needs, each group with the row it belongs in front of.
+pub(crate) fn carried(rows: &[Value], through: usize) -> Vec<(usize, Vec<Value>)> {
+    let is_turn = |row: &Value| text(row, "role") == "user";
+    let closes = |row: &Value| text(row, "role") == "assistant" && !is_report(row) && calls(row).is_empty() && !text(row, "content").trim().is_empty();
+    let mut taken: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    let mut add = |at: usize, found: Vec<usize>| {
+        let found: Vec<usize> = found.into_iter().filter(|&i| i < through && !taken.contains(&i)).collect();
+        if !found.is_empty() {
+            out.push((at, found.iter().map(|&i| rows[i].clone()).collect()));
+            taken.extend(found);
+        }
+    };
+    // The cut fell inside a follow-up's turn.
+    if let Some(at) = rows[..through].iter().rposition(is_turn).filter(|&at| is_followup(&rows[at])) {
+        if !rows[at..through].iter().any(closes) {
+            let mut found = concerned(rows, at);
+            found.extend((at..through).filter(|&i| is_result(&rows[i])));
+            add(through, found);
+        }
+    }
+    if let Some(at) = rows[through..].iter().position(is_turn).map(|i| through + i) {
+        add(at, concerned(rows, at));
+    }
+    out
+}
+
+/// Opens the id of a call the app recorded for the captain.
+pub(crate) const APP_CALL: &str = "app_";
+
+/// Such a call as the model reads it: a note, so providers never see a tool
+/// call the model didn't make.
+fn app_note(call: &Value, result: &str) -> Value {
+    let why = result.split_once('\n').map_or("", |(_, rest)| rest.trim());
+    let plan = crate::captain_plan::Plan::parse(text(call, "arguments")).map(|p| p.render()).unwrap_or_default();
+    json!({ "role": "user", "author_kind": "wake", "content": format!("[The app updated your plan. Not a message from the user.] {why}\n{plan}") })
+}
+
+pub(crate) fn by_app(row: &Value) -> bool {
+    matches!(calls(row), [call] if text(call, "id").starts_with(APP_CALL) && text(call, "name") == "set_plan")
 }
 
 fn question(call: &Value) -> Option<String> {
@@ -147,6 +245,13 @@ pub(crate) fn shape(rows: &[Value]) -> Vec<Shaped> {
     let mut out = Vec::with_capacity(rows.len());
     for (at, row) in rows.iter().enumerate() {
         if text(row, "role") == "tool" || repeated[at] {
+            continue;
+        }
+        if by_app(row) {
+            if let Some(&index) = found.get(&(at, 0)) {
+                let note = app_note(&calls(row)[0], text(&rows[index], "content"));
+                out.push(Shaped { row: note, at, answers: false });
+            }
             continue;
         }
         out.push(Shaped { row: row.clone(), at, answers: answers[at] });

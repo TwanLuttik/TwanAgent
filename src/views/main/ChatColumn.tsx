@@ -156,7 +156,7 @@ export function ChatColumn() {
         <div className="relative min-h-0 flex-1">
         <StreamBackground blank={centeredWithoutStream && !captain && !subagentParent && !pendingShell && !pendingPlan} />
         {captain ? (
-          <CornerCard link={corner}>{docks}</CornerCard>
+          <CornerCard link={corner} chat={activeId}>{docks}</CornerCard>
         ) : (
           <ConversationDocks align="end">
             <StreamBrowserDock blank={centeredWithoutStream} />

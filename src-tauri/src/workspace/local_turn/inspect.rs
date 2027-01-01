@@ -189,7 +189,11 @@ pub(crate) fn inspect_at(
     } else {
         stored_window
     };
-    let (compact_at, compact_for_price) = compact_point(&model, window);
+    let (mut compact_at, mut compact_for_price) = compact_point(&model, window);
+    let early = twanagent_service::compact::CAPTAIN_COMPACT_AT;
+    if conversation.as_ref().is_some_and(|row| row.kind == "captain") && (compact_at == 0 || compact_at > early) {
+        (compact_at, compact_for_price) = (early, false);
+    }
     let compacted = context.first().is_some_and(is_summary);
     ContextInspect {
         parts: measure_context(&instructions, &skills, &mcp, &tools, &api),

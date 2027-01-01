@@ -191,14 +191,15 @@ const Run = memo(function Run({ run, now, grouped, mountedAt }: { run: MemberRun
 
   // Review findings wait for the user's pick, so a group opens to show them.
   const choosing = role.id === "reviewer" && run.after?.state === "open" && Boolean(summary?.cards.some(({ card }) => card.kind === "findings"));
-  const body = !grouped || (unfolded ?? (state === "waiting" || choosing || (run.fresh && feed.reportsStand)));
+  const stands = run.fresh && (feed.reportsStand || Boolean(run.stands));
+  const body = !grouped || (unfolded ?? (state === "waiting" || choosing || stands));
   const span = run.startedAt && run.endedAt ? Date.parse(run.endedAt) - Date.parse(run.startedAt) : -1;
   const activity = state === "queued" ? "Waiting for a free slot" : !live && !run.started ? "Starting" : memberActivity(live?.status ?? "", summary);
   const full = report ? (report.text.startsWith(TURN_FAILURE_PREFIX) ? report.text.slice(TURN_FAILURE_PREFIX.length) : report.text) : "";
   const bare = /^(stopped|done|failed)\.?$/i.test(full);
   const { lead, more } = useMemo(() => reportLead(full), [full]);
   const [expanded, setExpanded] = useState<boolean | null>(null);
-  const showAll = expanded ?? (grouped ? Boolean(unfolded) || (run.fresh && feed.reportsStand) : run.fresh && feed.reportsStand);
+  const showAll = expanded ?? (grouped ? Boolean(unfolded) || stands : stands);
 
   const notes: MemberNote[] = summary?.notes.length ? summary.notes : run.notes.map((text) => ({ text, from: feed.captain }));
   const unsent = on ? pending.filter((text) => !notes.some((note) => !note.from && note.text === text)) : [];

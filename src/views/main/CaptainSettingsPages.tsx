@@ -5,7 +5,7 @@ import { Symbol } from "../../components/Symbol";
 import { Button, OptionSelect, Segmented, type OptionItem } from "../../components/ui";
 import { controlTransition, focusRing } from "../../components/ui/styles";
 import { CAPTAIN_AVATAR_COLORS, captainAvatarColor, captainAvatarSwatch, captainBubbleFill, newCaptainSeed, type CaptainAvatarType } from "../../lib/captain-avatar";
-import { DEFAULT_FOLLOWUPS, type CaptainRules, type CaptainSettings, type RuleKey, type RuleValue } from "../../lib/captain-settings";
+import { DEFAULT_FOLLOWUPS, DEFAULT_MEMBERS, MOST_MEMBERS, withRoleModel, type RoleModel, type RoleModelKey, type CaptainRules, type CaptainSettings, type RuleKey, type RuleValue } from "../../lib/captain-settings";
 import { captainAvailable } from "../../lib/captain-store";
 import { cn } from "../../lib/cn";
 import { Block, Empty, Group, Page, Row, Toggle, flatAreaClass, flatFieldClass } from "../settings/SettingsChrome";
@@ -170,7 +170,7 @@ export function ModelGroup({
 }) {
   return (
     <Group title="Model">
-      <Row title="This captain" text="Used for your messages, routines, follow-ups, and its team. The composer changes the same model.">
+      <Row title="This captain" text="Used for your messages, routines, follow-ups, and its team unless you choose otherwise. The composer changes the same model.">
         <div className="w-60 max-w-full">
           <OptionSelect flat label="Model for this captain" value={model} placeholder="Loading" disabled={!model} options={options} onValueChange={onModel} />
         </div>
@@ -211,6 +211,85 @@ export function BehaviorPage({ settings, onChange }: { settings: CaptainSettings
       </Group>
       <Group title="Updates">
         <Toggle checked={!settings.muted} title="Notifications" text="Show a notice when this captain has news." onChange={(on) => onChange({ muted: !on })} />
+      </Group>
+    </Page>
+  );
+}
+
+const ROLE_ROWS: { key: RoleModelKey; title: string; text: string }[] = [
+  { key: "scout", title: "Scouts", text: "Look things up and report." },
+  { key: "builder", title: "Builders", text: "Change files and run commands." },
+  { key: "tester", title: "Testers", text: "Run tests and report failures." },
+  { key: "reviewer", title: "Reviewers", text: "Read changes for bugs." },
+  { key: "small", title: "Small tasks", text: "Work the captain marks as small and simple, in any role." },
+];
+
+export type TeamModels = {
+  /** The captain's own model. */
+  base: string;
+  options: (keep: string) => OptionItem[];
+  efforts: (model: string) => OptionItem[];
+  /** A pick with an effort and context size that model offers. */
+  choose: (model: string, effort: string) => RoleModel;
+};
+
+function RoleRow({ title, text, inherit, value, models, onChange }: { title: string; text: string; inherit: string; value: RoleModel | undefined; models: TeamModels; onChange: (next: RoleModel | null) => void }) {
+  const model = value?.model ?? "";
+  const effort = value?.effort ?? "";
+  const efforts = models.efforts(model || models.base);
+  const shown = effort && !efforts.some((row) => row.value === effort) ? [...efforts, { value: effort, label: effort }] : efforts;
+  return (
+    <Row title={title} text={text}>
+      <div className="w-44 max-w-full">
+        <OptionSelect
+          flat
+          label={`Model for ${title.toLowerCase()}`}
+          value={model}
+          options={[{ value: "", label: inherit }, ...models.options(model)]}
+          onValueChange={(next) => onChange(next ? models.choose(next, effort) : null)}
+        />
+      </div>
+      <div className="w-32 max-w-full">
+        <OptionSelect
+          flat
+          label={`Effort for ${title.toLowerCase()}`}
+          value={effort}
+          placeholder="No effort"
+          disabled={!shown.length}
+          options={model ? shown : [{ value: "", label: "Same effort" }, ...shown]}
+          onValueChange={(next) => onChange({ model, effort: next, context_window: value?.context_window ?? null })}
+        />
+      </div>
+    </Row>
+  );
+}
+
+export function TeamPage({ settings, models, onChange }: { settings: CaptainSettings; models: TeamModels; onChange: Update }) {
+  const roles = settings.role_models ?? {};
+  const set = (key: RoleModelKey) => (next: RoleModel | null) => onChange({ role_models: withRoleModel(roles, key, next) });
+  const members = settings.max_members ?? DEFAULT_MEMBERS;
+  return (
+    <Page title="Team" text="How many members work at once, and which models they use.">
+      <Group title="Size">
+        <Row title="Members at once" text="More members finish sooner but spend tokens faster. Extra members wait in line.">
+          <div className="w-32">
+            <OptionSelect
+              flat
+              label="Members at once"
+              value={String(members)}
+              options={Array.from({ length: MOST_MEMBERS }, (_, i) => ({ value: String(i + 1), label: i + 1 === DEFAULT_MEMBERS ? `${i + 1} (default)` : String(i + 1) }))}
+              onValueChange={(n) => onChange({ max_members: Number(n) === DEFAULT_MEMBERS ? null : Number(n) })}
+            />
+          </div>
+        </Row>
+      </Group>
+      <Group title="Models by role" text="If a chosen model isn't available, the member uses the captain's model.">
+        {ROLE_ROWS.map((row) => (
+          <RoleRow key={row.key} title={row.title} text={row.text} inherit={row.key === "small" ? "Same as role" : "Same as captain"} value={roles[row.key]} models={models} onChange={set(row.key)} />
+        ))}
+      </Group>
+      <Group title="Automatic follow-ups" text="By default these use the captain's model. A different model can't reuse the captain's prompt cache, so each switch rereads the whole conversation and can cost more than it saves.">
+        <RoleRow title="Follow-ups" text="Turns that start by themselves when a member finishes." inherit="Same as captain" value={roles.wake} models={models} onChange={set("wake")} />
       </Group>
     </Page>
   );

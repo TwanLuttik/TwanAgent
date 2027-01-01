@@ -1,4 +1,4 @@
-import { autoBody, isAutoAuthor } from "./captain.ts";
+import { autoBody, isAppCall, isAutoAuthor } from "./captain.ts";
 import { callResults } from "./captain-cards.ts";
 import { callFailed } from "./captain-member.ts";
 import { TURN_FAILURE_PREFIX, type ChatMessage } from "./chat-types.ts";
@@ -16,7 +16,7 @@ export type CaptainRetry = {
 export const CONTINUE_TEXT = "That failed. Please try again from where you left off.";
 
 /** Work a second copy of the same request would start twice. */
-const ONCE_ONLY = new Set(["assign", "create_child_captain", "finish_job", "message_member", "handoff", "create_routine", "run_macro", "propose_macro", "follow_up", "run_command"]);
+const ONCE_ONLY = new Set(["assign", "create_child_captain", "finish_job", "message_member", "handoff", "create_routine", "run_macro", "propose_macro", "follow_up", "run_command", "edit_file"]);
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const author = (message: ChatMessage) => text(message.author_kind);
@@ -51,6 +51,7 @@ export function captainRetry(messages: readonly ChatMessage[]): CaptainRetry | n
     const row = messages[i];
     if (row.role === "user") return null;
     if (row.role !== "assistant" || (author(row) !== "" && author(row) !== "captain")) continue;
+    if (isAppCall(row)) continue;
     if (row.tool_calls?.length) return null;
     if (!text(row.content)) continue;
     if (!failed(row)) return null;

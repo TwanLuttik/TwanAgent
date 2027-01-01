@@ -136,6 +136,11 @@ pub(super) fn run(
         }
         _ => None,
     };
+    let own_model = runtime::ModelChoice { model: model.clone(), effort: request.effort.clone(), context_window: request.context_window.filter(|value| *value > 0) };
+    let route = match &captain_turn {
+        Some(lead) => lead.route(&turn, own_model.clone(), |_| true),
+        None => runtime::Fallback::new(own_model.clone(), None),
+    };
     let permission = turn.permission.clone();
     let brief = captain_turn.as_ref().map(|turn| turn.brief().to_string());
     let asker = credentials::Asker {
@@ -214,16 +219,13 @@ pub(super) fn run(
     let data_model = data_dir.to_path_buf();
     let workspace_key_model = request.workspace.clone();
     let system = request.system.clone();
-    let permission_model = permission.clone();
-    let model_call = model.clone();
-    let effort_model = request.effort.clone();
-    let window_model = request
-        .context_window
-        .filter(|value| *value > 0)
-        .unwrap_or(0);
+    // Only shapes the prompt and tool list. Calls are still checked against `permission`.
+    let permission_model = captain_turn.as_ref().map_or(permission.clone(), |turn| turn.standing_permission().to_string());
     let journey_model = request.journey_id.clone();
     let live_model = live.clone();
     let mut complete = move |messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
+        let choice = route.now();
+        let (model_call, effort_model, window_model) = (choice.model, choice.effort, choice.context_window.unwrap_or(0));
         let summary = summary_request(messages);
         let mut prompt_messages = messages.to_vec();
         if !summary {
@@ -252,6 +254,7 @@ pub(super) fn run(
             tools.extend(credentials::tool_defs(&permission_model));
             tools
         };
+        // xAI keys its prompt cache on this id, so it has to stay the conversation's.
         let stream_id = if summary {
             format!("compact:{id_model}")
         } else {
@@ -340,7 +343,7 @@ pub(super) fn run(
                 parent_id: id.to_string(),
                 model: model.clone(),
                 effort: request.effort.clone(),
-                context_window: turn.context_window.unwrap_or(0),
+                context_window: own_model.context_window.unwrap_or(0),
                 live: super::new_live(workspace, cancel.clone(), &live.service_tier, &live.provider_account),
                 caps: twanagent_service::capabilities::share(id, child_id),
             };
@@ -468,8 +471,14 @@ pub(super) fn resume_member(
 }
 
 /// The member runs after the lead's turn has already moved on.
-fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Arc<AtomicBool>) {
-    let Member { app, service, workspace_key, parent_id, model, effort, context_window, live, caps } = member;
+fn run_member(member: Member, mut child: twanagent_service::Conversation, cancel: Arc<AtomicBool>) {
+    let Member { app, service, workspace_key, parent_id, model, effort, context_window, mut live, caps } = member;
+    let base = runtime::ModelChoice { model, effort, context_window: (context_window > 0).then_some(context_window) };
+    let route = runtime::member_route(&service, &mut child, base.clone(), |_| true);
+    if route.now().model != base.model && !live.service_tier.is_empty() {
+        live = super::new_live(&service.project, cancel.clone(), "", &live.provider_account);
+    }
+    let route_extra = route.clone();
     let data_dir = service.data_dir.clone();
     let workspace = service.project.clone();
     let permission = child.permission.clone().unwrap_or_default();
@@ -491,8 +500,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
     let shells = twanagent_service::captain::runs_shell(&twanagent_service::captain::teammate_role(&child));
     let home_round = parent_id.clone();
     let (app_extra, data_extra, workspace_extra, key_extra) = (app.clone(), data_dir.clone(), workspace.clone(), workspace_key.clone());
-    let (id_extra, parent_extra, model_extra, effort_extra, permission_extra) =
-        (child.id.clone(), parent_id.clone(), model.clone(), effort.clone(), permission.clone());
+    let (id_extra, parent_extra, permission_extra) = (child.id.clone(), parent_id.clone(), permission.clone());
     let extra = Arc::new(move |call_id: &str, name: &str, arguments: &str| {
         if credentials::handles(name) {
             return Some(twanagent_service::ExtraOutput { text: credentials::call(&asker, name, arguments), images: Vec::new() });
@@ -507,6 +515,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
         };
         // Chat tools list from the captain's point of view. Images belong to the member.
         let owner = if name == "browser_screenshot" { &id_extra } else { &parent_extra };
+        let now = route_extra.now();
         let ran = drive::run_tool(
             &app_extra,
             owner,
@@ -519,9 +528,9 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
             None,
             false,
             false,
-            &model_extra,
-            &effort_extra,
-            (context_window > 0).then_some(context_window),
+            &now.model,
+            &now.effort,
+            now.context_window,
             &live,
         );
         Some(twanagent_service::ExtraOutput { text: ran.text, images: ran.images })
@@ -546,7 +555,10 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
     let round_cancel = cancel.clone();
     let ended = cancel.clone();
     let round_child = child.id.clone();
+    let route_round = route.clone();
     let complete = move |brief: &str, messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
+        let choice = route_round.now();
+        let (model, effort, context_window) = (choice.model, choice.effort, choice.context_window.unwrap_or(0));
         let summary = summary_request(messages);
         let mut prompt_messages = messages.to_vec();
         let mut tools = Vec::new();
@@ -597,6 +609,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
         },
         || {
             runtime::run_member(&service, &files, &child, cancel, Some(extra), |member, run| {
+                member.follow(&route);
                 let _ = run(&mut |messages, on_delta| complete(member.brief(), messages, on_delta));
             });
             Ok(String::new())

@@ -25,6 +25,36 @@ function only<K extends FeedItem["kind"]>(rows: ChatMessage[], kind: K) {
 }
 
 describe("captain timeline", () => {
+  it("lets the report of final work stand on its own", () => {
+    const record: ChatMessage = { role: "user", content: "[Recorded by the app. Done.]\n\nBo has finished.", author_kind: "wake" };
+    const rows = [user("go"), ...assign("a", "Bo"), say("On it."), post("a", "Bo", "Fixed it."), record, say("NO_UPDATE")];
+    assert.deepEqual(kinds(rows), ["user", "team", "captain"]);
+    assert.equal(only(rows, "team")[0].runs[0].stands, true);
+  });
+
+  it("keeps the closing reply when the app updates the plan after it", () => {
+    const plan = (status: string) => ({ title: "Ship", steps: [{ text: "Build", status, member: "Bo" }] });
+    const app: ChatMessage[] = [
+      { role: "assistant", content: "", tool_calls: [{ id: "app_1", name: "set_plan", arguments: JSON.stringify(plan("done")) }] },
+      { role: "tool", tool_call_id: "app_1", content: "Plan shown: 1 of 1 steps done.\nMarked it done." },
+    ];
+    const record: ChatMessage = { role: "user", content: "[Recorded by the app. Done.]\n\nBo has finished.", author_kind: "wake" };
+    const rows = [user("go"), ...tool("set_plan", plan("active"), "Plan shown: 0 of 1 steps done."), ...assign("a", "Bo"), post("a", "Bo", "Fixed it."), say("On it."), ...app];
+    assert.deepEqual(kinds(rows), ["user", "plan", "team", "captain"]);
+    assert.deepEqual(kinds([...rows, wake(), say("All done.")]), ["user", "plan", "team", "captain", "captain"]);
+    assert.equal(channelItems(rows).at(-1)?.kind, "captain");
+    const run = only([...rows, record, say("NO_UPDATE")], "team")[0].runs[0];
+    assert.ok(run.stands && run.fresh);
+  });
+
+  it("shows a tiny edit the captain made itself", () => {
+    const rows = [user("fix the typo"), ...tool("edit_file", { path: "src/a.ts", old_string: "a", new_string: "b" }, "Edited src/a.ts"), say("Fixed.")];
+    const [steps] = only(rows, "steps");
+    assert.equal(steps.steps.summary, "Made 1 edit");
+    assert.equal(memberWork([...steps.steps.messages, { role: "user", content: "" }]).steps.length, 1);
+    assert.match(stepsSummary(["read_file", "read_file", "grep", "grep", "edit_file"]), /^Made 1 edit/);
+  });
+
   it("folds a member's posts into one card and groups parallel members", () => {
     const rows = [user("go"), ...assign("a", "Bo"), post("a", "Bo", "Working."), ...assign("b", "Cy", "scout"), post("b", "Cy", "Working."), say("On it."), post("a", "Bo", "Needs approval: ls"), post("a", "Bo", "Approved: ls"), post("a", "Bo", "Fixed it.", "2026-01-01T10:02:00Z")];
     assert.deepEqual(kinds(rows), ["user", "team", "captain"]);

@@ -22,6 +22,10 @@ import {
   loadSidebarChatHold,
   saveSidebarChatHold,
   loadPaneCollapsed,
+  loadPaneWidth,
+  savePaneWidth,
+  PANE_DEFAULT,
+  PANE_MIN,
   loadExpandEdits,
   loadExpandToolCalls,
   loadWrapLines,
@@ -708,6 +712,25 @@ describe("permission mode", () => {
 
   it("falls back to empty when nothing is stored", () => {
     assert.equal(loadPermission(), "");
+  });
+});
+
+describe("pane width", () => {
+  beforeEach(() => {
+    mockStorage();
+  });
+
+  it("opens at the default width when none is saved", () => {
+    assert.equal(loadPaneWidth(), PANE_DEFAULT);
+    localStorage.setItem("twanagent.paneWidth", "");
+    assert.equal(loadPaneWidth(), PANE_DEFAULT);
+  });
+
+  it("keeps a saved width", () => {
+    savePaneWidth(420);
+    assert.equal(loadPaneWidth(), 420);
+    savePaneWidth(PANE_MIN);
+    assert.equal(loadPaneWidth(), PANE_MIN);
   });
 });
 

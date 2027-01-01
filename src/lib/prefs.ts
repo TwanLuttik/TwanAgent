@@ -397,7 +397,9 @@ export function clampPaneWidth(width: number): number {
 }
 
 export function loadPaneWidth(): number {
-  return clampPaneWidth(Number(localStorage.getItem(PANE_WIDTH_KEY)));
+  const raw = localStorage.getItem(PANE_WIDTH_KEY);
+  if (raw == null || raw === "") return PANE_DEFAULT;
+  return clampPaneWidth(Number(raw));
 }
 
 export function savePaneWidth(width: number): void {

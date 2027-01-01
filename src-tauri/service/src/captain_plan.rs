@@ -116,6 +116,11 @@ impl Plan {
 
 /// Every call that got a result, in order: (row, name, arguments, result).
 pub(crate) fn answered(messages: &[Value]) -> Vec<(usize, &str, &str, &str)> {
+    answered_at(messages).into_iter().map(|(from, _, name, args, result)| (from, name, args, result)).collect()
+}
+
+/// `answered` with the row of the result after the row of the call.
+fn answered_at(messages: &[Value]) -> Vec<(usize, usize, &str, &str, &str)> {
     let mut waiting: HashMap<&str, (usize, &Value)> = HashMap::new();
     let mut out = Vec::new();
     for (at, row) in messages.iter().enumerate() {
@@ -124,7 +129,7 @@ pub(crate) fn answered(messages: &[Value]) -> Vec<(usize, &str, &str, &str)> {
         }
         if text(row, "role") == "tool" {
             if let Some((from, call)) = waiting.remove(text(row, "tool_call_id")) {
-                out.push((from, text(call, "name"), text(call, "arguments"), text(row, "content")));
+                out.push((from, at, text(call, "name"), text(call, "arguments"), text(row, "content")));
             }
         }
     }
@@ -388,13 +393,15 @@ fn stood(w: &Worker) -> String {
 /// Depends only on earlier rows, so it never changes for a row.
 pub(crate) fn busy_rows(messages: &[Value], from: usize) -> HashMap<usize, String> {
     let mut out = HashMap::new();
-    let calls = answered(messages);
+    // Ordered by where each result landed: a result stored after a user row
+    // must not change that row's reminder later.
+    let calls = answered_at(messages);
     let mut next = 0;
     let mut open = String::new();
     let mut busy: Vec<&str> = Vec::new();
     for (at, row) in messages.iter().enumerate() {
-        while next < calls.len() && calls[next].0 < at {
-            let (_, name, args, result) = calls[next];
+        while next < calls.len() && calls[next].1 < at {
+            let (_, _, name, args, result) = calls[next];
             next += 1;
             if name == "set_plan" && result.starts_with("Plan shown") {
                 if let Some(plan) = Plan::parse(args) {

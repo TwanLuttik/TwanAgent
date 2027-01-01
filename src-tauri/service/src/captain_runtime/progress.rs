@@ -210,7 +210,7 @@ pub(super) fn brief(service: &ProjectService, id: &str, messages: &[Value], foll
         out.push_str(if held {
             "Mark the review step done now that its report is in. Leave the steps after it open while the user chooses which findings to fix."
         } else if followup {
-            "Before anything else, read the new report and take it at its word. Mark its step done if the report says all of it was done. If work is missing or failed, keep the step open and have it finished. Then update the plan with set_plan under the same title and start the next step that is ready. Don't start a step whose earlier work is still running, and don't assign work a member is already doing."
+            "Mark a step done only if its report says all of it was done; otherwise keep it open and have it finished. Start the next step that is ready and name it in step, or update the plan with set_plan under the same title. Don't start a step whose earlier work is still running, and don't assign work a member is already doing."
         } else {
             "If this message is about that work, carry on from where the plan stands and keep it current with set_plan under the same title. Don't assign work a member is already doing. If the user drops the work, mark its open steps skipped."
         });
@@ -245,7 +245,19 @@ pub(super) fn ended_text(service: &ProjectService, child: &str, name: &str, repo
             out.push_str("\nSee whether the report covers those steps.");
         }
     }
+    if let Some(row) = &row {
+        out.push_str(&cards_text(row, report));
+    }
     out
+}
+
+/// The cards a member showed in the run that just ended, so its report needn't repeat them.
+pub(super) fn cards_text(child: &Conversation, report: &str) -> String {
+    if plan::outcome(report) != Outcome::Done && !report.trim().starts_with(plan::CUT_SHORT) {
+        return String::new();
+    }
+    let cards = recall::cards(&child.messages);
+    if cards.is_empty() { cards } else { format!("\nWhat {}'s cards show:\n{cards}", child.title) }
 }
 
 /// Extra guidance in the header of a follow-up. Must not contain `]`.
@@ -274,7 +286,7 @@ pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Valu
 }
 
 /// The open plan this chain of turns is working on.
-fn chain_plan(messages: &[Value]) -> Option<Plan> {
+pub(super) fn chain_plan(messages: &[Value]) -> Option<Plan> {
     let open = plan::current(messages)?;
     let from = plan::origin(messages).unwrap_or(0);
     if open.at >= from {
@@ -288,6 +300,12 @@ fn chain_plan(messages: &[Value]) -> Option<Plan> {
 impl TurnScope {
     pub(super) fn note_started(&self, child: &Conversation) {
         lock(&self.watch).started.push(child.id.clone());
+    }
+
+    pub(super) fn note_plan(&self, next: Plan) {
+        let mut watch = lock(&self.watch);
+        watch.latest.retain(|p| !plan::same(&p.title, &next.title));
+        watch.latest.push(next);
     }
 
     pub(super) fn note_deferred(&self) {
@@ -407,7 +425,7 @@ impl TurnScope {
 }
 
 /// Each newly finished step of work the user asked for earns one more follow-up.
-fn earn(dir: &Path, id: &str, before: Option<&Plan>, next: &Plan) {
+pub(super) fn earn(dir: &Path, id: &str, before: Option<&Plan>, next: &Plan) {
     let finished = |p: &Plan| p.steps.iter().filter(|s| s.status == "done").count() as u32;
     let _guard = chain_lock();
     let mut chain = db::chain(dir, id);

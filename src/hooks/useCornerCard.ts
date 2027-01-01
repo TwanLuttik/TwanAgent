@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import { cornerBar, cornerClear, cornerFit, cornerShift, CORNER_BAR, CORNER_TOP, FEED_TOP, type CornerFit } from "../lib/captain-corner";
+import { columnBox, CORNER_EASE_CSS, CORNER_MOVE, glideFrom, rowWidth, settleGate } from "../lib/captain-corner-motion";
 import { loadCornerCollapsed, saveCornerCollapsed } from "../lib/prefs";
 
 export type CornerState = {
@@ -14,6 +15,8 @@ export type CornerState = {
   dock: string;
   toggle: HTMLElement | null;
   body: HTMLElement | null;
+  /** Where the compact card's progress opens. */
+  pop: HTMLElement | null;
 };
 
 /** Joins the card, which the chat column owns, to the progress, which the feed owns. */
@@ -25,13 +28,22 @@ export type CornerLink = {
   landing: { current: number };
   /** Folds or unfolds, whichever the fit calls for. */
   show: (open: boolean) => void;
+  /** Whether changes may animate now. */
+  moves: () => boolean;
+  /** Another chat is filling in, so changes land at once. */
+  settle: () => void;
+  /** The reader acted, so the next change animates. */
+  wake: () => void;
 };
+
+export const reducedMotion = () => typeof window === "undefined" || Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 
 export const cornerOpen = (s: CornerState) => s.active && (s.fit === "full" ? !s.folded : s.peek);
 
 export function useCornerLink(): CornerLink {
   const [link] = useState<CornerLink>(() => {
-    let state: CornerState = { fit: "full", active: false, folded: loadCornerCollapsed(), peek: false, dock: "", toggle: null, body: null };
+    let state: CornerState = { fit: "full", active: false, folded: loadCornerCollapsed(), peek: false, dock: "", toggle: null, body: null, pop: null };
+    const gate = settleGate(Date.now());
     const listeners = new Set<() => void>();
     const set = (next: Partial<CornerState>) => {
       const merged = { ...state, ...next };
@@ -47,7 +59,11 @@ export function useCornerLink(): CornerLink {
         return () => void listeners.delete(listener);
       },
       landing: { current: FEED_TOP },
+      moves: () => gate.open(Date.now()) && !reducedMotion(),
+      settle: () => gate.hold(Date.now()),
+      wake: () => gate.release(),
       show: (open) => {
+        gate.release();
         if (state.fit === "compact") return set({ peek: open, dock: "" });
         saveCornerCollapsed(!open);
         set({ folded: !open, dock: "" });
@@ -78,6 +94,19 @@ function nameWidth(header: Element): number {
   return width;
 }
 
+/** Width the card's first row needs, read from its parts rather than the animated card. */
+export function barWidth(row: HTMLElement): number {
+  const style = getComputedStyle(row);
+  const px = (value: string) => parseFloat(value) || 0;
+  const parts = [...row.children].map((el) => {
+    const own = getComputedStyle(el);
+    // `auto` margins stretch with the card. Only fixed ones count.
+    const margin = el.hasAttribute("data-corner-gap") ? px(own.marginLeft) + px(own.marginRight) : 0;
+    return el.getBoundingClientRect().width + margin;
+  });
+  return rowWidth(parts, px(style.columnGap), px(style.paddingLeft) + px(style.paddingRight));
+}
+
 /**
  * Keeps the card clear of the feed and the captain's name. A full card takes the
  * gutter, moving the feed over when it must. A one-row card drops below the name
@@ -96,6 +125,25 @@ export function useCornerPlacement(link: CornerLink, host: RefObject<HTMLElement
     let saving = 0;
     let bare = false;
     let watched: Element[] = [];
+    let placed: { stage: number; column: HTMLElement | null; full: boolean; shift: { left: number; width: number } | null } | null = null;
+    let glides: { el: HTMLElement; run: Animation }[] = [];
+    const still = () => {
+      for (const { run } of glides) run.cancel();
+      glides = [];
+    };
+    // The layout lands at once and the content glides after it, so the feed never reflows per frame.
+    const glide = (from: number, parts: (HTMLElement | null)[]) => {
+      const carried = glides[0] ? new DOMMatrixReadOnly(getComputedStyle(glides[0].el).transform).m41 : 0;
+      still();
+      const start = from + carried;
+      if (!start) return;
+      for (const el of parts) {
+        if (!el || typeof el.animate !== "function") continue;
+        const run = el.animate([{ transform: `translateX(${start}px)` }, { transform: "translateX(0px)" }], { duration: CORNER_MOVE * 1000 + 60, easing: CORNER_EASE_CSS });
+        glides.push({ el, run });
+        run.onfinish = () => void (glides = glides.filter((g) => g.run !== run));
+      }
+    };
 
     const release = (el: HTMLElement | null) => {
       if (!el) return;
@@ -143,13 +191,20 @@ export function useCornerPlacement(link: CornerLink, host: RefObject<HTMLElement
         stage.style.setProperty("--corner-left", `${shift.left}px`);
         stage.style.setProperty("--corner-width", `${shift.width}px`);
       } else unshift();
+      const was = placed;
+      placed = { stage: frame.width, column, full, shift };
+      if (was && (was.column !== column || was.stage !== frame.width)) still();
+      else if (was && was.full !== full && link.moves()) {
+        const composer = stage.querySelector<HTMLElement>(":scope > [data-composer-dock] > :first-child");
+        glide(glideFrom(columnBox(frame.width, was.shift), columnBox(frame.width, shift)), [column, header, composer]);
+      }
 
       // An open panel widens the card for a moment. Placement follows the resting row.
       if (!state.dock && !full) {
         // `resting` is the width with labels, whichever way the row is drawn now.
         const drawn = row.hasAttribute("data-tight");
         if (!drawn) saving = [...row.querySelectorAll("[data-dock-label]")].reduce((sum, el) => sum + el.getBoundingClientRect().width + 6, 0);
-        resting = row.getBoundingClientRect().width + (drawn ? saving : 0);
+        resting = barWidth(row) + (drawn ? saving : 0);
       }
       const spot = full || !header ? { top: CORNER_TOP, tight: false } : cornerBar(frame.width, resting, saving, nameWidth(header), header.getBoundingClientRect().bottom - frame.top);
       const { top } = spot;
@@ -172,7 +227,18 @@ export function useCornerPlacement(link: CornerLink, host: RefObject<HTMLElement
     };
 
     sizes.observe(stage);
-    sizes.observe(row);
+    // The row stretches with the animated card, so its parts are what count.
+    const parts = new ResizeObserver(() => apply());
+    const watchParts = () => {
+      parts.disconnect();
+      for (const el of row.children) parts.observe(el);
+    };
+    watchParts();
+    const regroup = new MutationObserver(() => {
+      watchParts();
+      apply();
+    });
+    regroup.observe(row, { childList: true, attributes: true, attributeFilter: ["data-tight"] });
     // The column is replaced when another chat opens, and the header gains buttons late.
     const swaps = new MutationObserver(apply);
     swaps.observe(stage, { childList: true });
@@ -184,6 +250,9 @@ export function useCornerPlacement(link: CornerLink, host: RefObject<HTMLElement
     return () => {
       stop();
       sizes.disconnect();
+      parts.disconnect();
+      regroup.disconnect();
+      still();
       swaps.disconnect();
       release(column);
       unfade();

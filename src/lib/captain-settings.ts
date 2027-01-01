@@ -8,6 +8,12 @@ export type CaptainRules = Record<RuleKey, RuleValue> & {
   ask_commands: string[];
 };
 
+/** Empty fields inherit. */
+export type RoleModel = { model: string; effort: string; context_window: number | null };
+export type RoleModelKey = "scout" | "builder" | "tester" | "reviewer" | "small" | "wake";
+export type RoleModels = Partial<Record<RoleModelKey, RoleModel>>;
+export const ROLE_MODEL_KEYS: readonly RoleModelKey[] = ["scout", "builder", "tester", "reviewer", "small", "wake"];
+
 export type CaptainSettings = {
   job: string;
   model: string;
@@ -17,6 +23,9 @@ export type CaptainSettings = {
   max_followups: number | null;
   muted: boolean;
   offset: number | null;
+  /** Left out while nothing is set. */
+  role_models?: RoleModels;
+  max_members?: number | null;
 };
 
 export type ChildPhase = "active" | "paused" | "done" | "closed";
@@ -147,7 +156,7 @@ export type CaptainDetail = {
 };
 
 /** Whether the machine running this captain supports a newer ability. */
-export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry" | "child_captains" | "macros"): boolean {
+export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry" | "child_captains" | "macros" | "team_summary" | "team_settings"): boolean {
   return Boolean(row?.features?.includes(feature));
 }
 
@@ -163,6 +172,28 @@ export type CaptainSetup = {
 export type NewRoutine = { title: string; prompt: string; trigger: string; quiet: boolean };
 
 export const DEFAULT_FOLLOWUPS = 4;
+/** Mirror `MAX_RUNNING_TEAMMATES` and `MOST_MEMBERS`. */
+export const DEFAULT_MEMBERS = 2;
+export const MOST_MEMBERS = 6;
+
+export function readRoleModels(value: unknown): RoleModels {
+  const out: RoleModels = {};
+  if (!value || typeof value !== "object") return out;
+  for (const key of ROLE_MODEL_KEYS) {
+    const row = (value as Record<string, Partial<RoleModel> | undefined>)[key];
+    const model = typeof row?.model === "string" ? row.model.trim() : "";
+    const effort = typeof row?.effort === "string" ? row.effort.trim() : "";
+    if (!model && !effort) continue;
+    const window = model && typeof row?.context_window === "number" && row.context_window > 0 ? row.context_window : null;
+    out[key] = { model, effort, context_window: window };
+  }
+  return out;
+}
+
+/** `models` with one entry replaced. An entry that inherits everything is dropped. */
+export function withRoleModel(models: RoleModels | undefined, key: RoleModelKey, next: RoleModel | null): RoleModels {
+  return readRoleModels({ ...models, [key]: next ?? undefined });
+}
 
 /** Minutes east of UTC. */
 export function localOffset(at = new Date()): number {
@@ -185,6 +216,7 @@ export function emptySettings(): CaptainSettings {
 export function readSettings(value: Partial<CaptainSettings> | null | undefined): CaptainSettings {
   const base = emptySettings();
   const given = value ?? {};
+  const roles = readRoleModels(given.role_models);
   return {
     job: given.job ?? base.job,
     model: given.model ?? base.model,
@@ -194,14 +226,18 @@ export function readSettings(value: Partial<CaptainSettings> | null | undefined)
     max_followups: given.max_followups ?? null,
     muted: Boolean(given.muted),
     offset: given.offset ?? null,
+    ...(Object.keys(roles).length ? { role_models: roles } : {}),
+    ...(typeof given.max_members === "number" ? { max_members: given.max_members } : {}),
   };
 }
 
 /** Only what the user changed, so a job the captain saved meanwhile is kept. */
 export function settingsPatch(before: CaptainSettings, after: CaptainSettings): Partial<CaptainSettings> {
   const patch: Record<string, unknown> = {};
+  // Team settings are left out until set, so an unset one equals its cleared value.
+  const unset: Partial<CaptainSettings> = { role_models: {}, max_members: null };
   for (const key of Object.keys(after) as (keyof CaptainSettings)[]) {
-    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) patch[key] = after[key];
+    if (JSON.stringify(before[key] ?? unset[key]) !== JSON.stringify(after[key] ?? unset[key])) patch[key] = after[key];
   }
   return patch as Partial<CaptainSettings>;
 }

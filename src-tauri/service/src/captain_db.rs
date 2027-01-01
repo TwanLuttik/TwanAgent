@@ -54,7 +54,26 @@ pub struct Settings {
     pub last_permission: String,
     /// The user's clock, minutes east of UTC.
     pub offset: Option<i32>,
+    /// Model and effort per member role, for `small` work, and for `wake` turns.
+    /// A missing entry inherits the captain's.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_models: BTreeMap<String, RoleModel>,
+    /// Members that work at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_members: Option<u32>,
 }
+
+/// Empty fields inherit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoleModel {
+    pub model: String,
+    pub effort: String,
+    pub context_window: Option<u64>,
+}
+
+pub const ROLE_MODEL_KEYS: [&str; 6] = ["scout", "builder", "tester", "reviewer", "small", "wake"];
+pub const MOST_MEMBERS: u32 = 6;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -101,6 +120,11 @@ impl Captain {
     fn chosen_followups(&self) -> Option<u32> {
         let working = self.child.as_ref().is_some_and(|child| child.phase == CHILD_ACTIVE);
         self.settings.max_followups.filter(|limit| !(working && *limit == 0))
+    }
+
+    /// Members that may work at once.
+    pub fn members_at_once(&self) -> usize {
+        self.settings.max_members.map_or(crate::captain::MAX_RUNNING_TEAMMATES, |n| n.clamp(1, MOST_MEMBERS) as usize)
     }
 
     pub fn followups(&self) -> u32 {

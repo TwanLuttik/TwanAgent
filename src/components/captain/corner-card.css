@@ -14,13 +14,28 @@ html[data-theme-mode="light"] .corner-card {
 }
 .corner-host {
   --corner-max: calc(var(--corner-room, 100vw) - 24px);
+}
+/* Only what sits under the first row is clipped, so that row keeps its focus rings. */
+.corner-lower {
+  overflow: clip;
+  border-radius: 0 0 12px 12px;
+}
+.corner-pane {
+  width: var(--corner-pane, var(--corner-inner, auto));
   max-width: var(--corner-max);
 }
-.corner-card[data-shape="full"] {
-  width: min(288px, var(--corner-max));
+.corner-pane[data-pane="body"] {
+  --corner-pane: 288px;
 }
-.corner-card[data-shape="panel"] {
-  width: min(26rem, var(--corner-max));
+.corner-pane[data-pane="dock"] {
+  --corner-pane: 416px;
+}
+/* Leaving content steps out of the flow, so the card heads straight for its new size. */
+.corner-pane[data-leaving] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
 }
 .corner-body {
   max-height: clamp(10rem, calc(var(--corner-tall, 100vh) - 220px), 34rem);
@@ -34,6 +49,33 @@ html[data-theme-mode="light"] .corner-card {
 }
 .corner-body[hidden] {
   display: none;
+}
+.corner-body[inert] {
+  pointer-events: none;
+}
+/* A segment of progress fills from the left. */
+.corner-seg {
+  position: relative;
+  overflow: hidden;
+  transition: background-color 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.corner-seg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--color-ok);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.corner-seg[data-done]::after {
+  transform: scaleX(1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .corner-seg,
+  .corner-seg::after {
+    transition: none;
+  }
 }
 /* The feed, its composer and the captain's name move over for an open card. */
 [data-corner-shift] > .chat-scroll > :first-child,

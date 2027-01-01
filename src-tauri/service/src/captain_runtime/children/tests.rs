@@ -208,7 +208,7 @@ fn a_child_is_a_captain_of_its_own_with_the_parents_setup() {
     assert_eq!(call(&kid_turn, "set_job", r#"{"job":"Login"}"#), "Job saved.");
 
     let turn = b.say(&b.parent, "how is it", "ask");
-    assert!(turn.brief().contains(&format!("- Login ({id}): active")));
+    assert!(turn.tail().contains(&format!("- Login ({id}): active")));
     turn.finish(false, None);
 }
 
@@ -228,7 +228,8 @@ fn a_failed_creation_leaves_nothing_behind() {
 fn only_a_top_level_captain_the_user_asked_starts_children() {
     let b = bench("guard");
     let refused = |turn: &Turn, why: &str| {
-        assert!(!offers(turn, TOOL));
+        // A top-level captain keeps the same tool list on every turn.
+        assert_eq!(offers(turn, TOOL), b.get(&turn.id).child.is_none());
         let out = call(turn, TOOL, &args("Nope"));
         assert!(out.starts_with("Error") && out.contains(why), "{out}");
     };
@@ -511,7 +512,7 @@ fn a_child_waits_for_the_user_to_pick_review_findings() {
     queue_followup(b.dir(), &id, "Rev", "Rev has finished.", false);
     b.end(kid, "Reviewing.");
     let (_, prompt, kid) = b.next();
-    assert!(kid.brief().contains("you may call finish_job"), "{}", kid.brief());
+    assert!(kid.tail().contains("you may call finish_job"), "{}", kid.tail());
     let seen = b.drive(kid, &prompt, vec![("Pick what to fix.", None)]);
     assert_eq!(seen.len(), 1);
     assert_eq!(b.phase(&id), "paused");

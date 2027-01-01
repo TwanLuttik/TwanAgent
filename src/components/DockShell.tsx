@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
+import { useLeaving } from "../hooks/useCornerMotion";
+import { CORNER_EASE, CORNER_FADE, CORNER_MOVE } from "../lib/captain-corner-motion";
 import { cn } from "../lib/cn";
 import { Symbol } from "./Symbol";
 import { controlTransition, focusRing } from "./ui/styles";
@@ -18,7 +20,7 @@ type DockProps = {
 };
 
 /** A card that holds several docks as compact entries and shows one panel at a time. */
-export type DockGroup = { open: string; slot: HTMLElement | null; tight: boolean; onOpen: (id: string) => void };
+export type DockGroup = { open: string; slot: HTMLElement | null; tight: boolean; onOpen: (id: string) => void; moves: () => boolean };
 export const DockGroupCtx = createContext<DockGroup | null>(null);
 
 export function DockShell(props: DockProps) {
@@ -32,12 +34,13 @@ function GroupedDock({ summary, meta, icon, hint, children, group }: DockProps &
   const count = /^\d+\/\d+/.exec(meta)?.[0] ?? "";
   const open = group.open === label;
   const { onOpen } = group;
+  const held = useLeaving(open, group.moves);
   const entry = useRef<HTMLButtonElement>(null);
-  const held = useRef(false);
-  held.current = open;
+  const isOpen = useRef(false);
+  isOpen.current = open;
   useEffect(
     () => () => {
-      if (held.current) onOpen("");
+      if (isOpen.current) onOpen("");
     },
     [onOpen],
   );
@@ -75,9 +78,19 @@ function GroupedDock({ summary, meta, icon, hint, children, group }: DockProps &
         )}
         {count ? <span className="text-muted tabular-nums">{count}</span> : null}
       </button>
-      {open && group.slot
+      {held && group.slot
         ? createPortal(
-            <div role="group" aria-label={label}>
+            <motion.div
+              role="group"
+              aria-label={label}
+              data-pane="dock"
+              data-leaving={open ? undefined : ""}
+              inert={!open}
+              initial={group.moves() ? { opacity: 0, y: -4 } : false}
+              animate={open ? { opacity: 1, y: 0 } : { opacity: 0, y: 0 }}
+              transition={{ duration: open ? CORNER_MOVE : CORNER_FADE, ease: CORNER_EASE }}
+              className="corner-pane"
+            >
               <div className="flex items-center justify-between border-t border-ink/8 px-4 py-2 text-[12px]">
                 <span className="font-medium text-ink">{label}</span>
                 <span className="text-[11px] text-muted">{meta}</span>
@@ -85,7 +98,7 @@ function GroupedDock({ summary, meta, icon, hint, children, group }: DockProps &
               <DockScroll width={0} hint={hint}>
                 {children}
               </DockScroll>
-            </div>,
+            </motion.div>,
             group.slot,
           )
         : null}

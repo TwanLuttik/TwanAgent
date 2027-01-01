@@ -493,16 +493,19 @@ fn briefed_round(
             crate::captain_runtime::server_tools(turn),
         )
     };
-    model::run_round_with(
-        keys,
-        model_id(request),
-        &request.effort,
-        &request.service_tier,
-        &prompt,
-        &tools,
-        cancel,
-        on_delta,
-    )
+    let conversation = if summary { "" } else { request.conversation_id.trim() };
+    model::for_conversation(conversation, || {
+        model::run_round_with(
+            keys,
+            model_id(request),
+            &request.effort,
+            &request.service_tier,
+            &prompt,
+            &tools,
+            cancel,
+            on_delta,
+        )
+    })
 }
 
 /// Run one reserved member on a server and return its report.
@@ -516,9 +519,15 @@ pub(crate) fn run_server_member(
     let hook = crate::captain_runtime::server_extra(service.clone(), child.id.clone());
     let files = crate::tools::LocalWorkspace { root: service.project.clone() };
     let mut report = String::new();
-    crate::captain_runtime::run_member(service, &files, child, stop.clone(), Some(hook), |member, drive| {
+    use crate::captain_runtime as runtime;
+    let mut child = child.clone();
+    let route = runtime::member_route(service, &mut child, runtime::ModelChoice::from_request(request), |m| model::can_run(keys, m));
+    crate::captain_runtime::run_member(service, &files, &child, stop.clone(), Some(hook), |member, drive| {
+        member.follow(&route);
         report = drive(&mut |messages, on_delta| {
-            briefed_round(keys, request, member, messages, Some(&stop), on_delta)
+            let mut now = request.clone();
+            route.now().apply(&mut now);
+            briefed_round(keys, &now, member, messages, Some(&stop), on_delta)
         })
         .unwrap_or_else(|err| format!("Error: {err}"));
     });
@@ -557,7 +566,12 @@ fn run_captain_turn(
             ));
         }
     };
-    let base = request.clone();
+    let mut base = request.clone();
+    let route = turn.route(&request, runtime::ModelChoice::from_request(&request), |m| model::can_run(keys, m));
+    if let Some(own) = turn.base_model() {
+        own.apply(&mut base);
+        base.service_tier = request.service_tier.clone();
+    }
     let live = &turn;
     let mut drive_child = |child_id: &str| {
         let (child, stop) = live.reserve(child_id)?;
@@ -571,7 +585,9 @@ fn run_captain_turn(
             run_server_member(&service, &keys, &child_request, &child, stop)
         };
         if !background {
-            return Ok(run());
+            let report = run();
+            let cards = live.cards_text(child_id, &report);
+            return Ok(report + &cards);
         }
         std::thread::spawn(run);
         Ok(started)
@@ -582,7 +598,9 @@ fn run_captain_turn(
         &request,
         workspace,
         &mut |messages, on_delta| {
-            briefed_round(keys, &request, &turn, messages, Some(&cancel), on_delta)
+            let mut now = base.clone();
+            route.now().apply(&mut now);
+            briefed_round(keys, &now, &turn, messages, Some(&cancel), on_delta)
         },
         turn.ask(),
         Some(extra),
@@ -646,7 +664,10 @@ pub fn run_live_turn_driven(
         Err(Error::NotFound(_)) => new_conversation(id, prompt, request),
         Err(err) => return Err(err),
     };
-    remember_turn_models(&mut conversation, request);
+    let borrowed = conversation.kind == "captain" && crate::captain_runtime::active(id).is_some_and(|s| s.borrowed_model());
+    if !borrowed {
+        remember_turn_models(&mut conversation, request);
+    }
     let mut saved_len = conversation.messages.len();
     let answered = conversation.kind == "captain"
         && !crate::captain_runtime::is_auto_turn(&conversation.messages, prompt)
@@ -667,13 +688,21 @@ pub fn run_live_turn_driven(
         conversation.title = title_from(prompt);
     }
     // The sidebar clock stays on the previous finish until this turn ends.
-    if let Some(window) = request.context_window.filter(|value| *value > 0) {
-        conversation.context_window = Some(window);
+    let asked_window = request.context_window.filter(|value| *value > 0);
+    if asked_window.is_some() && !borrowed {
+        conversation.context_window = asked_window;
     }
-    let window = conversation
-        .context_window
-        .filter(|value| *value > 0)
-        .unwrap_or(0);
+    let route = match conversation.kind.as_str() {
+        "captain" | "teammate" => crate::captain_runtime::active(id).and_then(|s| s.route()),
+        _ => None,
+    };
+    let mut window = match &route {
+        Some(route) => route.now().context_window,
+        None if borrowed => asked_window,
+        None => conversation.context_window,
+    }
+    .filter(|value| *value > 0)
+    .unwrap_or(0);
     let mut prompt_tokens = stored_prompt_tokens(&conversation.context_usage);
     let mut compaction = stored_compaction(&conversation.compaction);
     let mut overflow_retries = 0u8;
@@ -695,9 +724,25 @@ pub fn run_live_turn_driven(
         "captain" | "teammate" => crate::captain_runtime::active(id),
         _ => None,
     };
-    let model_name = model_id(request).to_string();
+    let mut model_name = route.as_ref().map_or_else(|| model_id(request).to_string(), |route| route.now().model);
+    // A summary is the same for either model, so it moves to the spare at once.
+    let spare = route.clone().filter(|route| route.trying());
+    let spare_cancel = cancel.clone();
+    let mut routed = |messages: &[Value], on_delta: &mut dyn FnMut(&str)| {
+        let out = complete(messages, on_delta);
+        match spare.as_ref().filter(|route| route.trying() && is_summary_call(messages)) {
+            Some(route) if route.settle(&out, false, cancelled(&spare_cancel)).is_some() => complete(messages, on_delta),
+            _ => out,
+        }
+    };
+    let complete: &mut dyn FnMut(&[Value], &mut dyn FnMut(&str)) -> Result<crate::model::Round> = &mut routed;
     let mut held: Option<HeldReply> = None;
     let mut asides = Asides::default();
+    let mut tailed = false;
+    // One early fold per turn, so a failing or fruitless one isn't repeated each round.
+    let mut early = conversation.kind == "captain";
+    // A reply a tool call carried, which closes the turn without another model call.
+    let mut carried: Option<String> = None;
     // No tool-round cap, except on unattended captain work. Compaction bounds
     // context, and the user stops a runaway turn.
     loop {
@@ -719,7 +764,17 @@ pub fn run_live_turn_driven(
             }
         }
         let folded = compaction.clone();
-        match fit_prompt(
+        let shortcut = carried.take();
+        if early && shortcut.is_none() && prompt_tokens >= crate::compact::CAPTAIN_COMPACT_AT && !cancelled(&cancel) {
+            early = false;
+            if let Some(plan) = crate::compact::captain_fold(&conversation.messages, compaction.as_ref(), prompt_tokens) {
+                if matches!(fold_with(service, &model_name, &cancel, complete, &mut conversation, &mut compaction, &mut prompt_tokens, plan), FoldStep::Stopped) {
+                    return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
+                }
+                follow_route(service, route.as_ref(), &mut conversation, &mut model_name, &mut window);
+            }
+        }
+        let fit = if shortcut.is_some() { Fit::Ready } else { fit_prompt(
             service,
             &model_name,
             window,
@@ -728,7 +783,11 @@ pub fn run_live_turn_driven(
             &mut conversation,
             &mut compaction,
             &mut prompt_tokens,
-        ) {
+        ) };
+        if follow_route(service, route.as_ref(), &mut conversation, &mut model_name, &mut window) && !matches!(fit, Fit::Stopped) {
+            continue;
+        }
+        match fit {
             Fit::Ready => {
                 if compaction != folded {
                     saved_len = 0;
@@ -742,21 +801,31 @@ pub fn run_live_turn_driven(
                 return stop_for_context(service, &mut conversation, &mut saved_len, &mut on_event)
             }
         }
-        if let Some(prepare) = prepare.as_mut() {
+        if let Some(prepare) = prepare.as_mut().filter(|_| shortcut.is_none()) {
             prepare();
         }
-        if let Some(crate::captain_runtime::Pace::Tell(text)) = scope.as_ref().map(|scope| scope.pace()) {
+        if let Some(scope) = scope.as_ref().filter(|_| !tailed) {
+            tailed = true;
+            let through = compaction.as_ref().map_or(0, |state| state.through);
+            asides.open(&compaction, scope.tail(&conversation.messages, through, &model_name));
+        }
+        if let Some(crate::captain_runtime::Pace::Tell(text)) = scope.as_ref().filter(|_| shortcut.is_none()).map(|scope| scope.pace()) {
             asides.tell(conversation.messages.len(), &compaction, text);
         }
         let cut_off = scope.as_ref().filter(|scope| scope.closing());
         let spliced = asides.splice(&conversation.messages, &compaction);
         let rows = spliced.as_ref().unwrap_or(&conversation.messages);
+        let cleaned = scope.as_ref().filter(|s| s.mixed_models()).and_then(|_| crate::captain_runtime::own_reasoning(rows, &model_name));
+        let rows = cleaned.as_ref().unwrap_or(rows);
         // The previous tool status stays on the live tail until the next frame.
         // A model call that has not sent a token yet would otherwise keep saying
         // "Running …" after that command already finished.
         on_event(TurnEvent::Status("Waiting for the model".into()));
         let elide = !crate::compact::history_is_append_only(&model_name);
         let mut prompt = match conversation.kind.as_str() {
+            kind @ ("captain" | "teammate") if scope.is_some() => {
+                crate::compact::live_team_messages(rows, compaction.as_ref(), kind == "captain", elide)
+            }
             kind @ ("captain" | "teammate") => {
                 crate::compact::team_messages(rows, compaction.as_ref(), kind == "captain", elide)
             }
@@ -772,7 +841,7 @@ pub fn run_live_turn_driven(
         let mut saw_delta = false;
         let mut saw_reasoning = false;
         let mut noted_thinking = false;
-        let mut round = match complete(&prompt, &mut |text| {
+        let out = shortcut.map_or_else(|| complete(&prompt, &mut |text| {
             if text == crate::model::THINKING_PING {
                 if !noted_thinking {
                     noted_thinking = true;
@@ -791,7 +860,15 @@ pub fn run_live_turn_driven(
                 saw_delta = true;
                 on_event(TurnEvent::Delta(text.to_string()));
             }
-        }) {
+        }), |text| Ok(text_only(text)));
+        if route.as_ref().is_some_and(|route| route.settle(&out, saw_delta || saw_reasoning, cancelled(&cancel)).is_some()) {
+            follow_route(service, route.as_ref(), &mut conversation, &mut model_name, &mut window);
+            // Build the prompt again for the model that will read it.
+            asides = Asides::default();
+            tailed = false;
+            continue;
+        }
+        let mut round = match out {
             Ok(round) => round,
             Err(err) => {
                 let message = err.to_string();
@@ -885,6 +962,9 @@ pub fn run_live_turn_driven(
         record_round_usage(service, &conversation, &model_name, round.usage);
         if let Some(usage) = round.usage {
             prompt_tokens = usage.prompt_tokens;
+            if let Some(scope) = &scope {
+                scope.measured(prompt_tokens);
+            }
             conversation.context_usage = Some(usage_value(usage));
         }
         overflow_retries = 0;
@@ -1007,14 +1087,21 @@ pub fn run_live_turn_driven(
         let extra_hook = extra.clone();
         let mut pending_spawns: Vec<(usize, std::thread::JoinHandle<String>)> = Vec::new();
         let mut outputs: Vec<Option<String>> = Vec::new();
-        if !cancelled(&cancel) && parallel_file_tools(&conversation, &round.tool_calls) {
+        if !cancelled(&cancel)
+            && parallel_file_tools(&conversation, &round.tool_calls)
+            && (!automatic || may_read_together(service, &conversation, scope.as_deref(), &round.tool_calls)?)
+        {
             for call in &round.tool_calls {
                 on_event(TurnEvent::Tool {
                     id: call.id.clone(),
                     name: call.name.clone(),
                     arguments: call.arguments.clone(),
                 });
-                on_event(TurnEvent::Status(tool_status(&call.name, &call.arguments)));
+                let status = tool_status(&call.name, &call.arguments);
+                if let Some(scope) = &scope {
+                    scope.progress(&status);
+                }
+                on_event(TurnEvent::Status(status));
             }
             let results = std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(round.tool_calls.len());
@@ -1185,6 +1272,9 @@ pub fn run_live_turn_driven(
                     Ok(result) => result,
                     Err(err) => format!("Error: {err}"),
                 };
+                if let Some(scope) = &scope {
+                    scope.edited(&call.name, &result);
+                }
                 if refreshes(&call.name, &result) {
                     on_event(TurnEvent::Refresh);
                 }
@@ -1199,13 +1289,26 @@ pub fn run_live_turn_driven(
                 *slot = Some(text);
             }
         }
-        for (call, content) in round.tool_calls.iter().zip(outputs) {
-            let stored = content.unwrap_or_else(|| "Error: the command did not finish.".into());
+        let mut results: Vec<String> = outputs
+            .into_iter()
+            .map(|content| content.unwrap_or_else(|| "Error: the command did not finish.".into()))
+            .collect();
+        let mut added = Vec::new();
+        if let Some(scope) = scope.as_ref().filter(|_| conversation.kind == "captain" && !cancelled(&cancel)) {
+            let from = conversation.messages.len();
+            conversation.messages.extend(round.tool_calls.iter().zip(&results).map(|(call, text)| tool_message(&call.id, text, Vec::new())));
+            let after = scope.after_round(&round.tool_calls, &mut results, &conversation.messages);
+            conversation.messages.truncate(from);
+            added = after.rows;
+            carried = after.reply;
+        }
+        for (call, stored) in round.tool_calls.iter().zip(results) {
             let images = take_tool_images(&host, &call.id);
             conversation
                 .messages
                 .push(tool_message(&call.id, &stored, images));
         }
+        conversation.messages.extend(added);
         remember_compaction(&mut conversation, &compaction);
         service.save_conversation(&conversation)?;
         emit_saved(&conversation, &mut saved_len, &mut on_event);
@@ -1213,6 +1316,27 @@ pub fn run_live_turn_driven(
             return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
         }
     }
+}
+
+fn is_summary_call(messages: &[Value]) -> bool {
+    messages.first().and_then(|m| m.get("content")).and_then(Value::as_str) == Some("Reply with the summary only. Do not call tools.")
+}
+
+/// Take over the model the route moved to. True when it moved.
+fn follow_route(service: &ProjectService, route: Option<&crate::captain_runtime::Fallback>, conversation: &mut Conversation, model_name: &mut String, window: &mut u64) -> bool {
+    let Some(now) = route.map(|route| route.now()) else { return false };
+    let room = now.context_window.unwrap_or(0);
+    let moved = now.model != *model_name || room != *window;
+    if conversation.kind == "teammate" {
+        crate::captain_runtime::record_member_model(service, conversation, &now);
+    }
+    *model_name = now.model;
+    *window = room;
+    moved
+}
+
+fn text_only(text: String) -> crate::model::Round {
+    crate::model::Round { text, tool_calls: Vec::new(), error: None, usage: None, reasoning: String::new(), reasoning_items: Vec::new(), thinking: Vec::new(), content_blocks: Vec::new() }
 }
 
 /// A captain's reply held back for a plan check.
@@ -1228,9 +1352,19 @@ struct HeldReply {
 struct Asides {
     rows: Vec<(usize, serde_json::Value)>,
     folded: Option<crate::compact::Compaction>,
+    /// Leading rows that repeat notes of earlier turns.
+    earlier: usize,
 }
 
 impl Asides {
+    /// Status notes the turn opens with. The last one is this turn's.
+    fn open(&mut self, folded: &Option<crate::compact::Compaction>, notes: Vec<(usize, String)>) {
+        self.earlier = notes.len().saturating_sub(1);
+        for (at, text) in notes {
+            self.tell(at, folded, text);
+        }
+    }
+
     fn push(&mut self, at: usize, folded: &Option<crate::compact::Compaction>, row: serde_json::Value) {
         self.follow(at, folded);
         self.rows.push((at, row));
@@ -1244,6 +1378,7 @@ impl Asides {
     fn follow(&mut self, at: usize, folded: &Option<crate::compact::Compaction>) {
         if self.folded != *folded {
             self.folded = folded.clone();
+            self.rows.drain(..std::mem::take(&mut self.earlier));
             for (place, _) in &mut self.rows {
                 *place = at;
             }
@@ -1629,12 +1764,29 @@ fn prompt_already_waiting(messages: &[serde_json::Value], prompt: &str) -> bool 
             == prompt
 }
 
-/// Read-only file tools in a normal chat have no order. Captain and teammate
-/// calls stay in the sequential loop, which can refuse them.
-fn parallel_file_tools(conversation: &Conversation, calls: &[crate::model::ToolCall]) -> bool {
+/// The checks the sequential loop makes. When one would refuse, that loop answers.
+fn may_read_together(
+    service: &ProjectService,
+    conversation: &Conversation,
+    scope: Option<&crate::captain_runtime::TurnScope>,
+    calls: &[crate::model::ToolCall],
+) -> Result<bool> {
+    for call in calls {
+        if let Some(scope) = scope {
+            if !matches!(scope.check(&call.name, &call.arguments), Ok(None)) {
+                return Ok(false);
+            }
+        }
+        if crate::captain::intercept(service, conversation, &call.name, &call.arguments)?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Read-only file tools have no order.
+fn parallel_file_tools(_conversation: &Conversation, calls: &[crate::model::ToolCall]) -> bool {
     calls.len() > 1
-        && conversation.kind != "captain"
-        && conversation.kind != "teammate"
         && calls.iter().all(|call| {
             matches!(
                 call.name.as_str(),
@@ -1782,6 +1934,22 @@ fn fold_once(
     let Some(plan) = crate::compact::plan_fold(&conversation.messages, compaction.as_ref()) else {
         return FoldStep::None;
     };
+    fold_with(service, model_name, cancel, complete, conversation, compaction, prompt_tokens, plan)
+}
+
+fn fold_with(
+    service: &ProjectService,
+    model_name: &str,
+    cancel: &Option<Arc<AtomicBool>>,
+    complete: &mut dyn FnMut(
+        &[serde_json::Value],
+        &mut dyn FnMut(&str),
+    ) -> Result<crate::model::Round>,
+    conversation: &mut Conversation,
+    compaction: &mut Option<crate::compact::Compaction>,
+    prompt_tokens: &mut u64,
+    plan: crate::compact::FoldPlan,
+) -> FoldStep {
     if cancelled(cancel) {
         return FoldStep::Stopped;
     }

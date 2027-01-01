@@ -1,7 +1,6 @@
-import { memo, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Activity, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useCaptainApprovals, useCaptainLive, useCaptainRow, useShared } from "../hooks/useCaptainSelect";
 import { shareRows } from "../lib/captain-share";
-import { ListSkeleton } from "./Skeleton";
 import {
   captainMemberPick,
   channelItems,
@@ -9,25 +8,23 @@ import {
   teamMembers,
   withLiveTeam,
   type TeamMember,
-  type TeamMemberStatus,
 } from "../lib/captain";
-import { memberActivity, plainPreview, QUEUED_STATUS } from "../lib/captain-member";
 import { tip } from "../lib/tooltip";
 import { CaptainMemberPage } from "./captain/CaptainMemberPage";
-import { MemberIcon, MemberMark } from "./captain/MemberBits";
+import { MemberIcon } from "./captain/MemberBits";
+import type { PaneView } from "./captain/story/StoryDock";
+import { StoryPane } from "./captain/story/StoryPane";
 import { Symbol } from "./Symbol";
-import { Failure, MemoryPanel, RoutinesPanel, useCaptainDetail } from "./CaptainSettingsPanels";
-import { Segmented } from "./ui";
+import { useCaptainDetail } from "./CaptainSettingsPanels";
 import { isGlobalCaptainHome, loadCaptainProfiles, type CaptainProfile } from "../lib/captain-profile";
 import { captainCan } from "../lib/captain-settings";
-import { stopCaptain } from "../lib/captain-store";
 import { setCaptainSettingsOpen } from "../lib/create-captain";
 import { useMainSlice } from "../views/main/context";
 
 const FIELDS = ["conversations", "messages", "runningTurns", "workspace", "tabHomes"] as const;
 const shareTeam = (prev: TeamMember[], next: TeamMember[]) => shareRows(prev, next, (row) => row.id);
 
-/** The captain's right pane. The team is the list. A member opens their own page. */
+/** The captain's right pane. The team is a timeline of requests. A member opens their own page. */
 export function CaptainTeamPane({
   chatId,
   onShowFiles,
@@ -42,12 +39,14 @@ export function CaptainTeamPane({
   const { conversations, messages, runningTurns, workspace, tabHomes } = useMainSlice(FIELDS);
   const pick = useSyncExternalStore(subscribeCaptainMember, captainMemberPick, captainMemberPick);
   const [openId, setOpenId] = useState("");
-  const [view, setView] = useState<"team" | "routines" | "memory">("team");
+  const [view, setView] = useState<PaneView>("team");
   const stored = useCaptainRow(chatId);
   const home: string = stored?.home || tabHomes?.[chatId] || workspace || "";
   const managed = Boolean(home) && !isGlobalCaptainHome(home);
   const title: string = (conversations as { id: string; title?: string }[]).find((row) => row.id === chatId)?.title ?? "";
-  const { detail, error } = useCaptainDetail(managed ? chatId : "", home, title);
+  const loaded = useCaptainDetail(managed ? chatId : "", home, title);
+  const detail = useShared(loaded.detail);
+  const error = loaded.error;
   useEffect(() => {
     if (pick.captainId !== chatId) return;
     if (pick.memberId) {
@@ -80,9 +79,20 @@ export function CaptainTeamPane({
   );
   const open = members.find((member) => member.id === openId) ?? null;
   const openApprovals = useShared(useMemo(() => approvals.filter((row) => row.member_id === openId), [approvals, openId]));
-  const at = open ? members.indexOf(open) : -1;
+  // Stepping follows the timeline's order.
+  const order = useRef<string[]>([]);
+  const keepOrder = useCallback((ids: string[]) => {
+    order.current = ids;
+  }, []);
+  const opened = Boolean(open);
+  const listed = useMemo(() => {
+    if (!opened) return members;
+    const rank = new Map(order.current.map((id, i) => [id, i]));
+    return [...members].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
+  }, [members, opened]);
+  const at = open ? listed.indexOf(open) : -1;
   const step = (by: number) => {
-    const next = members[at + by];
+    const next = listed[at + by];
     if (next) setOpenId(next.id);
   };
   const openSettings = () => {
@@ -96,7 +106,6 @@ export function CaptainTeamPane({
     };
     setCaptainSettingsOpen({ ...profile });
   };
-  const job = detail?.captain.settings.job ?? "";
   return (
     <aside
       className="absolute inset-0 flex h-full min-h-0 w-full flex-col overflow-hidden bg-transparent"
@@ -132,22 +141,9 @@ export function CaptainTeamPane({
             ) : null}
           </>
         ) : (
-          managed ? (
-            <span className="ml-2 flex min-w-0">
-              <Segmented
-                label="Captain panel"
-                value={view}
-                onChange={setView}
-                options={[
-                  { id: "team", label: "Team" },
-                  { id: "routines", label: "Routines" },
-                  { id: "memory", label: "Memory" },
-                ]}
-              />
-            </span>
-          ) : (
-            <span className="px-3 text-[13px] font-medium text-ink">Team</span>
-          )
+          <span className="truncate pl-3.5 text-[12px] text-muted" data-tauri-drag-region>
+            {stored?.child ? "Child captain" : "Captain"}
+          </span>
         )}
         <span className="min-w-0 flex-1" data-tauri-drag-region />
         <button
@@ -182,8 +178,31 @@ export function CaptainTeamPane({
         {caption}
       </div>
       <div className="relative flex min-h-0 flex-1 rounded-tl-[12px] rounded-tr-[12px] border border-line/35 bg-canvas">
+        {/* Hidden behind a member's page, the timeline keeps its state and stops updating. */}
+        <Activity mode={open ? "hidden" : "visible"}>
+          <StoryPane
+            key={chatId}
+            chatId={chatId}
+            home={home}
+            title={title}
+            managed={managed}
+            stored={stored}
+            detail={detail}
+            error={error}
+            view={view}
+            onView={setView}
+            messages={messages}
+            posts={posts}
+            members={members}
+            live={live}
+            approvals={approvals}
+            running={Boolean(runningTurns?.[chatId])}
+            onOpen={setOpenId}
+            onOrder={keepOrder}
+          />
+        </Activity>
         {open ? (
-          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[11px] rounded-tr-[11px]">
+          <div className="absolute inset-0 flex min-h-0 min-w-0 overflow-hidden rounded-tl-[11px] rounded-tr-[11px] bg-canvas">
             <CaptainMemberPage
               key={open.id}
               member={open}
@@ -201,95 +220,8 @@ export function CaptainTeamPane({
               onPick={setOpenId}
             />
           </div>
-        ) : (
-        <div className="min-h-0 min-w-0 flex-1 overflow-auto rounded-tl-[11px] rounded-tr-[11px]">
-          {managed && view !== "team" ? (
-            <div key={`${chatId}-${view}`} className="p-3">
-              {error ? (
-                <Failure text={error} />
-              ) : !detail ? (
-                <ListSkeleton label="Loading" className="py-1" />
-              ) : view === "routines" ? (
-                <RoutinesPanel id={chatId} routines={detail.routines} remote={detail.captain.remote} />
-              ) : (
-                <MemoryPanel id={chatId} memories={detail.memories} />
-              )}
-            </div>
-          ) : (
-            <>
-              {detail ? (
-                <button
-                  type="button"
-                  onClick={openSettings}
-                  className="m-2 mb-0 block w-[calc(100%-1rem)] cursor-pointer rounded-[8px] px-2 py-2 text-left hover:bg-wash"
-                >
-                  <span className="block text-[11px] font-medium tracking-wide text-muted uppercase">Job</span>
-                  <span className={`mt-1 line-clamp-3 text-[13px] leading-snug ${job ? "text-ink" : "text-muted"}`}>
-                    {job || "Give this captain a standing job."}
-                  </span>
-                </button>
-              ) : null}
-              {stored?.busy || live.length ? (
-                <div className="flex items-center justify-between px-4 pt-2 text-[12px] text-muted">
-                  <span>Working now</span>
-                  <button type="button" className="cursor-pointer font-medium hover:text-err" onClick={() => void stopCaptain(chatId).catch(() => undefined)}>
-                    Stop all
-                  </button>
-                </div>
-              ) : null}
-              <TeamList members={members} onOpen={setOpenId} />
-            </>
-          )}
-        </div>
-        )}
+        ) : null}
       </div>
     </aside>
   );
-}
-
-const TeamList = memo(function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: string) => void }) {
-  if (!members.length) {
-    return (
-      <p className="m-0 px-4 py-6 text-[13px] leading-relaxed text-muted">
-        No one is on the team yet. Ask the captain to send a scout, a builder, a tester, or a reviewer.
-      </p>
-    );
-  }
-  return (
-    <ul className="m-0 list-none p-2">
-      {members.map((member) => (
-        <TeamRow key={member.id} member={member} onOpen={onOpen} />
-      ))}
-    </ul>
-  );
-});
-
-const TeamRow = memo(function TeamRow({ member, onOpen }: { member: TeamMember; onOpen: (id: string) => void }) {
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={() => onOpen(member.id)}
-        className="flex w-full cursor-pointer items-start gap-2.5 rounded-[8px] px-2 py-2 text-left hover:bg-wash"
-      >
-        <MemberMark member={member} status={member.status} />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
-            <span className="truncate text-[13px] font-medium text-ink">{member.name}</span>
-            {member.status === "working" && member.preview === QUEUED_STATUS ? <span className="shrink-0 text-[12px] text-muted">queued</span> : <Status status={member.status} />}
-          </span>
-          <span className="mt-0.5 block truncate text-[12px] text-muted">
-            {(member.status === "working" ? memberActivity(member.preview, null) : plainPreview(member.preview, 160)) || member.roleLabel}
-          </span>
-        </span>
-      </button>
-    </li>
-  );
-});
-
-function Status({ status }: { status: TeamMemberStatus }) {
-  const tone =
-    status === "needs you" ? "text-warn" : status === "stopped" ? "text-err" : status === "done" ? "text-ok" : "text-muted";
-  const label = status === "waiting" ? "waiting" : status;
-  return <span className={`shrink-0 text-[12px] ${tone}`}>{label}</span>;
 }

@@ -105,8 +105,9 @@ describe("captain tool gate", () => {
     }
   });
 
-  it("blocks edits, commit, and subagents", () => {
-    for (const name of ["write_file", "edit_file", "git_commit", "spawn_subagent"]) {
+  it("allows tiny edits but blocks writes, commit, and subagents", () => {
+    assert.equal(captainCanUseTool("edit_file"), true);
+    for (const name of ["write_file", "git_commit", "spawn_subagent"]) {
       assert.equal(captainCanUseTool(name), false, name);
     }
   });

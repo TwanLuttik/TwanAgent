@@ -17,6 +17,7 @@ pub(crate) fn queues(id: &str) -> bool {
 pub(super) fn reserve(service: &ProjectService, parent: &str, child_id: &str) -> Result<(Conversation, Arc<AtomicBool>)> {
     let child = service.get_conversation(child_id)?;
     let cancel = Arc::new(AtomicBool::new(false));
+    sync_slots(&service.data_dir, parent);
     let queued = captain::enlist_member(parent, &child.id, &child.title, cancel.clone());
     let _ = db::put_member(
         &service.data_dir,
@@ -60,7 +61,7 @@ pub(super) fn wait_for_slot(service: &ProjectService, parent: &str, child: &Conv
 }
 
 /// The member named by id, or the newest one with that name.
-fn find(service: &ProjectService, parent: &str, wanted: &str) -> std::result::Result<Conversation, String> {
+pub(super) fn find(service: &ProjectService, parent: &str, wanted: &str) -> std::result::Result<Conversation, String> {
     if wanted.is_empty() {
         return Err("name is required".into());
     }
@@ -84,8 +85,14 @@ fn find(service: &ProjectService, parent: &str, wanted: &str) -> std::result::Re
     service.get_conversation(&row.id).map_err(|error| error.to_string())
 }
 
+fn sync_slots(dir: &Path, parent: &str) {
+    if let Ok(Some(owner)) = db::get(dir, parent) {
+        captain::set_slots(parent, owner.members_at_once());
+    }
+}
+
 fn room(parent: &str, background: bool) -> bool {
-    let limit = captain::MAX_RUNNING_TEAMMATES + if background { captain::MAX_QUEUED_TEAMMATES } else { 0 };
+    let limit = captain::slots(parent) + if background { captain::MAX_QUEUED_TEAMMATES } else { 0 };
     captain::active_members(parent).len() < limit
 }
 
@@ -131,7 +138,8 @@ impl TurnScope {
             return fail("too many members are already working or waiting.");
         }
         verify::reopen(&mut child, &verify);
-        match captain::reopen_teammate(&self.service, child, author, &note, &self.permission) {
+        self.continued(&mut child, &args);
+        match trim::reopen(&self.service, child, author, &note, &self.permission) {
             Ok(child) => Early::Assigned(child),
             Err(error) => fail(&error.to_string()),
         }
@@ -203,6 +211,7 @@ fn resume(host: &dyn Host, dir: &Path, wake: &Wake) -> Result<()> {
     if child.kind != "teammate" || child.parent_id.as_deref() != Some(id) {
         return Err(err("that member belongs to another captain"));
     }
+    captain::set_slots(id, owner.members_at_once());
     if !room(id, true) {
         return Err(err("too many members are already working or waiting"));
     }
@@ -219,7 +228,8 @@ fn resume(host: &dyn Host, dir: &Path, wake: &Wake) -> Result<()> {
         permission_for(&owner, &parent, &chain.cap)
     };
     verify::reopen(&mut child, "");
-    captain::reopen_teammate(&service, child, "", &wake.prompt, &permission)?;
+    captain::mark(&mut child, autopilot::MARK, false);
+    trim::reopen(&service, child, "", &wake.prompt, &permission)?;
     let (child, cancel) = reserve(&service, id, &wake.source)?;
     if let Err(error) = host.start_member(&owner, &parent, service.clone(), child.clone(), cancel) {
         let text = format!("Failed: {error}");

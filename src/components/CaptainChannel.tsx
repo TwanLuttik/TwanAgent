@@ -16,7 +16,8 @@ import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
 import { captainRetry, type CaptainRetry } from "../lib/captain-retry.ts";
 import { shareFeed, shareFeedItems, shareMap } from "../lib/captain-share.ts";
 import { isLive, macroApproval } from "../lib/captain-macros.ts";
-import { buildFeed, starters, withLiveRuns, withMacroRuns, type MacroAnchor, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
+import { linkCaptain } from "../lib/captain-link.ts";
+import { sharedFeed, starters, withLiveRuns, withMacroRuns, type MacroAnchor, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
 import { chatScrollerFor } from "../lib/chat-scroller.ts";
 import { captainCan, type CaptainApproval, type CaptainDetail } from "../lib/captain-settings.ts";
 import { answerCaptainApproval, captainError, captainOverview, messageCaptainMember, retryCaptain } from "../lib/captain-store.ts";
@@ -206,7 +207,7 @@ export function captainWorkingLabel(profile: CaptainProfile, label: string, writ
 
 export function useCaptainFeed(messages: ChatMessage[], given?: Feed): Feed {
   const held = useRef<Feed>(undefined);
-  return useMemo(() => (held.current = shareFeed(held.current, given ?? buildFeed(messages))), [given, messages]);
+  return useMemo(() => (held.current = shareFeed(held.current, given ?? sharedFeed(messages))), [given, messages]);
 }
 
 const sharePlans = (prev: Map<string, PlanView>, next: Map<string, PlanView>) => shareMap(prev, next);
@@ -256,6 +257,7 @@ export function CaptainChannel({
   );
   const items = useShared(useMemo(() => withLiveRuns(withMacroRuns(built.items, macroRuns, chatId), live), [built.items, macroRuns, chatId, live]), shareFeedItems);
   const feed = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (chatId ? linkCaptain(chatId, { messages, feed: built, running, root: () => feed.current }) : undefined), [chatId, messages, built, running]);
   // Only posts that arrive while the feed is open pop in.
   const [seen, setSeen] = useState({ items, from: -1 });
   let arrivals = seen;

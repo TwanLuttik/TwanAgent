@@ -13,11 +13,19 @@ const MEMBER_ROUNDS: u32 = 300;
 /// Chances to write the closing report before one is written for the run.
 const CLOSING_TRIES: u32 = 2;
 
+/// A review gets the diff up front and should stay focused.
+const REVIEW_NUDGE: u32 = 20;
+const REVIEW_LAST: u32 = 35;
+const REVIEW_ROUNDS: u32 = 40;
+/// Prompt size at which a reviewer is told to wrap up.
+const REVIEW_TOKENS: u64 = 100_000;
+
 /// Rounds after which a member without a limit is reminded once.
 fn long_run(role: &str) -> u32 {
     match role {
         "builder" => 150,
         "tester" => 80,
+        "reviewer" => REVIEW_NUDGE,
         _ => 60,
     }
 }
@@ -31,6 +39,9 @@ pub(super) struct Budget {
     used: u32,
     warned: bool,
     closing: u32,
+    review: bool,
+    /// Largest prompt seen.
+    tokens: u64,
 }
 
 pub(crate) enum Pace {
@@ -50,10 +61,12 @@ impl Budget {
 
     pub(super) fn member(chain: &Chain, child: &Conversation) -> Mutex<Self> {
         let asked = captain::current_run(&child.messages).first().is_some_and(|row| field(row, "author_kind") == captain::STEER_USER);
+        let role = captain::teammate_role(child);
+        let review = role == "reviewer";
         if automatic(chain) && !asked {
-            return Self::new(MEMBER_ROUNDS);
+            return Mutex::new(Budget { limit: if review { REVIEW_ROUNDS } else { MEMBER_ROUNDS }, review, ..Budget::default() });
         }
-        Mutex::new(Budget { nudge: long_run(&captain::teammate_role(child)), ..Budget::default() })
+        Mutex::new(Budget { nudge: long_run(&role), review, ..Budget::default() })
     }
 
     #[cfg(test)]
@@ -67,10 +80,49 @@ impl Budget {
     }
 }
 
+impl Budget {
+    /// Reviewers hear twice, and early when their context grows.
+    fn review_pace(&mut self) -> Pace {
+        self.used += 1;
+        let done = self.used - 1;
+        let last = self.nudge + (REVIEW_LAST - REVIEW_NUDGE);
+        let say = |why: String, what: &str| Pace::Tell(format!("[Automatic notice, not a message from the captain. {why}] {what}"));
+        if done == last {
+            self.warned = true;
+            return say(format!("This review has taken {done} steps."), "Stop reading now. Put the problems you found in your findings card and write your report, naming anything you didn't check.");
+        }
+        if self.warned {
+            return Pace::Go;
+        }
+        let why = if done >= self.nudge {
+            format!("This review has taken {done} steps; most need fewer than {}.", self.nudge)
+        } else if self.tokens >= REVIEW_TOKENS {
+            "This review has read a lot of code.".to_string()
+        } else {
+            return Pace::Go;
+        };
+        self.warned = true;
+        say(why, "Check only what is left that matters most, then wrap up with your findings card and report.")
+    }
+}
+
 impl TurnScope {
+    pub(crate) fn measured(&self, tokens: u64) {
+        let mut b = lock(&self.budget);
+        b.tokens = b.tokens.max(tokens);
+    }
+
     /// Count one model round.
     pub(crate) fn pace(&self) -> Pace {
         let mut b = lock(&self.budget);
+        if b.review && b.limit == 0 && b.nudge > 0 {
+            return b.review_pace();
+        }
+        if b.review && b.limit > 0 && !b.warned && b.tokens >= REVIEW_TOKENS && b.used < b.limit {
+            b.warned = true;
+            b.used += 1;
+            return Pace::Tell("[Automatic notice, not a message from the captain. This review has read a lot of code.] Wrap up soon with your findings card and report.".into());
+        }
         if b.limit == 0 {
             if b.nudge == 0 || b.warned {
                 return Pace::Go;
@@ -144,7 +196,7 @@ mod tests {
             (b.limit, b.nudge)
         };
         let user = Chain { origin: "user".into(), ..Chain::default() };
-        for (role, at) in [("scout", 60), ("reviewer", 60), ("tester", 80), ("builder", 150)] {
+        for (role, at) in [("scout", 60), ("reviewer", 20), ("tester", 80), ("builder", 150)] {
             assert_eq!(read(Budget::member(&user, &member(role, "captain"))), (0, at));
         }
         for origin in ["routine", "handoff"] {

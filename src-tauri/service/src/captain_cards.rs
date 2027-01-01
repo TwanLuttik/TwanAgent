@@ -73,8 +73,9 @@ pub(crate) fn shared_defs() -> Vec<Value> {
 }
 
 pub(crate) fn replies_def() -> Value {
-    tool("suggest_replies", "Offer the user up to 3 one-click follow-ups under your final reply. Call it just before that reply, when there is an obvious next step. Not for decisions you need: use ask_user for those.",
-        json!({ "replies": { "type": "array", "items": { "type": "string" }, "description": "Short messages in the user's voice, such as \"Open a pull request\"." } }),
+    tool("suggest_replies", "Offer the user up to 3 one-click follow-ups under your final reply. Use it when there is an obvious next step, and put your final reply in the same call. Not for decisions you need: use ask_user for those.",
+        json!({ "replies": { "type": "array", "items": { "type": "string" }, "description": "Short messages in the user's voice, such as \"Open a pull request\"." },
+            "reply": s("Your full final reply to the user. It is sent at once and ends your turn.") }),
         &["replies"])
 }
 
@@ -162,6 +163,9 @@ fn replies(args: &Value) -> Result<String, String> {
     let count = rows(args, "replies").iter().filter(|row| row.as_str().is_some_and(|t| !t.trim().is_empty())).count();
     if count == 0 || count > 4 {
         return Err("give 1 to 3 replies".into());
+    }
+    if !text(args, "reply").is_empty() {
+        return Ok("They will appear under your reply.".into());
     }
     Ok("They will appear under your reply. Now write that reply.".into())
 }

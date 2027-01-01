@@ -11,6 +11,15 @@ pub struct Compaction {
 }
 
 pub const AUTO_COMPACT_PERCENT: u64 = 80;
+/// Prompt size at which a captain channel folds, whatever the window. Captains
+/// live for weeks and every turn pays for their history.
+pub const CAPTAIN_COMPACT_AT: u64 = 70_000;
+/// Recent history a captain keeps word for word after an early fold.
+const CAPTAIN_KEEP: u64 = 12_000;
+/// An early fold must free at least this much. A prompt that is large because of
+/// its tools, or one huge message, would otherwise fold on every turn.
+const CAPTAIN_MIN_GAIN: u64 = 20_000;
+const IMAGE_TOKENS: u64 = 1_500;
 pub const COMPACTION_EVENT_TEXT: &str = "Conversation compacted";
 const SUMMARY_TAG: &str = "compaction_summary";
 const FAILURE_PREFIX: &str = "Couldn't continue: ";
@@ -26,6 +35,8 @@ Keep file paths, function names, and error text that the next turn needs. Drop g
 Reply with the summary only. Do not mention that you are summarizing.";
 
 const CHANNEL_INSTRUCTIONS: &str = "This is a team channel. Keep what each team member reported, including failures, and name the member who reported it.";
+
+const CAPTAIN_INSTRUCTIONS: &str = "The assistant is a captain that directs team members. Keep the summary under 800 words: open work, decisions, the user's preferences, and one line per finished piece of work naming its members. The full history stays searchable, so leave out detail nobody needs to carry on.";
 
 const PLAN_INSTRUCTIONS: &str = "This work follows a plan. For each step, keep what is finished, what is partly done, and what is left. Never describe unfinished work as done.";
 /// Room for the requests that would otherwise fall off the front of a long transcript.
@@ -164,6 +175,79 @@ pub fn plan_fold(stored: &[Value], current: Option<&Compaction>) -> Option<FoldP
     })
 }
 
+/// Roughly what these rows cost in a prompt. Code and tool output run near
+/// three characters a token.
+pub(crate) fn estimate_tokens(rows: &[Value]) -> u64 {
+    let len = |value: Option<&Value>| match value {
+        Some(Value::String(text)) => text.len() as u64,
+        Some(Value::Null) | None => 0,
+        Some(other) => other.to_string().len() as u64,
+    };
+    rows.iter()
+        .filter(|row| role(row) != "system" || is_summary_message(row))
+        .map(|row| {
+            let chars = len(row.get("content")) + len(row.get("tool_calls")) + len(row.get("reasoning_items")) + len(row.get("thinking"));
+            let images = row.get("images").and_then(Value::as_array).map_or(0, |list| list.len() as u64);
+            chars / 3 + images * IMAGE_TOKENS
+        })
+        .sum()
+}
+
+/// The early fold for a captain channel whose last prompt measured `prompt_tokens`.
+pub fn captain_fold(stored: &[Value], current: Option<&Compaction>, prompt_tokens: u64) -> Option<FoldPlan> {
+    if prompt_tokens < CAPTAIN_COMPACT_AT {
+        return None;
+    }
+    let source = messages_for_context(stored, current);
+    let skip = usize::from(source.first().is_some_and(is_summary_message));
+    // The latest row from which the rest still fits.
+    let mut fits = source.len();
+    let mut kept = 0;
+    while fits > skip {
+        kept += estimate_tokens(&source[fits - 1..fits]);
+        if kept > CAPTAIN_KEEP {
+            break;
+        }
+        fits -= 1;
+    }
+    let turns: Vec<usize> = user_turns(&source).into_iter().filter(|&at| at > skip).collect();
+    let latest = turns.last().copied();
+    // A follow-up is about the reports before it. Keep them in place when that
+    // is affordable; `team_copy` carries over any that are folded away.
+    let roomy = |at: &usize| estimate_tokens(&source[*at..]) <= CAPTAIN_KEEP * 2;
+    let floor = latest.map(|at| {
+        let base = stored.len() - (source.len() - skip);
+        crate::captain_context::concerned(stored, base + at - skip)
+            .first()
+            .filter(|&&i| i >= base)
+            .map(|&i| i - base + skip)
+            .filter(|i| *i > skip && roomy(i))
+            .unwrap_or(at)
+    });
+    let cut = turns
+        .iter()
+        .copied()
+        .find(|&at| at >= fits)
+        .map(|at| floor.map_or(at, |floor| at.min(floor)))
+        .or_else(|| floor.filter(roomy))
+        .or_else(|| latest.filter(roomy))
+        .or_else(|| (fits.max(skip + 1)..source.len()).find(|&at| role(&source[at]) == "assistant" && has_tool_calls(&source[at]) && !crate::captain_context::by_app(&source[at])))
+        .or_else(|| {
+            let cut = shrink_cut(&source);
+            (cut > skip && cut < source.len()).then_some(cut)
+        })?;
+    let older = source[..cut].to_vec();
+    if !foldable(&older) || estimate_tokens(&older[skip..]) < CAPTAIN_MIN_GAIN {
+        return None;
+    }
+    let through = stored.len() - (source.len() - cut);
+    Some(FoldPlan {
+        older,
+        through,
+        previous_summary: if skip == 1 { current.map(|state| state.summary.trim().to_string()).unwrap_or_default() } else { String::new() },
+    })
+}
+
 pub fn commit_fold(stored: &mut Vec<Value>, summary: &str, through: usize) -> Option<Compaction> {
     let summary = summary.trim();
     if summary.is_empty() || through == 0 || through >= stored.len() {
@@ -241,13 +325,26 @@ pub fn channel_messages(context: &[Value], elide: bool) -> Vec<Value> {
 /// The provider copy for a captain or member. After a fold, the summary carries
 /// an exact record of the request and progress, so neither depends on the summary.
 pub fn team_messages(stored: &[Value], current: Option<&Compaction>, captain: bool, elide: bool) -> Vec<Value> {
+    team_copy(stored, current, captain, elide, false)
+}
+
+/// `team_messages` for a live turn, which can look up what was folded away.
+pub(crate) fn live_team_messages(stored: &[Value], current: Option<&Compaction>, captain: bool, elide: bool) -> Vec<Value> {
+    team_copy(stored, current, captain, elide, true)
+}
+
+fn team_copy(stored: &[Value], current: Option<&Compaction>, captain: bool, elide: bool, recall: bool) -> Vec<Value> {
     let mut context = messages_for_context(stored, current);
     let through = current
         .map(|state| state.through as usize)
         .filter(|_| context.first().is_some_and(is_summary_message))
         .unwrap_or(0);
     if through > 0 {
-        let record = crate::captain_plan::kept(&stored[..through], captain);
+        let mut record = crate::captain_plan::kept(&stored[..through], captain);
+        if recall {
+            let more = crate::captain_runtime::recall_hint(&stored[..through], captain);
+            record = if record.is_empty() { more } else { format!("{record}\n\n{more}") };
+        }
         if !record.is_empty() {
             context[0]["content"] = json!(format!("{}\n\n{record}", content_str(&context[0])));
         }
@@ -256,10 +353,16 @@ pub fn team_messages(stored: &[Value], current: Option<&Compaction>, captain: bo
         return api_messages_with(&context, elide);
     }
     let shift = usize::from(through > 0);
+    let carried = if through > 0 { crate::captain_context::carried(stored, through) } else { Vec::new() };
+    let place = |at: usize| at - through + shift + carried.iter().filter(|(from, _)| *from <= at).map(|(_, rows)| rows.len()).sum::<usize>();
     let busy = crate::captain_plan::busy_rows(stored, through)
         .into_iter()
-        .map(|(at, plan)| (at - through + shift, plan))
+        .map(|(at, plan)| (place(at), plan))
         .collect();
+    for (at, rows) in carried.into_iter().rev() {
+        let at = at - through + shift;
+        context.splice(at..at, rows);
+    }
     channel_copy(&context, elide, &busy)
 }
 
@@ -336,6 +439,10 @@ fn remind_under_way(last: &mut Value, plan: &str) {
 /// `compaction_prompt` for a captain or member, told the request and plan it serves.
 pub fn team_compaction_prompt(older: &[Value], previous: &str, folded: &[Value], captain: bool) -> Vec<Value> {
     let mut prompt = compaction_prompt(older, previous);
+    if captain {
+        let body = content_str(&prompt[1]);
+        prompt[1]["content"] = json!(format!("{CAPTAIN_INSTRUCTIONS}\n\n{body}"));
+    }
     let record = crate::captain_plan::kept(folded, captain);
     if !record.is_empty() {
         let body = content_str(&prompt[1]);
@@ -614,7 +721,7 @@ fn render_transcript(messages: &[Value]) -> String {
         if crate::captain_context::is_report(msg) {
             let owned = content_str(msg);
             let text = owned.trim();
-            if !text.is_empty() {
+            if !text.is_empty() && !crate::captain_context::is_start(text) {
                 let who = crate::captain_context::author(msg);
                 lines.push(format!("Team member {who}: {}", clip(text, 4000)));
             }
@@ -1231,6 +1338,7 @@ mod tests {
             user("build it"),
             assistant_tool("1"),
             report("Scout", "Working."),
+            report("Scout", "Needs approval: ls"),
             tool_result("1", "started"),
             json!({ "role": "assistant", "content": "On it." }),
             report("Scout", "Couldn't continue: the key was rejected"),
@@ -1239,6 +1347,7 @@ mod tests {
         let out = api_messages_with(&rows, false);
         assert_eq!(roles(&out), ["user", "assistant", "tool", "user", "assistant", "user", "user"]);
         assert_eq!(out[2]["tool_call_id"], "1");
+        assert!(!out.iter().any(|row| content_str(row).contains("Working.")));
         let failed = content_str(&out[5]);
         assert!(failed.contains("Scout") && failed.contains("the key was rejected"), "{failed}");
         assert!(!failed.contains("This is a new request."));
@@ -1306,6 +1415,105 @@ mod tests {
         assert!(first.contains("Built it.") && first.contains("Ship the docs") && first.contains("- [todo] Review"), "{first}");
         assert_eq!(out[1], live[3]);
         assert!(content_str(&team_compaction_prompt(&stored[..3], "", &stored[..3], true)[1]).contains("- [todo] Review"));
+    }
+
+    #[test]
+    fn captains_fold_early_without_thrashing() {
+        let big = "x".repeat(9_000);
+        let mut stored = Vec::new();
+        for i in 0..20 {
+            let id = i.to_string();
+            stored.extend([user("go"), assistant_tool(&id), tool_result(&id, &big), json!({ "role": "assistant", "content": "ok" })]);
+        }
+        stored.extend([report("Scout", "Found it."), wake("[Automatic]\n\nScout has finished.")]);
+        assert!(captain_fold(&stored, None, CAPTAIN_COMPACT_AT - 1).is_none());
+        let plan = captain_fold(&stored, None, CAPTAIN_COMPACT_AT).unwrap();
+        assert_eq!(role(&stored[plan.through]), "user");
+        assert!(estimate_tokens(&stored[plan.through..]) <= CAPTAIN_KEEP);
+        let state = commit_fold(&mut stored, "Earlier work.", plan.through).unwrap();
+        // Still over the line because of fixed costs: nothing worth folding is left.
+        assert!(captain_fold(&stored, Some(&state), CAPTAIN_COMPACT_AT * 2).is_none());
+        let out = live_team_messages(&stored, Some(&state), true, false);
+        assert!(content_str(&out[0]).contains("recall_work"));
+        assert!(content_str(&out[out.len() - 2]).contains("Found it."));
+
+        // One long turn folds between tool rounds.
+        let mut long = vec![user("go")];
+        for i in 0..20 {
+            let id = i.to_string();
+            long.extend([assistant_tool(&id), tool_result(&id, &big)]);
+        }
+        let plan = captain_fold(&long, None, CAPTAIN_COMPACT_AT).unwrap();
+        assert!(has_tool_calls(&long[plan.through]));
+    }
+
+    #[test]
+    fn a_fold_keeps_every_report_a_follow_up_is_about() {
+        let big = "x".repeat(9_000);
+        let long = |tag: &str| format!("{tag} {} {tag}-end", "r".repeat(2_000));
+        let app = || {
+            let mut rows = crate::captain_plan::tests::plan("app_1", &[("Build", "done", "Scout")]).to_vec();
+            rows[0]["tool_calls"][0]["id"] = json!("app_1");
+            rows[1]["tool_call_id"] = json!("app_1");
+            rows
+        };
+        let said = |stored: &[Value], through: usize| {
+            let mut stored = stored.to_vec();
+            let state = commit_fold(&mut stored, "Earlier work.", through).unwrap();
+            let out = live_team_messages(&stored, Some(&state), true, false);
+            stored.push(json!({ "role": "assistant", "content": "Noted." }));
+            stored.push(user("next"));
+            assert_eq!(live_team_messages(&stored, Some(&state), true, false)[..out.len()], out[..]);
+            out.iter().map(content_str).collect::<Vec<_>>().join("\n")
+        };
+        let once = |text: &str, tag: &str| assert_eq!(text.matches(&format!("{tag}-end")).count(), 1, "{tag}");
+        let history = || {
+            let mut stored = Vec::new();
+            for i in 0..20 {
+                let id = i.to_string();
+                stored.extend([user("go"), assistant_tool(&id), tool_result(&id, &big), json!({ "role": "assistant", "content": "ok" })]);
+            }
+            stored
+        };
+        let follow = || wake("[Automatic]\n\nScout has finished.\n\nBo has finished.");
+
+        // Plan rows the app added sit between the reports and the follow-up.
+        let mut stored = history();
+        stored.extend([user("build"), assistant_tool("a"), tool_result("a", &big.repeat(5)), json!({ "role": "assistant", "content": "ok" })]);
+        stored.extend([report("Scout", &long("one")), report("Bo", &long("two"))]);
+        stored.extend(app());
+        stored.push(follow());
+        let plan = captain_fold(&stored, None, CAPTAIN_COMPACT_AT).unwrap();
+        assert_eq!(content_str(&stored[plan.through]), long("one"));
+        let text = said(&stored, stored.len() - 1);
+        once(&text, "one");
+        once(&text, "two");
+
+        // A report that landed mid-turn, with much work after it.
+        let mut stored = history();
+        stored.extend([user("build"), assistant_tool("a"), report("Scout", &long("one")), tool_result("a", "started")]);
+        stored.extend([assistant_tool("b"), tool_result("b", &big.repeat(10)), json!({ "role": "assistant", "content": "ok" }), report("Bo", &long("two"))]);
+        stored.extend(app());
+        stored.push(follow());
+        let plan = captain_fold(&stored, None, CAPTAIN_COMPACT_AT).unwrap();
+        assert_eq!(plan.through, stored.len() - 1);
+        let text = said(&stored, plan.through);
+        once(&text, "one");
+        once(&text, "two");
+        assert!(text.find("two-end") < text.find("[Automatic]"));
+
+        // The user wrote in between, a retry repeats the turn, or the cut falls inside it.
+        let at = stored.len() - 1;
+        stored.insert(at, user("status?"));
+        stored.insert(at + 1, json!({ "role": "assistant", "content": "Waiting." }));
+        once(&said(&stored, at + 2), "one");
+        stored.extend([assistant_tool("c"), tool_result("c", "x")]);
+        once(&said(&stored, at + 3), "two");
+        stored.push(json!({ "role": "assistant", "content": "Couldn't continue: boom" }));
+        stored.push(wake(&format!("{} Again.]\n\nScout has finished.\n\nBo has finished.", crate::captain_runtime::RETRY_HEAD)));
+        let text = said(&stored, stored.len() - 1);
+        once(&text, "one");
+        once(&text, "two");
     }
 
     #[test]

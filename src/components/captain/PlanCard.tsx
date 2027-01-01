@@ -10,7 +10,7 @@ import { Spinner } from "../ui/spinner";
 import { controlTransition, focusRing } from "../ui/styles";
 import { Panel, Quiet, useFeed, useFeedLive, useLatch } from "./FeedBits";
 
-const BAR: Record<StepState, string> = {
+export const BAR: Record<StepState, string> = {
   done: "bg-ok",
   skipped: "bg-ink/25",
   todo: "bg-ink/10",
@@ -55,7 +55,7 @@ export const StepGlyph = memo(function StepGlyph({ state, className = "size-3.5"
   return <Symbol name={icon} className={cn(className, tone)} />;
 });
 
-const plainState = (step: PlanStep, moving: boolean): StepState => (step.status === "active" ? (moving ? "working" : "paused") : step.status);
+export const plainState = (step: PlanStep, moving: boolean): StepState => (step.status === "active" ? (moving ? "working" : "paused") : step.status);
 
 /** `mini` is a short bar that sits beside a title. */
 export const PlanBar = memo(function PlanBar({ plan, mini = false, view }: { plan: Plan; mini?: boolean; view?: PlanView }) {

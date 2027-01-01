@@ -56,6 +56,7 @@ pub(super) fn tool_defs() -> Vec<Value> {
         tool(RUN, "Run one of this project's macros. The app runs its steps directly, without an agent. Prefer this over assign when a macro fits. Returns at once; you are woken with the outcome. One macro runs per project at a time.",
             json!({ "name": s("Macro name or id."), "params": { "type": "array", "description": "Parameter values.", "items": { "type": "object", "required": ["name", "value"], "properties": { "name": s("Parameter name."), "value": s("Its value.") } } },
                 "goal": s("One sentence on what this run is for."), "resume": s("Id of a failed or stopped run to continue from the step that failed, keeping finished steps and values."),
+                bookkeeping::STEP: s(bookkeeping::STEP_HELP), autopilot::ARG: b(autopilot::HELP), bookkeeping::REPLY: s(bookkeeping::REPLY_HELP),
                 "consent": s(review::CONSENT_HELP) }), &["name"]),
         tool(PROPOSE, "Propose a macro: a fixed sequence of steps the app can run without an agent. The user sees a card and decides; nothing is saved until they accept. Steps run in order, with no loops or branches. Refer to parameters and earlier outputs as {name}. In shell commands {name} is passed safely as one quoted value, also available as $MACRO_NAME. Never put {name} inside code for another interpreter (bash -c, python -c, awk, ssh); pass it as a separate argument or read $MACRO_NAME there. Shell can't rewrite files; use edit steps.",
             json!({ "name": s("Short name."), "description": s("When to use it."), "reason": s("One sentence for the user on why you propose it."),
@@ -81,21 +82,14 @@ fn may_propose(owner: &Captain, chain: &Chain) -> bool {
     !automatic(chain) && !children::started(owner, chain)
 }
 
-pub(super) fn offers(scope: &TurnScope, name: &str) -> bool {
-    if !handles(name) {
-        return true;
-    }
-    let Some(owner) = scope.owner() else { return false };
-    let dir = &scope.service.data_dir;
-    let project = project_of(&owner, Some(&scope.service));
+/// Macro tools left out for a whole turn. Who started the turn doesn't count,
+/// so the list stays the same and the prompt cache holds. `propose` refuses itself.
+pub(super) fn hidden(service: &ProjectService, owner: &Captain) -> Vec<&'static str> {
+    let project = project_of(owner, Some(service));
     if !usable(&project) {
-        return false;
+        return vec![RUN, PROPOSE];
     }
-    if name == PROPOSE {
-        may_propose(&owner, &db::chain(dir, &owner.id))
-    } else {
-        db::macros(dir, &project).is_ok_and(|all| !all.is_empty())
-    }
+    if db::macros(&service.data_dir, &project).is_ok_and(|all| !all.is_empty()) { Vec::new() } else { vec![RUN] }
 }
 
 // ---------- Permissions ----------
@@ -250,18 +244,27 @@ pub(super) fn brief(dir: &Path, owner: &Captain, project: &Path, permission: &st
                 if m.ask_first { " Asks the user first." } else { "" }));
         }
     }
-    if may_propose(owner, &db::chain(dir, &owner.id)) {
-        out.push_str("\n\nUse propose_macro when the user asks for a macro, or when you notice the same fixed sequence of commands being repeated. Base the steps on commands that actually worked. Don't propose one the user recently turned down.");
-        let proposals = db::macro_proposals(dir, &project, "", false).unwrap_or_default();
-        let names = |status: &str| proposals.iter().filter(|p| p.status == status).take(6).map(|p| p.draft.name.as_str()).collect::<Vec<_>>().join(", ");
-        for (status, label) in [("pending", "Waiting for the user"), ("dismissed", "Turned down")] {
-            let list = names(status);
-            if !list.is_empty() {
-                out.push_str(&format!(" {label}: {list}."));
-            }
-        }
-    }
+    out.push_str("\n\nUse propose_macro when the user asks for a macro, or when you notice the same fixed sequence of commands being repeated. Base the steps on commands that actually worked. Don't propose one the user recently turned down.");
     out
+}
+
+/// What changes between turns.
+pub(super) fn status(dir: &Path, owner: &Captain, project: &Path, chain: &Chain) -> String {
+    let project = if owner.home.is_empty() { project.to_string_lossy().into_owned() } else { owner.home.clone() };
+    if !usable(&project) {
+        return String::new();
+    }
+    if !may_propose(owner, chain) {
+        return "No macro proposals in this work.".into();
+    }
+    let proposals = db::macro_proposals(dir, &project, "", false).unwrap_or_default();
+    let parts: Vec<String> = [("pending", "waiting for the user"), ("dismissed", "turned down")]
+        .into_iter()
+        .map(|(status, label)| (label, proposals.iter().filter(|p| p.status == status).take(6).map(|p| p.draft.name.as_str()).collect::<Vec<_>>().join(", ")))
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(label, list)| format!("{label}: {list}."))
+        .collect();
+    if parts.is_empty() { String::new() } else { format!("Macro proposals: {}", parts.join(" ")) }
 }
 
 // ---------- Tools ----------
@@ -360,12 +363,13 @@ fn start(scope: &TurnScope, owner: &Captain, args: &Value, arguments: &str) -> R
         chain.macro_runs += 1;
         let _ = db::set_chain(dir, id, &chain);
     }
+    let last = autopilot::may_finish(scope, args);
     let text = format!("{STARTED} \"{}\". {} {}\nMacro run id: {}", run.name,
         if asks { "It waits for the user's approval first." } else { "It is running now." },
-        if owner.followups() == 0 { "The outcome will appear in this chat." } else { "You will be woken with the outcome. Tell the user briefly and end your turn." },
+        if owner.followups() == 0 { "The outcome will appear in this chat." } else if last { "A clean result goes straight to the user. You will be woken only if something needs you." } else { "You will be woken with the outcome. Tell the user briefly and end your turn." },
         run.id);
     scope.note_deferred();
-    launch(service, run, slot, Some(owner), if asks { what } else { String::new() }, Some(recheck), "")?;
+    launch(service, run, slot, Some(owner), if asks { what } else { String::new() }, Some(recheck), "", last)?;
     Ok(text)
 }
 
@@ -417,7 +421,7 @@ fn model_of(service: &ProjectService, owner: Option<&Captain>, project: &str, fa
     others.first().map_or_else(Default::default, |c| (model_for(c, ""), c.settings.last_effort.clone()))
 }
 
-fn launch(service: &ProjectService, mut run: MacroRun, slot: engine::Slot, owner: Option<&Captain>, ask: String, recheck: Option<Recheck>, fallback: &str) -> Result<()> {
+fn launch(service: &ProjectService, mut run: MacroRun, slot: engine::Slot, owner: Option<&Captain>, ask: String, recheck: Option<Recheck>, fallback: &str, last: bool) -> Result<()> {
     let (model, effort) = model_of(service, owner, &run.project, fallback);
     let host = HOST.get().filter(|h| h.data_dir() == service.data_dir).cloned();
     let job = Job { dir: service.data_dir.clone(), root: service.project.clone(), effects: Arc::new(Hosted { host }), model, effort };
@@ -447,7 +451,7 @@ fn launch(service: &ProjectService, mut run: MacroRun, slot: engine::Slot, owner
             let _guard = chain_lock();
             drop(slot);
             if run.wake && !cancel.load(Ordering::Relaxed) {
-                finished(&service, &run);
+                finished(&service, &run, last);
             }
         }
         if run.wake && cancel.load(Ordering::Relaxed) {
@@ -526,7 +530,7 @@ fn report(run: &MacroRun, failures: u32) -> String {
 }
 
 /// The caller holds the chain lock.
-fn finished(service: &ProjectService, run: &MacroRun) {
+fn finished(service: &ProjectService, run: &MacroRun, is_final: bool) {
     let (dir, id) = (&service.data_dir, run.captain_id.as_str());
     let Ok(Some(owner)) = db::get(dir, id) else { return };
     let mut chain = db::chain(dir, id);
@@ -542,7 +546,7 @@ fn finished(service: &ProjectService, run: &MacroRun) {
     } else if run.status == engine::DONE && chain.macro_failures.remove(&run.macro_id).is_some() {
         let _ = db::set_chain(dir, id, &chain);
     }
-    if queue_followup(dir, id, &run.name, &report(run, failures), false) {
+    if autopilot::queue_macro(dir, run, &report(run, failures), is_final) {
         return;
     }
     let chain = db::chain(dir, id);
@@ -664,7 +668,7 @@ fn act(host: Option<&dyn Host>, dir: &Path, home: &str, op: &str, req: &Value) -
             let run = engine::plan(&m, params, Start { captain_id: owner.as_ref().map(|o| o.id.clone()).unwrap_or_default(), ..Start::default() });
             let slot = engine::open(dir, &run)?;
             let author = owner.or_else(|| db::get(dir, &m.created_by).ok().flatten().filter(|c| here(&c.home, &m.project)));
-            launch(&service, run.clone(), slot, author.as_ref(), String::new(), None, field(req, "model"))?;
+            launch(&service, run.clone(), slot, author.as_ref(), String::new(), None, field(req, "model"), false)?;
             Ok(shown(run))
         }
         "macro_stop" => {
@@ -686,7 +690,7 @@ fn act(host: Option<&dyn Host>, dir: &Path, home: &str, op: &str, req: &Value) -
             if let Some(c) = &captain {
                 fresh_budget(dir, &c.id)?;
             }
-            launch(&service, run.clone(), slot, captain.as_ref(), String::new(), None, field(req, "model"))?;
+            launch(&service, run.clone(), slot, captain.as_ref(), String::new(), None, field(req, "model"), false)?;
             Ok(shown(run))
         }
         "macro_builder" => {

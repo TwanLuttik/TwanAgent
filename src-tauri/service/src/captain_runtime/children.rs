@@ -24,7 +24,7 @@ const SUMMARY_CHARS: usize = 1500;
 pub(super) fn tool_def() -> Value {
     let s = |d: &str| json!({ "type": "string", "description": d });
     tool(TOOL, "Start a child captain: a separate captain in its own chat, with its own team, for one job. Only when the user asks for a child captain or a separate chat for some work. It sends you one short summary when the job is done.",
-        json!({ "name": s("Short readable name for this child captain."), "task": s("The job, opening with its purpose, followed by all the context needed. The child can't see this chat.") }), &["name", "task"])
+        json!({ "name": s("Short readable name for this child captain."), "task": s("The job, opening with its purpose, followed by all the context needed. The child can't see this chat."), "goal": s(crate::captain_summary::GOAL_HELP) }), &["name", "task"])
 }
 
 pub(super) fn finish_def() -> Value {
@@ -53,20 +53,22 @@ fn refusal(owner: &Captain, chain: &Chain, permission: &str, asked: bool) -> Opt
     }
 }
 
-/// Whether a turn offers the tool. `asked` means the user typed this turn's prompt.
-pub(super) fn offered(dir: &Path, owner: &Captain, permission: &str, asked: bool) -> bool {
-    refusal(owner, &db::chain(dir, &owner.id), permission, asked).is_none()
+/// Tools this captain leaves out. The list must not depend on who started the
+/// turn, or every follow-up would miss the prompt cache. `create` and
+/// `finish_job` refuse a call that comes at the wrong time.
+pub(super) fn hidden(owner: &Captain) -> Vec<&'static str> {
+    match &owner.child {
+        None => vec![FINISH],
+        Some(child) if over(child) => vec![TOOL, FINISH, "handoff"],
+        Some(_) => vec![TOOL, "handoff"],
+    }
+}
+
+fn over(child: &Child) -> bool {
+    child.phase == DONE || !child.summary.is_empty()
 }
 
 impl TurnScope {
-    pub(super) fn offers(&self, name: &str) -> bool {
-        match name {
-            TOOL => self.family.may_create,
-            FINISH => self.family.working,
-            "handoff" => !self.family.child,
-            _ => true,
-        }
-    }
 
     pub(super) fn create_child(&self, arguments: &str) -> String {
         let args: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
@@ -131,8 +133,6 @@ pub(super) fn closing_advice(dir: &Path, id: &str) -> String {
 pub(super) struct Family {
     /// The user typed this turn's prompt.
     pub asked: bool,
-    pub may_create: bool,
-    pub child: bool,
     /// This turn works on the child's active job.
     pub working: bool,
     pub finished: Mutex<Option<String>>,
@@ -522,20 +522,31 @@ pub(super) fn followup_head(dir: &Path, owner: &Captain) -> &'static str {
 
 // ---------- Brief ----------
 
-pub(super) fn brief(dir: &Path, owner: &Captain, may_create: bool) -> String {
+/// The standing part, for the system prompt.
+pub(super) fn brief(dir: &Path, owner: &Captain) -> String {
     let mut out = String::new();
     if let Some(child) = &owner.child {
         let parent = db::get(dir, &child.parent_captain_id).ok().flatten().map_or_else(|| "another captain".to_string(), |p| p.name);
         out.push_str(&format!("\n\nYou are a child captain of {parent}, started to work on this job."));
-        if child.phase == ACTIVE {
+        if !over(child) {
             out.push_str(&format!(" When the job is finished and no member is working, call finish_job with a short summary: a few plain sentences on the outcome and anything left. It is sent once to {parent}, which can't see this chat. If you use a plan, close its steps first. Ending a turn without finish_job and with nothing running or scheduled pauses the job. Messages from the user here continue the same job; answering a side question does not finish it."));
-        } else if child.phase == DONE || !child.summary.is_empty() {
+        } else {
             out.push_str(&format!(" That job is finished and was reported to {parent}. This is now an ordinary chat with the user."));
         }
         return out;
     }
-    if may_create {
-        out.push_str("\n\nUse create_child_captain only when the user asks for a child captain or a separate chat for some work. Otherwise use assign. Give the child complete context, since it can't see this chat. Then briefly tell the user and leave that work to the child. It sends you one short summary when it is done.");
+    out.push_str("\n\nUse create_child_captain only when the user asks for a child captain or a separate chat for some work, and only in the turn they asked. Otherwise use assign. Give the child complete context, since it can't see this chat. Then briefly tell the user and leave that work to the child.");
+    out
+}
+
+/// What changes between turns.
+pub(super) fn status(dir: &Path, owner: &Captain, working: bool) -> String {
+    let mut out = String::new();
+    if let Some(child) = &owner.child {
+        if !working && !over(child) {
+            out.push_str("This turn is not part of your job as a child captain: don't call finish_job.");
+        }
+        return out;
     }
     let kids = db::children(dir, &owner.id).unwrap_or_default();
     if !kids.is_empty() {

@@ -110,6 +110,10 @@ impl Host for DesktopHost {
         let _ = self.app.emit(EVENT, id);
     }
 
+    fn recorded(&self, c: &Conversation) {
+        emit(&self.app, &c.id, "channel", None, None, Some(json!({ "id": c.id, "messages": c.messages })));
+    }
+
     fn complete(&self, call: macros::ModelCall) -> twanagent_service::Result<macros::ModelReply> {
         let root = folder(&self.app.state::<AppState>(), &call.project).map_err(|err| twanagent_service::Error::Other(err.to_string()))?;
         let store = super::super::conv::conv_store_dir(&self.dir, &call.project);
@@ -947,6 +951,10 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
         "remove" => remove_remote(state, home, id),
         "transcript" => remote_transcript(state, home, id, req),
         "model_set" => choose_model(state, home, req),
+        "team_summary" if !is_remote => {
+            let store = super::super::conv::conv_store_dir(dir, home);
+            Ok(twanagent_service::captain_summary::team_summary(&store, id, req)?)
+        }
         "import" => {
             let mut req = req.clone();
             for row in req["captains"].as_array_mut().into_iter().flatten() {

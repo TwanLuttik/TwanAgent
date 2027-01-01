@@ -43,7 +43,7 @@ export async function mount(root: HTMLElement) {
     </AppProvider>,
   );
   await until(() => model()?.activeId === CAPTAIN && feedText().includes("The team is on the export"), "the captain feed");
-  await until(() => captainOverview().loaded && document.body.textContent?.includes("Working now"), "the team pane");
+  await until(() => captainOverview().loaded && document.querySelector(".story-event[data-active]"), "the team pane");
   // Let startup reads, the unread settle timer, and the first polls pass.
   await advance(6000);
 }

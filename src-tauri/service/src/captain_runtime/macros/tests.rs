@@ -129,7 +129,7 @@ fn proposals_wait_for_the_user_and_need_their_turn() {
     assert!(offers(&turn, RUN));
     for origin in ["routine", "handoff"] {
         db::set_chain(b.dir(), &b.id, &Chain { origin: origin.into(), ..Chain::default() }).unwrap();
-        assert!(!offers(&turn, PROPOSE));
+        assert!(offers(&turn, PROPOSE), "the tool list stays the same");
         assert!(call(&turn, PROPOSE, json!({ "name": "Other", "description": "x", "steps": draft["steps"] })).starts_with("Error"));
     }
 }

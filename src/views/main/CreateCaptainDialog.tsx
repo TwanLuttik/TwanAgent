@@ -21,8 +21,8 @@ import {
   type ScreenDialogMotion,
 } from "../../components/ui";
 import { newCaptainSeed, type CaptainAvatarType } from "../../lib/captain-avatar";
-import { CAPTAIN_TEMPLATES, commandLines, emptySettings, readSettings, settingsPatch, triggerLabel, type CaptainSettings } from "../../lib/captain-settings";
-import { captainModelOf, captainModelOptions, captainModels, loadCaptainDefaultModel, pickCaptainModel, saveCaptainDefaultModel } from "../../lib/captain-model";
+import { CAPTAIN_TEMPLATES, captainCan, commandLines, emptySettings, readSettings, settingsPatch, triggerLabel, type CaptainSettings } from "../../lib/captain-settings";
+import { captainModelChoice, captainModelOf, captainModelOptions, captainModels, loadCaptainDefaultModel, pickCaptainModel, saveCaptainDefaultModel } from "../../lib/captain-model";
 import { isSameProject } from "../../lib/all-projects";
 import { moveBlocked } from "../../lib/captain-children";
 import { loadModel } from "../../lib/prefs";
@@ -33,13 +33,14 @@ import { folderName } from "../../lib/core";
 import { worktreeListsFor } from "../../lib/worktree";
 import { captainSettingsTarget, createCaptainOpen, createCaptainProject, defaultCaptainProject, isCaptainProject, setCaptainDeleteTarget, setCreateCaptainOpen, subscribeCreateCaptain, type CaptainSettingsTarget } from "../../lib/create-captain";
 import { FlatChromeProvider } from "../settings/SettingsChrome";
-import { AvatarPicker, RulesPage, type CaptainLook, BehaviorPage, ModelGroup, ProfilePage, ToolsPage, type RuleLists } from "./CaptainSettingsPages";
+import { AvatarPicker, RulesPage, type CaptainLook, BehaviorPage, ModelGroup, ProfilePage, TeamPage, ToolsPage, type TeamModels, type RuleLists } from "./CaptainSettingsPages";
 import { useMain } from "./context";
 
-type Tab = "general" | "behavior" | "tools" | "rules" | "routines" | "macros" | "memory";
+type Tab = "general" | "behavior" | "team" | "tools" | "rules" | "routines" | "macros" | "memory";
 const TABS: { id: Tab; label: string; icon: string; group: string }[] = [
   { id: "general", label: "Profile", icon: "person", group: "Captain" },
   { id: "behavior", label: "Behavior", icon: "slider.horizontal.3", group: "Captain" },
+  { id: "team", label: "Team", icon: "person.2", group: "Captain" },
   { id: "tools", label: "Tools", icon: "wrench", group: "Access" },
   { id: "rules", label: "Approvals", icon: "lock", group: "Access" },
   { id: "routines", label: "Routines", icon: "clock", group: "Work" },
@@ -190,6 +191,13 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     model,
     setModel: setPicked,
     modelOptions: captainModelOptions(usable, model),
+    team: !remote || captainCan(record, "team_settings"),
+    teamModels: {
+      base: model,
+      options: (keep) => captainModelOptions(usable, keep),
+      efforts: (id) => (models.find((row) => row.id === id)?.efforts ?? []).map((row) => ({ value: row.id, label: row.label || row.id })),
+      choose: (id, effort) => captainModelChoice(id, models, { effort: effort || record?.last_effort }),
+    } satisfies TeamModels,
     shared,
     setShared,
     sharedOptions: captainModelOptions(models, shared),
@@ -237,7 +245,7 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
             label="Captain settings sections"
             value={tab}
             onChange={setTab}
-            options={TABS.map((row) => ({ ...row, badge: counts[row.id], icon: <Symbol name={row.icon} className="size-4 shrink-0" /> }))}
+            options={TABS.filter((row) => row.id !== "team" || form.team).map((row) => ({ ...row, badge: counts[row.id], icon: <Symbol name={row.icon} className="size-4 shrink-0" /> }))}
           />
         </div>
         <div className="flex shrink-0 p-3">
@@ -285,6 +293,8 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
               pending
             ) : tab === "behavior" ? (
               <BehaviorPage settings={form.settings} onChange={form.update} />
+            ) : tab === "team" ? (
+              <TeamPage settings={form.settings} models={form.teamModels} onChange={form.update} />
             ) : tab === "tools" ? (
               <ToolsPage home={editing.project} settings={form.settings} onChange={form.update} />
             ) : tab === "rules" ? (

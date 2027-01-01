@@ -48,6 +48,7 @@ const CAPTAIN_TOOLS = new Set([
   "message_member",
   "follow_up",
   "suggest_replies",
+  "recall_work",
   "set_plan",
   "show_card",
 ]);
@@ -74,11 +75,12 @@ const OWN_ACTIVITY: Record<string, string> = {
   set_plan: "is updating the plan",
   show_card: "is putting results together",
   suggest_replies: "is typing",
+  recall_work: "is looking up earlier work",
   "Waiting for a credential": "needs a credential",
   "Waiting for you in the terminal": "needs you in the terminal",
 };
 
-/** Tools a captain must never run, even if a later catalog adds aliases. */
+/** Tools a captain must never run, apart from tiny edits, even if a later catalog adds aliases. */
 const CAPTAIN_DENIED = new Set(["write_file", "edit_file", "git_commit", "spawn_subagent"]);
 
 export function parseAssignArgs(
@@ -119,6 +121,8 @@ export function askOptionLabel(item: unknown): string {
 }
 
 export function captainCanUseTool(name: string): boolean {
+  // The runtime bounds these to a few lines.
+  if (name === "edit_file") return true;
   if (CAPTAIN_DENIED.has(name)) return false;
   return CAPTAIN_TOOLS.has(name) || name.startsWith("mcp__");
 }
@@ -156,7 +160,7 @@ export function splitCaptainRows<T extends { kind?: string | null }>(
 
 export function teammateCanUseTool(role: CaptainRole, name: string): boolean {
   if (MEMBER_DENIED.has(name)) return false;
-  if (name === "set_plan" || name === "show_card") return true;
+  if (name === "set_plan" || name === "show_card" || name === "recall_work") return true;
   if (role === "builder") return childCanUseTool("general-purpose", name);
   if (role === "tester") return !CAPTAIN_DENIED.has(name) && childCanUseTool("general-purpose", name);
   const type = role === "scout" ? "explore" : "plan";
@@ -308,6 +312,13 @@ export function channelRows(messages: readonly ChatMessage[]): { item: ChannelIt
   return items.map((item, at) => ({ item, row: rows[at] }));
 }
 
+/** A plan update the app recorded for the captain. Mirrors `APP_CALL` in `captain_context.rs`. */
+export function isAppCall(message: ChatMessage): boolean {
+  if (message.role === "tool") return String(message.tool_call_id ?? "").startsWith("app_");
+  const calls = message.tool_calls ?? [];
+  return calls.length === 1 && calls[0].name === "set_plan" && String(calls[0].id ?? "").startsWith("app_");
+}
+
 /** Text the captain said while calling a tool. The channel shows the answer, not the attempt. */
 export function isWorkingNote(messages: readonly ChatMessage[], index: number): boolean {
   const message = messages[index];
@@ -315,6 +326,8 @@ export function isWorkingNote(messages: readonly ChatMessage[], index: number): 
   for (let i = index + 1; i < messages.length; i++) {
     const next = messages[i];
     if (next.role === "user") return false;
+    // The app adds these after a turn has ended.
+    if (isAppCall(next)) continue;
     // A later post of its own. A teammate line counts, so it does not erase the note above it.
     if (next.role === "assistant" && String(next.content ?? "").trim() && !next.tool_calls?.length) return false;
     if (next.role === "tool") return true;

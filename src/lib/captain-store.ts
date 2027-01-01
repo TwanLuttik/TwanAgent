@@ -317,6 +317,11 @@ export async function serverCaptainTranscript<T>(id: string, home: string, membe
   return Array.isArray(reply?.messages) ? reply.messages : [];
 }
 
+/** A few numbers per run of these members, as `captain_summary.rs` sends them. */
+export function loadTeamSummary(id: string, home: string, memberIds: string[]): Promise<unknown> {
+  return call<unknown>(homeOf(id, home), { op: "team_summary", id, member_ids: memberIds });
+}
+
 export async function loadCaptainDetail(id: string, home: string, name = ""): Promise<CaptainDetail> {
   await writes;
   await importLegacy();

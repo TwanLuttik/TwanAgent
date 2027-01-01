@@ -15,6 +15,7 @@ pub mod captain_macros;
 mod captain_plan;
 pub mod captain_routines;
 pub mod captain_runtime;
+pub mod captain_summary;
 #[cfg(any(windows, test))]
 mod cmd_batch;
 mod codec;

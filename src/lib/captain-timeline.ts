@@ -56,8 +56,12 @@ export type MemberRun = {
   notes: string[];
   /** The captain has not spoken since this report. */
   fresh: boolean;
+  /** The report went straight to the user, without a captain turn. */
+  stands?: boolean;
   /** What followed the report. */
   after?: Aftermath;
+  /** Short title the captain gave the request this serves. */
+  goal?: string;
 };
 
 export type FeedEvent =
@@ -99,7 +103,7 @@ export type FeedItem = Base &
     | { kind: "card"; card: ResultCard; after?: Aftermath }
     | { kind: "team"; runs: MemberRun[] }
     /** A child captain this one started. `id` is empty while the call runs. */
-    | { kind: "child"; id: string; name: string; task: string; summary: string }
+    | { kind: "child"; id: string; name: string; task: string; summary: string; goal?: string }
     /** A macro run or proposal. Its state lives in the macro store. */
     | { kind: "macro"; what: "run" | "proposal"; id: string; name: string }
     /** The job this child captain was started with. `id` is its parent. */
@@ -115,6 +119,9 @@ export type Feed = {
   /** A question waits for the user. */
   asking: boolean;
 };
+
+/** Mirrors `HEAD` in `captain_runtime/autopilot.rs`. */
+const RECORDED = "[Recorded by the app.";
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const author = (message: ChatMessage) => text(message.author_kind);
@@ -140,6 +147,7 @@ export function splitQuote(message: string): { quote: Quote | null; body: string
 // ---------- Pieces ----------
 
 const STEP_WORDS: [string[], string, string][] = [
+  [["edit_file"], "made 1 edit", "made # edits"],
   [["read_file", "list_dir"], "looked at 1 file", "looked at # files"],
   [["grep", "glob"], "ran 1 search", "ran # searches"],
   [["web_search"], "searched the web", "searched the web # times"],
@@ -162,7 +170,9 @@ export function stepsSummary(names: readonly string[]): string {
   const mcp = names.filter((name) => name.startsWith("mcp__")).length;
   if (mcp) parts.push({ n: mcp, say: mcp === 1 ? "used 1 connector tool" : `used ${mcp} connector tools` });
   other = names.length - parts.reduce((n, part) => n + part.n, 0);
-  parts.sort((a, b) => b.n - a.n);
+  // Edits change the project, so they always show.
+  const weight = (part: { n: number; say: string }) => part.n + (/^made /.test(part.say) ? names.length : 0);
+  parts.sort((a, b) => weight(b) - weight(a));
   const shown = parts.slice(0, 2);
   other += parts.slice(2).reduce((n, part) => n + part.n, 0);
   const said = shown.map((part) => part.say);
@@ -205,6 +215,11 @@ function hash(value: string): string {
   for (let i = 0; i < value.length; i++) h = ((h << 5) + h + value.charCodeAt(i)) | 0;
   return (h >>> 0).toString(36);
 }
+
+const goalOf = (value: unknown) => {
+  const goal = text(value).replace(/\s+/g, " ").slice(0, 80).trim();
+  return goal ? { goal } : {};
+};
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -327,7 +342,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
   };
 
   const children = new Map<string, Extract<FeedItem, { kind: "child" }>>();
-  const addChild = (seed: string, row: number, child: { id: string; name: string; task?: string; summary?: string }, at: string) => {
+  const addChild = (seed: string, row: number, child: { id: string; name: string; task?: string; summary?: string; goal?: string }, at: string) => {
     const known = child.id ? children.get(child.id) : undefined;
     if (known) {
       // `last` stays put, so a late report doesn't pull the unread marker back up here.
@@ -335,7 +350,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
       known.summary = child.summary || known.summary;
       return;
     }
-    const next: Extract<FeedItem, { kind: "child" }> = { ...base(`kid:${seed}`, row, child.name, at), kind: "child", id: child.id, name: child.name, task: child.task ?? "", summary: child.summary ?? "" };
+    const next: Extract<FeedItem, { kind: "child" }> = { ...base(`kid:${seed}`, row, child.name, at), kind: "child", id: child.id, name: child.name, task: child.task ?? "", summary: child.summary ?? "", ...goalOf(child.goal) };
     if (child.id) children.set(child.id, next);
     add(next);
   };
@@ -343,6 +358,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
   const answered = new Set<number>();
   let ask: FeedAsk | null = null;
   let quiet = false;
+  let turnStart = 0;
   let replies: string[] = [];
   let replied = false;
   let asking = false;
@@ -373,6 +389,14 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
       replied = false;
       quiet = who === "routine" && quietTurn(messages, i);
       if (answered.has(i)) continue;
+      if (who === "wake" && body.startsWith(RECORDED)) {
+        const told = `\n${autoBody(body)}`;
+        // The report may have landed before the reply that closed the turn.
+        for (const run of runs) {
+          if ((run.fresh || (ended.get(run) ?? -1) > turnStart) && told.includes(`\n${run.name} has finished.`)) run.stands = run.fresh = true;
+        }
+      }
+      turnStart = i;
       if (who === "wake") {
         for (const report of splitChildReports(autoBody(body)).reports) addChild(report.id, i, { ...report, summary: report.summary || "Done." }, at);
       }
@@ -468,7 +492,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
           if ("error" in parsed || (result === undefined ? !live : result === "busy" || callFailed(result))) break;
           const id = result === undefined ? "" : startedMemberId(result);
           after.push(() => {
-            const run = startRun(call.id, row, { id, name: parsed.name, role: parsed.role, task: parsed.task }, at);
+            const run = startRun(call.id, row, { id, name: parsed.name, role: parsed.role, task: parsed.task, ...goalOf(args.goal) }, at);
             if (live) waiting.add(run);
           });
           continue;
@@ -490,7 +514,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
             continue;
           }
           const name = (result && /^(.+?) (?:started\.|is queued)/.exec(result)?.[1]) || names.get(known)?.name || latest.get(known)?.name || wanted;
-          after.push(() => startRun(call.id, row, { id: known, name, task: note, resumed: true }, at));
+          after.push(() => startRun(call.id, row, { id: known, name, task: note, resumed: true, ...goalOf(args.goal) }, at));
           continue;
         }
         case CHILD_TOOL: {
@@ -498,7 +522,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
           const started = result === undefined ? null : startedChild(result);
           const name = started?.name || text(asked.name).replace(/\s+/g, " ");
           if (!name || (!started && !live)) break;
-          after.push(() => addChild(call.id, row, { id: started?.id ?? "", name, task: text(asked.task) }, at));
+          after.push(() => addChild(call.id, row, { id: started?.id ?? "", name, task: text(asked.task), ...goalOf(asked.goal) }, at));
           continue;
         }
         case RUN_MACRO:
@@ -607,6 +631,15 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
     return item.runs.length > 0;
   });
   return { items: kept, trailing, replies: replied && !asking ? replies : [], asking };
+}
+
+const built = new WeakMap<readonly ChatMessage[], Feed>();
+
+/** `buildFeed`, built once per transcript so the chat and the team pane share it. */
+export function sharedFeed(messages: readonly ChatMessage[]): Feed {
+  let feed = built.get(messages);
+  if (!feed) built.set(messages, (feed = buildFeed(messages)));
+  return feed;
 }
 
 /** What a routine was asked to do. */

@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::store::Conversation;
 use crate::ProjectService;
 
+/// Members working at once unless the captain's settings say otherwise.
 pub const MAX_RUNNING_TEAMMATES: usize = 2;
 /// Members that may wait for a free slot.
 pub const MAX_QUEUED_TEAMMATES: usize = 6;
@@ -30,6 +31,25 @@ struct RunningMember {
 fn running_members() -> &'static Mutex<HashMap<String, Vec<RunningMember>>> {
     static MEMBERS: OnceLock<Mutex<HashMap<String, Vec<RunningMember>>>> = OnceLock::new();
     MEMBERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn slot_limits() -> std::sync::MutexGuard<'static, HashMap<String, usize>> {
+    static LIMITS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    LIMITS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Members of this captain that may work at once.
+pub(crate) fn slots(parent_id: &str) -> usize {
+    slot_limits().get(parent_id).copied().unwrap_or(MAX_RUNNING_TEAMMATES)
+}
+
+pub(crate) fn set_slots(parent_id: &str, limit: usize) {
+    let mut map = slot_limits();
+    if limit == MAX_RUNNING_TEAMMATES {
+        map.remove(parent_id);
+    } else {
+        map.insert(parent_id.into(), limit.max(1));
+    }
 }
 
 pub(crate) fn remember_member(parent_id: &str, child_id: &str, name: &str, cancel: Arc<AtomicBool>) {
@@ -61,7 +81,7 @@ pub(crate) fn enlist_member(parent_id: &str, child_id: &str, name: &str, cancel:
     };
     let rows = map.entry(parent_id.to_string()).or_default();
     rows.retain(|row| row.child_id != child_id);
-    let queued = working_count(rows) >= MAX_RUNNING_TEAMMATES;
+    let queued = working_count(rows) >= slots(parent_id);
     rows.push(RunningMember { child_id: child_id.to_string(), name: name.to_string(), cancel, queued });
     queued
 }
@@ -84,7 +104,7 @@ pub(crate) fn take_slot(parent_id: &str, child_id: &str) -> bool {
     if !rows.iter().any(|row| row.child_id == child_id && row.queued) {
         return true;
     }
-    if working_count(rows) >= MAX_RUNNING_TEAMMATES {
+    if working_count(rows) >= slots(parent_id) {
         return false;
     }
     match rows.iter_mut().find(|row| row.queued && !row.cancel.load(Ordering::Relaxed)) {
@@ -483,7 +503,12 @@ fn captain_early(
             Ok(args) => {
                 match start_checked(service, parent_id, &args.role, &args.task, &args.name, &args.verify)? {
                     Started::Busy => Ok(Early::Text("busy".into())),
-                    Started::Conversation(child) => Ok(Early::Assigned(child)),
+                    Started::Conversation(mut child) => {
+                        if let Some(scope) = crate::captain_runtime::active(parent_id) {
+                            scope.assigned(&mut child, &parse_args(arguments))?;
+                        }
+                        Ok(Early::Assigned(child))
+                    }
                 }
             }
             Err(error) => Ok(Early::Text(format!("Error: {error}"))),
@@ -614,11 +639,7 @@ fn start_checked(
     let live_permission = crate::captain_runtime::permission_of(parent_id);
     // Rows left open by a closed app hold no slot in a live turn.
     let full = if live_permission.is_some() {
-        let limit = if crate::captain_runtime::queues(&parent_id) {
-            MAX_RUNNING_TEAMMATES + MAX_QUEUED_TEAMMATES
-        } else {
-            MAX_RUNNING_TEAMMATES
-        };
+        let limit = slots(parent_id) + if crate::captain_runtime::queues(&parent_id) { MAX_QUEUED_TEAMMATES } else { 0 };
         active_members(parent_id).len() >= limit
     } else {
         running_teammates(service, parent_id)? >= MAX_RUNNING_TEAMMATES
@@ -792,8 +813,23 @@ pub(crate) fn teammate_verify(conversation: &Conversation) -> &str {
 pub(crate) fn set_verify(conversation: &mut Conversation, verify: &str) {
     let role = teammate_role(conversation);
     if !verify.is_empty() && runs_shell(&role) {
-        conversation.instructions = member_instructions(&role, verify);
+        let rest: String = conversation.instructions.lines().skip(1).filter(|l| !l.starts_with("verify:")).map(|l| format!("\n{l}")).collect();
+        conversation.instructions = member_instructions(&role, verify) + &rest;
     }
+}
+
+/// Whether a member carries the mark `flag`.
+pub(crate) fn marked(conversation: &Conversation, flag: &str) -> bool {
+    conversation.instructions.lines().skip(1).any(|line| line.trim() == flag)
+}
+
+/// The caller saves the conversation.
+pub(crate) fn mark(conversation: &mut Conversation, flag: &str, on: bool) {
+    let mut lines: Vec<&str> = conversation.instructions.lines().enumerate().filter(|(i, l)| *i == 0 || l.trim() != flag).map(|(_, l)| l).collect();
+    if on {
+        lines.push(flag);
+    }
+    conversation.instructions = lines.join("\n");
 }
 
 fn is_final_assistant(message: &Value) -> bool {

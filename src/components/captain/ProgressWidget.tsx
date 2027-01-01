@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type React
 import { createPortal } from "react-dom";
 import { useMemberRuns } from "../../hooks/useCaptainMember";
 import { cornerOpen, useCorner, useCornerLink, useHostedCorner, type CornerLink, type CornerState } from "../../hooks/useCornerCard";
+import { useLeaving } from "../../hooks/useCornerMotion";
 import { useMacroSelect } from "../../hooks/useMacros";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { Plan } from "../../lib/captain-cards";
@@ -18,8 +19,9 @@ import { RunningElapsed } from "../RunningElapsed";
 import { Symbol } from "../Symbol";
 import { controlTransition, focusRing } from "../ui/styles";
 import { CornerCard } from "./CornerCard";
+import { CornerBar, FadeIn, Fold, Glyph, MovesCtx, Presence, Swap } from "./CornerMotion";
 import { Chevron, Quiet, useFeed, useFeedLive } from "./FeedBits";
-import { ContinuePlan, LiveSteps, PlanBar, StepGlyph } from "./PlanCard";
+import { ContinuePlan, LiveSteps, StepGlyph } from "./PlanCard";
 
 /** Bridges the moment between a member finishing and the captain waking. */
 const LINGER_MS = 5000;
@@ -38,7 +40,8 @@ function useLingering(on: boolean): boolean {
 }
 
 const toggleOf = (s: CornerState) => s.toggle;
-const bodyOf = (s: CornerState) => s.body;
+const bodyOf = (s: CornerState) => (s.fit === "full" ? s.body : s.pop);
+const shownOf = (s: CornerState) => cornerOpen(s) && !(s.fit === "full" && s.dock);
 const fitOf = (s: CornerState) => s.fit;
 const NO_MACROS: MacroJob[] = [];
 
@@ -77,6 +80,7 @@ export const ProgressWidget = memo(function ProgressWidget({ feedRef, view, aski
   const link = hosted ?? own;
   const [stage, setStage] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setStage(feedRef.current?.closest(".chat-scroll")?.parentElement ?? null), [feedRef]);
+  useLayoutEffect(() => link.settle(), [link]);
   useLayoutEffect(() => {
     link.set({ active: visible });
     return () => link.set({ active: false, peek: false });
@@ -93,34 +97,41 @@ export const ProgressWidget = memo(function ProgressWidget({ feedRef, view, aski
     else scroller.scrollTo({ top: scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - gap, behavior: "smooth" });
   });
 
-  if (!visible) return null;
+  const held = useLeaving(visible, link.moves);
+  if (!held || (!hosted && !visible)) return null;
   return (
-    <>
+    <MovesCtx.Provider value={link.moves}>
       {!hosted && stage ? createPortal(<CornerCard link={own} />, stage) : null}
-      <Widget link={link} alone={!hosted} view={view} asking={asking} askKey={askKey} runs={runs} onJump={jump} />
-    </>
+      <Widget link={link} alone={!hosted} gone={!visible} view={view} asking={asking} askKey={askKey} runs={runs} onJump={jump} />
+    </MovesCtx.Provider>
   );
 });
 
 type Job = { key: string; state: StepState; name: string } & ({ macro: MacroJob; member?: undefined } | { member: MemberJob<LiveCaptainMember>; macro?: undefined });
 
-function Widget({ link, alone, view, asking, askKey, runs, onJump }: { link: CornerLink; alone: boolean; view: PlanView | null; asking: boolean; askKey: string; runs: MacroJob[]; onJump: (key: string) => void }) {
+function Widget({ link, alone, gone, view: liveView, asking, askKey, runs, onJump }: { link: CornerLink; alone: boolean; gone: boolean; view: PlanView | null; asking: boolean; askKey: string; runs: MacroJob[]; onJump: (key: string) => void }) {
   const feed = useFeedLive();
   const toggle = useCorner(link, toggleOf);
   const body = useCorner(link, bodyOf);
   const open = useCorner(link, cornerOpen);
+  const showing = useCorner(link, shownOf);
+  const filled = useLeaving(showing, link.moves);
   const fit = useCorner(link, fitOf);
   const [all, setAll] = useState(false);
   const [steps, setSteps] = useState(false);
 
-  const jobs = useMemo<Job[]>(() => {
+  const liveJobs = useMemo<Job[]>(() => {
     const waiting = [...feed.approvals.map((row) => row.member_id), feed.shell?.chatId ?? ""].filter(Boolean);
     const list: Job[] = [
       ...runs.map((macro): Job => ({ key: `m:${macro.id}`, state: macro.state, name: macro.name, macro })),
-      ...memberJobs(feed.live, view, waiting).map((member): Job => ({ key: member.member.id, state: member.state, name: member.member.name, member })),
+      ...memberJobs(feed.live, liveView, waiting).map((member): Job => ({ key: member.member.id, state: member.state, name: member.member.name, member })),
     ];
     return [...list.filter((job) => job.state === "waiting"), ...list.filter((job) => job.state !== "waiting")];
-  }, [runs, feed.live, feed.approvals, feed.shell, view]);
+  }, [runs, feed.live, feed.approvals, feed.shell, liveView]);
+  // Finished work keeps its last look while the card folds away.
+  const last = useRef({ view: liveView, jobs: liveJobs, live: feed.live });
+  if (!gone) last.current = { view: liveView, jobs: liveJobs, live: feed.live };
+  const { view, jobs, live } = last.current;
 
   const leave = useStableCallback(() => {
     if (link.read().fit === "compact") link.set({ peek: false });
@@ -131,13 +142,13 @@ function Widget({ link, alone, view, asking, askKey, runs, onJump }: { link: Cor
   const first = jobs[0];
   const target = view?.key || (first?.macro ? first.macro.key : feed.cardOf(first?.member?.member.id ?? ""));
   const { shown, hidden, capped } = capJobs(jobs, all);
-  const now = steps ? [] : planStepsNow(view, feed.live);
+  const now = steps ? [] : planStepsNow(view, live);
   const full = open && fit === "full";
   const wordy = alone && !full;
 
   return (
     <>
-      {toggle
+      {toggle && !gone
         ? createPortal(
             <button
               type="button"
@@ -148,82 +159,102 @@ function Widget({ link, alone, view, asking, askKey, runs, onJump }: { link: Cor
               className={cn("flex h-6 min-w-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-1.5 text-[11.5px] whitespace-nowrap text-muted hover:bg-wash hover:text-ink", controlTransition, focusRing)}
             >
               {full ? (
-                alone ? <span className="px-0.5 font-medium text-ink/70">In progress</span> : null
+                alone ? <FadeIn key="open" className="px-0.5 font-medium text-ink/70">In progress</FadeIn> : null
               ) : (
-                <>
-                  <StepGlyph state={summary.state} className="size-3" />
+                <FadeIn key="shut" className="flex min-w-0 items-center gap-1.5">
+                  <Glyph state={summary.state} />
                   {wordy ? <span className={cn("max-w-[11rem] min-w-0 truncate font-medium", asking ? "text-warn" : "text-ink")}>{summary.text}</span> : null}
-                  {summary.count && !(wordy && !view) ? <span className="tabular-nums">{summary.count}</span> : null}
-                </>
+                  {summary.count && !(wordy && !view) ? (
+                    <Swap value={summary.count} className="tabular-nums">
+                      {summary.count}
+                    </Swap>
+                  ) : null}
+                </FadeIn>
               )}
-              <Symbol name="team.expand" className={cn("size-3.5 shrink-0 transition-transform motion-reduce:transition-none", open && "rotate-180")} />
+              <Symbol name="team.expand" className={cn("size-3.5 shrink-0 transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none", open && "rotate-180")} />
             </button>,
             toggle,
           )
         : null}
-      {body && open
+      {body && filled
         ? createPortal(
             <>
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
+              <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-1.5">
+                <Presence>
                 {asking || looseWait ? (
+                  <Fold key="ask">
                   <Row onClick={asking && askKey ? () => onJump(askKey) : undefined}>
                     <span className="flex items-center gap-2 text-[12px] leading-[18px] font-medium text-warn">
                       <StepGlyph state="waiting" />
                       {asking ? "Waiting for your answer" : STEP_NOTE.waiting}
                     </span>
                   </Row>
+                  </Fold>
                 ) : null}
                 {view ? (
+                  <Fold key="plan">
                   <div className="px-1.5 pt-1 pb-2">
                     <button type="button" aria-expanded={steps} title={steps ? "Hide steps" : "Show all steps"} onClick={() => setSteps(!steps)} className={cn("-mx-1 mb-1.5 flex w-[calc(100%+0.5rem)] cursor-pointer items-start gap-1.5 rounded-[6px] px-1 py-0.5 text-left hover:bg-wash", controlTransition, focusRing)}>
                       <span className="line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-[18px] font-semibold text-ink [overflow-wrap:anywhere]">{view.plan.title}</span>
-                      <span className="shrink-0 text-[11.5px] leading-[18px] text-muted tabular-nums">
-                        {view.plan.done}/{view.plan.steps.length}
-                      </span>
+                      <Count plan={view.plan} className="text-[11.5px] leading-[18px]" />
                       <span className="flex h-[18px] items-center">
                         <Chevron open={steps} className="text-muted" />
                       </span>
                     </button>
-                    <PlanBar plan={view.plan} view={view} />
+                    <CornerBar plan={view.plan} view={view} />
+                    <Presence>
                     {steps ? (
-                      <div className="mt-2">
+                      <Fold key="steps" className="-mx-1 px-1">
+                      <div className="pt-2 pb-0.5">
                         <LiveSteps view={view} onLeave={leave} />
                       </div>
+                      </Fold>
                     ) : now.length ? (
-                      <ul className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
+                      <Fold key="now">
+                      <ul className="m-0 flex list-none flex-col gap-1 p-0 pt-2">
                         {now.map((row, i) => (
                           <li key={i} className="flex items-start gap-2 text-[12px] leading-[18px] text-ink/85">
                             <span className="flex h-[18px] shrink-0 items-center">
-                              <StepGlyph state={row.state} className="size-3" />
+                              <Glyph state={row.state} />
                             </span>
                             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                              {row.step.text}
+                              <Swap value={row.step.text} className="block">
+                                {row.step.text}
+                              </Swap>
                               {STEP_NOTE[row.state] ? <span className={cn("block text-[11.5px] leading-4", row.state === "failed" ? "text-err" : row.state === "waiting" ? "text-warn" : "text-muted")}>{STEP_NOTE[row.state]}</span> : null}
                             </span>
                           </li>
                         ))}
                       </ul>
+                      </Fold>
                     ) : null}
+                    </Presence>
                   </div>
+                  </Fold>
                 ) : null}
-                {shown.length ? (
-                  <ul aria-label="Active jobs" className={cn("m-0 flex list-none flex-col p-0", view && "border-t border-ink/[0.08] pt-1")}>
+                </Presence>
+                <ul aria-label="Active jobs" className={cn("m-0 flex list-none flex-col p-0 empty:hidden", view && "border-t border-ink/[0.08] pt-1")}>
+                  <Presence>
                     {shown.map((job) => (
-                      <li key={job.key}>
+                      <Fold as="li" key={job.key}>
                         {job.macro ? (
                           <JobRow name={job.macro.name} text={job.macro.text} state={job.macro.state} plan={job.macro.plan} startedAt={job.macro.startedAt} macro onClick={() => onJump(job.macro!.key)} />
                         ) : (
                           <MemberRow member={job.member.member} state={job.member.state} step={job.member.step} onLeave={leave} />
                         )}
-                      </li>
+                      </Fold>
                     ))}
-                  </ul>
-                ) : null}
-                {capped ? (
-                  <Quiet expanded={all} onClick={() => setAll(!all)} className="mt-0.5 w-full justify-center">
-                    {all ? "Show fewer" : `${hidden} more`}
-                  </Quiet>
-                ) : null}
+                  </Presence>
+                </ul>
+                <Presence>
+                  {capped ? (
+                    <Fold key="more" className="-mx-1 px-1">
+                      <Quiet expanded={all} onClick={() => setAll(!all)} className="my-0.5 w-full justify-center">
+                        {all ? "Show fewer" : `${hidden} more`}
+                      </Quiet>
+                    </Fold>
+                  ) : null}
+                </Presence>
               </div>
               <div className="flex shrink-0 items-center justify-end gap-1 border-t border-ink/[0.08] px-1.5 py-1 empty:hidden">
                 {view ? <ContinuePlan view={view} onLeave={leave} /> : null}
@@ -239,6 +270,15 @@ function Widget({ link, alone, view, asking, askKey, runs, onJump }: { link: Cor
           )
         : null}
     </>
+  );
+}
+
+function Count({ plan, className }: { plan: Plan; className: string }) {
+  const text = `${plan.done}/${plan.steps.length}`;
+  return (
+    <Swap value={text} className={cn("shrink-0 text-muted tabular-nums", className)}>
+      {text}
+    </Swap>
   );
 }
 
@@ -282,25 +322,25 @@ function JobRow({ name, text, state, plan, startedAt, macro = false, onClick }: 
     <Row onClick={onClick} title={macro ? `Show ${name} in chat` : `Open ${name}`}>
       <span className="flex items-start gap-2">
         <span className="flex h-[18px] w-3.5 shrink-0 items-center justify-center">
-          <StepGlyph state={state} className="size-3" />
+          <Glyph state={state} />
         </span>
         <span className="block min-w-0 flex-1">
           <span className="flex items-start gap-2">
-            <span className={cn("line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-[18px] font-medium [overflow-wrap:anywhere]", state === "queued" ? "text-ink/70" : "text-ink")}>
+            <span className={cn("line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-[18px] font-medium transition-colors duration-200 [overflow-wrap:anywhere] motion-reduce:transition-none", state === "queued" ? "text-ink/70" : "text-ink")}>
               {macro ? <Symbol name="bolt" className="mr-1 inline-block size-3 align-[-1px] text-muted" /> : null}
               {name}
             </span>
             <RunningElapsed startedAt={startedAt} className="shrink-0 text-[11px] leading-[18px] text-muted tabular-nums" />
           </span>
-          <span className={cn("line-clamp-2 text-[11.5px] leading-4 [overflow-wrap:anywhere]", state === "waiting" ? "text-warn" : "text-muted")}>{text}</span>
+          <Swap value={text} className={cn("line-clamp-2 text-[11.5px] leading-4 [overflow-wrap:anywhere]", state === "waiting" ? "text-warn" : "text-muted")}>
+            {text}
+          </Swap>
           {plan ? (
             <span className="mt-1 flex items-center gap-2">
               <span className="block min-w-0 flex-1">
-                <PlanBar plan={plan} />
+                <CornerBar plan={plan} />
               </span>
-              <span className="shrink-0 text-[11px] leading-4 text-muted tabular-nums">
-                {plan.done}/{plan.steps.length}
-              </span>
+              <Count plan={plan} className="text-[11px] leading-4" />
             </span>
           ) : null}
         </span>

@@ -92,6 +92,10 @@ fn stretches(rows: &[Value]) -> Vec<&[Value]> {
     out
 }
 
+pub(super) fn last_stretch(rows: &[Value]) -> &[Value] {
+    stretches(rows).pop().unwrap_or(rows)
+}
+
 /// Findings reviewers reported in `rows[from..to]`.
 fn found(service: &ProjectService, rows: &[Value], from: usize, to: usize) -> Vec<Found> {
     // (member, row, report) for every report from `from` on.
@@ -468,8 +472,8 @@ mod tests {
         b.push(plan::tests::plan("p1", &[("Review", "active", "Rev"), ("Ship", "todo", "")]));
         let (wake, turn) = b.reviewed("Build the login page");
         assert!(wake.contains(review::HEAD) && !wake.contains(GO_ON), "{wake}");
-        assert!(turn.brief().contains("Rev found:\n- Leaks memory"), "{}", turn.brief());
-        assert!(!turn.brief().contains("start the next step that is ready"));
+        assert!(turn.tail().contains("Rev found:\n- Leaks memory"), "{}", turn.tail());
+        assert!(!turn.tail().contains("start the next step that is ready"));
         assert!(turn.scope.before_closing(&b.rows()).is_none());
 
         assert!(refused(&turn, ""));
@@ -494,7 +498,7 @@ mod tests {
         drop(turn);
 
         let turn = b.say("Fix this from \"Review\" (Rev):\n- Leaks memory");
-        assert!(turn.brief().contains("Act only on the ones the user picked"), "{}", turn.brief());
+        assert!(turn.tail().contains("Act only on the ones the user picked"), "{}", turn.tail());
         assert!(!refused(&turn, ""));
         assert!(matches!(turn.scope.message_member(r#"{"name":"Bo","message":"Fix the leak"}"#), captain::Early::Assigned(_)));
         b.end(turn);

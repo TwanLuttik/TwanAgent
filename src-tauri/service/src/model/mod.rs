@@ -217,6 +217,19 @@ pub fn run_round_with(
     }
 }
 
+thread_local! {
+    static CONVERSATION: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Run `send` for one conversation, so the provider can route its rounds to the same prompt cache.
+pub(crate) fn for_conversation<T>(id: &str, send: impl FnOnce() -> T) -> T {
+    let id: String = id.chars().filter(|c| c.is_ascii_graphic()).collect();
+    let before = CONVERSATION.with(|slot| slot.replace(id));
+    let out = send();
+    CONVERSATION.with(|slot| *slot.borrow_mut() = before);
+    out
+}
+
 #[cfg(any(windows, test))]
 const SHELL_NOTE: &str = "This server runs Windows. run_command uses cmd.exe, not a Unix shell. Use cmd syntax such as dir, type, where, and %VAR%, or wrap PowerShell in powershell -NoProfile -Command \"...\". Several lines run as a batch file.";
 
@@ -240,6 +253,11 @@ fn drop_empty_tools(body: &mut Value) {
         fields.remove("tools");
         fields.remove("tool_choice");
     }
+}
+
+/// Whether this server holds a key for the model's provider.
+pub(crate) fn can_run(keys: &ProviderKeys, model: &str) -> bool {
+    key_for(keys, providers::find(model)).is_ok()
 }
 
 fn key_for(keys: &ProviderKeys, provider: ProviderId) -> Result<String> {
@@ -609,6 +627,12 @@ pub(super) fn complete_sse(
     }
     if let Some(accept) = posted.accept {
         request = request.header("accept", accept);
+    }
+    if posted.name == "xAI" {
+        let id = CONVERSATION.with(|slot| slot.borrow().clone());
+        if !id.is_empty() {
+            request = request.header("x-grok-conv-id", id);
+        }
     }
     let request = request.json(&posted.body);
     let name = posted.name;

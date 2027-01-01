@@ -334,6 +334,11 @@ fn one_edit(args: &Value) -> FileEdit {
     }
 }
 
+/// The replacements an `edit_file` call asks for.
+pub(crate) fn edits_of(args: &Value) -> Result<Vec<FileEdit>> {
+    parse_edits(args)
+}
+
 fn parse_edits(args: &Value) -> Result<Vec<FileEdit>> {
     let mut edits = Vec::new();
     if !arg(args, "old_string").is_empty() {

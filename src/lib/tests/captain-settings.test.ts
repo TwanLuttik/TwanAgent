@@ -13,6 +13,7 @@ import {
   readTrigger,
   settingsPatch,
   triggerLabel,
+  withRoleModel,
   writeTrigger,
   type StoredCaptain,
 } from "../captain-settings.ts";
@@ -40,6 +41,17 @@ describe("captain settings", () => {
     assert.equal("last_model" in before, false);
     assert.deepEqual(settingsPatch(before, { ...before, muted: true }), { muted: true });
     assert.deepEqual(commandLines(" cargo test \n\ncargo test\nls"), ["cargo test", "ls"]);
+  });
+
+  it("tracks team settings", () => {
+    const pick = { model: "grok-5", effort: "low", context_window: 200000 };
+    const plain = readSettings({});
+    const roles = withRoleModel(undefined, "scout", pick);
+    assert.deepEqual(settingsPatch(plain, { ...plain, role_models: roles, max_members: 4 }), { role_models: { scout: pick }, max_members: 4 });
+    assert.deepEqual(settingsPatch(plain, { ...plain, role_models: withRoleModel(roles, "scout", null), max_members: null }), {});
+    const set = readSettings({ role_models: roles, max_members: 4 });
+    assert.deepEqual(settingsPatch(set, { ...set, role_models: withRoleModel(roles, "scout", null), max_members: null }), { role_models: {}, max_members: null });
+    assert.deepEqual(withRoleModel(undefined, "wake", { model: "", effort: "low", context_window: 9 }), { wake: { model: "", effort: "low", context_window: null } });
   });
 
   it("round-trips every trigger", () => {

@@ -272,9 +272,9 @@ export function MemoryPanel({ id, memories }: { id: string; memories: CaptainMem
   );
 }
 
-type RoutineDraft = Partial<CaptainRoutine> & { title: string; prompt: string; quiet: boolean; enabled: boolean; form: TriggerForm };
+export type RoutineDraft = Partial<CaptainRoutine> & { title: string; prompt: string; quiet: boolean; enabled: boolean; form: TriggerForm };
 
-function draftOf(row?: CaptainRoutine): RoutineDraft {
+export function draftOf(row?: CaptainRoutine): RoutineDraft {
   return {
     ...row,
     title: row?.title ?? "",
@@ -289,110 +289,115 @@ function when(ms: number): string {
   return new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 }
 
+/** The form that creates or edits one routine. */
+export function RoutineEditor({ id, initial, onClose }: { id: string; initial: RoutineDraft; onClose: () => void }) {
+  const [draft, setDraft] = useState<RoutineDraft>(initial);
+  const { busy, error, run } = useAction();
+  const canOnce = captainCan(captainRecord(id), "follow_up");
+  const form = draft.form;
+  const setForm = (patch: Partial<TriggerForm>) => setDraft({ ...draft, form: { ...form, ...patch } });
+  const event = isEventTrigger(form.kind);
+  const once = isOnceTrigger(writeTrigger(form));
+  const kinds = canOnce || form.kind === "once" ? [ONCE_KIND, ...TRIGGER_KINDS] : TRIGGER_KINDS;
+  const pickKind = (kind: TriggerKind) => {
+    const next = { ...form, kind, date: form.date || tomorrowDate() };
+    // A new one-time check should report back.
+    const quiet = !draft.id && isOnceTrigger(writeTrigger(next)) !== once ? !isOnceTrigger(writeTrigger(next)) : draft.quiet;
+    setDraft({ ...draft, quiet, form: next });
+  };
+  const save = async () => {
+    const { form: chosen, ...rest } = draft;
+    const trigger = writeTrigger(chosen);
+    // Giving a finished follow-up a new time schedules it again.
+    const again = Boolean(draft.trigger && isOnceTrigger(draft.trigger) && !draft.enabled && draft.last_run && trigger !== draft.trigger);
+    if (await run(() => saveCaptainRoutine(id, { ...rest, enabled: rest.enabled || again, trigger }))) onClose();
+  };
+  return (
+    <div
+      className="@container grid gap-5"
+      onKeyDown={(event) => {
+        // Enter in a field must not submit a form around this.
+        if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+      }}
+    >
+      <div className="flex items-center gap-1.5">
+        <IconButton tone="flat" label="Back to routines" title="Back" className="-ml-1.5" onClick={onClose}>
+          <Symbol name="chevron.left" className="size-3" />
+        </IconButton>
+        <h3 className="m-0 text-[13px] font-semibold text-ink">{draft.id ? "Edit routine" : "New routine"}</h3>
+      </div>
+      <Labeled label="Title">
+        <input aria-label="Title" autoFocus={!draft.id} className={FIELD} value={draft.title} maxLength={80} placeholder="Morning check" onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+      </Labeled>
+      <Labeled label="What to do">
+        <textarea
+          aria-label="What to do"
+          rows={5}
+          maxLength={4000}
+          className={AREA}
+          value={draft.prompt}
+          placeholder="Check for failing tests and tell me what broke."
+          onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
+        />
+      </Labeled>
+      <Labeled
+        label="When"
+        hint={event ? (form.kind === "new_commit" ? "Checks the current branch every 5 minutes." : "Checks every 5 minutes through the gh CLI, which must be signed in.") : undefined}
+      >
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-2">
+          <OptionSelect flat label="When" value={form.kind} options={kinds} onValueChange={(kind) => pickKind(kind as TriggerKind)} />
+          {form.kind === "once" ? <input aria-label="Date" className={FIELD} type="date" value={form.date ?? ""} onChange={(e) => setForm({ date: e.target.value })} /> : null}
+          {form.kind === "every" ? (
+            <>
+              <input aria-label="Every" className={FIELD} type="number" min={form.unit === "m" ? 5 : 1} value={form.count || ""} onChange={(e) => setForm({ count: Number(e.target.value) })} />
+              <OptionSelect
+                flat
+                label="Unit"
+                value={form.unit}
+                options={[
+                  { value: "m", label: "minutes" },
+                  { value: "h", label: "hours" },
+                ]}
+                onValueChange={(unit) => setForm({ unit: unit as "m" | "h" })}
+              />
+            </>
+          ) : event ? null : (
+            <>
+              {form.kind === "weekly" ? <OptionSelect flat label="Day" value={form.day} options={WEEKDAYS} onValueChange={(day) => setForm({ day })} /> : null}
+              <input aria-label="Time" className={FIELD} type="time" value={form.time} onChange={(e) => setForm({ time: e.target.value })} />
+            </>
+          )}
+        </div>
+      </Labeled>
+      <div className={cn(ITEM, "grid gap-3")}>
+        {event && (canOnce || form.single) ? (
+          <Toggle on={Boolean(form.single)} onChange={(single) => setForm({ single })} label="Only the next time" hint="Run once, then stop watching." />
+        ) : null}
+        <Toggle
+          on={draft.quiet}
+          onChange={(quiet) => setDraft({ ...draft, quiet })}
+          label="Only speak up when needed"
+          hint="Stay quiet when a run finds nothing that needs attention."
+        />
+      </div>
+      <Failure text={error} />
+      <div className="flex justify-end gap-2">
+        <Button variant="toolbar" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant="primary" disabled={busy || !draft.prompt.trim()} onClick={() => void save()}>
+          Save routine
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function RoutinesPanel({ id, routines, remote }: { id: string; routines: CaptainRoutine[]; remote: boolean }) {
   const [draft, setDraft] = useState<RoutineDraft | null>(null);
   const { busy, error, run } = useAction();
-  const canOnce = captainCan(captainRecord(id), "follow_up");
 
-  if (draft) {
-    const form = draft.form;
-    const setForm = (patch: Partial<TriggerForm>) => setDraft({ ...draft, form: { ...form, ...patch } });
-    const event = isEventTrigger(form.kind);
-    const once = isOnceTrigger(writeTrigger(form));
-    const kinds = canOnce || form.kind === "once" ? [ONCE_KIND, ...TRIGGER_KINDS] : TRIGGER_KINDS;
-    const pickKind = (kind: TriggerKind) => {
-      const next = { ...form, kind, date: form.date || tomorrowDate() };
-      // A new one-time check should report back.
-      const quiet = !draft.id && isOnceTrigger(writeTrigger(next)) !== once ? !isOnceTrigger(writeTrigger(next)) : draft.quiet;
-      setDraft({ ...draft, quiet, form: next });
-    };
-    const save = async () => {
-      const { form: chosen, ...rest } = draft;
-      const trigger = writeTrigger(chosen);
-      // Giving a finished follow-up a new time schedules it again.
-      const again = Boolean(draft.trigger && isOnceTrigger(draft.trigger) && !draft.enabled && draft.last_run && trigger !== draft.trigger);
-      if (await run(() => saveCaptainRoutine(id, { ...rest, enabled: rest.enabled || again, trigger }))) setDraft(null);
-    };
-    return (
-      <div
-        className="@container grid gap-5"
-        onKeyDown={(event) => {
-          // Enter in a field must not submit a form around this.
-          if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
-        }}
-      >
-        <div className="flex items-center gap-1.5">
-          <IconButton tone="flat" label="Back to routines" title="Back" className="-ml-1.5" onClick={() => setDraft(null)}>
-            <Symbol name="chevron.left" className="size-3" />
-          </IconButton>
-          <h3 className="m-0 text-[13px] font-semibold text-ink">{draft.id ? "Edit routine" : "New routine"}</h3>
-        </div>
-        <Labeled label="Title">
-          <input aria-label="Title" autoFocus={!draft.id} className={FIELD} value={draft.title} maxLength={80} placeholder="Morning check" onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
-        </Labeled>
-        <Labeled label="What to do">
-          <textarea
-            aria-label="What to do"
-            rows={5}
-            maxLength={4000}
-            className={AREA}
-            value={draft.prompt}
-            placeholder="Check for failing tests and tell me what broke."
-            onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
-          />
-        </Labeled>
-        <Labeled
-          label="When"
-          hint={event ? (form.kind === "new_commit" ? "Checks the current branch every 5 minutes." : "Checks every 5 minutes through the gh CLI, which must be signed in.") : undefined}
-        >
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-2">
-            <OptionSelect flat label="When" value={form.kind} options={kinds} onValueChange={(kind) => pickKind(kind as TriggerKind)} />
-            {form.kind === "once" ? <input aria-label="Date" className={FIELD} type="date" value={form.date ?? ""} onChange={(e) => setForm({ date: e.target.value })} /> : null}
-            {form.kind === "every" ? (
-              <>
-                <input aria-label="Every" className={FIELD} type="number" min={form.unit === "m" ? 5 : 1} value={form.count || ""} onChange={(e) => setForm({ count: Number(e.target.value) })} />
-                <OptionSelect
-                  flat
-                  label="Unit"
-                  value={form.unit}
-                  options={[
-                    { value: "m", label: "minutes" },
-                    { value: "h", label: "hours" },
-                  ]}
-                  onValueChange={(unit) => setForm({ unit: unit as "m" | "h" })}
-                />
-              </>
-            ) : event ? null : (
-              <>
-                {form.kind === "weekly" ? <OptionSelect flat label="Day" value={form.day} options={WEEKDAYS} onValueChange={(day) => setForm({ day })} /> : null}
-                <input aria-label="Time" className={FIELD} type="time" value={form.time} onChange={(e) => setForm({ time: e.target.value })} />
-              </>
-            )}
-          </div>
-        </Labeled>
-        <div className={cn(ITEM, "grid gap-3")}>
-          {event && (canOnce || form.single) ? (
-            <Toggle on={Boolean(form.single)} onChange={(single) => setForm({ single })} label="Only the next time" hint="Run once, then stop watching." />
-          ) : null}
-          <Toggle
-            on={draft.quiet}
-            onChange={(quiet) => setDraft({ ...draft, quiet })}
-            label="Only speak up when needed"
-            hint="Stay quiet when a run finds nothing that needs attention."
-          />
-        </div>
-        <Failure text={error} />
-        <div className="flex justify-end gap-2">
-          <Button variant="toolbar" onClick={() => setDraft(null)}>
-            Cancel
-          </Button>
-          <Button variant="primary" disabled={busy || !draft.prompt.trim()} onClick={() => void save()}>
-            Save routine
-          </Button>
-        </div>
-      </div>
-    );
-  }
+  if (draft) return <RoutineEditor id={id} initial={draft} onClose={() => setDraft(null)} />;
 
   const create = (
     <Button size="sm" className="shrink-0" onClick={() => setDraft(draftOf())}>
