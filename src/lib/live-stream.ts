@@ -238,7 +238,8 @@ function liveChannel(get: () => LiveStream, subscribe: (cb: () => void) => () =>
       if (!onlyGrew) heard = now;
       return !onlyGrew;
     }),
-    getText: () => get().streamText,
+    getWriting: () => get().streamText.trim() !== "",
+    getActivity: () => get().runningActivity,
     getLayout(): LiveStream {
       const now = get();
       if (now === seen) return layout;
@@ -269,9 +270,13 @@ export function useLiveLayout(channel: typeof LIVE_CHANNEL): LiveStream {
   return useSyncExternalStore(channel.subscribe, channel.getLayout, channel.getLayout);
 }
 
-export function useSecondaryLiveText(): string {
-  const channel = SECONDARY_LIVE_CHANNEL;
-  return useSyncExternalStore(channel.subscribe, channel.getText, channel.getText);
+/** Whether a reply is arriving. Growing text does not render the caller. */
+export function useLiveWriting(channel: typeof LIVE_CHANNEL): boolean {
+  return useSyncExternalStore(channel.subscribe, channel.getWriting, channel.getWriting);
+}
+
+export function useLiveActivity(channel: typeof LIVE_CHANNEL): ConversationActivity | null {
+  return useSyncExternalStore(channel.subscribe, channel.getActivity, channel.getActivity);
 }
 
 export function useLiveStream(): LiveStream {

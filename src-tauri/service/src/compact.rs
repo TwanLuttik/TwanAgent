@@ -212,6 +212,9 @@ pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
         .iter()
         .enumerate()
         .filter_map(|(index, msg)| {
+            if crate::captain_context::is_steer(msg) {
+                return Some(crate::captain_context::steer_for_model(msg));
+            }
             let mut out = api_message(msg, !elide || latest_assistant == Some(index))?;
             if role(msg) == "user" && !is_summary_message(msg) {
                 remind_request(&mut out);

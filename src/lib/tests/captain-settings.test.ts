@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { channelItems, hideQuietDraft, statusFromPost, withLiveTeam } from "../captain.ts";
+import { captainActivityLabel, channelItems, statusFromPost, withLiveTeam } from "../captain.ts";
 import {
   CAPTAIN_TEMPLATES,
   EMPTY_OVERVIEW,
@@ -97,10 +97,10 @@ describe("automatic captain turns", () => {
     ]);
   });
 
-  it("holds back a quiet draft only after automatic prompts", () => {
-    assert.equal(hideQuietDraft([routine], "NO_UP"), true);
-    assert.equal(hideQuietDraft([routine], "Nothing"), false);
-    assert.equal(hideQuietDraft([{ role: "user", content: "hi" }], "NO"), false);
+  it("says the captain is typing while a reply is on its way", () => {
+    assert.equal(captainActivityLabel("Ada", "Thinking"), "Ada is thinking");
+    assert.equal(captainActivityLabel("Ada", "Thinking", true), "Ada is typing");
+    assert.equal(captainActivityLabel("Ada", "Reading a.ts", true), "Reading a.ts");
   });
 
   it("reads member status from the start of long reports", () => {

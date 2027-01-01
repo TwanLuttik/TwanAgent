@@ -31,6 +31,8 @@ const MEASURE_ATTR = "data-chat-measure";
 
 /** Newly revealed turns take a few frames to reach their real size. */
 const SHIFT_MS = 600;
+/** How long the view takes to ease down to a post that landed whole. */
+const GLIDE_MS = 360;
 const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 const DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End", " "]);
 
@@ -112,6 +114,7 @@ export class ChatScroller {
   private id = "";
   private forgotten = false;
   private place: Place = { kind: "waiting" };
+  private glide: { from: number; start: number; frame: number } | null = null;
 
   constructor(el: HTMLElement, stick: { current: boolean }) {
     this.el = el;
@@ -133,6 +136,7 @@ export class ChatScroller {
 
   destroy() {
     const { el } = this;
+    this.stopGlide();
     el.removeEventListener("scroll", this.onScroll);
     el.removeEventListener("wheel", this.onWheel);
     el.removeEventListener("touchmove", this.letGo);
@@ -156,6 +160,7 @@ export class ChatScroller {
       this.content = content;
     }
     if (id !== this.id) {
+      this.stopGlide();
       this.id = id;
       this.forgotten = false;
       this.place = { kind: "waiting" };
@@ -192,6 +197,39 @@ export class ChatScroller {
   /** The view follows the end, so rows added above it cannot move what is read. */
   following(): boolean {
     return this.place.kind === "free" && this.stick.current;
+  }
+
+  /** Content just grew by a whole post. Ease to the end instead of jumping there. */
+  glideToEnd() {
+    if (!this.following() || this.el.clientHeight <= 0) return;
+    if (typeof requestAnimationFrame !== "function" || document.hidden) return;
+    const end = chatScrollMax(this.el);
+    // A long way down starts closer, so the feed does not streak past.
+    const from = Math.max(this.el.scrollTop, end - this.el.clientHeight * 0.6);
+    if (end - from < 1) return;
+    this.stopGlide();
+    this.moveTo(from);
+    this.glide = { from, start: performance.now(), frame: requestAnimationFrame(this.step) };
+  }
+
+  private readonly step = (now: number) => {
+    const glide = this.glide;
+    if (!glide) return;
+    const t = Math.min(1, Math.max(0, (now - glide.start) / GLIDE_MS));
+    if (t >= 1 || !this.following() || this.el.clientHeight <= 0) {
+      this.glide = null;
+      this.settle();
+      return;
+    }
+    const eased = 1 - (1 - t) ** 3;
+    this.moveTo(glide.from + (chatScrollMax(this.el) - glide.from) * eased);
+    glide.frame = requestAnimationFrame(this.step);
+  };
+
+  private stopGlide() {
+    if (!this.glide) return;
+    cancelAnimationFrame(this.glide.frame);
+    this.glide = null;
   }
 
   /** Older turns mount on the next commit. Keep what is on screen still. */
@@ -232,6 +270,10 @@ export class ChatScroller {
 
   private settle() {
     if (this.place.kind === "waiting" || this.el.clientHeight <= 0) return;
+    if (this.glide) {
+      if (this.stick.current) return;
+      this.stopGlide();
+    }
     if (this.stick.current) {
       this.moveTo(chatScrollMax(this.el));
       this.place = { kind: "free", at: this.el.scrollTop, shift: null };
@@ -294,6 +336,7 @@ export class ChatScroller {
   private leaveEnd() {
     // Let go before the scroll event. A short nudge is still inside the bottom band.
     if (this.place.kind !== "free" || !this.stick.current || this.el.scrollTop <= 0) return;
+    this.stopGlide();
     this.stick.current = false;
     this.place.at = this.el.scrollTop;
   }

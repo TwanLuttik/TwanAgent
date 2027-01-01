@@ -1,8 +1,8 @@
-import { CaptainChannel, CaptainWorking, captainWorkingLabel, useCaptainProfile } from "../../components/CaptainChannel";
+import { CaptainChannel, CaptainWorking, captainWorkingLabel, useCaptainFeed, useCaptainProfile } from "../../components/CaptainChannel";
 import { useCaptains } from "../../components/CaptainWatcher";
 import { stopCaptain } from "../../lib/captain-store";
 import { conversationActivityLabel, type ChatMessage } from "../../lib/core";
-import { LIVE_CHANNEL, useLiveLayout } from "../../lib/live-stream";
+import { LIVE_CHANNEL, useLiveActivity, useLiveWriting } from "../../lib/live-stream";
 import { useTurnActivity, useTurnStepAt } from "../../hooks/useLiveTurns";
 import type { RunningTurn } from "../../lib/turn";
 
@@ -32,25 +32,27 @@ export function CaptainLive({
   turns?: Readonly<Record<string, RunningTurn>>;
   startedAt?: number;
 }) {
-  const live = useLiveLayout(LIVE_CHANNEL);
+  const liveActivity = useLiveActivity(LIVE_CHANNEL);
+  const writing = useLiveWriting(LIVE_CHANNEL);
   const activity = useTurnActivity(turns, chatId);
   const stepAt = useTurnStepAt(turns, chatId);
   const profile = useCaptainProfile(chatId, title);
-  const label = captainWorkingLabel(profile, conversationActivityLabel(activity ?? live.runningActivity));
+  const label = captainWorkingLabel(profile, conversationActivityLabel(activity ?? liveActivity), writing);
   const board = useCaptains();
   const row = board.captains.find((captain) => captain.id === chatId);
   const members = board.members.filter((member) => member.captain_id === chatId);
   const waiting = board.approvals.some((approval) => approval.captain_id === chatId);
   const working = activeRunning || Boolean(row?.busy);
-  const status = working
-    ? label
-    : `${members.map((member) => member.name).join(" and ")} ${members.length === 1 ? "is" : "are"} working`;
+  const feed = useCaptainFeed(messages);
+  // Each member's card shows its own progress and stop button.
+  const status = working ? label : "";
   const canStop = Boolean(row) && (!activeRunning || members.length > 0 || waiting);
   return (
     <>
       <CaptainChannel
         messages={messages}
-        streamText={live.streamText}
+        feed={feed}
+        running={working}
         shell={shell}
         chatId={chatId}
         title={title}
@@ -59,11 +61,12 @@ export function CaptainLive({
         onAnswer={onAnswer}
         onShell={onShell}
       />
-      {!shell && (working || members.length > 0) && (!waiting || canStop) ? (
+      {!shell && (working || members.length > 1) && (!waiting || canStop) ? (
         <CaptainWorking
           chatId={chatId}
           label={waiting ? "" : status}
-          startedAt={activeRunning ? startedAt : working ? 0 : members[0]?.started_at}
+          steps={feed.trailing}
+          startedAt={activeRunning ? startedAt : 0}
           stepAt={activeRunning ? stepAt : 0}
           onStop={canStop ? () => void stopCaptain(chatId).catch(() => undefined) : undefined}
         />

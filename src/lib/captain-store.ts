@@ -137,6 +137,7 @@ async function readOnce(): Promise<void> {
     members: CaptainMemberLive[];
     activity: CaptainActivity[];
     cursors: Record<string, number>;
+    features?: string[];
   }>("", { op: "list", cursors });
   const before = overview;
   cursors = reply.cursors ?? cursors;
@@ -144,7 +145,11 @@ async function readOnce(): Promise<void> {
   if (pendingWrites === 0 && epoch === writeEpoch) {
     publish({
       loaded: true,
-      captains: (reply.captains ?? []).map((row) => ({ ...row, settings: readSettings(row.settings) })),
+      captains: (reply.captains ?? []).map((row) => ({
+        ...row,
+        settings: readSettings(row.settings),
+        features: row.remote ? (row.features ?? []) : (reply.features ?? []),
+      })),
       approvals: reply.approvals ?? [],
       members: reply.members ?? [],
     });
@@ -330,6 +335,10 @@ export const deleteCaptainRoutine = (id: string, routineId: string) =>
 export const runCaptainRoutine = (id: string, routineId: string) => act(id, { op: "routine_run", routine_id: routineId });
 export const stopCaptain = (id: string, memberId = "", home = "") =>
   act(id, { op: "stop", member_id: memberId }, home);
+
+/** Steers a working member, or continues a finished one. */
+export const messageCaptainMember = (id: string, memberId: string, text: string, home = "") =>
+  act(id, { op: "member_message", member_id: memberId, text }, home);
 
 export async function answerCaptainApproval(row: CaptainApproval, allow: boolean): Promise<void> {
   publish({ ...overview, approvals: overview.approvals.filter((item) => item.id !== row.id) });

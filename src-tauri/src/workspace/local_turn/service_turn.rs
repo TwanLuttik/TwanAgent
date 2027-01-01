@@ -318,7 +318,7 @@ pub(super) fn run(
     let outcome = if let Some(lead) = captain_turn {
         let mut drive_member = |child_id: &str| {
             let (child, cancel) = lead.reserve(child_id)?;
-            let started = lead.started_text(&child.title);
+            let started = lead.started_text(&child);
             let member = Member {
                 app: app.clone(),
                 service: captain_service.clone(),
@@ -414,6 +414,45 @@ struct Member {
     caps: Option<twanagent_service::capabilities::Guard>,
 }
 
+/// Continue a member the user wrote to, without a captain turn.
+pub(super) fn resume_member(
+    app: &AppHandle,
+    captain: &twanagent_service::captain_db::Captain,
+    parent: &twanagent_service::Conversation,
+    service: twanagent_service::ProjectService,
+    child: twanagent_service::Conversation,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut model = runtime::model_for(captain, parent.model.as_deref().unwrap_or(""));
+    if model.is_empty() {
+        model = twanagent_service::xai::DEFAULT_MODEL.to_string();
+    }
+    let mut member = Member {
+        app: app.clone(),
+        live: super::new_live(&service.project, cancel.clone(), "", parent.provider_account.as_deref().unwrap_or("")),
+        service,
+        workspace_key: captain.home.clone(),
+        parent_id: captain.id.clone(),
+        model,
+        effort: runtime::effort_for(captain, parent),
+        context_window: parent.context_window.unwrap_or(0),
+        caps: None,
+    };
+    std::thread::spawn(move || {
+        let data_dir = member.service.data_dir.clone();
+        let home = crate::workspace::paths::home_dir().unwrap_or_default();
+        let catalog = drive::turn_catalog(&data_dir, &member.workspace_key);
+        member.caps = Some(twanagent_service::capabilities::install_scoped(
+            &child.id,
+            &capability_roots(&member.service.project),
+            &home,
+            Some(&catalog),
+            &runtime::scope_for(&data_dir, &member.parent_id),
+        ));
+        run_member(member, child, cancel);
+    });
+}
+
 /// The member runs after the lead's turn has already moved on.
 fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Arc<AtomicBool>) {
     let Member { app, service, workspace_key, parent_id, model, effort, context_window, live, caps } = member;
@@ -489,6 +528,7 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
         if !summary {
             install_instructions(&mut prompt_messages, &workspace, "", &permission, &model, false, &round_child, Some(brief));
             tools = turn_tools(&workspace, &round_child);
+            tools.extend(runtime::member_tool_defs());
             tools.push(super::super::tool_schema::captain_scope_marker(&round_child));
         }
         let wait = stream_round(

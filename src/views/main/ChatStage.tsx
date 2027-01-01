@@ -167,7 +167,7 @@ export function ChatStage() {
     if (captainId) setPaneMode("team");
   }, [captainId]);
   useEffect(() => {
-    if (!memberPick.memberId || memberPick.nonce === seenMemberPick.current) return;
+    if ((!memberPick.memberId && !memberPick.view) || memberPick.nonce === seenMemberPick.current) return;
     if (memberPick.captainId !== captainId) return;
     seenMemberPick.current = memberPick.nonce;
     setPaneMode("team");

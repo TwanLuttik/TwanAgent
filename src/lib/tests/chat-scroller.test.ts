@@ -126,6 +126,37 @@ describe("ChatScroller", () => {
     assert.equal(control.readerWantsOlder(), false);
   });
 
+  it("eases down to a post that landed whole, until the reader scrolls away", () => {
+    let frame: FrameRequestCallback | null = null;
+    Object.assign(globalThis, {
+      requestAnimationFrame: (cb: FrameRequestCallback) => ((frame = cb), 1),
+      cancelAnimationFrame: () => (frame = null),
+    });
+    const tick = (after: number) => frame?.(performance.now() + after);
+    try {
+      const { view, stick, sync, control, scroll } = mount(nextId());
+      const start = view.scrollTop;
+      view.turns[9]!.height += 200;
+      control.glideToEnd();
+      sync();
+      assert.equal(view.scrollTop, start);
+      tick(100);
+      assert.ok(view.scrollTop > start && view.scrollTop < view.end);
+      tick(1000);
+      assert.equal(view.scrollTop, view.end);
+
+      view.turns[9]!.height += 200;
+      control.glideToEnd();
+      scroll(start);
+      assert.equal(frame, null);
+      assert.equal(stick.current, false);
+      control.glideToEnd();
+      assert.equal(frame, null);
+    } finally {
+      Object.assign(globalThis, { requestAnimationFrame: undefined, cancelAnimationFrame: undefined });
+    }
+  });
+
   it("follows the end after filling a short page", () => {
     const { view, stick, control, add } = mount(nextId(), 8, 10, 200);
     control.beforeOlder();

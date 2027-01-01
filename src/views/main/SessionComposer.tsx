@@ -29,6 +29,7 @@ import { useComposerDraft } from "../../lib/composer-draft";
 import { chatHasRunningTurn, composerSettingsForChat, draftForChat } from "../../lib/turn";
 import { useGroupMembers, useProjectGroups } from "../../lib/project-groups";
 import { useCaptainProfile } from "../../components/CaptainChannel";
+import { ReplyBanner } from "../../components/captain/ReplyBanner";
 import { useApp } from "../../state/app-state";
 import { useMain } from "./context";
 
@@ -275,6 +276,8 @@ export const SessionComposer = memo(function SessionComposer({
               openSettings();
             }}
           />
+        ) : captain ? (
+          <ReplyBanner chatId={boundId} />
         ) : null
       }
       placeholder={

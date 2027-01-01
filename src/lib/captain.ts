@@ -33,9 +33,32 @@ const CAPTAIN_TOOLS = new Set([
   "create_routine",
   "remove_routine",
   "handoff",
+  "message_member",
+  "follow_up",
+  "suggest_replies",
+  "set_plan",
+  "show_card",
 ]);
 
-const MEMBER_DENIED = new Set(["assign", "ask_user", "stop_member", "remember", "forget", "set_job", "create_routine", "remove_routine", "handoff"]);
+const MEMBER_DENIED = new Set(["assign", "ask_user", "stop_member", "message_member", "remember", "forget", "set_job", "create_routine", "follow_up", "remove_routine", "handoff", "suggest_replies"]);
+
+/** What the captain is doing while one of its own tools runs. */
+const OWN_ACTIVITY: Record<string, string> = {
+  assign: "is bringing in the team",
+  message_member: "is briefing the team",
+  stop_member: "is stopping a member",
+  ask_user: "has a question",
+  remember: "is making a note",
+  forget: "is forgetting a note",
+  set_job: "is saving its job",
+  create_routine: "is setting up a routine",
+  follow_up: "is scheduling a follow-up",
+  remove_routine: "is removing a routine",
+  handoff: "is handing work over",
+  set_plan: "is updating the plan",
+  show_card: "is putting results together",
+  suggest_replies: "is typing",
+};
 
 /** Tools a captain must never run, even if a later catalog adds aliases. */
 const CAPTAIN_DENIED = new Set(["write_file", "edit_file", "git_commit", "spawn_subagent"]);
@@ -60,10 +83,18 @@ export function parseAskUserArgs(
   const args = parseToolArgs(raw);
   const question = String(args.question ?? "").trim();
   if (!question) return { error: "question is required" };
-  const options = Array.isArray(args.options)
-    ? args.options.map((item) => String(item).trim()).filter(Boolean)
-    : [];
+  const options = Array.isArray(args.options) ? args.options.map(askOptionLabel).filter(Boolean) : [];
   return { question, options };
+}
+
+/** Models sometimes send options as objects. Mirrors `parse_ask_user`. */
+export function askOptionLabel(item: unknown): string {
+  if (item && typeof item === "object" && !Array.isArray(item)) {
+    const row = item as Record<string, unknown>;
+    const key = ["label", "text", "title", "value"].find((name) => typeof row[name] === "string");
+    return key ? String(row[key]).trim() : "";
+  }
+  return String(item).trim();
 }
 
 export function captainCanUseTool(name: string): boolean {
@@ -72,14 +103,16 @@ export function captainCanUseTool(name: string): boolean {
 }
 
 /** The captain chat never says it is waiting on a model. */
-export function captainActivityLabel(name: string, label: string): string {
+export function captainActivityLabel(name: string, label: string, writing = false): string {
   const who = name.trim() || "Captain";
   const text = label.trim();
-  if (text === "Thinking" || text === "Thinking…") return `${who} is thinking`;
+  if (text === "Thinking" || text === "Thinking…") return writing ? `${who} is typing` : `${who} is thinking`;
   if (!text || text === "Waiting for the model" || text === "Writing a reply") return `${who} is typing`;
   if (text === "Preparing a tool call") return `${who} is thinking`;
   if (text === "Queued behind other Grok chats") return `${who} is waiting for a turn`;
   if (text === "Compacting the conversation") return `${who} is compacting the conversation`;
+  const own = OWN_ACTIVITY[text.replace(/^Using /, "")];
+  if (own) return `${who} ${own}`;
   return text;
 }
 
@@ -102,6 +135,7 @@ export function splitCaptainRows<T extends { kind?: string | null }>(
 
 export function teammateCanUseTool(role: CaptainRole, name: string): boolean {
   if (MEMBER_DENIED.has(name)) return false;
+  if (name === "set_plan" || name === "show_card") return true;
   if (role === "builder") return childCanUseTool("general-purpose", name);
   const type = role === "scout" ? "explore" : "plan";
   if (name === "git_commit") return false;
@@ -131,29 +165,19 @@ export function isQuietReply(text: string): boolean {
   return quietCore(text) === QUIET;
 }
 
-/** While streaming after an automatic prompt, hold back text that may turn into the quiet reply. */
-export function hideQuietDraft(messages: readonly ChatMessage[], draft: string): boolean {
-  const core = quietCore(draft);
-  if (!core || !QUIET.startsWith(core)) return false;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "user") return isAutoAuthor(String(messages[i].author_kind ?? "").trim());
-  }
-  return false;
-}
-
-function isAutoAuthor(author: string): boolean {
+export function isAutoAuthor(author: string): boolean {
   return author === "wake" || author === "routine" || author === "handoff";
 }
 
 /** Automatic prompts open with a bracketed instruction for the model. */
-function autoBody(text: string): string {
+export function autoBody(text: string): string {
   if (!text.startsWith("[")) return text;
   const cut = text.indexOf("]\n\n");
   return cut < 0 ? text : text.slice(cut + 3).trim();
 }
 
 /** Whether this turn ends quietly without anyone posting in between. */
-function quietTurn(messages: readonly ChatMessage[], index: number): boolean {
+export function quietTurn(messages: readonly ChatMessage[], index: number): boolean {
   for (let i = index + 1; i < messages.length; i++) {
     const next = messages[i];
     if (next.role === "user") return false;
@@ -169,7 +193,10 @@ function quietTurn(messages: readonly ChatMessage[], index: number): boolean {
 function autoItems(message: ChatMessage, author: string, text: string): ChannelItem[] {
   const name = String(message.author_name ?? "").trim();
   const body = autoBody(text);
-  if (author === "routine") return [{ kind: "note", name, text: name ? `Routine: ${name}` : "Routine" }];
+  if (author === "routine") {
+    const what = body.startsWith("Follow-up ") ? "Follow-up" : "Routine";
+    return [{ kind: "note", name, text: name ? `${what}: ${name}` : what }];
+  }
   if (author === "handoff") {
     return [{ kind: "handoff", id: String(message.author_id ?? "").trim(), name: name || "Another captain", text: body }];
   }
@@ -181,10 +208,21 @@ function autoItems(message: ChatMessage, author: string, text: string): ChannelI
 
 /** The feed for a captain chat. Tool attempts stay out of it. */
 export function channelItems(messages: ChatMessage[]): ChannelItem[] {
+  return channelRows(messages).map((row) => row.item);
+}
+
+/** `channelItems` with the transcript row each item came from. */
+export function channelRows(messages: readonly ChatMessage[]): { item: ChannelItem; row: number }[] {
   const pending = unansweredAsk(messages);
   const asked = questionRows(messages);
   const items: ChannelItem[] = [];
-  for (let i = 0; i < messages.length; i++) {
+  const rows: number[] = [];
+  let i = 0;
+  const push = (item: ChannelItem) => {
+    items.push(item);
+    rows.push(i);
+  };
+  for (; i < messages.length; i++) {
     const message = messages[i];
     const text = String(message.content ?? "").trim();
     const author = String(message.author_kind ?? "").trim();
@@ -192,17 +230,17 @@ export function channelItems(messages: ChatMessage[]): ChannelItem[] {
       if (!text) continue;
       if (isAutoAuthor(author)) {
         if (author === "routine" && quietTurn(messages, i)) continue;
-        for (const item of autoItems(message, author, text)) items.push(withAt(item, messageAt(message)));
+        for (const item of autoItems(message, author, text)) push(withAt(item, messageAt(message)));
         continue;
       }
       const prev = items[items.length - 1];
       if (prev?.kind === "user" && prev.text === text) continue;
-      items.push(withAt({ kind: "user", text }, messageAt(message)));
+      push(withAt({ kind: "user", text }, messageAt(message)));
       continue;
     }
     if (message.role !== "assistant" || !text) continue;
     if (author === "teammate") {
-      items.push(
+      push(
         withAt(
           {
             kind: "teammate",
@@ -219,7 +257,7 @@ export function channelItems(messages: ChatMessage[]): ChannelItem[] {
     if (author !== "captain" && author !== "") continue;
     if (isQuietReply(text)) continue;
     if (!asked.has(i) && isWorkingNote(messages, i)) continue;
-    items.push(withAt({ kind: "captain", text, options: [] }, messageAt(message)));
+    push(withAt({ kind: "captain", text, options: [] }, messageAt(message)));
   }
   if (pending) {
     for (let i = items.length - 1; i >= 0; i--) {
@@ -230,11 +268,11 @@ export function channelItems(messages: ChatMessage[]): ChannelItem[] {
       }
     }
   }
-  return items;
+  return items.map((item, at) => ({ item, row: rows[at] }));
 }
 
 /** Text the captain said while calling a tool. The channel shows the answer, not the attempt. */
-function isWorkingNote(messages: ChatMessage[], index: number): boolean {
+export function isWorkingNote(messages: readonly ChatMessage[], index: number): boolean {
   const message = messages[index];
   if (message?.tool_calls?.length) return true;
   for (let i = index + 1; i < messages.length; i++) {
@@ -342,7 +380,7 @@ export function pendingAsk(
   return null;
 }
 
-function unansweredAsk(messages: ChatMessage[]): { question: string; options: string[] } | null {
+function unansweredAsk(messages: readonly ChatMessage[]): { question: string; options: string[] } | null {
   const pending = pendingAsk(messages);
   if (!pending) return null;
   // The answer is on screen before the turn records it as the result.
@@ -377,8 +415,6 @@ export type TeamMember = {
   updatedAt: string;
   status: TeamMemberStatus;
 };
-
-export type MemberNote = { kind: "task" | "reply" | "tool"; text: string };
 
 /** Role stored on a teammate as `role:scout`. Anything else stays a teammate. */
 export function teammateRole(instructions: string | null | undefined): { id: string; label: string } {
@@ -494,28 +530,8 @@ export function withLiveTeam(
   return out;
 }
 
-/** The task the captain handed over, then what the member wrote and which tools they used. */
-export function memberNotes(messages: readonly ChatMessage[]): { task: string; notes: MemberNote[] } {
-  let task = "";
-  const notes: MemberNote[] = [];
-  for (const message of messages) {
-    if (message.role === "user") {
-      const text = String(message.content ?? "").trim();
-      if (text && !task) task = text;
-      continue;
-    }
-    if (message.role !== "assistant") continue;
-    const text = String(message.content ?? "").trim();
-    if (text) notes.push({ kind: "reply", text });
-    for (const call of message.tool_calls ?? []) {
-      const name = String(call.name ?? "").trim();
-      if (name) notes.push({ kind: "tool", text: name });
-    }
-  }
-  return { task, notes };
-}
-
-type MemberPick = { captainId: string; memberId: string; nonce: number };
+/** `view` opens a tab of the panel instead of a member. */
+type MemberPick = { captainId: string; memberId: string; nonce: number; view?: "routines" | "memory" };
 let memberPick: MemberPick = { captainId: "", memberId: "", nonce: 0 };
 const memberPickListeners = new Set<() => void>();
 
@@ -525,6 +541,13 @@ export function focusCaptainMember(captainId: string, memberId: string): void {
   const member = memberId.trim();
   if (!captain || !member) return;
   memberPick = { captainId: captain, memberId: member, nonce: memberPick.nonce + 1 };
+  for (const listener of memberPickListeners) listener();
+}
+
+/** Open the routines or memory tab of the captain's panel. */
+export function focusCaptainPanel(captainId: string, view: "routines" | "memory"): void {
+  if (!captainId.trim()) return;
+  memberPick = { captainId: captainId.trim(), memberId: "", nonce: memberPick.nonce + 1, view };
   for (const listener of memberPickListeners) listener();
 }
 

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  ONCE_KIND,
   TRIGGER_KINDS,
   WEEKDAYS,
+  captainCan,
   isEventTrigger,
+  isOnceTrigger,
+  tomorrowDate,
   readTrigger,
   triggerLabel,
   writeTrigger,
@@ -14,6 +18,7 @@ import {
 } from "../lib/captain-settings";
 import {
   captainError,
+  captainRecord,
   deleteCaptainMemory,
   deleteCaptainRoutine,
   loadCaptainDetail,
@@ -287,14 +292,26 @@ function when(ms: number): string {
 export function RoutinesPanel({ id, routines, remote }: { id: string; routines: CaptainRoutine[]; remote: boolean }) {
   const [draft, setDraft] = useState<RoutineDraft | null>(null);
   const { busy, error, run } = useAction();
+  const canOnce = captainCan(captainRecord(id), "follow_up");
 
   if (draft) {
     const form = draft.form;
     const setForm = (patch: Partial<TriggerForm>) => setDraft({ ...draft, form: { ...form, ...patch } });
     const event = isEventTrigger(form.kind);
+    const once = isOnceTrigger(writeTrigger(form));
+    const kinds = canOnce || form.kind === "once" ? [ONCE_KIND, ...TRIGGER_KINDS] : TRIGGER_KINDS;
+    const pickKind = (kind: TriggerKind) => {
+      const next = { ...form, kind, date: form.date || tomorrowDate() };
+      // A new one-time check should report back.
+      const quiet = !draft.id && isOnceTrigger(writeTrigger(next)) !== once ? !isOnceTrigger(writeTrigger(next)) : draft.quiet;
+      setDraft({ ...draft, quiet, form: next });
+    };
     const save = async () => {
       const { form: chosen, ...rest } = draft;
-      if (await run(() => saveCaptainRoutine(id, { ...rest, trigger: writeTrigger(chosen) }))) setDraft(null);
+      const trigger = writeTrigger(chosen);
+      // Giving a finished follow-up a new time schedules it again.
+      const again = Boolean(draft.trigger && isOnceTrigger(draft.trigger) && !draft.enabled && draft.last_run && trigger !== draft.trigger);
+      if (await run(() => saveCaptainRoutine(id, { ...rest, enabled: rest.enabled || again, trigger }))) setDraft(null);
     };
     return (
       <div
@@ -329,7 +346,8 @@ export function RoutinesPanel({ id, routines, remote }: { id: string; routines: 
           hint={event ? (form.kind === "new_commit" ? "Checks the current branch every 5 minutes." : "Checks every 5 minutes through the gh CLI, which must be signed in.") : undefined}
         >
           <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-2">
-            <OptionSelect flat label="When" value={form.kind} options={TRIGGER_KINDS} onValueChange={(kind) => setForm({ kind: kind as TriggerKind })} />
+            <OptionSelect flat label="When" value={form.kind} options={kinds} onValueChange={(kind) => pickKind(kind as TriggerKind)} />
+            {form.kind === "once" ? <input aria-label="Date" className={FIELD} type="date" value={form.date ?? ""} onChange={(e) => setForm({ date: e.target.value })} /> : null}
             {form.kind === "every" ? (
               <>
                 <input aria-label="Every" className={FIELD} type="number" min={form.unit === "m" ? 5 : 1} value={form.count || ""} onChange={(e) => setForm({ count: Number(e.target.value) })} />
@@ -352,7 +370,10 @@ export function RoutinesPanel({ id, routines, remote }: { id: string; routines: 
             )}
           </div>
         </Labeled>
-        <div className={ITEM}>
+        <div className={cn(ITEM, "grid gap-3")}>
+          {event && (canOnce || form.single) ? (
+            <Toggle on={Boolean(form.single)} onChange={(single) => setForm({ single })} label="Only the next time" hint="Run once, then stop watching." />
+          ) : null}
           <Toggle
             on={draft.quiet}
             onChange={(quiet) => setDraft({ ...draft, quiet })}
@@ -394,8 +415,14 @@ export function RoutinesPanel({ id, routines, remote }: { id: string; routines: 
         <div className="grid grid-cols-1 gap-2">
           {routines.map((row) => {
             const event = isEventTrigger(row.trigger);
-            const state = !row.enabled
+            const once = isOnceTrigger(row.trigger);
+            const finished = once && !row.enabled && row.last_run > 0;
+            const state = finished
+              ? row.last_status || "Done"
+              : !row.enabled
               ? "Paused"
+              : once && !event
+              ? "Scheduled"
               : [row.last_status, !event && row.next_run ? `Next: ${when(row.next_run)}` : ""].filter(Boolean).join(" · ") || "Waiting";
             return (
               <div key={row.id} className={cn(ITEM, "grid grid-cols-1 gap-2")}>
@@ -408,6 +435,7 @@ export function RoutinesPanel({ id, routines, remote }: { id: string; routines: 
                     <div className="text-[12px] leading-[1.4] text-muted">{triggerLabel(row.trigger)}</div>
                     {row.prompt ? <p className="m-0 mt-1 line-clamp-2 text-[12px] leading-relaxed break-words text-muted/80">{row.prompt}</p> : null}
                   </div>
+                  {finished ? null : (
                   <button
                     type="button"
                     role="switch"
@@ -418,6 +446,7 @@ export function RoutinesPanel({ id, routines, remote }: { id: string; routines: 
                   >
                     <Switch on={row.enabled} />
                   </button>
+                  )}
                 </div>
                 <div className="-mr-1.5 -mb-1 flex items-center gap-0.5 @sm:pl-10">
                   <span className="min-w-0 flex-1 truncate text-[12px] text-muted" title={state}>

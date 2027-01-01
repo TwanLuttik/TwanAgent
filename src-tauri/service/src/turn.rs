@@ -505,6 +505,26 @@ fn briefed_round(
     )
 }
 
+/// Run one reserved member on a server and return its report.
+pub(crate) fn run_server_member(
+    service: &ProjectService,
+    keys: &ProviderKeys,
+    request: &TurnRequest,
+    child: &Conversation,
+    stop: Arc<AtomicBool>,
+) -> String {
+    let hook = crate::captain_runtime::server_extra(service.clone(), child.id.clone());
+    let files = crate::tools::LocalWorkspace { root: service.project.clone() };
+    let mut report = String::new();
+    crate::captain_runtime::run_member(service, &files, child, stop.clone(), Some(hook), |member, drive| {
+        report = drive(&mut |messages, on_delta| {
+            briefed_round(keys, request, member, messages, Some(&stop), on_delta)
+        })
+        .unwrap_or_else(|err| format!("Error: {err}"));
+    });
+    report
+}
+
 /// A server captain turn. On the resident server members run in the background.
 fn run_captain_turn(
     service: &ProjectService,
@@ -541,23 +561,14 @@ fn run_captain_turn(
     let live = &turn;
     let mut drive_child = |child_id: &str| {
         let (child, stop) = live.reserve(child_id)?;
-        let started = live.started_text(&child.title);
+        let started = live.started_text(&child);
         let child_request = TurnRequest { conversation_id: child.id.clone(), ..base.clone() };
         let keys = keys.clone();
         let service = service.clone();
         let caps = crate::capabilities::share(&base.conversation_id, &child.id);
-        let hook = crate::captain_runtime::server_extra(service.clone(), child.id.clone());
-        let files = crate::tools::LocalWorkspace { root: service.project.clone() };
         let run = move || {
             let _caps = caps;
-            let mut report = String::new();
-            crate::captain_runtime::run_member(&service, &files, &child, stop.clone(), Some(hook), |member, drive| {
-                report = drive(&mut |messages, on_delta| {
-                    briefed_round(&keys, &child_request, member, messages, Some(&stop), on_delta)
-                })
-                .unwrap_or_else(|err| format!("Error: {err}"));
-            });
-            report
+            run_server_member(&service, &keys, &child_request, &child, stop)
         };
         if !background {
             return Ok(run());
@@ -698,6 +709,14 @@ pub fn run_live_turn_driven(
                 &mut on_event,
                 "this automatic run reached its step limit.",
             );
+        }
+        if let Some(scope) = &scope {
+            let notes = scope.inbox();
+            if !notes.is_empty() {
+                conversation.messages.extend(notes);
+                service.save_conversation(&conversation)?;
+                emit_saved(&conversation, &mut saved_len, &mut on_event);
+            }
         }
         let folded = compaction.clone();
         match fit_prompt(
@@ -885,6 +904,13 @@ pub fn run_live_turn_driven(
         if !saw_reasoning && !round.reasoning.trim().is_empty() {
             on_event(TurnEvent::Reasoning(round.reasoning.trim().to_string()));
         }
+        if round.tool_calls.is_empty() && scope.as_ref().is_some_and(|scope| scope.has_inbox()) {
+            // A member was written to while it finished. The next round reads that.
+            if !round.text.trim().is_empty() {
+                push_partial(&mut conversation, &round, &model_name);
+            }
+            continue;
+        }
         if round.tool_calls.is_empty() {
             crate::files::set_command_cancel(None);
             let reply = round.text.clone();
@@ -896,7 +922,7 @@ pub fn run_live_turn_driven(
             if !reply.trim().is_empty() {
                 on_event(TurnEvent::Reply(reply));
             }
-            conversation.messages.push(with_content_blocks(
+            let mut closing = with_content_blocks(
                 assistant_message(
                     &text,
                     &round.reasoning,
@@ -906,7 +932,12 @@ pub fn run_live_turn_driven(
                     None,
                 ),
                 &round.content_blocks,
-            ));
+            );
+            // No window may be watching a captain's background turn to stamp it.
+            if conversation.kind == "captain" {
+                closing["finishedAt"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+            }
+            conversation.messages.push(closing);
             remember_compaction(&mut conversation, &compaction);
             conversation.updated_at = now();
             service.save_conversation(&conversation)?;

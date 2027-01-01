@@ -7,7 +7,6 @@ import {
   channelItems,
   channelPost,
   channelShell,
-  memberNotes,
   memberStatus,
   parseAskUserArgs,
   parseAssignArgs,
@@ -296,21 +295,6 @@ describe("teamMembers", () => {
       ),
       "needs you",
     );
-  });
-
-  it("reads the task and the work from the member transcript", () => {
-    const read = memberNotes([
-      { role: "user", content: "Find the pane." },
-      { role: "assistant", content: "Looking.", tool_calls: [{ id: "1", name: "grep", arguments: "{}" }] },
-      { role: "tool", tool_call_id: "1", content: "ChatStage.tsx" },
-      { role: "assistant", content: "It is in ChatStage." },
-    ]);
-    assert.equal(read.task, "Find the pane.");
-    assert.deepEqual(read.notes, [
-      { kind: "reply", text: "Looking." },
-      { kind: "tool", text: "grep" },
-      { kind: "reply", text: "It is in ChatStage." },
-    ]);
   });
 
   it("shows a member from the channel before their chat is listed", () => {

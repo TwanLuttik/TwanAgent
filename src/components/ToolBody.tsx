@@ -90,6 +90,16 @@ function ModelLineMark({ model }: { model: string }) {
   );
 }
 
+/** Combined additions and deletions, shown once on the edit that owns the file. */
+export function LineChangeCounts({ additions, deletions }: { additions: number; deletions: number }) {
+  return (
+    <span className="flex shrink-0 items-baseline gap-1 font-mono text-[11px] leading-none tabular-nums">
+      {additions > 0 ? <span className="text-ok">+{additions}</span> : null}
+      {deletions > 0 ? <span className="text-err">-{deletions}</span> : null}
+    </span>
+  );
+}
+
 export function ToolDetail({ text }: { text: string }) {
   const lines = text.replace(/^\n+|\n+$/g, "").split("\n");
   const long = lines.length > 12;

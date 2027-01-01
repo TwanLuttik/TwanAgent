@@ -1,26 +1,25 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ListSkeleton } from "./Skeleton";
 import {
   captainMemberPick,
   channelItems,
-  memberNotes,
   subscribeCaptainMember,
   teamMembers,
   withLiveTeam,
-  type MemberNote,
   type TeamMember,
   type TeamMemberStatus,
 } from "../lib/captain";
-import { formatMessageTime } from "../lib/relative-time";
-import * as api from "../lib/tauri";
-import type { ChatMessage } from "../lib/chat-types";
+import { memberActivity, plainPreview, QUEUED_STATUS } from "../lib/captain-member";
+import { tip } from "../lib/tooltip";
+import { CaptainMemberPage } from "./captain/CaptainMemberPage";
+import { MemberIcon, MemberMark } from "./captain/MemberBits";
 import { Symbol } from "./Symbol";
 import { useCaptains } from "./CaptainWatcher";
 import { Failure, MemoryPanel, RoutinesPanel, useCaptainDetail } from "./CaptainSettingsPanels";
 import { Segmented } from "./ui";
 import { isGlobalCaptainHome, loadCaptainProfiles, type CaptainProfile } from "../lib/captain-profile";
-import { captainWorking } from "../lib/captain-settings";
-import { captainRecord, serverCaptainTranscript, stopCaptain } from "../lib/captain-store";
+import { captainCan, captainWorking } from "../lib/captain-settings";
+import { stopCaptain } from "../lib/captain-store";
 import { setCaptainSettingsOpen } from "../lib/create-captain";
 import { useMain } from "../views/main/context";
 
@@ -47,24 +46,34 @@ export function CaptainTeamPane({
   const title: string = (conversations as { id: string; title?: string }[]).find((row) => row.id === chatId)?.title ?? "";
   const { detail, error } = useCaptainDetail(managed ? chatId : "", home, title);
   useEffect(() => {
-    if (pick.captainId === chatId && pick.memberId) {
+    if (pick.captainId !== chatId) return;
+    if (pick.memberId) {
       setOpenId(pick.memberId);
       setView("team");
+    } else if (pick.view) {
+      setOpenId("");
+      setView(pick.view);
     }
   }, [pick, chatId]);
   const live = board.members.filter((row) => row.captain_id === chatId);
   const waiting = new Set(board.approvals.filter((row) => row.captain_id === chatId).map((row) => row.member_id));
+  const posts = useMemo(() => channelItems(messages), [messages]);
   const members = withLiveTeam(
     teamMembers(
       conversations as Parameters<typeof teamMembers>[0],
       chatId,
-      channelItems(messages),
+      posts,
       new Set(Object.keys(runningTurns ?? {})),
     ),
     live,
     waiting,
   );
   const open = members.find((member) => member.id === openId) ?? null;
+  const at = open ? members.indexOf(open) : -1;
+  const step = (by: number) => {
+    const next = members[at + by];
+    if (next) setOpenId(next.id);
+  };
   const openSettings = () => {
     const profile: CaptainProfile = loadCaptainProfiles().find((row) => row.id === chatId) ?? {
       id: chatId,
@@ -78,17 +87,39 @@ export function CaptainTeamPane({
   };
   const job = detail?.captain.settings.job ?? "";
   return (
-    <aside className="absolute inset-0 flex h-full min-h-0 w-full flex-col overflow-hidden bg-transparent">
-      <div className="flex h-11 shrink-0 items-center gap-1.5 pr-2" data-tauri-drag-region>
+    <aside
+      className="absolute inset-0 flex h-full min-h-0 w-full flex-col overflow-hidden bg-transparent"
+      onKeyDown={(event) => {
+        // Menus render in a portal, but their keys still bubble here.
+        if (!open || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setOpenId("");
+        } else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+          event.preventDefault();
+          step(event.key === "ArrowUp" ? -1 : 1);
+        }
+      }}
+    >
+      <div className="@container flex h-11 shrink-0 items-center gap-1.5 pr-2" data-tauri-drag-region>
         {open ? (
-          <button
-            type="button"
-            onClick={() => setOpenId("")}
-            className="ml-1.5 flex h-7 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[13px] font-medium text-ink hover:bg-wash"
-          >
-            <Symbol name="chevron.left" className="size-3" />
-            Team
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => setOpenId("")}
+              {...tip("Back to team", { keys: "Esc", side: "bottom" })}
+              className="ml-1.5 flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[13px] font-medium text-ink hover:bg-wash"
+            >
+              <Symbol name="chevron.left" className="size-3" />
+              Team
+            </button>
+            {members.length > 1 ? (
+              <span className="-ml-1 hidden shrink-0 items-center @[17rem]:flex">
+                <MemberIcon icon="chevron.up" label="Previous member" keys="alt+↑" disabled={at <= 0} onClick={() => step(-1)} />
+                <MemberIcon icon="chevron.down" label="Next member" keys="alt+↓" disabled={at >= members.length - 1} onClick={() => step(1)} />
+              </span>
+            ) : null}
+          </>
         ) : (
           managed ? (
             <span className="ml-2 flex min-w-0">
@@ -140,15 +171,28 @@ export function CaptainTeamPane({
         {caption}
       </div>
       <div className="relative flex min-h-0 flex-1 rounded-tl-[12px] rounded-tr-[12px] border border-line/35 bg-canvas">
-        <div className="min-h-0 min-w-0 flex-1 overflow-auto rounded-tl-[11px] rounded-tr-[11px]">
-          {open ? (
-            <MemberDetail
+        {open ? (
+          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[11px] rounded-tr-[11px]">
+            <CaptainMemberPage
+              key={open.id}
               member={open}
+              team={members}
               captainId={chatId}
-              workspace={home}
-              onStop={live.some((row) => row.id === open.id) ? () => void stopCaptain(chatId, open.id).catch(() => undefined) : undefined}
+              captainTitle={title}
+              home={home}
+              remote={Boolean(stored?.remote)}
+              managed={managed}
+              direct={captainCan(stored, "member_message")}
+              live={live.find((row) => row.id === open.id)}
+              approvals={board.approvals.filter((row) => row.captain_id === chatId && row.member_id === open.id)}
+              messages={messages}
+              posts={posts}
+              onPick={setOpenId}
             />
-          ) : managed && view !== "team" ? (
+          </div>
+        ) : (
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto rounded-tl-[11px] rounded-tr-[11px]">
+          {managed && view !== "team" ? (
             <div key={`${chatId}-${view}`} className="p-3">
               {error ? (
                 <Failure text={error} />
@@ -186,6 +230,7 @@ export function CaptainTeamPane({
             </>
           )}
         </div>
+        )}
       </div>
     </aside>
   );
@@ -208,14 +253,14 @@ function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: str
             onClick={() => onOpen(member.id)}
             className="flex w-full cursor-pointer items-start gap-2.5 rounded-[8px] px-2 py-2 text-left hover:bg-wash"
           >
-            <Mark member={member} />
+            <MemberMark member={member} status={member.status} />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-2">
                 <span className="truncate text-[13px] font-medium text-ink">{member.name}</span>
-                <Status status={member.status} />
+                {member.status === "working" && member.preview === QUEUED_STATUS ? <span className="shrink-0 text-[12px] text-muted">queued</span> : <Status status={member.status} />}
               </span>
               <span className="mt-0.5 block truncate text-[12px] text-muted">
-                {member.preview || member.roleLabel}
+                {(member.status === "working" ? memberActivity(member.preview, null) : plainPreview(member.preview, 160)) || member.roleLabel}
               </span>
             </span>
           </button>
@@ -225,119 +270,9 @@ function TeamList({ members, onOpen }: { members: TeamMember[]; onOpen: (id: str
   );
 }
 
-function MemberDetail({ member, captainId, workspace, onStop }: { member: TeamMember; captainId: string; workspace: string; onStop?: () => void }) {
-  const [task, setTask] = useState("");
-  const [notes, setNotes] = useState<MemberNote[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let cancel = false;
-    setError("");
-    const load: Promise<{ messages: unknown[] }> = captainRecord(captainId)?.remote
-      ? serverCaptainTranscript<ChatMessage>(captainId, workspace, member.id).then((messages) => ({ messages }))
-      : api.getConversation(workspace, member.id);
-    load
-      .then((row) => {
-        if (cancel) return;
-        const read = memberNotes((row.messages ?? []) as ChatMessage[]);
-        setTask(read.task);
-        setNotes(read.notes);
-      })
-      .catch((err: unknown) => {
-        if (cancel || member.preview) return;
-        setError(err instanceof Error ? err.message : "Couldn't load this member.");
-      });
-    return () => {
-      cancel = true;
-    };
-  }, [workspace, captainId, member.id, member.updatedAt, member.status, member.preview]);
-  const started = stampLabel(member.createdAt);
-  return (
-    <div className="px-4 py-4">
-      <div className="flex items-start gap-2.5">
-        <Mark member={member} />
-        <div className="min-w-0">
-          <h2 className="m-0 truncate text-[15px] font-semibold text-ink">{member.name}</h2>
-          <p className="m-0 mt-1 text-[12px] text-muted">{member.roleLabel}</p>
-        </div>
-        {onStop ? (
-          <button type="button" onClick={onStop} className="ml-auto cursor-pointer text-[12px] font-medium text-muted hover:text-err">
-            Stop
-          </button>
-        ) : null}
-      </div>
-      <dl className="mt-4 grid grid-cols-[88px_minmax(0,1fr)] gap-y-2 text-[13px]">
-        <Detail label="Status" value={<Status status={member.status} />} />
-        {started ? <Detail label="Started" value={started} /> : null}
-        {member.model ? <Detail label="Model" value={member.model} /> : null}
-      </dl>
-      <section className="mt-5">
-        <h3 className="m-0 text-[11px] font-medium tracking-wide text-muted uppercase">Task</h3>
-        <p className="m-0 mt-1.5 text-[13px] leading-relaxed whitespace-pre-wrap text-ink">
-          {task || member.preview || "No task yet."}
-        </p>
-      </section>
-      {error ? <p className="m-0 mt-4 text-[12px] text-err">{error}</p> : null}
-      {notes.length ? (
-        <section className="mt-5">
-          <h3 className="m-0 text-[11px] font-medium tracking-wide text-muted uppercase">Work</h3>
-          <ul className="m-0 mt-2 list-none p-0">
-            {notes.map((note, index) => (
-              <li
-                key={`${note.kind}-${index}`}
-                className={`py-1.5 text-[13px] leading-relaxed whitespace-pre-wrap ${
-                  note.kind === "tool" ? "font-mono text-[12px] text-muted" : "text-ink"
-                }`}
-              >
-                {note.text}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-    </div>
-  );
-}
-
-function Detail({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <>
-      <dt className="text-muted">{label}</dt>
-      <dd className="m-0 min-w-0 truncate text-ink">{value}</dd>
-    </>
-  );
-}
-
-function Mark({ member }: { member: TeamMember }) {
-  const face = memberFace(member.role || member.roleLabel);
-  return (
-    <span
-      className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-[12px] leading-none font-semibold ${face.className}`}
-    >
-      {face.letter}
-    </span>
-  );
-}
-
-function memberFace(role: string): { letter: string; className: string } {
-  const name = role.trim().toLowerCase();
-  if (name === "scout") return { letter: "S", className: "bg-ok/15 text-ok" };
-  if (name === "builder") return { letter: "B", className: "bg-warn/15 text-warn" };
-  if (name === "reviewer") return { letter: "R", className: "bg-accent/15 text-accent" };
-  return { letter: role.trim().slice(0, 1).toUpperCase() || "T", className: "bg-inset text-ink" };
-}
-
 function Status({ status }: { status: TeamMemberStatus }) {
   const tone =
     status === "needs you" ? "text-warn" : status === "stopped" ? "text-err" : status === "done" ? "text-ok" : "text-muted";
   const label = status === "waiting" ? "waiting" : status;
   return <span className={`shrink-0 text-[12px] ${tone}`}>{label}</span>;
-}
-
-function stampLabel(iso: string): string {
-  const then = Date.parse(iso);
-  if (!Number.isFinite(then)) return "";
-  const time = formatMessageTime(iso);
-  const date = new Date(then);
-  if (date.toDateString() === new Date().toDateString()) return time;
-  return `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`.trim();
 }

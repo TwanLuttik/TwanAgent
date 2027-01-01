@@ -90,6 +90,18 @@ impl Host for DesktopHost {
         Ok(())
     }
 
+    fn start_member(
+        &self,
+        captain: &Captain,
+        parent: &Conversation,
+        service: ProjectService,
+        child: Conversation,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> twanagent_service::Result<()> {
+        service_turn::resume_member(&self.app, captain, parent, service, child, cancel);
+        Ok(())
+    }
+
     fn changed(&self, id: &str) {
         let _ = self.app.emit(EVENT, id);
     }
@@ -602,6 +614,7 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
                 for key in ["settings", "busy", "needs_you", "activity", "seen"] {
                     slot[key] = row[key].clone();
                 }
+                slot["features"] = if reply["features"].is_array() { reply["features"].clone() } else { json!([]) };
             }
         }
         for key in ["approvals", "members", "activity"] {

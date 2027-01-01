@@ -1,9 +1,9 @@
 import { TranscriptSkeleton } from "../../components/Skeleton";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { DitherBackground } from "../../components/DitherBackground";
 import { insertCompactionEvent } from "../../lib/compact";
 import type { ChatMessage } from "../../lib/core";
-import { getSecondaryLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveText, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
+import { getSecondaryLiveStream, subscribeSecondaryLiveStream, useSecondaryLiveStreamEmpty } from "../../lib/live-stream";
 import { DropImagesHint, PendingUserMessage } from "../../components/ChatTranscript";
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { rememberSubagentParent } from "../../lib/subagent-parent";
@@ -25,11 +25,6 @@ import { CaptainLive } from "./CaptainConversation";
 import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
 import type { SubagentRecord } from "../../lib/subagent";
-
-/** Only the channel follows the side stream, so tokens do not render the whole pane. */
-function SideCaptainChannel(props: Omit<ComponentProps<typeof CaptainChannel>, "streamText">) {
-  return <CaptainChannel {...props} streamText={useSecondaryLiveText()} />;
-}
 
 const NO_SUBAGENTS: SubagentRecord[] = [];
 const NO_SUBAGENT_RUNS: ReturnType<typeof subagentRunInfo> = {};
@@ -291,6 +286,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
           {captain ? (
             active ? (
               <CaptainLive
+                key={chatId}
                 chatId={chatId}
                 title={captainRow?.title ?? ""}
                 home={tabHomes?.[chatId] || workspace || ""}
@@ -312,7 +308,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
                 startedAt={runningTurnStartedAt(runningTurns, chatId)}
               />
             ) : (
-              <SideCaptainChannel
+              <CaptainChannel
+                key={chatId}
                 chatId={chatId}
                 title={captainRow?.title ?? ""}
                 home={tabHomes?.[chatId] || workspace || ""}

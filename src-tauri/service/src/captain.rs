@@ -16,11 +16,15 @@ use crate::store::Conversation;
 use crate::ProjectService;
 
 pub const MAX_RUNNING_TEAMMATES: usize = 2;
+/// Members that may wait for a free slot.
+pub const MAX_QUEUED_TEAMMATES: usize = 6;
 
 struct RunningMember {
     child_id: String,
     name: String,
     cancel: Arc<AtomicBool>,
+    /// Waiting for a free slot.
+    queued: bool,
 }
 
 fn running_members() -> &'static Mutex<HashMap<String, Vec<RunningMember>>> {
@@ -33,12 +37,70 @@ pub(crate) fn remember_member(parent_id: &str, child_id: &str, name: &str, cance
         return;
     };
     let rows = map.entry(parent_id.to_string()).or_default();
-    rows.retain(|row| row.child_id != child_id);
+    if let Some(row) = rows.iter_mut().find(|row| row.child_id == child_id) {
+        row.name = name.to_string();
+        row.cancel = cancel;
+        return;
+    }
     rows.push(RunningMember {
         child_id: child_id.to_string(),
         name: name.to_string(),
         cancel,
+        queued: false,
     });
+}
+
+fn working_count(rows: &[RunningMember]) -> usize {
+    rows.iter().filter(|row| !row.queued && !row.cancel.load(Ordering::Relaxed)).count()
+}
+
+/// Hold a place for a member, in line when every slot is taken. True when it waits.
+pub(crate) fn enlist_member(parent_id: &str, child_id: &str, name: &str, cancel: Arc<AtomicBool>) -> bool {
+    let Ok(mut map) = running_members().lock() else {
+        return false;
+    };
+    let rows = map.entry(parent_id.to_string()).or_default();
+    rows.retain(|row| row.child_id != child_id);
+    let queued = working_count(rows) >= MAX_RUNNING_TEAMMATES;
+    rows.push(RunningMember { child_id: child_id.to_string(), name: name.to_string(), cancel, queued });
+    queued
+}
+
+pub(crate) fn is_queued(parent_id: &str, child_id: &str) -> bool {
+    let Ok(map) = running_members().lock() else {
+        return false;
+    };
+    map.get(parent_id).into_iter().flatten().any(|row| row.child_id == child_id && row.queued)
+}
+
+/// Take a free slot when this member is first in line.
+pub(crate) fn take_slot(parent_id: &str, child_id: &str) -> bool {
+    let Ok(mut map) = running_members().lock() else {
+        return true;
+    };
+    let Some(rows) = map.get_mut(parent_id) else {
+        return true;
+    };
+    if !rows.iter().any(|row| row.child_id == child_id && row.queued) {
+        return true;
+    }
+    if working_count(rows) >= MAX_RUNNING_TEAMMATES {
+        return false;
+    }
+    match rows.iter_mut().find(|row| row.queued && !row.cancel.load(Ordering::Relaxed)) {
+        Some(row) if row.child_id == child_id => {
+            row.queued = false;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// True while this member's thread is alive, even after it was told to stop.
+pub(crate) fn member_held(parent_id: &str, child_id: &str) -> bool {
+    running_members()
+        .lock()
+        .is_ok_and(|map| map.get(parent_id).into_iter().flatten().any(|row| row.child_id == child_id))
 }
 
 pub(crate) fn forget_member(parent_id: &str, child_id: &str) {
@@ -369,6 +431,11 @@ pub fn intercept(
 ) -> Result<Option<Early>> {
     if conversation.kind == "captain" {
         // A live turn already checked this call against the wider list.
+        if name == "message_member" {
+            if let Some(scope) = crate::captain_runtime::active(&conversation.id) {
+                return Ok(Some(scope.message_member(arguments)));
+            }
+        }
         if (crate::captain_runtime::scoped(&conversation.id) || captain_tool_allowed(name))
             && name != "assign"
             && name != "ask_user"
@@ -483,6 +550,12 @@ pub fn parse_ask_user(raw: &str) -> std::result::Result<AskUserArgs, String> {
             .iter()
             .map(|row| match row {
                 Value::String(text) => text.trim().to_string(),
+                Value::Object(map) => ["label", "text", "title", "value"]
+                    .iter()
+                    .find_map(|key| map.get(*key).and_then(Value::as_str))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
                 other => other.to_string(),
             })
             .filter(|text| !text.is_empty())
@@ -501,12 +574,17 @@ pub fn start_teammate(
 ) -> Result<Started> {
     let live_permission = crate::captain_runtime::permission_of(parent_id);
     // Rows left open by a closed app hold no slot in a live turn.
-    let running = if live_permission.is_some() {
-        active_members(parent_id).len()
+    let full = if live_permission.is_some() {
+        let limit = if crate::captain_runtime::queues(&parent_id) {
+            MAX_RUNNING_TEAMMATES + MAX_QUEUED_TEAMMATES
+        } else {
+            MAX_RUNNING_TEAMMATES
+        };
+        active_members(parent_id).len() >= limit
     } else {
-        running_teammates(service, parent_id)?
+        running_teammates(service, parent_id)? >= MAX_RUNNING_TEAMMATES
     };
-    if running >= MAX_RUNNING_TEAMMATES {
+    if full {
         return Ok(Started::Busy);
     }
     let parent = service.get_conversation(parent_id).ok();
@@ -557,7 +635,81 @@ pub fn running_teammates(service: &ProjectService, parent_id: &str) -> Result<us
 }
 
 pub fn teammate_is_running(conversation: &Conversation) -> bool {
-    !conversation.messages.iter().any(is_final_assistant)
+    !current_run(&conversation.messages).iter().any(is_final_assistant)
+}
+
+/// Rows since the member was last given something to do.
+fn current_run(messages: &[Value]) -> &[Value] {
+    let from = messages
+        .iter()
+        .rposition(|row| row.get("role").and_then(Value::as_str) == Some("user"))
+        .unwrap_or(0);
+    &messages[from..]
+}
+
+/// A later message to a member. An empty `author` is the user.
+pub(crate) fn steer_message(author: &str, text: &str) -> Value {
+    json!({
+        "role": "user",
+        "content": text,
+        "author_kind": if author.is_empty() { STEER_USER } else { STEER },
+        "author_name": author,
+        "author_id": "",
+        "finishedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    })
+}
+
+pub(crate) const STEER: &str = "steer";
+pub(crate) const STEER_USER: &str = "steer_user";
+
+/// Give a finished member more to do. The caller then runs it again.
+pub(crate) fn reopen_teammate(
+    service: &ProjectService,
+    mut child: Conversation,
+    author: &str,
+    text: &str,
+    permission: &str,
+) -> Result<Conversation> {
+    // A crash can leave calls without results, which providers refuse.
+    let answered: std::collections::HashSet<String> = child
+        .messages
+        .iter()
+        .filter_map(|row| row.get("tool_call_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let mut closed = Vec::with_capacity(child.messages.len() + 1);
+    for row in child.messages.drain(..) {
+        let missing: Vec<String> = row
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|call| call.get("id").and_then(Value::as_str))
+            .filter(|id| !id.is_empty() && !answered.contains(*id))
+            .map(str::to_string)
+            .collect();
+        closed.push(row);
+        for id in missing {
+            closed.push(json!({ "role": "tool", "tool_call_id": id, "content": "Error: the command did not finish." }));
+        }
+    }
+    child.messages = closed;
+    child.messages.push(steer_message(author, text));
+    child.permission = Some(permission.to_string());
+    child.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    service.save_conversation(&child)?;
+    Ok(child)
+}
+
+/// This captain's members, newest first.
+pub(crate) fn team(service: &ProjectService, parent_id: &str) -> Vec<crate::store::ConversationSummary> {
+    let mut rows: Vec<_> = service
+        .list_conversations()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| row.kind == "teammate" && row.parent_id.as_deref() == Some(parent_id))
+        .collect();
+    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.created_at.cmp(&a.created_at)));
+    rows
 }
 
 pub fn teammate_role(conversation: &Conversation) -> String {
@@ -698,8 +850,7 @@ pub(crate) fn drive_teammate_extra(
     let Some(parent_id) = child.parent_id.clone() else {
         return Err(Error::Other("teammate has no captain".into()));
     };
-    let task = child
-        .messages
+    let task = current_run(&child.messages)
         .iter()
         .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
         .and_then(|message| message.get("content").and_then(Value::as_str))
@@ -806,7 +957,7 @@ pub(crate) fn close_teammate(service: &ProjectService, id: &str, text: &str) -> 
 }
 
 fn teammate_summary(conversation: &Conversation) -> String {
-    for message in conversation.messages.iter().rev() {
+    for message in current_run(&conversation.messages).iter().rev() {
         if message.get("role").and_then(Value::as_str) != Some("assistant") {
             continue;
         }

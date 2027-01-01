@@ -245,6 +245,14 @@ CREATE TABLE IF NOT EXISTS captain_stops (
     captain_id TEXT NOT NULL,
     member_id TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS captain_inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    captain_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS captain_inbox_member ON captain_inbox(member_id);
 ";
 
 /// A member working right now. Stored so another process can list it.
@@ -437,6 +445,7 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
             "captain_approvals",
             "captain_activity",
             "captain_members",
+            "captain_inbox",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE captain_id = ?1"), [id])?;
         }
@@ -496,6 +505,7 @@ pub fn reset_live(data_dir: &Path) -> Result<()> {
         conn.execute("DELETE FROM captain_approvals", [])?;
         conn.execute("DELETE FROM captain_members", [])?;
         conn.execute("DELETE FROM captain_stops", [])?;
+        conn.execute("DELETE FROM captain_inbox", [])?;
         Ok(())
     })
 }
@@ -546,6 +556,48 @@ pub fn members(data_dir: &Path, id: &str) -> Vec<LiveMember> {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+    .unwrap_or_default()
+}
+
+/// A message for a member who is working. `author` is empty when the user wrote it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboxNote {
+    pub author: String,
+    pub text: String,
+}
+
+pub fn post_inbox(data_dir: &Path, id: &str, member: &str, author: &str, text: &str) -> Result<()> {
+    with(data_dir, |conn| {
+        let waiting: i64 = conn.query_row("SELECT COUNT(*) FROM captain_inbox WHERE member_id = ?1", [member], |row| row.get(0))?;
+        if waiting >= 10 {
+            return Err(Error::Other("this member has not read the earlier messages yet".into()));
+        }
+        conn.execute(
+            "INSERT INTO captain_inbox (captain_id, member_id, author, text) VALUES (?1, ?2, ?3, ?4)",
+            params![id, member, author, text],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn has_inbox(data_dir: &Path, member: &str) -> bool {
+    with(data_dir, |conn| {
+        Ok(conn.query_row("SELECT COUNT(*) FROM captain_inbox WHERE member_id = ?1", [member], |row| row.get::<_, i64>(0))?)
+    })
+    .unwrap_or(0)
+        > 0
+}
+
+pub fn take_inbox(data_dir: &Path, member: &str) -> Vec<InboxNote> {
+    with(data_dir, |conn| {
+        let mut stmt = conn.prepare("DELETE FROM captain_inbox WHERE member_id = ?1 RETURNING id, author, text")?;
+        let rows = stmt.query_map([member], |row| {
+            Ok((row.get::<_, i64>(0)?, InboxNote { author: row.get(1)?, text: row.get(2)? }))
+        })?;
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.sort_by_key(|(id, _)| *id);
+        Ok(rows.into_iter().map(|(_, note)| note).collect())
     })
     .unwrap_or_default()
 }
@@ -717,6 +769,14 @@ pub(crate) fn claim_routine(data_dir: &Path, id: &str, was: i64, next: i64) -> R
             "UPDATE captain_routines SET next_run = ?3 WHERE id = ?1 AND next_run = ?2 AND enabled = 1",
             params![id, was, next],
         )? > 0)
+    })
+}
+
+/// Turn off a one-off routine that fired.
+pub(crate) fn retire_routine(data_dir: &Path, id: &str) -> Result<()> {
+    with(data_dir, |conn| {
+        conn.execute("UPDATE captain_routines SET enabled = 0 WHERE id = ?1", [id])?;
+        Ok(())
     })
 }
 

@@ -34,6 +34,8 @@ export type StoredCaptain = {
   needs_you: boolean;
   activity: number;
   seen: number;
+  /** Newer abilities of the machine running this captain. Older servers send none. */
+  features?: string[];
 };
 
 export type CaptainMemory = { id: string; text: string; updated_at: number };
@@ -98,6 +100,11 @@ export type CaptainDetail = {
   memories: CaptainMemory[];
   routines: CaptainRoutine[];
 };
+
+/** Whether the machine running this captain supports a newer ability. */
+export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up"): boolean {
+  return Boolean(row?.features?.includes(feature));
+}
 
 export const EMPTY_OVERVIEW: CaptainOverview = { loaded: false, captains: [], approvals: [], members: [] };
 
@@ -186,7 +193,7 @@ export function movedCaptains(before: CaptainOverview, after: CaptainOverview): 
   return after.captains.filter((row) => shape(before, row.id) !== shape(after, row.id));
 }
 
-export type TriggerKind = "every" | "daily" | "weekdays" | "weekly" | "ci_failed" | "new_issue" | "new_pr" | "new_commit";
+export type TriggerKind = "once" | "every" | "daily" | "weekdays" | "weekly" | "ci_failed" | "new_issue" | "new_pr" | "new_commit";
 
 export const TRIGGER_KINDS: { value: TriggerKind; label: string }[] = [
   { value: "daily", label: "Every day" },
@@ -209,15 +216,34 @@ export const WEEKDAYS = [
   { value: "sun", label: "Sunday" },
 ];
 
-export type TriggerForm = { kind: TriggerKind; time: string; day: string; count: number; unit: "m" | "h" };
+export const ONCE_KIND: { value: TriggerKind; label: string } = { value: "once", label: "Once" };
+
+/** `date` and `single` belong to one-time follow-ups. */
+export type TriggerForm = { kind: TriggerKind; time: string; day: string; count: number; unit: "m" | "h"; date?: string; single?: boolean };
+
+/** A follow-up that runs one time. */
+export function isOnceTrigger(trigger: string): boolean {
+  return trigger.trim().startsWith("once ");
+}
 
 export function isEventTrigger(trigger: string): boolean {
-  return ["ci_failed", "new_issue", "new_pr", "new_commit"].includes(trigger);
+  return ["ci_failed", "new_issue", "new_pr", "new_commit"].includes(trigger.replace(/^once /, ""));
+}
+
+/** Tomorrow as `YYYY-MM-DD`. */
+export function tomorrowDate(now = new Date()): string {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${next.getFullYear()}-${two(next.getMonth() + 1)}-${two(next.getDate())}`;
 }
 
 export function readTrigger(trigger: string): TriggerForm {
   const form: TriggerForm = { kind: "daily", time: "09:00", day: "mon", count: 1, unit: "h" };
   const [head = "", a = "", b = ""] = trigger.trim().split(/\s+/);
+  if (head === "once") {
+    if (isEventTrigger(a)) return { ...form, kind: a as TriggerKind, single: true };
+    return { ...form, kind: "once", date: a, time: b || form.time };
+  }
   if (isEventTrigger(head)) return { ...form, kind: head as TriggerKind };
   if (head === "daily" || head === "weekdays") return { ...form, kind: head, time: a || form.time };
   if (head === "weekly") return { ...form, kind: "weekly", day: a || form.day, time: b || form.time };
@@ -229,16 +255,22 @@ export function readTrigger(trigger: string): TriggerForm {
 }
 
 export function writeTrigger(form: TriggerForm): string {
-  if (isEventTrigger(form.kind)) return form.kind;
+  if (form.kind === "once") return `once ${form.date || tomorrowDate()} ${form.time}`;
+  if (isEventTrigger(form.kind)) return form.single ? `once ${form.kind}` : form.kind;
   if (form.kind === "every") return `every ${Math.max(1, Math.floor(form.count) || 1)}${form.unit}`;
   if (form.kind === "weekly") return `weekly ${form.day} ${form.time}`;
   return `${form.kind} ${form.time}`;
 }
 
 export function triggerLabel(trigger: string): string {
-  const event = isEventTrigger(trigger) ? TRIGGER_KINDS.find((row) => row.value === trigger) : null;
-  if (event) return event.label;
   const form = readTrigger(trigger);
+  const event = isEventTrigger(form.kind) ? TRIGGER_KINDS.find((row) => row.value === form.kind) : null;
+  if (event) return form.single ? `Once, ${event.label[0].toLowerCase()}${event.label.slice(1)}` : event.label;
+  if (form.kind === "once") {
+    const at = new Date(`${form.date}T${form.time}`);
+    if (Number.isNaN(at.getTime())) return "Once";
+    return `Once, ${at.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+  }
   if (form.kind === "every") {
     const unit = form.unit === "h" ? "hour" : "minute";
     return form.count === 1 ? `Every ${unit}` : `Every ${form.count} ${unit}s`;

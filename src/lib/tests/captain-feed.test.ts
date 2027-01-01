@@ -2,12 +2,24 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ChannelItem } from "../captain.ts";
 import { CAPTAIN_AVATAR_COLORS, captainBubbleFill } from "../captain-avatar.ts";
-import { feedSlots, feedTimeLabel } from "../captain-feed.ts";
+import { feedSlots, feedTimeLabel, firstArrival } from "../captain-feed.ts";
 
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 8, day, hour, minute).toISOString();
 const reply = (stamp?: string): ChannelItem => ({ kind: "captain", text: "Hi", options: [], at: stamp });
 
 describe("captain feed", () => {
+  it("finds posts that arrive at the end, not history loading in", () => {
+    const post = (text: string): ChannelItem => ({ kind: "captain", text, options: [] });
+    const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(post);
+    assert.equal(firstArrival([], [a]), 0);
+    assert.equal(firstArrival([a, b], [a, b, c, d]), 2);
+    assert.equal(firstArrival([a], [post("a, saved"), b]), 1);
+    assert.equal(firstArrival([a, b], [a, b]), -1);
+    assert.equal(firstArrival([a, b], [a]), -1);
+    assert.equal(firstArrival([c], [a, b, c]), -1);
+    assert.equal(firstArrival([a], [a, b, c, d, e]), -1);
+  });
+
   it("marks the first post and long pauses, and stacks one speaker in between", () => {
     const slots = feedSlots([reply(at(16, 9)), reply(at(16, 9, 5)), reply(at(16, 11)), { kind: "user", text: "Ok", at: at(16, 11, 1) }]);
     assert.deepEqual(slots, [

@@ -1,27 +1,35 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCaptainUnread } from "../hooks/useCaptainUnread";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { isSameProject } from "../lib/all-projects.ts";
 import type { ChatMessage } from "../lib/chat-types.ts";
-import {
-  captainActivityLabel,
-  channelItems,
-  hideQuietDraft,
-  shellOnRow,
-  type ChannelItem,
-  type ChannelStatus,
-} from "../lib/captain.ts";
+import { captainActivityLabel, focusCaptainPanel } from "../lib/captain.ts";
 import { captainAvatarColor, captainBubbleFill } from "../lib/captain-avatar.ts";
-import { feedSlots, feedTimeLabel } from "../lib/captain-feed.ts";
-import type { CaptainApproval } from "../lib/captain-settings.ts";
-import { answerCaptainApproval, captainOverview, subscribeCaptains } from "../lib/captain-store.ts";
+import { feedSlots, feedTimeLabel, firstArrival } from "../lib/captain-feed.ts";
+import { plainPreview } from "../lib/captain-member.ts";
+import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
+import { buildFeed, starters, withLiveRuns, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
+import { chatScrollerFor } from "../lib/chat-scroller.ts";
+import { captainCan, type CaptainApproval } from "../lib/captain-settings.ts";
+import { answerCaptainApproval, captainOverview, messageCaptainMember, subscribeCaptains } from "../lib/captain-store.ts";
 import {
   isGlobalCaptainHome,
   loadCaptainProfiles,
   subscribeCaptainProfiles,
   type CaptainProfile,
 } from "../lib/captain-profile.ts";
+import { peekComposerDraft } from "../lib/composer-draft.ts";
 import { setCaptainSettingsOpen } from "../lib/create-captain.ts";
 import { isProviderRetryStatus } from "../lib/turn.ts";
+import { useMainSlice } from "../views/main/context";
 import { CaptainAvatar } from "./CaptainAvatar";
-import { ChatMarkdown, PlainLinks } from "./ChatMarkdown";
+import { useCaptainDetail } from "./CaptainSettingsPanels";
+import { Chevron, FEED_TEXT as TEXT, FeedBlock, FeedCtx, Panel, Pill, useEntrance, useFeed, type FeedContext } from "./captain/FeedBits";
+import { EventRow, QuestionCard, QuickReplies, StepsBody, StepsRow } from "./captain/FeedRows";
+import { DataCard, PlanCard } from "./captain/ResultCards";
+import { shellFor, TeamCard } from "./captain/TeamCard";
+import { ChatMarkdown, PlainLinks, useWorkspaceFileLinks } from "./ChatMarkdown";
+import { PromptImages } from "./PromptImages";
 import { StepElapsed } from "./RunningElapsed";
 import { Symbol } from "./Symbol";
 import { formatMessageTime } from "../lib/relative-time.ts";
@@ -30,9 +38,12 @@ import { focusRing } from "./ui/styles";
 
 type ShellWait = { chatId: string; command: string };
 type ShellAnswer = (approved: boolean, chatId: string) => void;
-type Row = ChannelItem & { live?: boolean };
-
-const TEXT = "text-[13px] leading-[1.5]";
+/** Gap between posts that land together. */
+const STAGGER_MS = 90;
+/** Longer posts grow less, so their far edge stays calm. */
+const TALL_POST = 280;
+const FIELDS = [] as const;
+const ACTIONS = ["setChatDraft", "openSidebarChat"] as const;
 
 /** The saved look of one captain, with defaults for captains made before profiles. */
 export function useCaptainProfile(chatId: string, title = "", home = ""): CaptainProfile {
@@ -114,6 +125,7 @@ export function CaptainWorking({
   label,
   startedAt = 0,
   stepAt = 0,
+  steps = null,
   onStop,
 }: {
   chatId: string;
@@ -121,55 +133,81 @@ export function CaptainWorking({
   label: string;
   startedAt?: number;
   stepAt?: number;
+  /** What this turn has done so far. */
+  steps?: FeedSteps | null;
   onStop?: () => void;
 }) {
   const profile = useCaptainProfile(chatId);
+  const [open, setOpen] = useState(false);
   const down = label ? isProviderRetryStatus(label) : false;
+  const words = <span className={`min-w-0 truncate ${down ? "text-warn" : "channel-working"}`}>{label}</span>;
   return (
-    <div className="channel-enter mt-3.5 flex min-h-7 items-center gap-2.5 text-[12px]" aria-live="polite">
-      {label ? (
-        <>
-          <Face profile={profile} size="size-7" still={false} />
-          <span className={`min-w-0 truncate ${down ? "text-warn" : "channel-working"}`}>{label}</span>
-          <StepElapsed startedAt={startedAt} stepAt={stepAt} className="tabular-nums text-[11px] text-muted/60" />
-        </>
-      ) : null}
-      {onStop ? (
-        <button
-          type="button"
-          className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium text-muted hover:bg-err/10 hover:text-err ${focusRing}`}
-          onClick={onStop}
-        >
-          Stop all
-        </button>
+    <div className="channel-enter mt-3.5 text-[12px]">
+      <div className="flex min-h-7 items-center gap-2.5" aria-live="polite">
+        {label ? (
+          <>
+            <Face profile={profile} size="size-7" still={false} />
+            {steps ? (
+              <button type="button" aria-expanded={open} title="Show steps" onClick={() => setOpen(!open)} className={`flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[6px] text-left ${focusRing}`}>
+                {words}
+                {steps.count ? <span className="shrink-0 text-[11px] text-muted/70 tabular-nums">{steps.count} {steps.count === 1 ? "step" : "steps"}</span> : null}
+                <Chevron open={open} className="text-muted/70" />
+              </button>
+            ) : (
+              words
+            )}
+            <StepElapsed startedAt={startedAt} stepAt={stepAt} className="tabular-nums text-[11px] text-muted/60" />
+          </>
+        ) : null}
+        {onStop ? (
+          <button
+            type="button"
+            className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium text-muted hover:bg-err/10 hover:text-err ${focusRing}`}
+            onClick={onStop}
+          >
+            Stop all
+          </button>
+        ) : null}
+      </div>
+      {open && steps && label ? (
+        <div className="pl-0.5">
+          <StepsBody id={`${chatId}:live`} steps={steps} />
+        </div>
       ) : null}
     </div>
   );
 }
 
-export function captainWorkingLabel(profile: CaptainProfile, label: string): string {
-  return captainActivityLabel(profileName(profile), label);
+export function captainWorkingLabel(profile: CaptainProfile, label: string, writing = false): string {
+  return captainActivityLabel(profileName(profile), label, writing);
+}
+
+export function useCaptainFeed(messages: ChatMessage[]): Feed {
+  return useMemo(() => buildFeed(messages), [messages]);
 }
 
 export function CaptainChannel({
   messages,
-  streamText = "",
+  feed: given,
   shell = null,
   chatId = "",
   title = "",
   home = "",
+  running = false,
   onOpenTeammate,
   onAnswer,
   onShell,
 }: {
+  /** Only finished messages. A reply still being written waits for its place here. */
   messages: ChatMessage[];
-  streamText?: string;
+  feed?: Feed;
   shell?: ShellWait | null;
   chatId?: string;
   /** Name for a captain without a saved profile. */
   title?: string;
   /** Where this captain's conversation is stored. */
   home?: string;
+  running?: boolean;
   onOpenTeammate: (id: string) => void;
   onAnswer: (text: string) => void;
   onShell: ShellAnswer;
@@ -178,137 +216,354 @@ export function CaptainChannel({
   const profile = useCaptainProfile(chatId, title);
   const captainName = profileName(profile);
   const tint = `rgb(${captainBubbleFill(captainAvatarColor(profile.color)).join(" ")})`;
-  const items = channelItems(messages);
-  const draft = streamText.trim();
-  const last = items[items.length - 1];
-  const showDraft =
-    Boolean(draft) &&
-    !hideQuietDraft(messages, draft) &&
-    !(last?.kind === "captain" && last.text === draft);
-  const liveAt = useLiveStamp(showDraft);
-  // Only posts that arrive while the feed is open ease in.
-  const settled = useRef(items.length);
-  if (items.length < settled.current) settled.current = items.length;
-  // A batch this large is history loading in, not new posts.
-  const seen = useRef(items.length);
-  if (items.length - seen.current > 3) settled.current = items.length;
-  seen.current = items.length;
-  const rows: Row[] = showDraft
-    ? [...items, { kind: "captain", text: draft, options: [], at: liveAt, live: true }]
-    : items;
-  const layout = feedSlots(rows);
-  const attached = shell ? items.some((item) => shellOnRow(item, shell)) : false;
   const board = useSyncExternalStore(subscribeCaptains, captainOverview, captainOverview);
-  const waiting = board.approvals.filter((row) => row.captain_id === chatId);
-  const placed = new Map<number, CaptainApproval>();
-  const loose: CaptainApproval[] = [];
-  for (const row of waiting) {
-    let at = -1;
-    for (let i = rows.length - 1; i >= 0 && row.member_id; i--) {
-      const item = rows[i];
-      if (item.kind !== "teammate" || item.id !== row.member_id) continue;
-      if (item.status === "needs you") at = i;
-      break;
-    }
-    if (at >= 0 && !placed.has(at)) placed.set(at, row);
-    else loose.push(row);
+  const stored = board.captains.find((row) => row.id === chatId);
+  const where = stored?.home || home;
+  const homeless = isGlobalCaptainHome(where);
+  const busy = running || Boolean(stored?.busy);
+  const live = useMemo(() => board.members.filter((row) => row.captain_id === chatId), [board.members, chatId]);
+  const waiting = useMemo(() => board.approvals.filter((row) => row.captain_id === chatId), [board.approvals, chatId]);
+
+  const built = useMemo(() => given ?? buildFeed(messages), [given, messages]);
+  const items = useMemo(() => withLiveRuns(built.items, live), [built.items, live]);
+  const feed = useRef<HTMLDivElement>(null);
+  // Only posts that arrive while the feed is open pop in.
+  const [seen, setSeen] = useState({ items, from: -1 });
+  let arrivals = seen;
+  if (seen.items !== items) {
+    arrivals = { items, from: firstArrival(seen.items, items) };
+    setSeen(arrivals);
   }
+  const delayOf = (index: number) => (arrivals.from >= 0 && index >= arrivals.from ? (index - arrivals.from) * STAGGER_MS : -1);
+  useLayoutEffect(() => {
+    if (seen.from < 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    chatScrollerFor(feed.current?.closest<HTMLElement>(".chat-scroll"))?.glideToEnd();
+  }, [seen]);
+  const unread = useCaptainUnread(chatId, messages, built.items);
+  const layout = useMemo(() => feedSlots(items), [items]);
+
+  const { byName, signals, housed } = useMemo(() => {
+    const byName = new Map<string, string>();
+    const signals = new Map<string, string>();
+    const housed = new Set<string>();
+    for (const item of items) {
+      if (item.kind !== "team") continue;
+      for (const run of item.runs) {
+        if (!run.id) continue;
+        byName.set(run.name.toLowerCase(), run.id);
+        signals.set(run.id, `${run.key}|${run.started}|${run.report ? 1 : 0}|${run.notes.length}|${run.decisions.length}`);
+        if (!run.report && !run.later) housed.add(run.id);
+      }
+    }
+    return { byName, signals, housed };
+  }, [items]);
+  const loose = waiting.filter((row) => !row.member_id || !housed.has(row.member_id));
+  const attached = shell ? items.some((item) => item.kind === "team" && item.runs.some((run) => shellFor(run, shell))) : false;
+
+  const needsDetail = Boolean(stored) && !homeless && built.items.some((item) => item.kind === "event" && (item.event.type === "memory" || item.event.type === "routine"));
+  const { detail } = useCaptainDetail(needsDetail ? chatId : "", where, title);
+
+  const { setChatDraft, openSidebarChat } = useMainSlice(FIELDS, ACTIONS);
+  const links = useWorkspaceFileLinks();
+  const send = useStableCallback((text: string) => onAnswer(text));
+  const openMember = useStableCallback((id: string) => onOpenTeammate(id));
+  const answerShell = useStableCallback((approved: boolean, id: string) => onShell(approved, id));
+  const openSettings = useStableCallback(() => setCaptainSettingsOpen({ ...profile }));
+  const openFile = useStableCallback((path: string) => links.onOpenFile?.(path));
+  const compose = useStableCallback((text: string) => {
+    const draft = peekComposerDraft(chatId) ?? "";
+    if (text) setChatDraft(chatId, draft.trim() ? `${draft.trimEnd()}\n${text}` : text);
+    focusComposer(chatId);
+  });
+  const reply = useStableCallback((quote: Quote) => {
+    setReplyQuote(chatId, quote);
+    focusComposer(chatId);
+  });
+  const openCaptain = useStableCallback((id: string, name: string) => {
+    const row = captainOverview().captains.find((c) => (id ? c.id === id : c.name.trim().toLowerCase() === name.trim().toLowerCase()));
+    return row?.home ? () => void openSidebarChat(row.home, row.id) : undefined;
+  });
+
+  const canTalk = Boolean(chatId) && !homeless;
+  const direct = canTalk && captainCan(stored, "member_message");
+  const files = Boolean(links.onOpenFile && links.workspace && isSameProject(links.workspace, where));
+  const managed = Boolean(where) && !homeless;
+  const reportsStand = stored?.settings.max_followups === 0;
+  const remote = Boolean(stored?.remote);
+  const context = useMemo<FeedContext>(
+    () => ({
+      chatId,
+      home: where,
+      captain: captainName,
+      remote,
+      busy,
+      reportsStand,
+      live,
+      approvals: waiting,
+      shell,
+      detail,
+      signals,
+      send: canTalk && !built.asking ? send : undefined,
+      reply: canTalk && !built.asking ? reply : undefined,
+      compose: canTalk ? compose : undefined,
+      messageMember: direct ? (id, text) => messageCaptainMember(chatId, id, text, where) : undefined,
+      openMember,
+      openFile: files ? openFile : undefined,
+      openPanel: managed ? (view) => focusCaptainPanel(chatId, view) : undefined,
+      openSettings,
+      openCaptain,
+      memberNamed: (name) => byName.get(name.trim().toLowerCase()) ?? "",
+      answerShell,
+    }),
+    // `shell` is rebuilt by callers on every render.
+    [chatId, where, captainName, remote, busy, reportsStand, live, waiting, shell?.chatId, shell?.command, detail, signals, canTalk, built.asking, direct, files, managed, byName],
+  );
+
   const answer = (row: CaptainApproval) => (approved: boolean) => {
     void answerCaptainApproval(row, approved).catch(() => undefined);
   };
-  const empty = rows.length === 0 && !loose.length && !shell;
-  const stored = board.captains.find((row) => row.id === chatId);
-  const homeless = isGlobalCaptainHome(stored?.home || home);
+  const empty = items.length === 0 && !loose.length && !shell;
   const chooseProject = (
     <Button variant="primary" size="sm" onClick={() => setCaptainSettingsOpen({ ...profile, project: "" })}>
       Choose a project
     </Button>
   );
+  const job = stored?.settings.job.trim() ?? "";
+  const lastAsk = [...items].reverse().find((item) => item.kind === "user");
+
   return (
-    <div className="channel-feed flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
-      {empty ? (
-        <div className="flex flex-col items-center gap-3 pt-[22vh] pb-8 text-center">
-          <Face profile={profile} size="size-[54px]" still={homeless} />
-          <p className="m-0 text-[13px] font-medium text-ink">{captainName}</p>
-          <p className="m-0 -mt-2.5 max-w-[22rem] text-[13px] text-muted">
-            {homeless ? "This captain has no project yet. Choose one before you message it." : "Give the captain a goal."}
-          </p>
-          {homeless ? chooseProject : null}
-        </div>
-      ) : null}
-      {rows.map((item, index) => {
-        const place = layout[index];
-        const divider = place.at ? <Divider key={`at-${index}`} at={place.at} /> : null;
-        if (item.kind === "note") {
-          return [
-            divider,
-            <p key={index} className="m-0 mt-4 mb-1 flex items-center justify-center gap-1.5 text-center text-[12px] text-muted first:mt-0">
-              <Symbol name="clock" className="size-3 shrink-0" />
-              <span>{item.text}</span>
-              {item.at && !place.at ? <Stamp at={item.at} time={formatMessageTime(item.at)} /> : null}
-            </p>,
-          ];
-        }
-        const other =
-          item.kind === "handoff"
-            ? profiles.find((row) => (item.id ? row.id === item.id : row.name.trim() === item.name))
-            : undefined;
-        return [
-          divider,
-          <ChannelPost
-            key={index}
-            item={item}
-            grouped={place.joinsPrev}
-            hasNext={place.joinsNext}
-            enter={index >= settled.current}
-            other={other}
-            shell={placed.has(index) ? { chatId, command: placed.get(index)!.action } : shellOnRow(item, shell) ? shell : null}
-            captainName={captainName}
-            onOpenTeammate={onOpenTeammate}
-            onAnswer={onAnswer}
-            onShell={placed.has(index) ? answer(placed.get(index)!) : onShell}
-          />,
-        ];
-      })}
-      {loose.map((row) => (
-        <div key={row.id} className={`channel-bubble channel-card mt-3.5 ${TEXT}`}>
-          <div className="mb-1 flex items-baseline gap-2">
-            <span className="truncate text-[12px] font-medium">{row.who || captainName}</span>
-            <Status status="needs you" />
+    <FeedCtx.Provider value={context}>
+      <div ref={feed} className="channel-feed @container flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
+        {empty ? (
+          <div className={`flex flex-col items-center gap-3 pb-8 text-center ${homeless ? "pt-[22vh]" : "pt-[14vh]"}`}>
+            <Face profile={profile} size="size-[54px]" still={homeless} />
+            <p className="m-0 text-[15px] font-semibold text-ink">{captainName}</p>
+            <p className="m-0 -mt-2 line-clamp-3 max-w-[26rem] text-[13px] leading-relaxed text-muted">
+              {homeless ? "This captain has no project yet. Choose one before you message it." : job || "Give me a goal. I'll plan it, bring in a team, and keep you posted here."}
+            </p>
+            {homeless ? chooseProject : null}
+            {!homeless && canTalk && !busy ? <Starters job={job} /> : null}
           </div>
-          <ShellActions command={row.action} chatId={chatId} onShell={answer(row)} showCommand />
-        </div>
+        ) : null}
+        {items.map((item, index) => {
+          const place = layout[index];
+          const delay = delayOf(index);
+          const fresh = item.key === unread;
+          const nextFresh = Boolean(unread) && items[index + 1]?.key === unread;
+          return (
+            <Fragment key={item.key}>
+              {place.at ? <Divider at={place.at} delay={delay} /> : null}
+              {fresh ? <UnreadMark /> : null}
+              <FeedRow
+                item={item}
+                grouped={place.joinsPrev && !fresh}
+                hasNext={place.joinsNext && !nextFresh}
+                delay={delay}
+                other={item.kind === "handoff" ? profiles.find((row) => (item.id ? row.id === item.id : row.name.trim() === item.name)) : undefined}
+                retry={item.kind === "captain" && item.failed && index === items.length - 1 && !busy ? (lastAsk?.text ?? "") : ""}
+                onAnswer={send}
+              />
+            </Fragment>
+          );
+        })}
+        {built.trailing && !busy ? (
+          <FeedBlock delay={-1} className="mt-2.5">
+            <StepsRow id={`${chatId}:tail`} steps={built.trailing} />
+          </FeedBlock>
+        ) : null}
+        {!busy && !built.trailing ? <QuickReplies key={items[items.length - 1]?.key} replies={built.replies} /> : null}
+        {loose.map((row) => (
+          <div key={row.id} className={`channel-bubble channel-card mt-3.5 ${TEXT}`}>
+            <div className="mb-1 flex items-baseline gap-2">
+              <span className="truncate text-[12px] font-medium">{row.who || captainName}</span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-warn">
+                <span className="size-1.5 rounded-full bg-warn" aria-hidden />
+                needs you
+              </span>
+            </div>
+            <ShellActions command={row.action} chatId={chatId} onShell={answer(row)} />
+          </div>
+        ))}
+        {shell && !attached ? (
+          <div className={`channel-bubble channel-card mt-3.5 ${TEXT}`}>
+            <ShellActions command={shell.command} chatId={shell.chatId} onShell={onShell} />
+          </div>
+        ) : null}
+        {homeless && !empty ? (
+          <div className={`channel-bubble channel-card mt-3.5 grid justify-items-start gap-2 ${TEXT}`}>
+            <p className="m-0">This captain has no project yet. Choose one before you message it.</p>
+            {chooseProject}
+          </div>
+        ) : null}
+      </div>
+    </FeedCtx.Provider>
+  );
+}
+
+function Starters({ job }: { job: string }) {
+  const { send, compose } = useFeed();
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    if (!sent) return;
+    const id = window.setTimeout(() => setSent(false), 5000);
+    return () => window.clearTimeout(id);
+  }, [sent]);
+  return (
+    <div className="mt-4 grid w-full max-w-[30rem] grid-cols-1 gap-1.5 @md:grid-cols-2">
+      {starters(job).map((row, i) => (
+        <button
+          key={row.label}
+          type="button"
+          disabled={sent}
+          onClick={() => {
+            if (row.draft) return compose?.(row.text);
+            setSent(true);
+            send?.(row.text);
+          }}
+          className={`channel-panel channel-starter flex min-h-11 cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left text-[13px] text-ink/85 disabled:opacity-50 ${i === 0 ? "@md:col-span-2" : ""} ${focusRing}`}
+        >
+          <Symbol name={row.icon} className="size-3.5 shrink-0 text-muted" />
+          {row.label}
+        </button>
       ))}
-      {shell && !attached ? (
-        <div className={`channel-bubble channel-card mt-3.5 ${TEXT}`}>
-          <ShellActions command={shell.command} chatId={shell.chatId} onShell={onShell} showCommand />
-        </div>
-      ) : null}
-      {homeless && !empty ? (
-        <div className={`channel-bubble channel-card mt-3.5 grid justify-items-start gap-2 ${TEXT}`}>
-          <p className="m-0">This captain has no project yet. Choose one before you message it.</p>
-          {chooseProject}
-        </div>
-      ) : null}
     </div>
   );
 }
 
-/** Keep one clock time for a reply that is still streaming. */
-function useLiveStamp(live: boolean): string {
-  const stamp = useRef("");
-  if (live) {
-    if (!stamp.current) stamp.current = new Date().toISOString();
-  } else {
-    stamp.current = "";
+const FeedRow = memo(function FeedRow({
+  item,
+  grouped,
+  hasNext,
+  delay,
+  other,
+  retry,
+  onAnswer,
+}: {
+  item: FeedItem;
+  grouped: boolean;
+  hasNext: boolean;
+  delay: number;
+  other?: CaptainProfile;
+  retry: string;
+  onAnswer: (text: string) => void;
+}) {
+  switch (item.kind) {
+    case "note":
+      return <Note text={item.text} detail={item.detail} at={item.at ?? ""} delay={delay} />;
+    case "steps":
+      return (
+        <FeedBlock id={item.key} delay={delay} className="mt-2.5 -mb-1">
+          <StepsRow id={item.key} steps={item.steps} />
+        </FeedBlock>
+      );
+    case "event":
+      return (
+        <FeedBlock id={item.key} delay={delay} className="mt-2">
+          <EventRow event={item.event} />
+        </FeedBlock>
+      );
+    case "plan":
+      return (
+        <FeedBlock id={item.key} delay={delay} label={`Plan: ${item.plan.title}`}>
+          <PlanCard plan={item.plan} />
+        </FeedBlock>
+      );
+    case "card":
+      return (
+        <FeedBlock id={item.key} delay={delay} label={item.card.title}>
+          <DataCard id={item.key} card={item.card} />
+        </FeedBlock>
+      );
+    case "team":
+      return (
+        <FeedBlock id={item.key} delay={delay}>
+          <TeamCard runs={item.runs} />
+        </FeedBlock>
+      );
+    case "captain":
+      if (item.ask) {
+        return (
+          <FeedBlock id={item.key} delay={delay} label="Question" className="mt-3.5 max-w-[34rem]">
+            <QuestionCard ask={item.ask} onAnswer={onAnswer} />
+          </FeedBlock>
+        );
+      }
+      if (item.failed) {
+        return (
+          <FeedBlock id={item.key} delay={delay} className="mt-3.5">
+            <Failed text={item.text} retry={retry} />
+          </FeedBlock>
+        );
+      }
+      return <ChannelPost item={item} grouped={grouped} hasNext={hasNext} delay={delay} />;
+    default:
+      return <ChannelPost item={item} grouped={grouped} hasNext={hasNext} delay={delay} other={other} />;
   }
-  return stamp.current;
+});
+
+function Failed({ text, retry }: { text: string; retry: string }) {
+  const { send } = useFeed();
+  const [sent, setSent] = useState(false);
+  return (
+    <Panel tone="err" className="flex items-start gap-2.5 px-3.5 py-3">
+      <Symbol name="exclamationmark.triangle" className="mt-[3px] size-3.5 shrink-0 text-err" />
+      <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap text-ink/85 [overflow-wrap:anywhere]">{text}</p>
+      {retry && send ? (
+        <Pill
+          icon="arrow.clockwise"
+          disabled={sent}
+          className="shrink-0"
+          onClick={() => {
+            setSent(true);
+            send(retry);
+          }}
+        >
+          Try again
+        </Pill>
+      ) : null}
+    </Panel>
+  );
 }
 
-function Divider({ at }: { at: string }) {
-  const { day, time } = feedTimeLabel(at);
+function Note({ text, detail, at, delay }: { text: string; detail: string; at: string; delay: number }) {
+  const entrance = useEntrance(delay, "channel-enter");
+  const [open, setOpen] = useState(false);
+  const line = (
+    <>
+      <Symbol name="clock" className="size-3 shrink-0" />
+      <span>{text}</span>
+      {at ? <Stamp at={at} time={formatMessageTime(at)} className="channel-note-time" /> : null}
+    </>
+  );
   return (
-    <p className="channel-mark m-0 mt-7 mb-3.5 text-center text-[12px] leading-4 text-muted/80 first:mt-0">
+    <div style={entrance.style} className={`mt-4 mb-1 flex flex-col items-center text-center text-[12px] text-muted first:mt-0 ${entrance.className}`}>
+      {detail ? (
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`flex cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 hover:bg-wash hover:text-ink ${focusRing}`}>
+          {line}
+        </button>
+      ) : (
+        <p className="m-0 flex items-center justify-center gap-1.5">{line}</p>
+      )}
+      {open ? <p className="channel-enter m-0 mt-1.5 max-w-md rounded-[10px] bg-ink/[0.05] px-3 py-2 text-left leading-relaxed whitespace-pre-wrap text-ink/75">{detail}</p> : null}
+    </div>
+  );
+}
+
+function UnreadMark() {
+  return (
+    <div role="separator" aria-label="New messages" className="mt-5 mb-3 flex items-center gap-3 text-[11px] font-medium text-accent first:mt-0">
+      <span className="h-px flex-1 bg-accent/40" />
+      New
+      <span className="h-px flex-1 bg-accent/40" />
+    </div>
+  );
+}
+
+function Divider({ at, delay }: { at: string; delay: number }) {
+  const { day, time } = feedTimeLabel(at);
+  const entrance = useEntrance(delay, "channel-enter");
+  return (
+    <p style={entrance.style} className={`channel-mark m-0 mt-7 mb-3.5 text-center text-[12px] leading-4 text-muted/80 first:mt-0 ${entrance.className}`}>
       <time dateTime={at} title={new Date(at).toLocaleString()}>
         {day ? <span className="mr-1.5 font-medium text-muted">{day}</span> : null}
         {time}
@@ -317,60 +572,71 @@ function Divider({ at }: { at: string }) {
   );
 }
 
+/** Scrolls back to the message a quote came from. */
+function jumpToQuote(from: HTMLElement, quote: Quote) {
+  const needle = quote.text.replace(/…$/, "").slice(0, 60).toLowerCase();
+  const rows = [...(from.closest(".channel-feed")?.querySelectorAll<HTMLElement>("[data-feed]") ?? [])];
+  const here = rows.indexOf(from.closest<HTMLElement>("[data-feed]")!);
+  const hit = rows
+    .slice(0, Math.max(0, here))
+    .reverse()
+    .find((row) => (row.textContent ?? "").replace(/\s+/g, " ").toLowerCase().includes(needle));
+  if (!hit) return;
+  hit.scrollIntoView({ behavior: "smooth", block: "center" });
+  hit.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 700, easing: "ease-out" });
+}
+
 function ChannelPost({
   item,
   grouped,
   hasNext,
-  enter,
+  delay,
   other,
-  shell,
-  captainName,
-  onOpenTeammate,
-  onAnswer,
-  onShell,
 }: {
-  item: Exclude<Row, { kind: "note" }>;
+  item: Extract<FeedItem, { kind: "user" | "captain" | "handoff" }>;
   grouped: boolean;
   hasNext: boolean;
-  enter: boolean;
+  /** Wait before popping in. Negative for posts that were already here. */
+  delay: number;
   /** The captain behind a handoff, when they have a profile. */
   other?: CaptainProfile;
-  shell: ShellWait | null;
-  captainName: string;
-  onOpenTeammate: (id: string) => void;
-  onAnswer: (text: string) => void;
-  onShell: ShellAnswer;
 }) {
-  const openId = item.kind === "teammate" ? item.id : "";
+  const { captain, reply, openCaptain } = useFeed();
+  const entrance = useEntrance(delay, "channel-pop");
   const mine = item.kind === "user";
-  const name = item.kind === "user" ? "You" : item.kind === "captain" ? captainName : item.name;
-  const status = item.kind === "handoff" ? (item.id ? "handed this over" : "reported back") : item.kind === "teammate" && item.status !== "done" ? item.status : "";
+  const name = item.kind === "user" ? "You" : item.kind === "captain" ? captain : item.name;
   const at = item.at?.trim() ?? "";
   const time = at ? formatMessageTime(at) : "";
-  const options = item.kind === "captain" ? item.options : [];
-  const named = item.kind === "teammate" || item.kind === "handoff";
-  const card = options.length > 0 || Boolean(shell);
-  const label = named && !grouped ? (
-    <>
-      {other ? <Face profile={other} size="size-[18px]" /> : <Avatar name={name} />}
-      <span className="truncate text-[12px] font-medium text-ink/85">{name}</span>
-      {status ? <Status status={status} /> : null}
-    </>
-  ) : null;
+  const quote = item.kind === "user" ? item.quote : null;
+  const images = item.kind === "user" ? item.images : [];
+  const visit = item.kind === "handoff" ? openCaptain?.(item.id, item.name) : undefined;
+  const label =
+    item.kind === "handoff" ? (
+      <>
+        {other ? (
+          <Face profile={other} size="size-[18px]" />
+        ) : (
+          <span aria-hidden className="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-wash-strong text-[11px] leading-none font-semibold text-ink">
+            {name.trim().slice(0, 1).toUpperCase() || "C"}
+          </span>
+        )}
+        <span className="truncate text-[12px] font-medium text-ink/85">{name}</span>
+        <span className="shrink-0 text-[11px] text-muted">{item.id ? "handed this over" : "reported back"}</span>
+      </>
+    ) : null;
   return (
     <div
       role="group"
       aria-label={name}
-      className={`flex flex-col ${mine ? "items-end" : "items-start"} ${grouped ? "mt-1" : "mt-3.5 first:mt-0"} ${enter ? "channel-enter" : ""}`}
+      data-feed={item.key}
+      style={entrance.style}
+      data-mine={mine ? "" : undefined}
+      data-tall={item.text.length > TALL_POST ? "" : undefined}
+      className={`flex flex-col ${mine ? "items-end" : "items-start"} ${grouped ? "mt-1" : "mt-3.5 first:mt-0"} ${entrance.className}`}
     >
       {label ? (
-        openId ? (
-          <button
-            type="button"
-            title={`Open ${name}`}
-            onClick={() => onOpenTeammate(openId)}
-            className={`-ml-1 mb-1 flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full py-0.5 pr-2 pl-2.5 text-muted hover:bg-wash ${focusRing}`}
-          >
+        visit ? (
+          <button type="button" title={`Open ${name}`} onClick={visit} className={`-ml-1 mb-1 flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full py-0.5 pr-2 pl-2.5 text-muted hover:bg-wash ${focusRing}`}>
             {label}
             <Symbol name="chevron.right" className="size-2.5 shrink-0 opacity-60" />
           </button>
@@ -378,61 +644,44 @@ function ChannelPost({
           <div className="mb-1 flex max-w-full min-w-0 items-center gap-1.5 px-1.5 py-0.5">{label}</div>
         )
       ) : null}
-      <div className={`channel-post group/post flex w-full items-end ${mine ? "flex-row-reverse" : ""}`}>
-        <div
-          className={`channel-bubble min-w-0 ${TEXT} ${card ? "channel-card" : ""} ${openId ? focusRing : ""}`}
-          data-mine={mine ? "" : undefined}
-          data-prev={grouped ? "" : undefined}
-          data-next={hasNext ? "" : undefined}
-          role={openId ? "button" : undefined}
-          tabIndex={openId ? 0 : undefined}
-          onClick={openId ? () => onOpenTeammate(openId) : undefined}
-          onKeyDown={
-            openId
-              ? (event) => {
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  onOpenTeammate(openId);
-                }
-              : undefined
-          }
-        >
-          {item.kind === "user" ? (
-            <p className="m-0 whitespace-pre-wrap">
-              <PlainLinks text={item.text} />
-            </p>
-          ) : item.kind === "teammate" ? (
-            <Report text={item.text} />
-          ) : (
-            <ChatMarkdown text={item.text} live={item.live} className={`${TEXT} text-ink`} />
-          )}
-          {options.length ? (
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {options.map((option) => (
-                <button key={option} type="button" onClick={() => onAnswer(option)} className={`channel-pill text-[12px] ${focusRing}`}>
-                  {option}
-                </button>
-              ))}
-            </div>
-          ) : null}
-          {shell ? (
-            <ShellActions
-              command={shell.command}
-              chatId={shell.chatId}
-              onShell={onShell}
-              showCommand={!item.text.includes(shell.command)}
-            />
-          ) : null}
+      {images.length ? (
+        <div className="mb-1">
+          <PromptImages images={images} />
         </div>
-        {item.live ? null : <PostActions text={item.text} at={at} time={time} flip={mine} />}
-      </div>
+      ) : null}
+      {item.text || quote ? (
+        <div className={`channel-post group/post flex w-full items-end ${mine ? "flex-row-reverse" : ""}`}>
+          <div className={`channel-bubble min-w-0 ${TEXT}`} data-mine={mine ? "" : undefined} data-prev={grouped ? "" : undefined} data-next={hasNext ? "" : undefined}>
+            {quote ? (
+              <button
+                type="button"
+                title="Go to message"
+                onClick={(event) => jumpToQuote(event.currentTarget, quote)}
+                className="mb-1.5 block w-full cursor-pointer rounded-[10px] border-l-2 border-white/60 bg-black/15 px-2.5 py-1.5 text-left text-[12px] leading-snug outline-none hover:bg-black/25 focus-visible:ring-2 focus-visible:ring-white/50"
+              >
+                <span className="block font-semibold">{quote.who}</span>
+                <span className="line-clamp-2 opacity-85">{quote.text}</span>
+              </button>
+            ) : null}
+            {mine ? (
+              <p className="m-0 whitespace-pre-wrap">
+                <PlainLinks text={item.text} />
+              </p>
+            ) : (
+              <ChatMarkdown text={item.text} className={`${TEXT} text-ink`} />
+            )}
+          </div>
+          <PostActions text={item.text} at={at} time={time} flip={mine} onReply={!mine && reply ? () => reply({ who: name, text: plainPreview(item.text, 240) }) : undefined} />
+        </div>
+      ) : null}
     </div>
   );
 }
 
-/** Time and copy in the gutter beside a bubble, shown on hover. */
-function PostActions({ text, at, time, flip }: { text: string; at: string; time: string; flip: boolean }) {
+const POST_ACTION = `flex size-7 cursor-pointer items-center justify-center shrink-0 rounded-[8px] text-muted hover:bg-wash hover:text-ink ${focusRing}`;
+
+/** Time, reply, and copy in the gutter beside a bubble, shown on hover. */
+function PostActions({ text, at, time, flip, onReply }: { text: string; at: string; time: string; flip: boolean; onReply?: () => void }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -441,44 +690,24 @@ function PostActions({ text, at, time, flip }: { text: string; at: string; time:
   }, [copied]);
   return (
     <div
-      className={`mb-0.5 flex w-0 shrink-0 items-center gap-1.5 opacity-0 transition-opacity group-hover/post:opacity-100 focus-within:opacity-100 motion-reduce:transition-none ${flip ? "mr-1 flex-row-reverse" : "ml-1"}`}
+      className={`mb-0.5 flex w-0 shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/post:opacity-100 focus-within:opacity-100 motion-reduce:transition-none ${flip ? "mr-1 flex-row-reverse" : "ml-1"}`}
     >
+      {onReply ? (
+        <button type="button" aria-label="Reply" title="Reply" onClick={onReply} className={POST_ACTION}>
+          <Symbol name="arrow.turn.down.right" className="size-3.5 -scale-x-100" />
+        </button>
+      ) : null}
       <button
         type="button"
         aria-label={copied ? "Copied" : "Copy message"}
         title={copied ? "Copied" : "Copy"}
         onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => undefined)}
-        className={`flex size-7 cursor-pointer items-center justify-center shrink-0 rounded-[8px] text-muted hover:bg-wash hover:text-ink ${focusRing}`}
+        className={POST_ACTION}
       >
         <Symbol name={copied ? "checkmark" : "doc.on.doc"} className="size-3.5" />
       </button>
-      {time ? <Stamp at={at} time={time} /> : null}
+      {time ? <Stamp at={at} time={time} className="mx-1" /> : null}
     </div>
-  );
-}
-
-/** A member's report. Long ones open on request. */
-function Report({ text }: { text: string }) {
-  const [full, setFull] = useState(false);
-  const long = text.length > 900;
-  const shown = long && !full ? `${text.slice(0, 700).trimEnd()}…` : text;
-  return (
-    <>
-      <ChatMarkdown text={shown} className={`${TEXT} text-ink`} />
-      {long ? (
-        <button
-          type="button"
-          className="mt-1.5 cursor-pointer text-[12px] font-medium text-muted hover:text-ink"
-          onClick={(event) => {
-            event.stopPropagation();
-            setFull(!full);
-          }}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          {full ? "Show less" : "Show more"}
-        </button>
-      ) : null}
-    </>
   );
 }
 
@@ -490,53 +719,15 @@ function Stamp({ at, time, className = "" }: { at: string; time: string; classNa
   );
 }
 
-function Avatar({ name }: { name: string }) {
-  const role = name.trim().toLowerCase();
-  const tone =
-    role === "scout" ? "bg-ok/20 text-ok" : role === "builder" ? "bg-warn/20 text-warn" : role === "reviewer" ? "bg-accent/20 text-accent" : "bg-wash-strong text-ink";
+function ShellActions({ command, chatId, onShell }: { command: string; chatId: string; onShell: ShellAnswer }) {
   return (
-    <span aria-hidden className={`flex size-[18px] shrink-0 items-center justify-center rounded-full text-[11px] leading-none font-semibold ${tone}`}>
-      {name.trim().slice(0, 1).toUpperCase() || "T"}
-    </span>
-  );
-}
-
-function Status({ status }: { status: Exclude<ChannelStatus, "done"> | string }) {
-  const tone = status === "needs you" ? "text-warn" : status === "stopped" ? "text-err" : "text-muted";
-  const dot = status === "working" ? "bg-ok" : status === "needs you" ? "bg-warn" : status === "stopped" ? "bg-err" : "";
-  return (
-    <span className={`inline-flex shrink-0 items-center gap-1 text-[11px] ${tone}`}>
-      {dot ? <span className={`size-1.5 rounded-full ${dot}`} aria-hidden /> : null}
-      {status}
-    </span>
-  );
-}
-
-function ShellActions({
-  command,
-  chatId,
-  onShell,
-  showCommand,
-}: {
-  command: string;
-  chatId: string;
-  onShell: ShellAnswer;
-  showCommand: boolean;
-}) {
-  return (
-    <div className="mt-2.5 first:mt-0" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-      {showCommand ? (
-        <pre className="m-0 mb-3 overflow-auto px-3 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all text-ink/80">
-          {command}
-        </pre>
-      ) : null}
+    <div className="mt-2.5 first:mt-0">
+      <pre className="m-0 mb-3 overflow-auto px-3 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all text-ink/80">{command}</pre>
       <div className="flex gap-1.5">
-        <button type="button" data-solid="" className={`channel-pill text-[12px] ${focusRing}`} onClick={() => onShell(true, chatId)}>
+        <Pill solid onClick={() => onShell(true, chatId)}>
           Approve
-        </button>
-        <button type="button" className={`channel-pill text-[12px] ${focusRing}`} onClick={() => onShell(false, chatId)}>
-          Skip
-        </button>
+        </Pill>
+        <Pill onClick={() => onShell(false, chatId)}>Skip</Pill>
       </div>
     </div>
   );

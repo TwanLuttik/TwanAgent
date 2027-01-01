@@ -55,6 +55,7 @@ import {
   uniqueImageTokenLabel,
 } from "../lib/image";
 import { publishComposerDraft } from "../lib/composer-draft";
+import { quotedPrompt, setReplyQuote } from "../lib/captain-reply";
 import { expandFileMentions, type MentionFile } from "../lib/mention";
 import { takeNewThreadKind } from "../lib/new-thread-open";
 import { displayProjectMentions, expandProjectMentions, type MentionProject } from "../lib/project-mention";
@@ -1428,7 +1429,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     : sendingSide
       ? expandFileMentions(draftForChat(draftsRef.current, targetId), mentionFiles)
       : expandFileMentions(expandPasteTokens(draftForChat(draftsRef.current, imageKey) || draft, draftPastes), mentionFiles);
-  const text = override !== null ? override : expandProjectMentions(typed, mentionProjects).trim();
+  const text = override !== null ? override : quotedPrompt(targetId, expandProjectMentions(typed, mentionProjects).trim());
   const images = persistableImages(heldImages);
   if (!canSendPrompt(text, images)) return;
   // Captains made before a project was required have nowhere to run. The draft stays.
@@ -1505,6 +1506,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
     }
     seeding = false;
   }
+  if (override === null) setReplyQuote(targetId, null);
   const placingKey = targetId || "";
   if ((placingKey && placingChats.has(placingKey)) || (!placingKey && placingNewChat)) {
     if (placingKey) {

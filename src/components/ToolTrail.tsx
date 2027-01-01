@@ -26,7 +26,7 @@ import {
 import { toolRevealNextAt, toolRevealSteps, toolRowsVisibleOnMount } from "../lib/tool-reveal";
 import { isSubagentLabel, subagentCardTitle, type SubagentRun } from "../lib/subagent";
 import { Symbol } from "./Symbol";
-import { InlineEditDiff, SubagentConversationCard, ToolDetail } from "./ToolBody";
+import { InlineEditDiff, LineChangeCounts, SubagentConversationCard, ToolDetail } from "./ToolBody";
 
 const REVEAL = { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const };
 const POP_MS = 160;
@@ -1273,15 +1273,6 @@ function ToolCallTree({ rows, trail }: { rows: ToolTrailRow[]; trail?: SubagentT
   );
 }
 
-/** Combined additions and deletions, shown once on the edit that owns the file. */
-function LineChangeCounts({ additions, deletions }: LineChange) {
-  return (
-    <span className="flex shrink-0 items-baseline gap-1 font-mono text-[11px] leading-none tabular-nums">
-      {additions > 0 ? <span className="text-ok">+{additions}</span> : null}
-      {deletions > 0 ? <span className="text-err">-{deletions}</span> : null}
-    </span>
-  );
-}
 
 
 

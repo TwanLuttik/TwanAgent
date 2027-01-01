@@ -46,6 +46,19 @@ pub(crate) fn is_followup(row: &Value) -> bool {
     text(row, "role") == "user" && text(row, "author_kind") == "wake"
 }
 
+/// A later message to a member, which carries on with the same task.
+pub(crate) fn is_steer(row: &Value) -> bool {
+    text(row, "role") == "user" && matches!(text(row, "author_kind"), crate::captain::STEER | crate::captain::STEER_USER)
+}
+
+pub(crate) fn steer_for_model(row: &Value) -> Value {
+    let who = if text(row, "author_kind") == crate::captain::STEER_USER { "the user" } else { "the captain" };
+    json!({
+        "role": "user",
+        "content": format!("[New message from {who} about your task. Keep what still applies, adjust to this, and finish with a fresh report.]\n\n{}", text(row, "content").trim()),
+    })
+}
+
 pub(crate) fn author(row: &Value) -> &str {
     let name = text(row, "author_name").trim();
     if name.is_empty() {
