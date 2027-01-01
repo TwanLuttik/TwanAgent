@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { ServerSetup } from "../../hooks/useServerSetup";
 import { cn } from "../../lib/cn";
-import { foundMachines, hostLabel, loginLabel, machineKind, type FoundMachine } from "../../lib/server-add";
+import { scannedAgo } from "../../lib/machine-scan";
+import { foundMachines, groupMachines, hostLabel, loginLabel, machineKind, type FoundMachine, type MachineGroup } from "../../lib/server-add";
 import type { AgentServer } from "../../lib/tauri";
 import { GridLoader } from "../GridLoader";
 import { Symbol } from "../Symbol";
@@ -59,6 +60,8 @@ export function ChooseStep({
   const checking = setup.phase.kind === "choose" && setup.phase.checking;
   const [open, setOpen] = useState(Boolean(setup.password));
   const [reveal, setReveal] = useState(false);
+  const [only, setOnly] = useState("");
+  const now = useMinuteClock();
   useEffect(() => {
     if (setup.error && /password|login|sign in|auth|denied|user|port between/i.test(setup.error)) setOpen(true);
   }, [setup.error]);
@@ -66,6 +69,10 @@ export function ChooseStep({
   const machines = foundMachines(setup.found, saved, setup.recognized, moving, setup.host);
   // An address that matches nothing nearby should not hide the list.
   const shown = machines.length ? machines : all;
+  const groups = groupMachines(all, moving);
+  const matching = groupMachines(shown, moving);
+  const narrowed = matching.filter((group) => group.id === only);
+  const visible = narrowed.length ? narrowed : matching;
   const method = setup.password.trim() ? "password" : moving ? "saved login" : keyPath ? `key ${keyName(keyPath)}` : "SSH key";
 
   function pick(row: FoundMachine) {
@@ -198,26 +205,59 @@ export function ChooseStep({
               Scanning
             </span>
           ) : (
-            <Button size="sm" variant="toolbar" className="text-muted!" onClick={setup.rescan}>
-              <Symbol name="arrow.clockwise" className="size-3" />
-              Scan again
-            </Button>
+            <span className="flex items-center gap-1.5 text-[12px] text-muted">
+              {setup.scannedAt ? <span className="tabular-nums">Scanned {scannedAgo(setup.scannedAt, now)}</span> : null}
+              <Button size="sm" variant="toolbar" className="text-muted!" onClick={setup.rescan}>
+                <Symbol name="arrow.clockwise" className="size-3" />
+                Scan again
+              </Button>
+            </span>
           )
         }
       >
         {shown.length ? (
-          <Card className="max-h-[min(420px,50vh)] overflow-y-auto!">
-            {shown.map((row) => (
-              <MachineRow
-                key={row.host}
-                row={row}
-                moving={moving}
-                active={checking && setup.host === row.host}
-                disabled={checking}
-                onPick={() => pick(row)}
-              />
-            ))}
-          </Card>
+          <>
+            {groups.length > 1 ? (
+              <div role="group" aria-label="Filter by network" className="flex flex-wrap gap-1.5 pb-1">
+                <GroupChip label="All" count={all.length} on={!narrowed.length} onClick={() => setOnly("")} />
+                {groups.map((group) => (
+                  <GroupChip
+                    key={group.id}
+                    label={group.range || group.title}
+                    mono={Boolean(group.range)}
+                    count={group.rows.length}
+                    on={narrowed.length > 0 && only === group.id}
+                    onClick={() => setOnly(only === group.id ? "" : group.id)}
+                  />
+                ))}
+              </div>
+            ) : null}
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+              {visible.map((group) => (
+                <section key={group.id} aria-label={groupName(group)}>
+                  <Card>
+                    <div className="flex h-9 items-center gap-2 bg-ink/[0.02] px-3.5 text-[12px]">
+                      <Symbol name={group.icon} className={cn("size-3.5 shrink-0", group.id === "match" ? "text-accent" : "text-muted")} />
+                      <h4 className="m-0 truncate text-[12px] font-medium text-ink/85">{group.title}</h4>
+                      {group.range ? <span className="truncate font-mono text-[11px] text-muted">{group.range}</span> : null}
+                      <span className="ml-auto text-muted tabular-nums">{group.rows.length}</span>
+                    </div>
+                    {group.rows.map((row) => (
+                      <MachineRow
+                        key={row.host}
+                        row={row}
+                        moving={moving}
+                        grouped={group.id !== "match"}
+                        active={checking && setup.host === row.host}
+                        disabled={checking}
+                        onPick={() => pick(row)}
+                      />
+                    ))}
+                  </Card>
+                </section>
+              ))}
+            </div>
+          </>
         ) : setup.scanning ? (
           <Card>
             {[0, 1, 2].map((index) => (
@@ -245,15 +285,49 @@ export function ChooseStep({
   );
 }
 
+function useMinuteClock() {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
+
+const groupName = (group: MachineGroup) => [group.title, group.range].filter(Boolean).join(" ");
+
+function GroupChip({ label, mono, count, on, onClick }: { label: string; mono?: boolean; count: number; on: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={cn(
+        "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] whitespace-nowrap",
+        pressable,
+        on ? "bg-ink/12 text-ink" : "bg-ink/[0.04] text-muted hover:bg-ink/[0.08] hover:text-ink",
+      )}
+    >
+      <span className={mono ? "font-mono text-[11px]" : undefined}>{label}</span>
+      <span className="text-[11px] tabular-nums opacity-60">{count}</span>
+    </button>
+  );
+}
+
+const OS_NAMES: Record<string, string> = { linux: "Linux", windows: "Windows", android: "Android", freebsd: "FreeBSD" };
+
 function MachineRow({
   row,
   moving,
+  grouped,
   active,
   disabled,
   onPick,
 }: {
   row: FoundMachine;
   moving: AgentServer | null;
+  /** The group's heading already says where this machine is. */
+  grouped: boolean;
   active: boolean;
   disabled: boolean;
   onPick: () => void;
@@ -261,7 +335,8 @@ function MachineRow({
   const match = Boolean(moving && row.moved && row.saved?.id === moving.id);
   const current = Boolean(moving && !row.moved && row.saved?.id === moving.id);
   const title = row.named ? row.title : (row.saved?.name ?? row.title);
-  const detail = [title !== row.host ? hostLabel(row) : "", row.kind.place === title ? "" : row.kind.place].filter(Boolean).join(" · ");
+  const place = grouped ? (OS_NAMES[row.os] ?? row.os) : row.subnet || (row.kind.place === title ? "" : row.kind.place);
+  const detail = [title !== row.host ? hostLabel(row) : row.port !== 22 ? `Port ${row.port}` : "", place].filter(Boolean).join(" · ");
   return (
     <button
       type="button"
@@ -276,7 +351,7 @@ function MachineRow({
       <Tile icon={row.kind.icon} tone={match || active ? "accent" : "muted"} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] leading-[1.35] text-ink">{title}</span>
-        <span className="block truncate text-[12px] leading-[1.45] text-muted">{detail}</span>
+        {detail ? <span className="block truncate text-[12px] leading-[1.45] text-muted">{detail}</span> : null}
       </span>
       {match ? (
         <Tag tone="accent">Looks like {moving?.name}</Tag>

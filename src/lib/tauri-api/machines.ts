@@ -52,7 +52,15 @@ export type WorkspaceRemote = {
   paired?: boolean;
 };
 
-export type LanHost = { host: string; port: number; label: string };
+export type LanHost = {
+  host: string;
+  port: number;
+  label: string;
+  /** The local network it was found on, such as `192.168.1.0/24`. */
+  subnet?: string;
+  /** The system Tailscale reports for the device. */
+  os?: string;
+};
 
 export type SshDefaults = { user: string; key_path?: string | null };
 

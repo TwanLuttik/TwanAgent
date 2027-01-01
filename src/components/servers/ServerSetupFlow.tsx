@@ -83,7 +83,7 @@ export function ServerSetupFlow({
   onDone: (done: SetupDone) => void;
   onKeysCopied: (id: string, copied: ProviderId[], keys: ServerProviderKeys) => void;
 }) {
-  const setup = useServerSetup({ moving, defaults, hasSaved: saved.length > 0, onDone });
+  const setup = useServerSetup({ moving, defaults, saved, onDone });
   const { phase } = setup;
 
   const checking = (phase.kind === "choose" || phase.kind === "trust") && phase.checking;

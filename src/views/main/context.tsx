@@ -16,6 +16,7 @@ export type MainModel = {
   activeId: any;
   addPromptImages: MainFn;
   pickPromptImages: MainFn;
+  pickRecording: MainFn;
   allProjectGroups: ProjectChatGroup[];
   answerPlan: MainFn;
   answerShell: MainFn;
@@ -69,12 +70,14 @@ export type MainModel = {
   selectPullTab: MainFn;
   closePullTab: MainFn;
   notePullTitle: MainFn;
+  /** Follows a link the way Settings says. Pass true second for the other browser. */
   openBrowserLink: MainFn;
+  openInBrowser: MainFn;
+  browserCommand: (command: "show" | "hide" | "toggle" | "new" | "reopen") => void;
   selectBrowserTab: MainFn;
   closeBrowserTab: MainFn;
   /** Leave the page and show the chat or the file that is about to open. */
   blurBrowser: MainFn;
-  noteBrowserPage: MainFn;
   editSkill: MainFn;
   effort: any;
   expandedAgents: any;

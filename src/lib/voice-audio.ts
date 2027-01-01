@@ -27,6 +27,62 @@ export function downsample(samples: Float32Array, from: number, to = SPEECH_RATE
   return out;
 }
 
+/** `downsample` across chunks, handing out about `ms` of 16 kHz audio at a time. */
+export class PcmStream {
+  private held: Float32Array = new Float32Array(0);
+  private out: Float32Array[] = [];
+  private size = 0;
+  private readonly from: number;
+  private readonly batch: number;
+  private readonly emit: (samples: Float32Array) => void;
+
+  constructor(from: number, emit: (samples: Float32Array) => void, ms = 200) {
+    this.from = from;
+    this.emit = emit;
+    this.batch = Math.round((SPEECH_RATE * ms) / 1000);
+  }
+
+  push(chunk: Float32Array) {
+    const input = this.held.length ? joinChunks([this.held, chunk]) : chunk;
+    // Cut where input and output line up, so no sample drifts between chunks.
+    const scale = this.from / SPEECH_RATE;
+    const made = Math.floor(input.length / scale);
+    const used = Math.min(input.length, Math.round(made * scale));
+    if (made > 0) {
+      const piece = scale === 1 ? input.slice(0, used) : downsample(input.subarray(0, Math.max(used, Math.ceil(made * scale))), this.from).subarray(0, made);
+      this.out.push(piece);
+      this.size += piece.length;
+      this.held = input.slice(used);
+    } else {
+      this.held = input;
+    }
+    if (this.size >= this.batch) this.flush();
+  }
+
+  flush() {
+    if (!this.size) return;
+    const samples = joinChunks(this.out);
+    this.out = [];
+    this.size = 0;
+    this.emit(samples);
+  }
+}
+
+/** One length byte, the stream id, then 16-bit little-endian samples. */
+export function encodePush(id: string, samples: Float32Array): Uint8Array {
+  const name = new TextEncoder().encode(id);
+  const head = 1 + name.length;
+  const body = new Uint8Array(head + samples.length * 2);
+  body[0] = name.length;
+  body.set(name, 1);
+  const view = new DataView(body.buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]!));
+    view.setInt16(head + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return body;
+}
+
 export function loudness(samples: ArrayLike<number>): number {
   if (!samples.length) return 0;
   let sum = 0;

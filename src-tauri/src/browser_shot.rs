@@ -293,6 +293,7 @@ fn open_agent_window(app: &AppHandle, raw: &str, width: f64, height: f64) -> Res
         .focusable(false)
         .skip_taskbar(true)
         .shadow(false)
+        .data_store_identifier(crate::browser::DATA_STORE)
         .on_navigation(|url| allowed_page(url))
         .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny)
         .on_page_load(|window, payload| {
@@ -378,14 +379,38 @@ fn snapshot_png(app: &AppHandle) -> Result<Vec<u8>> {
         .ok_or_else(|| Error::Other("the browser window is not open".into()))?;
     let (tx, rx) = mpsc::channel();
     window
-        .with_webview(move |platform| unsafe { start_snapshot(platform, tx) })
+        .with_webview(move |platform| unsafe { start_snapshot(platform, tx, false) })
         .map_err(|err| Error::Other(err.to_string()))?;
     rx.recv_timeout(Duration::from_secs(10))
         .map_err(|_| Error::Other("the screenshot timed out".into()))?
 }
 
+/// A picture of an open page. `preview` is a quick JPEG that stands in for the
+/// page while a menu covers it.
 #[cfg(target_os = "macos")]
-unsafe fn start_snapshot(platform: tauri::webview::PlatformWebview, tx: Sender<Result<Vec<u8>>>) {
+pub(crate) fn page_snapshot(webview: &tauri::Webview, preview: bool) -> Result<String> {
+    use base64::Engine;
+    let (tx, rx) = mpsc::channel();
+    webview
+        .with_webview(move |platform| unsafe { start_snapshot(platform, tx, preview) })
+        .map_err(|err| Error::Other(err.to_string()))?;
+    let wait = Duration::from_millis(if preview { 600 } else { 10_000 });
+    let bytes = rx
+        .recv_timeout(wait)
+        .map_err(|_| Error::Other("the screenshot timed out".into()))??;
+    Ok(format!(
+        "data:image/{};base64,{}",
+        if preview { "jpeg" } else { "png" },
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn start_snapshot(
+    platform: tauri::webview::PlatformWebview,
+    tx: Sender<Result<Vec<u8>>>,
+    preview: bool,
+) {
     use objc2::MainThreadMarker;
     use objc2_foundation::NSError;
     use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
@@ -398,10 +423,10 @@ unsafe fn start_snapshot(platform: tauri::webview::PlatformWebview, tx: Sender<R
     };
     let view: &WKWebView = &*platform.inner().cast();
     let config = WKSnapshotConfiguration::new(mtm);
-    config.setAfterScreenUpdates(true);
+    config.setAfterScreenUpdates(!preview);
     let handler = block2::RcBlock::new(
         move |image: *mut objc2_app_kit::NSImage, error: *mut NSError| {
-            let _ = tx.send(png_from_snapshot(image, error));
+            let _ = tx.send(png_from_snapshot(image, error, preview));
         },
     );
     view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &handler);
@@ -411,6 +436,7 @@ unsafe fn start_snapshot(platform: tauri::webview::PlatformWebview, tx: Sender<R
 fn png_from_snapshot(
     image: *mut objc2_app_kit::NSImage,
     error: *mut objc2_foundation::NSError,
+    preview: bool,
 ) -> Result<Vec<u8>> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
@@ -435,8 +461,12 @@ fn png_from_snapshot(
         return Err(Error::Other("the page could not be captured".into()));
     };
     let props: Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> = NSDictionary::new();
-    let Some(png) =
-        (unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) })
+    let kind = if preview {
+        NSBitmapImageFileType::JPEG
+    } else {
+        NSBitmapImageFileType::PNG
+    };
+    let Some(png) = (unsafe { rep.representationUsingType_properties(kind, &props) })
     else {
         return Err(Error::Other("the page could not be captured".into()));
     };
@@ -444,7 +474,6 @@ fn png_from_snapshot(
     if bytes.is_empty() {
         return Err(Error::Other("the screenshot was empty".into()));
     }
-    let _ = error;
     Ok(bytes)
 }
 

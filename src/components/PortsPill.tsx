@@ -5,10 +5,13 @@ import { stopListeningPort, type ListeningPort } from "../lib/tauri";
 import { Symbol } from "./Symbol";
 import { Popup, type PopupRect } from "./ui/popup";
 import { Button } from "./ui/button";
+import { pageUrl } from "../lib/browser";
+import { useMainSlice } from "../views/main/context";
 
 /** Where the control sits. Both stay in layout, so neither covers the sidebar footer. */
 export function PortsPill({ variant = "row" }: { variant?: "row" | "rail" }) {
   const { ports, refresh } = useListeningPorts();
+  const { openInBrowser } = useMainSlice([], ["openInBrowser"]);
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<PopupRect | null>(null);
   const [busyPid, setBusyPid] = useState<number | null>(null);
@@ -88,6 +91,19 @@ export function PortsPill({ variant = "row" }: { variant?: "row" | "rail" }) {
                   <span className="block truncate text-[12px] text-ink">{row.name || "process"}</span>
                   {row.label ? <span className="block truncate text-[11px] text-muted">{row.label}</span> : null}
                 </span>
+                {pageUrl(`http://localhost:${row.port}`) ? (
+                  <Button
+                    variant="toolbar"
+                    size="sm"
+                    title={`Open localhost:${row.port} in the browser`}
+                    onClick={() => {
+                      setOpen(false);
+                      openInBrowser(`http://localhost:${row.port}`);
+                    }}
+                  >
+                    Open
+                  </Button>
+                ) : null}
                 <Button
                   variant="toolbar-danger"
                   size="sm"

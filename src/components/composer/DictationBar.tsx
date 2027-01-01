@@ -4,13 +4,16 @@ import { cn } from "../../lib/cn";
 import { orderedVoiceTrace } from "../../lib/mic-capture";
 import { dictationHotkeyLabel } from "../../lib/hotkeys";
 import { audioInputDevices, clockLabel, loadMicDevice, MAX_DICTATION_MS, saveMicDevice, type MicDevice } from "../../lib/speech";
+import { previewTail, type Preview } from "../../lib/speech-stream";
+import * as api from "../../lib/tauri";
 import { speechState } from "../../hooks/useSpeech";
+import { cancelFileTranscript, fileProgress, useFileTranscripts } from "../../hooks/useFileTranscripts";
 import type { useDictation } from "../../hooks/useDictation";
 import { isMacOS } from "../WindowButtons";
 import type { VoiceRecording } from "../../lib/voice-recorder";
 import { Symbol } from "../Symbol";
 import { composerIconClass } from "../ui/styles";
-import { filterPicker, PickerMenu, type PickerSection } from "./PickerMenu";
+import { filterPicker, PickerMenu, type PickerItem, type PickerSection } from "./PickerMenu";
 
 const BAR_STEP = 5;
 
@@ -144,7 +147,7 @@ function DictationBar({
 }
 
 /** Shown in place of the mic while the model works. Clicking drops the result. */
-function TranscribingChip({ compact, onCancel }: { compact: boolean; onCancel: () => void }) {
+function TranscribingChip({ compact, label, onCancel }: { compact: boolean; label: string; onCancel: () => void }) {
   return (
     <button
       type="button"
@@ -156,7 +159,7 @@ function TranscribingChip({ compact, onCancel }: { compact: boolean; onCancel: (
     >
       <span aria-hidden className="size-3 animate-spin rounded-full border-[1.5px] border-current/30 border-t-current group-hover/stt:hidden" />
       <Symbol name="xmark" className="hidden size-3 group-hover/stt:block" />
-      <span role="status">{compact ? "" : "Transcribing…"}</span>
+      <span role="status">{compact ? "" : label}</span>
     </button>
   );
 }
@@ -177,10 +180,70 @@ export function ComposerDictation({ dictation, compact }: { dictation: Dictation
   );
 }
 
+/** Words heard so far. Only a preview: the draft gets the finished text. */
+export function DictationPreview({ preview, className = "" }: { preview: Preview | null; className?: string }) {
+  if (!preview || !(preview.settled.trim() || preview.pending.trim())) return null;
+  const { settled, pending } = previewTail(preview);
+  return (
+    <p aria-live="off" className={cn("m-0 text-[13px] leading-relaxed break-words text-ink/80 select-none", className)}>
+      {settled}
+      {settled && pending ? " " : ""}
+      <span className="text-muted">{pending}</span>
+    </p>
+  );
+}
+
+/** Recordings being turned into transcripts for this composer. */
+export function FileTranscripts({ owner, className = "" }: { owner: string; className?: string }) {
+  const jobs = useFileTranscripts(owner);
+  if (!jobs.length) return null;
+  return (
+    <div className={cn("grid gap-1", className)}>
+      {jobs.map((job) => {
+        const share = fileProgress(job);
+        return (
+          <div key={job.id} className="flex items-center gap-2 text-[12px] text-muted">
+            <span aria-hidden className="size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current/30 border-t-current" />
+            <span role="status" className="min-w-0 truncate">Transcribing {job.name}</span>
+            <span className="shrink-0 tabular-nums">{share != null ? `${share}%` : job.doneMs ? clockLabel(job.doneMs) : ""}</span>
+            <button
+              type="button"
+              aria-label={`Stop transcribing ${job.name}`}
+              title="Stop"
+              onClick={() => cancelFileTranscript(job.id)}
+              className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-wash hover:text-ink"
+            >
+              <Symbol name="xmark" className="size-2.5" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export type MicAction = { key: string; label: string; icon: string; run: () => void };
+
 /** Click to dictate, hold to talk, right-click to pick a microphone. */
-export function MicButton({ dictation, leads, compact, onSettings }: { dictation: Dictation; leads: boolean; compact: boolean; onSettings?: () => void }) {
+export function MicButton({
+  dictation,
+  leads,
+  compact,
+  actions = [],
+  recent = false,
+  onSettings,
+}: {
+  dictation: Dictation;
+  leads: boolean;
+  compact: boolean;
+  actions?: MicAction[];
+  /** Offer earlier dictations in the menu. */
+  recent?: boolean;
+  onSettings?: () => void;
+}) {
   const button = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
+  const [history, setHistory] = useState<api.DictationRow[]>([]);
   const [devices, setDevices] = useState<MicDevice[]>([]);
   const [deviceId, setDeviceId] = useState(loadMicDevice);
   const { phase } = dictation;
@@ -188,6 +251,8 @@ export function MicButton({ dictation, leads, compact, onSettings }: { dictation
   async function openMenu() {
     setDeviceId(loadMicDevice());
     setMenu(true);
+    if (recent && speechState().prefs.history) void api.speechHistory().then((rows) => setHistory(rows.slice(0, 5)), () => setHistory([]));
+    else setHistory([]);
     const media = navigator.mediaDevices;
     if (!media?.enumerateDevices) return;
     try {
@@ -203,8 +268,40 @@ export function MicButton({ dictation, leads, compact, onSettings }: { dictation
     }
   }
 
-  if (phase === "transcribing") return <TranscribingChip compact={compact} onCancel={dictation.cancel} />;
-  const key = speechState().prefs.shortcut ? ` (${dictationHotkeyLabel(isMacOS())})` : "";
+  if (phase === "transcribing" || phase === "rewriting") {
+    return <TranscribingChip compact={compact} label={phase === "rewriting" ? "Rewriting…" : "Transcribing…"} onCancel={dictation.cancel} />;
+  }
+  const { prefs } = speechState();
+  const key = prefs.shortcut ? ` (${dictationHotkeyLabel(isMacOS(), prefs.keys)})` : "";
+  const more: PickerSection[] = [
+    {
+      key: "more",
+      label: "Actions",
+      items: actions.map((action) => ({
+        key: action.key,
+        label: action.label,
+        icon: action.icon,
+        onPick: () => {
+          setMenu(false);
+          action.run();
+        },
+      })),
+    },
+    {
+      key: "recent",
+      label: "Recent dictations",
+      items: history.map((row): PickerItem => ({
+        key: `recent:${row.id}`,
+        label: row.text.replace(/\s+/g, " "),
+        title: row.text,
+        icon: "clock",
+        onPick: () => {
+          setMenu(false);
+          dictation.insert(row.text);
+        },
+      })),
+    },
+  ].filter((section) => section.items.length);
   return (
     <>
       <button
@@ -227,7 +324,7 @@ export function MicButton({ dictation, leads, compact, onSettings }: { dictation
         }}
         aria-label="Dictate"
         aria-busy={phase === "starting" || undefined}
-        title={`Dictate${key}. Hold to talk, right-click for microphones.`}
+        title={`Dictate${key}. Hold to talk, right-click for ${actions.length ? "more options" : "microphones"}.`}
         className={`${composerIconClass} ${phase === "starting" ? "animate-pulse" : ""} ${
           leads ? "ml-0.5 bg-ink text-canvas hover:opacity-85" : "text-muted hover:bg-wash hover:text-ink"
         }`}
@@ -237,6 +334,7 @@ export function MicButton({ dictation, leads, compact, onSettings }: { dictation
       {menu ? (
         <MicSelect
           devices={devices}
+          more={more}
           value={deviceId}
           anchor={button}
           onPick={(id) => {
@@ -254,6 +352,7 @@ export function MicButton({ dictation, leads, compact, onSettings }: { dictation
 
 function MicSelect({
   devices,
+  more,
   value,
   anchor,
   onPick,
@@ -261,6 +360,7 @@ function MicSelect({
   onClose,
 }: {
   devices: MicDevice[];
+  more: PickerSection[];
   value: string;
   anchor: RefObject<HTMLButtonElement | null>;
   onPick: (id: string) => void;
@@ -269,6 +369,7 @@ function MicSelect({
 }) {
   const known = devices.some((device) => device.id === value);
   const sections: PickerSection[] = [
+    ...more.filter((section) => section.key === "more"),
     {
       key: "mics",
       label: "Microphone",
@@ -280,13 +381,14 @@ function MicSelect({
         onPick: () => onPick(device.id),
       })),
     },
+    ...more.filter((section) => section.key !== "more"),
   ];
   return (
     <PickerMenu
       anchor={anchor}
       label="Microphone"
-      placeholder="Search microphones"
-      empty={(query) => `No microphones match “${query}”`}
+      placeholder={more.length ? "Search" : "Search microphones"}
+      empty={(query) => (more.length ? `Nothing matches “${query}”` : `No microphones match “${query}”`)}
       align="right"
       width={280}
       sections={(query) => filterPicker(sections, query)}

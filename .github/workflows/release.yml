@@ -193,6 +193,8 @@ jobs:
         shell: pwsh
     env:
       CMAKE_GENERATOR: Visual Studio 17 2022
+      # Build the speech engine for a fixed AVX2 baseline, not for this runner's CPU.
+      TRANSCRIBE_CMAKE_ARGS: "-DGGML_NATIVE=OFF"
     steps:
       - uses: actions/checkout@v5
 
@@ -352,6 +354,8 @@ jobs:
         shell: pwsh
     env:
       CMAKE_GENERATOR: Visual Studio 17 2022
+      # Build the speech engine for a fixed AVX2 baseline, not for this runner's CPU.
+      TRANSCRIBE_CMAKE_ARGS: "-DGGML_NATIVE=OFF"
     steps:
       - uses: actions/checkout@v5
 

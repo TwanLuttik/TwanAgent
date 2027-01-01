@@ -1,5 +1,6 @@
 export type SettingsTab =
   | "appearance"
+  | "browser"
   | "providers"
   | "voice"
   | "usage"
@@ -21,6 +22,7 @@ export type SettingsSection = {
 
 export const SETTINGS_TABS: readonly SettingsSection[] = [
   { id: "appearance", label: "Appearance", icon: "settings.appearance", group: "General" },
+  { id: "browser", label: "Browser", icon: "settings.browser", group: "General" },
   { id: "providers", label: "Providers", icon: "settings.providers", group: "Models" },
   { id: "voice", label: "Voice", icon: "settings.voice", group: "Models" },
   { id: "usage", label: "Overview", title: "Usage", icon: "settings.usage", group: "Usage" },

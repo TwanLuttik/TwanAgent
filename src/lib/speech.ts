@@ -1,54 +1,51 @@
-export type SpeechModel = {
+import { DEFAULT_DICTATION_SHORTCUT, parseShortcut, type Shortcut } from "./hotkeys.ts";
+
+export type SpeechModelStatus = "missing" | "partial" | "ready";
+
+/** One row of the catalog the backend owns. Rows come in the order a missing choice falls back through. */
+export type SpeechModelInfo = {
   id: string;
   label: string;
+  note: string;
   file: string;
   bytes: number;
   english: boolean;
+  /** Language codes, or `*` for nearly any. */
+  languages: string[];
+  /** False when the model always hears the language itself. */
+  picks_language: boolean;
+  translate: boolean;
+  /** Shows words while the user talks. */
+  streams: boolean;
+  /** 1 to 3. */
+  speed: number;
+  accuracy: number;
+  recommended: boolean;
+  status: SpeechModelStatus;
+  stored?: number;
 };
 
-export const SPEECH_MODELS: SpeechModel[] = [
-  { id: "tiny.en", label: "Tiny English", file: "ggml-tiny.en.bin", bytes: 77_704_715, english: true },
-  { id: "base.en", label: "Base English", file: "ggml-base.en.bin", bytes: 147_964_211, english: true },
-  { id: "small.en", label: "Small English", file: "ggml-small.en.bin", bytes: 487_614_201, english: true },
-  { id: "tiny", label: "Tiny multilingual", file: "ggml-tiny.bin", bytes: 77_691_713, english: false },
-  { id: "base", label: "Base multilingual", file: "ggml-base.bin", bytes: 147_951_465, english: false },
-  { id: "small", label: "Small multilingual", file: "ggml-small.bin", bytes: 487_601_967, english: false },
-];
+export type SpeechModel = SpeechModelInfo;
 
-/** Speed and accuracy run from 1 to 3. */
-export type SpeechTraits = { tier: string; note: string; speed: number; accuracy: number; recommended?: boolean };
-
-const SPEECH_TRAITS: Record<string, SpeechTraits> = {
-  "tiny.en": { tier: "Tiny", note: "Fastest. Fine for short notes.", speed: 3, accuracy: 1 },
-  "base.en": { tier: "Base", note: "A good balance for everyday dictation.", speed: 2, accuracy: 2, recommended: true },
-  "small.en": { tier: "Small", note: "Most accurate. Takes longer to transcribe.", speed: 1, accuracy: 3 },
-  tiny: { tier: "Tiny", note: "Fastest, but often misses words.", speed: 3, accuracy: 1 },
-  base: { tier: "Base", note: "Quick, with fair accuracy.", speed: 2, accuracy: 2 },
-  small: { tier: "Small", note: "Best for languages other than English.", speed: 1, accuracy: 3, recommended: true },
-};
-
-export function speechTraits(id: string): SpeechTraits {
-  return SPEECH_TRAITS[id] ?? { tier: id, note: "", speed: 1, accuracy: 1 };
-}
-
-export function speechNote(id: string): string {
-  return SPEECH_TRAITS[id]?.note ?? "";
-}
-
-export const DEFAULT_SPEECH_MODEL = SPEECH_MODELS[0].id;
 export const TRANSCRIPT_CAP = 12_000;
 /** The recorder stops here. The backend allows a little more. */
 export const MAX_DICTATION_MS = 5 * 60_000;
 
-export type SpeechModelStatus = "missing" | "partial" | "ready";
-
-export type SpeechModelInfo = SpeechModel & { status: SpeechModelStatus; stored?: number };
-
 /** The model dictation will use. Mirrors the backend, which falls back to another downloaded one. */
-export function activeSpeechModel(chosen: string, rows: readonly SpeechModelInfo[]): SpeechModel | null {
-  const ready = (model: SpeechModel) => rows.some((row) => row.id === model.id && row.status === "ready");
-  const picked = speechModel(chosen);
-  return ready(picked) ? picked : ([...SPEECH_MODELS].reverse().find(ready) ?? null);
+export function activeSpeechModel(chosen: string, rows: readonly SpeechModelInfo[]): SpeechModelInfo | null {
+  const ready = rows.filter((row) => row.status === "ready");
+  return ready.find((row) => row.id === chosen) ?? ready[0] ?? null;
+}
+
+export function speaksLanguage(model: Pick<SpeechModelInfo, "languages">, code: string): boolean {
+  return model.languages.includes("*") || model.languages.includes(code);
+}
+
+/** The model to suggest for the language this computer uses. */
+export function suggestedSpeechModel(rows: readonly SpeechModelInfo[], locale: string): SpeechModelInfo | null {
+  const code = (locale || "en").toLowerCase().split("-")[0]!;
+  const fits = rows.filter((row) => (code === "en" ? row.english : !row.english && speaksLanguage(row, code)));
+  return fits.find((row) => row.recommended) ?? fits[0] ?? rows[0] ?? null;
 }
 
 export const SPEECH_LANGUAGES: { value: string; label: string }[] = [
@@ -66,6 +63,16 @@ export function speechLanguageLabel(code: string): string {
   return SPEECH_LANGUAGES.find((row) => row.value === code)?.label ?? SPEECH_LANGUAGES[0]!.label;
 }
 
+export function speechLanguagesFor(model: SpeechModelInfo): { value: string; label: string }[] {
+  return SPEECH_LANGUAGES.filter((row) => row.value === "auto" || speaksLanguage(model, row.value));
+}
+
+/** The language a model is told to expect, or "auto". */
+export function speechLanguageFor(model: SpeechModelInfo, chosen: string): string {
+  if (model.english) return "en";
+  return model.picks_language && chosen !== "auto" && speaksLanguage(model, chosen) ? chosen : "auto";
+}
+
 /** How dictation behaves in the composer. */
 export type VoicePrefs = {
   /** Seconds of quiet after speaking that end a recording. 0 waits for the user. */
@@ -73,9 +80,38 @@ export type VoicePrefs = {
   autoSend: boolean;
   noiseSuppression: boolean;
   shortcut: boolean;
+  keys: Shortcut;
+  /** Show words while talking. */
+  livePreview: boolean;
+  /** Recognize names from the open project. */
+  projectWords: boolean;
+  /** Write "github" as "GitHub". */
+  techWords: boolean;
+  /** "new line" and "new paragraph" break the line. */
+  spokenFormatting: boolean;
+  removeFillers: boolean;
+  /** Send the text to the chat's model for a tidy-up. */
+  rewrite: boolean;
+  history: boolean;
+  /** Attach the transcript of a dropped recording. */
+  transcribeDrops: boolean;
 };
 
-export const DEFAULT_VOICE_PREFS: VoicePrefs = { autoStop: 0, autoSend: false, noiseSuppression: true, shortcut: true };
+export const DEFAULT_VOICE_PREFS: VoicePrefs = {
+  autoStop: 0,
+  autoSend: false,
+  noiseSuppression: true,
+  shortcut: true,
+  keys: DEFAULT_DICTATION_SHORTCUT,
+  livePreview: true,
+  projectWords: true,
+  techWords: true,
+  spokenFormatting: true,
+  removeFillers: false,
+  rewrite: false,
+  history: true,
+  transcribeDrops: true,
+};
 export const VOICE_PREFS_KEY = "twanagent.voice";
 export const AUTO_STOP_CHOICES = [0, 2, 3, 5];
 
@@ -87,30 +123,21 @@ export function parseVoicePrefs(raw: string | null | undefined): VoicePrefs {
   } catch {
     // Unreadable prefs fall back to the defaults.
   }
-  const flag = (key: "autoSend" | "noiseSuppression" | "shortcut") =>
-    typeof saved[key] === "boolean" ? (saved[key] as boolean) : DEFAULT_VOICE_PREFS[key];
-  return {
-    autoStop: AUTO_STOP_CHOICES.includes(saved.autoStop as number) ? (saved.autoStop as number) : 0,
-    autoSend: flag("autoSend"),
-    noiseSuppression: flag("noiseSuppression"),
-    shortcut: flag("shortcut"),
-  };
+  const prefs = { ...DEFAULT_VOICE_PREFS };
+  for (const key of Object.keys(prefs) as (keyof VoicePrefs)[]) {
+    if (typeof prefs[key] === "boolean" && typeof saved[key] === "boolean") {
+      (prefs as Record<string, unknown>)[key] = saved[key];
+    }
+  }
+  prefs.autoStop = AUTO_STOP_CHOICES.includes(saved.autoStop as number) ? (saved.autoStop as number) : 0;
+  prefs.keys = parseShortcut(saved.keys);
+  return prefs;
 }
 
 /** "1:05" */
 export function clockLabel(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-export function normalizeSpeechModel(id: string | null | undefined): string {
-  const trimmed = id?.trim() ?? "";
-  return SPEECH_MODELS.some((model) => model.id === trimmed) ? trimmed : DEFAULT_SPEECH_MODEL;
-}
-
-export function speechModel(id: string | null | undefined): SpeechModel {
-  const next = normalizeSpeechModel(id);
-  return SPEECH_MODELS.find((model) => model.id === next) ?? SPEECH_MODELS[0];
 }
 
 /** The download in flight. Idle has no model, so a second row cannot look busy. */
@@ -172,16 +199,32 @@ export function cleanTranscript(text: string): string {
 export function insertTranscript(draft: string, start: number, end: number, text: string): TranscriptInsert {
   const from = clampOffset(draft, Math.min(start, end));
   const to = clampOffset(draft, Math.max(start, end));
-  const cleaned = cleanTranscript(text);
+  const cleaned = keepLines(text);
   if (!cleaned) return { text: draft, cursor: from };
   const before = draft.slice(0, from);
   const prev = before.slice(-1);
   const nextChar = draft.slice(to, to + 1);
-  const lead = prev && !/[\s([{"'“‘/@#`\-–—]/.test(prev) && !isUnspaced(prev) ? " " : "";
-  const trail = /^[\s.,;:!?)\]}”’]/.test(nextChar) || isUnspaced(cleaned.slice(-1)) ? "" : " ";
+  const lead = prev && !cleaned.startsWith("\n") && !/[\s([{"'“‘/@#`\-–—]/.test(prev) && !isUnspaced(prev) ? " " : "";
+  const trail = /^[\s.,;:!?)\]}”’]/.test(nextChar) || cleaned.endsWith("\n") || isUnspaced(cleaned.slice(-1)) ? "" : " ";
   const chunk = `${lead}${cleaned}${trail}`;
   const next = `${before}${chunk}${draft.slice(to)}`;
   return { text: next, cursor: before.length + chunk.length };
+}
+
+/** `cleanTranscript` that keeps the line breaks cleanup or a rewrite put in. */
+function keepLines(text: string): string {
+  if (!text.includes("\n")) return cleanTranscript(text);
+  const lines = text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => {
+      const indent = /^[ \t]*/.exec(line)![0];
+      const body = cleanTranscript(line);
+      return body ? indent + body : "";
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n");
+  return lines.slice(0, TRANSCRIPT_CAP);
 }
 
 function isUnspaced(char: string): boolean {

@@ -44,6 +44,12 @@ const ICONS: Record<string, ReactNode> = {
       </g>
     </>
   ),
+  "settings.browser": (
+    <>
+      <circle cx="12" cy="12" r="8.4" {...stroke} />
+      <path d="M3.6 12h16.8M12 3.6c2.3 2.4 3.5 5.2 3.5 8.4s-1.2 6-3.5 8.4c-2.3-2.4-3.5-5.2-3.5-8.4s1.2-6 3.5-8.4Z" {...stroke} />
+    </>
+  ),
   "settings.providers": (
     <>
       <rect x="6.3" y="6.3" width="11.4" height="11.4" rx="2.4" {...stroke} />

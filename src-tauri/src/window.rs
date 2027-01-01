@@ -161,7 +161,8 @@ pub(crate) fn on_menu_event<R: tauri::Runtime>(
     if event.id() != CLOSE_WINDOW_MENU_ID {
         return;
     }
-    let Some(window) = app.get_webview_window("main") else {
+    // An open browser page makes this more than a webview window.
+    let Some(window) = app.get_window("main") else {
         return;
     };
     let _ = window.close();

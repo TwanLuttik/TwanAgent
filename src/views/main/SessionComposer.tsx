@@ -19,8 +19,9 @@ import { providerProfile, providerReadyFor, providerSetupPrompt } from "../../li
 import { requestProviderSetup } from "../../lib/provider-setup";
 import { imagesForChat, setImagesForChat } from "../../lib/image";
 import { folderName, projectKey, type ChatImage } from "../../lib/core";
-import { insertTranscript } from "../../lib/speech";
-import { speechReady, transcribeClip } from "../../hooks/useSpeech";
+import { isGlobalCaptainHome } from "../../lib/captain-profile";
+import { projectVocabulary, rewriteEffort } from "../../lib/dictation-cleanup";
+import { speechReady } from "../../hooks/useSpeech";
 import { todosFromMessages } from "../../lib/todo";
 import { setNewThreadOpen } from "../../lib/new-thread-open";
 import { chatProviderAccount, pendingChatAccount, subscribePendingChatAccount } from "../../lib/provider-account";
@@ -43,6 +44,7 @@ export const SessionComposer = memo(function SessionComposer({
     activeId,
     addPromptImages,
     pickPromptImages,
+    pickRecording,
     contextWindow,
     conversations,
     draft,
@@ -207,6 +209,20 @@ export const SessionComposer = memo(function SessionComposer({
     setSettingsTab("voice");
     openSettings();
   };
+  const dictationTerms = () => {
+    const project = !workspace || isGlobalCaptainHome(workspace)
+      ? ""
+      : allProjectGroups.find((group) => projectKey(group.path) === projectKey(workspace))?.name || folderName(workspace);
+    const recent = boundId === activeId
+      ? (messages as { role: string; content?: string | null }[])
+          .slice(-30)
+          .filter((item) => (item.role === "user" || item.role === "assistant") && typeof item.content === "string")
+          .map((item) => item.content)
+          .join("\n")
+      : "";
+    return projectVocabulary(project, mentionFiles ?? [], `${recent}\n${boundDraft}`);
+  };
+  const efforts = models.find((item: { id: string }) => item.id === settings.model)?.efforts ?? [];
   return (
     <Composer
       dictationOwner={draftKey}
@@ -216,10 +232,21 @@ export const SessionComposer = memo(function SessionComposer({
         openVoiceSettings();
         return false;
       }}
-      onDictate={async (blob) => {
-        const text = await transcribeClip(blob);
-        return (draft, start, end) => insertTranscript(draft, start, end, text);
+      dictationContext={{
+        terms: dictationTerms,
+        rewrite:
+          providerReady && !remoteWorkspace
+            ? {
+                model: settings.model,
+                effort: rewriteEffort(efforts),
+                account: accountId ?? "",
+                workspace: workspace ?? "",
+                conversation: drafting ? "" : boundId,
+              }
+            : undefined,
+        onNotice: (text) => setFlash({ kind: "err", text }),
       }}
+      onTranscribeFile={() => void pickRecording(boundId)}
       onDictateError={(message) => setFlash({ kind: "err", text: message })}
       draft={boundDraft}
       onDraft={writeDraft}

@@ -4,7 +4,10 @@ import { AnchoredMenu, MenuItem } from "../../components/ContextMenu";
 import { FileIcon } from "../../components/FileIcon";
 import { Symbol } from "../../components/Symbol";
 import { TabIcon } from "../../components/TabIcon";
-import { browserTabLabel, type BrowserState } from "../../lib/browser";
+import { browserTabLabel, newBrowserTab, type BrowserState } from "../../lib/browser";
+import { reloadPage } from "../../lib/browser-pages";
+import { closeAllTabs, closeOtherTabs, updateBrowser, useBrowserPrefs } from "../../lib/browser-store";
+import { openUrl } from "../../lib/tauri";
 import { pullTabLabel, type PullTabsState } from "../../lib/pull-tabs";
 import { editorTabTitle, type EditorState } from "../../lib/editor";
 import { conversationTabLabel } from "../../lib/project-tabs";
@@ -72,9 +75,28 @@ export function CenterTabs({
 }) {
   const browserOn = browser.focused;
   const pullOn = pulls.focused;
-  const chatOn = !browserOn && !pullOn && editor.focus !== "file";
+  // A browser beside the chat leaves the chat's tab selected too.
+  const browserCovers = useBrowserPrefs().layout !== "side" && browserOn;
+  const chatOn = !browserCovers && !pullOn && editor.focus !== "file";
   const byId = new Map(chats.map((chat) => [chat.id, chat]));
   const [picked, setPicked] = useState<string[]>([]);
+  const [pageMenu, setPageMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const menuPage = pageMenu ? browser.tabs.find((tab) => tab.id === pageMenu.id) : undefined;
+  useEffect(() => {
+    if (!pageMenu) return;
+    const close = () => setPageMenu(null);
+    const onKey = (ev: KeyboardEvent) => ev.key === "Escape" && close();
+    document.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [pageMenu]);
+  const pageAction = (run: () => void) => () => {
+    setPageMenu(null);
+    run();
+  };
 
   useEffect(() => {
     function onKey(ev: KeyboardEvent) {
@@ -139,7 +161,7 @@ export function CenterTabs({
                 <FileChromeTab
                   key={tab.path}
                   path={tab.path}
-                  selected={!pullOn && !browserOn && editor.focus === "file" && tab.path === editor.activePath}
+                  selected={!pullOn && !browserCovers && editor.focus === "file" && tab.path === editor.activePath}
                   dirty={Boolean(dirtyFiles[tab.path])}
                   warnClose={Boolean(dirtyFiles[tab.path]) && pendingClosePath === tab.path}
                   onFile={onFile}
@@ -208,12 +230,44 @@ export function CenterTabs({
           tabKey={`browser:${tab.id}`}
           selected={!pullOn && browserOn && tab.id === browser.activeId}
           label={browserTabLabel(tab)}
-          tip={tab.url}
+          tip={tab.url || undefined}
           icon={<TabIcon name="globe" />}
           onClick={() => onBrowser(tab.id)}
           onClose={() => onCloseBrowser(tab.id)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setPageMenu({ id: tab.id, x: event.clientX, y: event.clientY });
+          }}
         />
       ))}
+      {pageMenu && menuPage ? (
+        <AnchoredMenu x={pageMenu.x} y={pageMenu.y} label="Browser tab">
+          {menuPage.url ? (
+            <>
+              <MenuItem onClick={pageAction(() => reloadPage(menuPage.id))}>Reload</MenuItem>
+              <MenuItem
+                onClick={pageAction(() => {
+                  const next = newBrowserTab(browser, menuPage.url, undefined, menuPage.id);
+                  updateBrowser(() => ({ ...next, focused: browser.focused }));
+                  onBrowser(next.activeId ?? menuPage.id);
+                })}
+              >
+                Duplicate
+              </MenuItem>
+              <MenuItem onClick={pageAction(() => void navigator.clipboard.writeText(menuPage.url).catch(() => undefined))}>Copy link</MenuItem>
+              <MenuItem onClick={pageAction(() => void openUrl(menuPage.url).catch(() => undefined))}>Open in default browser</MenuItem>
+            </>
+          ) : null}
+          <MenuItem onClick={pageAction(() => onCloseBrowser(menuPage.id))}>Close</MenuItem>
+          {browser.tabs.length > 1 ? (
+            <>
+              <MenuItem onClick={pageAction(() => closeOtherTabs(menuPage.id))}>Close other pages</MenuItem>
+              <MenuItem onClick={pageAction(closeAllTabs)}>Close all pages</MenuItem>
+            </>
+          ) : null}
+        </AnchoredMenu>
+      ) : null}
       {pulls.tabs.map((tab) => (
         <ChromeTab
           key={tab.id}

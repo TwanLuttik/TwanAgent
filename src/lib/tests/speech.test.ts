@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  DEFAULT_SPEECH_MODEL,
-  SPEECH_MODELS,
+  speechLanguageFor,
+  speechLanguagesFor,
+  suggestedSpeechModel,
+  type SpeechModelInfo,
   TRANSCRIPT_CAP,
   cleanTranscript,
   dictationFilename,
   insertTranscript,
-  normalizeSpeechModel,
   encodeWav,
   audioInputDevices,
   micAudioConstraints,
@@ -18,34 +19,36 @@ import {
   speechDownloadIdle,
   speechDownloadProgress,
   speechDownloadStart,
-  speechModel,
   speechRowDownloading,
   speechSizeLabel,
 } from "../speech.ts";
 
+const row = (id: string, languages: string[], extra: Partial<SpeechModelInfo> = {}): SpeechModelInfo => ({
+  id, label: id, note: "", file: `${id}.gguf`, bytes: 1, english: languages.join() === "en", languages,
+  picks_language: false, translate: false, streams: false, speed: 2, accuracy: 2, recommended: false, status: "missing", ...extra,
+});
+
 describe("speech catalog", () => {
-  it("defaults to tiny english", () => {
-    assert.equal(DEFAULT_SPEECH_MODEL, "tiny.en");
-    assert.equal(normalizeSpeechModel(""), "tiny.en");
-    assert.equal(normalizeSpeechModel(null), "tiny.en");
-    assert.equal(normalizeSpeechModel("nope"), "tiny.en");
+  const rows = [
+    row("en", ["en"], { recommended: true }),
+    row("eu", ["en", "nl"], { recommended: true }),
+    row("any", ["*"], { picks_language: true }),
+    row("asia", ["en", "ja"], { picks_language: true }),
+  ];
+
+  it("suggests a model for the computer's language", () => {
+    assert.equal(suggestedSpeechModel(rows, "en-US")?.id, "en");
+    assert.equal(suggestedSpeechModel(rows, "nl-NL")?.id, "eu");
+    assert.equal(suggestedSpeechModel(rows, "ja")?.id, "any");
+    assert.equal(suggestedSpeechModel([], "en"), null);
   });
 
-  it("keeps a known model id", () => {
-    assert.equal(normalizeSpeechModel(" base.en "), "base.en");
-    assert.equal(speechModel("tiny").file, "ggml-tiny.bin");
-    assert.equal(speechModel("missing").id, "tiny.en");
-  });
-
-  it("lists free downloadable ggml files", () => {
-    assert.deepEqual(
-      SPEECH_MODELS.map((model) => model.id),
-      ["tiny.en", "base.en", "small.en", "tiny", "base", "small"],
-    );
-    for (const model of SPEECH_MODELS) {
-      assert.match(model.file, /^ggml-.*\.bin$/);
-      assert.ok(model.bytes > 1_000_000);
-    }
+  it("offers only languages the model can be told", () => {
+    assert.equal(speechLanguageFor(rows[0]!, "nl"), "en");
+    assert.equal(speechLanguageFor(rows[1]!, "nl"), "auto");
+    assert.equal(speechLanguageFor(rows[2]!, "nl"), "nl");
+    assert.equal(speechLanguageFor(rows[3]!, "nl"), "auto");
+    assert.deepEqual(speechLanguagesFor(rows[3]!).map((l) => l.value), ["auto", "en", "ja"]);
   });
 
   it("rounds sizes to megabytes", () => {
@@ -83,6 +86,11 @@ describe("insert transcript", () => {
     assert.deepEqual(insertTranscript("Keep", 2, 2, "   "), { text: "Keep", cursor: 2 });
     assert.deepEqual(insertTranscript("Keep", 4, 4, "[BLANK_AUDIO]"), { text: "Keep", cursor: 4 });
     assert.deepEqual(insertTranscript("Keep", 1, 1, "(blank audio)"), { text: "Keep", cursor: 1 });
+  });
+
+  it("keeps line breaks", () => {
+    assert.equal(insertTranscript("", 0, 0, "One\n\n- two  three").text, "One\n\n- two three ");
+    assert.equal(insertTranscript("Hi", 2, 2, "\nthere\n").text, "Hi\nthere\n");
   });
 
   it("drops timestamp markers and caps the inserted text", () => {

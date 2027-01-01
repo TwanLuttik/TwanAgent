@@ -320,6 +320,22 @@ fn ensure_compat(conn: &Connection) -> Result<()> {
     migrate_account_usage_samples(conn)?;
     migrate_mcp_catalog(conn)?;
     migrate_provider_accounts(conn)?;
+    migrate_dictations(conn)?;
+    Ok(())
+}
+
+/// Recent dictations, kept for a few days.
+fn migrate_dictations(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS dictations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            raw TEXT NOT NULL,
+            created_ms INTEGER NOT NULL
+        );
+        ",
+    )?;
     Ok(())
 }
 

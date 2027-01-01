@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { isDictationHotkey } from "../lib/hotkeys";
-import { loadMicDevice, MAX_DICTATION_MS, type TranscriptInsert } from "../lib/speech";
+import { isDictationHotkey, releasesShortcut } from "../lib/hotkeys";
+import { insertTranscript, loadMicDevice, MAX_DICTATION_MS, type TranscriptInsert } from "../lib/speech";
+import type { Preview } from "../lib/speech-stream";
 import { startVoiceRecording, type VoiceRecording } from "../lib/voice-recorder";
-import { prepareSpeech, speechState } from "./useSpeech";
+import { prepareSpeech, speechState, startDictation, type DictationContext, type DictationSession } from "./useSpeech";
 
-export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
+export type DictationPhase = "idle" | "starting" | "recording" | "transcribing" | "rewriting";
 export type ApplyTranscript = (draft: string, start: number, end: number) => TranscriptInsert;
 
 /** A press longer than this is push-to-talk. A shorter one toggles. */
@@ -36,10 +37,12 @@ export function useDictation({
   owner,
   mac,
   onDictate,
+  context,
   onCheck,
   onDraft,
   onSend,
   onError,
+  hosted,
 }: {
   box: RefObject<HTMLElement | null>;
   area: RefObject<HTMLTextAreaElement | null>;
@@ -48,19 +51,31 @@ export function useDictation({
   owner: string;
   mac: boolean;
   onDictate?: (blob: Blob, mime: string) => Promise<ApplyTranscript | null>;
+  /** Transcribes while the user talks and cleans up the result. Used instead of `onDictate`. */
+  context?: DictationContext;
   /** False keeps the microphone closed, for example while no model is installed. */
   onCheck?: () => Promise<boolean>;
   onDraft: (text: string) => void;
   onSend: () => void;
   onError?: (message: string) => void;
+  /** An overlay owns the keys and decides when to finish. */
+  hosted?: RefObject<boolean>;
 }) {
   const [phase, setPhaseState] = useState<DictationPhase>("idle");
   const [recording, setRecording] = useState<VoiceRecording | null>(null);
   const [sendNext, setSendNext] = useState<string | null>(null);
-  const now = useRef({ phase: "idle" as DictationPhase, run: 0, rec: null as VoiceRecording | null, send: false, pressedAt: 0 });
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const now = useRef({
+    phase: "idle" as DictationPhase,
+    run: 0,
+    rec: null as VoiceRecording | null,
+    session: null as DictationSession | null,
+    send: false,
+    pressedAt: 0,
+  });
   const origin = useRef({ draft, owner, onDraft, start: 0, end: 0 });
-  const latest = useRef({ draft, owner, onDictate, onCheck, onDraft, onSend, onError });
-  latest.current = { draft, owner, onDictate, onCheck, onDraft, onSend, onError };
+  const latest = useRef({ draft, owner, onDictate, context, onCheck, onDraft, onSend, onError });
+  latest.current = { draft, owner, onDictate, context, onCheck, onDraft, onSend, onError };
 
   const setPhase = (next: DictationPhase) => {
     now.current.phase = next;
@@ -72,8 +87,11 @@ export function useDictation({
     s.run++;
     s.rec?.cancel();
     s.rec = null;
+    s.session?.cancel();
+    s.session = null;
     s.pressedAt = 0;
     setRecording(null);
+    setPreview(null);
     setPhase("idle");
   };
 
@@ -81,8 +99,9 @@ export function useDictation({
     const s = now.current;
     const rec = s.rec;
     const dictate = latest.current.onDictate;
+    const session = s.session;
     if (s.phase === "starting") return cancel();
-    if (s.phase !== "recording" || !rec || !dictate) return;
+    if (s.phase !== "recording" || !rec || (!dictate && !session)) return;
     const clip = rec.stop();
     s.rec = null;
     s.pressedAt = 0;
@@ -96,12 +115,21 @@ export function useDictation({
       latest.current.onError?.("No sound came through. Check that the right microphone is selected.");
       return cancel();
     }
-    s.send = send || speechState().prefs.autoSend;
+    s.send = !hosted?.current && (send || speechState().prefs.autoSend);
     const run = ++s.run;
     setPhase("transcribing");
-    dictate(clip.wav, "audio/wav")
+    const work: Promise<ApplyTranscript | null> = session
+      ? session
+          .finish(clip.wav, () => {
+            if (s.run === run) setPhase("rewriting");
+          })
+          .then((text) => (value, start, end) => insertTranscript(value, start, end, text))
+      : dictate!(clip.wav, "audio/wav");
+    work
       .then((apply) => {
         if (s.run !== run) return;
+        s.session = null;
+        setPreview(null);
         setPhase("idle");
         if (!apply) return;
         const from = origin.current;
@@ -114,7 +142,7 @@ export function useDictation({
         const same = current === from.draft;
         const next = apply(current, same ? from.start : current.length, same ? from.end : current.length);
         if (next.text === current) {
-          latest.current.onError?.("Didn't catch that. Try speaking again.");
+          if (!hosted?.current) latest.current.onError?.("Didn't catch that. Try speaking again.");
           return;
         }
         latest.current.onDraft(next.text);
@@ -131,14 +159,14 @@ export function useDictation({
       })
       .catch((err) => {
         if (s.run !== run) return;
-        setPhase("idle");
+        cancel();
         latest.current.onError?.(err instanceof Error ? err.message : String(err));
       });
   };
 
   const start = async () => {
     const s = now.current;
-    if (s.phase !== "idle" || !latest.current.onDictate) return;
+    if (s.phase !== "idle" || (!latest.current.onDictate && !latest.current.context)) return;
     const run = ++s.run;
     const { draft, owner, onDraft, onCheck } = latest.current;
     const el = area.current;
@@ -158,12 +186,21 @@ export function useDictation({
         return;
       }
       if (s.run !== run) return;
-      prepareSpeech();
+      const where = latest.current.context;
+      // Opening the stream also loads the model.
+      const session = where
+        ? startDictation(where, (next) => {
+            if (s.session === session) setPreview(next);
+          })
+        : null;
+      s.session = session;
+      if (!session) prepareSpeech();
       const { prefs } = speechState();
       const rec = await startVoiceRecording({
+        onAudio: session?.stream.push,
         deviceId: loadMicDevice(),
         clean: prefs.noiseSuppression,
-        autoStopMs: prefs.autoStop * 1000,
+        autoStopMs: hosted?.current ? 0 : prefs.autoStop * 1000,
         maxMs: MAX_DICTATION_MS,
         onEnd: () => api.current.finish(),
       });
@@ -195,13 +232,26 @@ export function useDictation({
     if (held >= HOLD_MS && s.phase === "recording") finish();
   };
 
-  const api = useRef({ start, finish, cancel, toggle, press, release });
-  api.current = { start, finish, cancel, toggle, press, release };
+  /** Puts earlier dictation back into the draft. */
+  const insert = (text: string) => {
+    const current = area.current?.value ?? latest.current.draft;
+    const next = insertTranscript(current, current.length, current.length, text);
+    latest.current.onDraft(next.text);
+    requestAnimationFrame(() => {
+      area.current?.focus();
+      area.current?.setSelectionRange(next.cursor, next.cursor);
+    });
+  };
+
+  const api = useRef({ start, finish, cancel, toggle, press, release, insert });
+  api.current = { start, finish, cancel, toggle, press, release, insert };
 
   useEffect(() => () => {
     now.current.run++;
     now.current.rec?.cancel();
     now.current.rec = null;
+    now.current.session?.cancel();
+    now.current.session = null;
     now.current.phase = "idle";
   }, []);
 
@@ -223,19 +273,20 @@ export function useDictation({
     latest.current.onSend();
   }, [sendNext, draft]);
 
-  const enabled = Boolean(onDictate);
+  const enabled = Boolean(onDictate || context);
   useEffect(() => {
     if (!enabled) return;
     const claim: Claim = { el: () => box.current, busy: () => now.current.phase !== "idle" };
     claims.add(claim);
     const down = (ev: KeyboardEvent) => {
-      if (!isDictationHotkey(ev, mac) || !speechState().prefs.shortcut || claimFor() !== claim) return;
+      const { shortcut, keys } = speechState().prefs;
+      if (!shortcut || hosted?.current || !isDictationHotkey(ev, mac, keys) || claimFor() !== claim) return;
       ev.preventDefault();
       ev.stopPropagation();
       api.current.press();
     };
     const up = (ev: KeyboardEvent) => {
-      if (now.current.pressedAt && (ev.code === "KeyD" || ev.key.toLowerCase() === "d" || ev.key === "Meta" || ev.key === "Control")) api.current.release();
+      if (now.current.pressedAt && releasesShortcut(ev, speechState().prefs.keys)) api.current.release();
     };
     window.addEventListener("keydown", down, true);
     window.addEventListener("keyup", up, true);
@@ -244,13 +295,13 @@ export function useDictation({
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
     };
-  }, [enabled, mac, box]);
+  }, [enabled, mac, box, hosted]);
 
   const active = phase !== "idle";
   useEffect(() => {
     if (!active) return;
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.isComposing) return;
+      if (ev.isComposing || hosted?.current) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -266,7 +317,7 @@ export function useDictation({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [active, mac, box]);
+  }, [active, hosted, mac, box]);
 
-  return { phase, recording, ...api.current };
+  return { phase, recording, preview, ...api.current };
 }

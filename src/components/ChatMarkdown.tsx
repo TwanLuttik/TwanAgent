@@ -43,23 +43,28 @@ type FileLinkCtx = {
 
 const FileLinkContext = createContext<FileLinkCtx>({ workspace: null });
 const InPreContext = createContext(false);
-const OpenLinkContext = createContext<(href: string) => void>((href) => {
+type OpenLink = (href: string, flip?: boolean) => void;
+
+const OpenLinkContext = createContext<OpenLink>((href) => {
   void api.openUrl(href);
 });
 
+/** ⌘-click opens a link in the other browser. */
+export const flipsLink = (event: { metaKey: boolean; ctrlKey: boolean }) => event.metaKey || event.ctrlKey;
+
 /** Chat links open here. Without a provider they still go to the system browser. */
-export function OpenLinks({ open, children }: { open: (href: string) => void; children: ReactNode }) {
+export function OpenLinks({ open, children }: { open: OpenLink; children: ReactNode }) {
   // A new identity rebuilds every parsed reply, so keep one for the life of the provider.
   const latest = useRef(open);
   useLayoutEffect(() => {
     latest.current = open;
   });
-  const [stable] = useState(() => (href: string) => latest.current(href));
+  const [stable] = useState(() => (href: string, flip?: boolean) => latest.current(href, flip));
   return <OpenLinkContext.Provider value={stable}>{children}</OpenLinkContext.Provider>;
 }
 
 /** Opens a link the way a link in a reply opens. */
-export function useOpenLink(): (href: string) => void {
+export function useOpenLink(): OpenLink {
   return useContext(OpenLinkContext);
 }
 
@@ -83,7 +88,7 @@ export function PlainLinks({ text }: { text: string }) {
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
-              openLink(href);
+              openLink(href, flipsLink(event));
             }}
           >
             {githubLink(href) ? <GithubMark /> : null}
@@ -368,7 +373,7 @@ const COMPONENTS: Components = {
           onClick={(event) => {
             if (!href || !browserLink(href)) return;
             event.preventDefault();
-            openLink(href);
+            openLink(href, flipsLink(event));
           }}
         >
           {github ? <GithubMark /> : null}

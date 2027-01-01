@@ -3,6 +3,9 @@ import { startTransition, useEffect, useLayoutEffect, useRef, useState, useSyncE
 import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
 import { BrowserPane } from "./BrowserPane";
+import { BrowserSplit } from "../../components/browser/BrowserSplit";
+import { activeBrowserTab } from "../../lib/browser";
+import { useBrowserPrefs } from "../../lib/browser-store";
 import { afterInput } from "../../lib/after-input";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { isSameProject } from "../../lib/all-projects";
@@ -107,7 +110,11 @@ export function ChatStage() {
   const [paneResizing, setPaneResizing] = useState(false);
   // Off until the user opens or closes, so a pane that loads open does not slide in.
   const [paneMotion, setPaneMotion] = useState(false);
-  const paneAvailable = Boolean(paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden);
+  const browserTab = activeBrowserTab(browser);
+  const beside = useBrowserPrefs().layout === "side";
+  const browserFull = Boolean(browserTab) && !beside;
+  // The files pane makes room for a browser beside the chat.
+  const paneAvailable = Boolean(paneWorkspace && (activeId || paneChat) && !newChat && !chatHidden) && !(browserTab && beside);
   function slidePane(collapsed: boolean) {
     const reduce =
       typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -147,9 +154,6 @@ export function ChatStage() {
     return () => markPaneSliding(false);
   }, [paneSliding]);
   useEffect(() => () => markPaneResizing(false), []);
-  const browserTab = browser.focused
-    ? (browser.tabs.find((tab) => tab.id === browser.activeId) ?? null)
-    : null;
   // Open, or still sliding shut. The pane column includes the header, so the
   // chat tabs grow into that space as it closes.
   const captainId =
@@ -180,7 +184,7 @@ export function ChatStage() {
   const showTeamPane = useStableCallback(() => setPaneMode("team"));
 
   // Conversations sit straight on the window background. Other screens keep their fill.
-  const chatShown = !chatHidden && !browserTab && !(editor.focus === "file" && editor.activePath && opened);
+  const chatShown = !chatHidden && !browserFull && !(editor.focus === "file" && editor.activePath && opened);
 
   return (
     <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 bg-transparent ${paneShown ? "gap-2" : ""}`}>
@@ -269,12 +273,12 @@ export function ChatStage() {
           ) : null}
           {/* Chat and the file editor stay mounted under a pull request. */}
           <div
-            className="flex min-h-0 min-w-0 flex-1 flex-col"
+            className="flex min-h-0 min-w-0 flex-1"
             style={chatHidden ? { display: "none" } : undefined}
           >
-          {browserTab ? (
-            <BrowserPane tab={browserTab} covered={chatHidden} />
-          ) : editor.focus === "file" && editor.activePath && opened ? (
+          {browserFull ? null : (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {editor.focus === "file" && editor.activePath && opened ? (
             <Editor
               workspace={workspace}
               path={editor.activePath}
@@ -304,9 +308,16 @@ export function ChatStage() {
             <SplitRow ids={splitChatIds} />
           ) : (
             <div className="flex min-h-0 min-w-0 flex-1" data-drop-chat={activeId || undefined}>
-              <ChatColumn paneClosed={paneCollapsed && !paneSliding} />
+              <ChatColumn paneClosed={paneCollapsed && !paneSliding && !browserTab} />
             </div>
           )}
+          </div>
+          )}
+          {browserTab ? (
+            <BrowserSplit beside={beside}>
+              <BrowserPane tab={browserTab} covered={chatHidden} beside={beside} insetEnd={paneAvailable && paneCollapsed} />
+            </BrowserSplit>
+          ) : null}
           </div>
         </div>
         {paneAvailable && paneCollapsed ? (

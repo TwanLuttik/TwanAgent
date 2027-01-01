@@ -621,6 +621,7 @@ pub fn relaunch(installed: &Path) -> Result<()> {
     child
         .spawn()
         .map_err(|err| Error::Other(format!("Could not reopen TwanAgent: {err}")))?;
+    crate::speech::shutdown();
     std::process::exit(0);
 }
 

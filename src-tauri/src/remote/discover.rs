@@ -8,11 +8,28 @@ use tokio::sync::{mpsc, Semaphore};
 use crate::error::Result;
 use crate::process::WindowlessCommand;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LanHost {
     pub host: String,
     pub port: u16,
     pub label: String,
+    /// The local network this address is on, such as `192.168.1.0/24`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subnet: String,
+    /// The system Tailscale reports for the device.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub os: String,
+}
+
+impl LanHost {
+    fn new(host: String, label: String) -> Self {
+        Self {
+            host,
+            port: 22,
+            label,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -72,7 +89,26 @@ pub fn default_key_path() -> Option<String> {
     None
 }
 
-#[cfg(test)]
+/// The network an address is grouped under. A very wide or a point-to-point
+/// prefix says little, so those fall back to the /24.
+fn subnet_of(addr: Ipv4Addr, prefix: u8) -> String {
+    let bits = if (16..=30).contains(&prefix) { prefix } else { 24 };
+    let network = Ipv4Addr::from(u32::from(addr) & (u32::MAX << (32 - bits)));
+    format!("{network}/{bits}")
+}
+
+/// The local network that holds `host`, when one does.
+fn local_subnet(host: &str, networks: &[(Ipv4Addr, u8)]) -> String {
+    let Ok(ip) = host.parse::<Ipv4Addr>() else {
+        return String::new();
+    };
+    networks
+        .iter()
+        .find(|(addr, prefix)| same_subnet(ip, *addr, *prefix))
+        .map(|(addr, prefix)| subnet_of(*addr, *prefix))
+        .unwrap_or_default()
+}
+
 fn same_subnet(target: Ipv4Addr, local: Ipv4Addr, prefix: u8) -> bool {
     let bits = prefix.clamp(0, 32);
     if bits == 0 {
@@ -89,35 +125,56 @@ pub fn ssh_defaults() -> SshDefaults {
     }
 }
 
-/// Probe saved SSH hosts and the LAN gateway first, then the rest of the /24.
+/// Probe the local /24 and, alongside it, Tailscale devices and saved SSH hosts.
 /// Each open port 22 is sent as soon as it answers.
 pub async fn scan_ssh_stream(tx: mpsc::UnboundedSender<LanHost>) -> Result<()> {
+    let networks = local_networks();
     let mut seen = std::collections::HashSet::new();
     let mut lan = Vec::new();
-    for (addr, prefix) in local_networks() {
+    for &(addr, prefix) in &networks {
+        let subnet = subnet_of(addr, prefix);
         for host in hosts_to_scan(addr, prefix, addr) {
             let label = host.to_string();
             if seen.insert(label.clone()) {
-                lan.push((label.clone(), label));
+                let mut row = LanHost::new(label.clone(), label);
+                row.subnet = subnet.clone();
+                lan.push(row);
             }
         }
     }
-    // The local network is the scan. Saved SSH config hosts are a fallback, not the result.
-    // OrbStack VMs sit on 192.168.139.0/24, which is not a Mac interface, so the LAN scan misses them.
-    probe_many(lan, &tx).await;
-    let mut saved = tailscale_hosts();
-    saved.extend(orbstack_hosts());
-    saved.extend(gateway_hosts());
-    saved.extend(known_ssh_hosts());
-    saved.retain(|(host, _)| seen.insert(host.to_ascii_lowercase()));
-    probe_many(saved, &tx).await;
+    let known = async {
+        let mut saved = tokio::task::spawn_blocking(move || known_targets(&networks))
+            .await
+            .unwrap_or_default();
+        saved.retain(|row| seen.insert(row.host.to_ascii_lowercase()));
+        // The first contact with an idle Tailscale device is slower than the LAN.
+        probe_many(saved, Duration::from_millis(2000), &tx).await;
+    };
+    tokio::join!(probe_many(lan, Duration::from_millis(700), &tx), known);
     Ok(())
 }
 
-async fn probe_many(targets: Vec<(String, String)>, tx: &mpsc::UnboundedSender<LanHost>) {
+/// Hosts outside the sweep. Saved SSH config hosts are a fallback, not the result.
+/// OrbStack VMs sit on 192.168.139.0/24, which is not a Mac interface, so the LAN scan misses them.
+fn known_targets(networks: &[(Ipv4Addr, u8)]) -> Vec<LanHost> {
+    let mut out = tailscale_hosts();
+    let mut rest = orbstack_hosts();
+    rest.extend(gateway_hosts());
+    rest.extend(known_ssh_hosts());
+    out.extend(rest.into_iter().map(|(host, label)| {
+        let subnet = local_subnet(&host, networks);
+        LanHost {
+            subnet,
+            ..LanHost::new(host, label)
+        }
+    }));
+    out
+}
+
+async fn probe_many(targets: Vec<LanHost>, wait: Duration, tx: &mpsc::UnboundedSender<LanHost>) {
     let gate = std::sync::Arc::new(Semaphore::new(64));
     let mut tasks = tokio::task::JoinSet::new();
-    for (host, label) in targets {
+    for target in targets {
         if tx.is_closed() {
             break;
         }
@@ -127,35 +184,34 @@ async fn probe_many(targets: Vec<(String, String)>, tx: &mpsc::UnboundedSender<L
             let Ok(_permit) = gate.acquire_owned().await else {
                 return;
             };
-            if let Some(found) = probe_host(&host, &label).await {
-                let _ = tx.send(found);
+            if answers(&target.host, wait).await {
+                let _ = tx.send(target);
             }
         });
     }
     while tasks.join_next().await.is_some() {}
 }
 
-async fn probe_host(host: &str, label: &str) -> Option<LanHost> {
+async fn answers(host: &str, wait: Duration) -> bool {
     // `<machine>@orb` is not an address. `orb list` already reported it running.
     if host.ends_with("@orb") {
-        return Some(LanHost {
-            host: host.to_string(),
-            port: 22,
-            label: label.to_string(),
-        });
+        return true;
     }
-    let addr = resolve_ssh(host)?;
-    match tokio::time::timeout(Duration::from_millis(700), TcpStream::connect(addr)).await {
-        Ok(Ok(stream)) => {
-            drop(stream);
-            Some(LanHost {
-                host: host.to_string(),
-                port: 22,
-                label: label.to_string(),
-            })
+    let addr = match host.parse::<Ipv4Addr>() {
+        Ok(ip) => SocketAddr::from((ip, 22)),
+        Err(_) => {
+            // A slow lookup must not hold up the sweep running beside it.
+            let name = host.to_string();
+            match tokio::task::spawn_blocking(move || resolve_ssh(&name)).await {
+                Ok(Some(addr)) => addr,
+                _ => return false,
+            }
         }
-        _ => None,
-    }
+    };
+    matches!(
+        tokio::time::timeout(wait, TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
 }
 
 fn resolve_ssh(host: &str) -> Option<SocketAddr> {
@@ -260,21 +316,24 @@ pub fn parse_orb_list(text: &str) -> Vec<(String, String)> {
     out
 }
 
-fn tailscale_hosts() -> Vec<(String, String)> {
-    let Ok(out) = std::process::Command::new("tailscale")
-        .hide_console_window()
-        .arg("status")
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    parse_tailscale_status(&String::from_utf8_lossy(&out.stdout))
+/// An app opened from the Dock or Start menu often has no `tailscale` on its PATH.
+const TAILSCALE: &[&str] = if cfg!(windows) {
+    &["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"]
+} else {
+    // Not the binary inside Tailscale.app, which can open the app itself.
+    &["tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"]
+};
+
+fn tailscale_hosts() -> Vec<LanHost> {
+    TAILSCALE
+        .iter()
+        .find_map(|program| super::host_check::output(program, &["status"], 5))
+        .map(|text| parse_tailscale_status(&text))
+        .unwrap_or_default()
 }
 
-pub fn parse_tailscale_status(text: &str) -> Vec<(String, String)> {
+/// `tailscale status` prints `address name owner os state`.
+pub fn parse_tailscale_status(text: &str) -> Vec<LanHost> {
     let mut out = Vec::new();
     for line in text.lines() {
         let mut parts = line.split_whitespace();
@@ -286,7 +345,9 @@ pub fn parse_tailscale_status(text: &str) -> Vec<(String, String)> {
         if line.to_ascii_lowercase().contains("offline") {
             continue;
         }
-        out.push((ip.to_string(), name.to_string()));
+        let mut row = LanHost::new(ip.to_string(), name.to_string());
+        row.os = parts.nth(1).filter(|os| *os != "-").unwrap_or("").to_string();
+        out.push(row);
     }
     out
 }
@@ -444,13 +505,27 @@ second-box              running  ubuntu  resolute  arm64\n",
         let rows = parse_tailscale_status(
             "100.1.1.1   me     user@  macOS -\n100.2.2.2   pve    user@  linux idle\n100.3.3.3   old    user@  linux offline, last seen 1d ago\n",
         );
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| (row.host.as_str(), row.label.as_str(), row.os.as_str()))
+            .collect();
         assert_eq!(
             rows,
-            vec![
-                ("100.1.1.1".into(), "me".into()),
-                ("100.2.2.2".into(), "pve".into())
-            ]
+            vec![("100.1.1.1", "me", "macOS"), ("100.2.2.2", "pve", "linux")]
         );
+    }
+
+    #[test]
+    fn hosts_are_grouped_by_their_subnet() {
+        let networks = [
+            (Ipv4Addr::new(192, 168, 1, 20), 24),
+            (Ipv4Addr::new(172, 16, 5, 3), 23),
+        ];
+        assert_eq!(local_subnet("192.168.1.50", &networks), "192.168.1.0/24");
+        assert_eq!(local_subnet("172.16.5.9", &networks), "172.16.4.0/23");
+        assert_eq!(local_subnet("10.9.0.1", &networks), "");
+        assert_eq!(local_subnet("box.local", &networks), "");
+        assert_eq!(subnet_of(Ipv4Addr::new(10, 1, 2, 5), 8), "10.1.2.0/24");
     }
 
     #[test]

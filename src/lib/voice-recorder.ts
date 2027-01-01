@@ -1,6 +1,6 @@
 import { openMicCapture, pushVoiceTrace } from "./mic-capture.ts";
 import { encodeWav, micAudioConstraints } from "./speech.ts";
-import { downsample, hasSound, joinChunks, loudness, micErrorText, SilenceWatch, SPEECH_RATE } from "./voice-audio.ts";
+import { downsample, hasSound, joinChunks, loudness, micErrorText, PcmStream, SilenceWatch, SPEECH_RATE } from "./voice-audio.ts";
 
 export type VoiceClip = { samples: Float32Array; rate: number; ms: number; sound: boolean; wav: Blob };
 
@@ -23,6 +23,8 @@ export type RecordOptions = {
   maxMs: number;
   /** The recording should end: a pause, the time limit, or an unplugged microphone. */
   onEnd: (why: "pause" | "limit" | "lost") => void;
+  /** Receives 16 kHz audio while recording. Not called when the microphone runs slower than that. */
+  onAudio?: (samples: Float32Array) => void;
 };
 
 async function openStream(deviceId: string, clean: boolean): Promise<MediaStream> {
@@ -58,6 +60,7 @@ export async function startVoiceRecording(options: RecordOptions): Promise<Voice
   const trace = new Float32Array(160);
   const written = { current: 0 };
   const watch = new SilenceWatch(options.autoStopMs ?? 0);
+  const live = options.onAudio && rate >= SPEECH_RATE ? new PcmStream(rate, options.onAudio) : null;
   let length = 0;
   let open = true;
   let ended = false;
@@ -78,6 +81,7 @@ export async function startVoiceRecording(options: RecordOptions): Promise<Voice
         if (!open) return;
         chunks.push(samples);
         length += samples.length;
+        live?.push(samples);
         const ms = (samples.length / rate) * 1000;
         if (watch.push(loudness(samples), ms)) end("pause");
         if ((length / rate) * 1000 >= options.maxMs) end("limit");
@@ -114,6 +118,7 @@ export async function startVoiceRecording(options: RecordOptions): Promise<Voice
     cancel,
     stop: () => {
       cancel();
+      live?.flush();
       const raw = joinChunks(chunks);
       chunks.length = 0;
       const samples = downsample(raw, rate);

@@ -101,6 +101,7 @@ pub async fn stream(
     service_tier: Option<&str>,
 ) -> Result<()> {
     let mut body = twanagent_service::openai::to_responses_body(&messages, model, effort, tools);
+    crate::workspace::chat::drop_empty_tools(&mut body);
     if let Some(tier) =
         twanagent_service::openai::service_tier_for(model, service_tier.unwrap_or(""))
     {

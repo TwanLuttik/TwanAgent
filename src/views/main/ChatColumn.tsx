@@ -27,6 +27,7 @@ import { CaptainHeader } from "../../components/CaptainChannel";
 import { CaptainLive } from "./CaptainConversation";
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
+import { BrowserDock } from "./BrowserPane";
 
 export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const {
@@ -134,6 +135,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         <div className="relative min-h-0 flex-1">
         <StreamBackground blank={centeredWithoutStream && !captain && !subagentParent && !pendingShell && !pendingPlan} />
         <ConversationDocks align="end" insetEnd={paneClosed}>
+          {captain ? null : <StreamBrowserDock blank={centeredWithoutStream} />}
           <McpDock
             servers={mcpServers}
             busyName={mcpBusy}
@@ -298,6 +300,10 @@ function PendingTranscript({ pad, channel }: { pad: number; channel: boolean }) 
 /** The backdrop leaves with the first message, on the same signal that docks the composer. */
 function StreamBackground({ blank }: { blank: boolean }) {
   return <DitherBackground show={useComposerCentered(blank)} />;
+}
+
+function StreamBrowserDock({ blank }: { blank: boolean }) {
+  return <BrowserDock newChat={useComposerCentered(blank)} />;
 }
 
 /** Bottom padding flips with stream emptiness, not with each token. */

@@ -252,7 +252,7 @@ fn orb_listed(list: &str, host: &str) -> bool {
 }
 
 /// Stdout of a command that succeeded in time.
-fn output(program: &str, args: &[&str], secs: u64) -> Option<String> {
+pub(super) fn output(program: &str, args: &[&str], secs: u64) -> Option<String> {
     let mut child = Command::new(program)
         .hide_console_window()
         .args(args)

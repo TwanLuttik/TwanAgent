@@ -1,5 +1,7 @@
 import { type Dispatch, type RefObject, type SetStateAction } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { isRecordingPath, RECORDING_EXTENSIONS, transcriptName } from "../lib/speech-stream";
+import { transcribeFile, transcribesDrop } from "./useFileTranscripts";
 
 /** Chats the user just stopped. Late tool events must not turn the stop button back on. */
 const stoppedChats = new Set<string>();
@@ -1004,8 +1006,49 @@ async function pickPromptImages(chatId = activeId) {
   if (paths.length) await addPromptImagePaths(paths, chatId);
 }
 
-async function addPromptImagePaths(paths: string[], chatId = activeId) {
-  const images = attachmentPathsFromDrop(paths);
+/** Attaches what was said in a recording. A dropped file that cannot be read is attached as it is. */
+async function addTranscript(path: string, chatId: string, dropped: boolean) {
+  const name = fileBaseName(path);
+  try {
+    const text = await transcribeFile(path, chatId);
+    if (text == null) return;
+    if (!text.trim()) throw new Error(`No speech found in ${name}.`);
+    if (imagesForChat(draftImagesRef.current, chatId).length >= MAX_PROMPT_IMAGES) {
+      throw new Error(`You can attach up to ${MAX_PROMPT_IMAGES} files.`);
+    }
+    const bytes = await fileToBase64(new Blob([text], { type: "text/plain" }));
+    const prepared = await api.prepareFile(bytes, transcriptName(path), chatId || undefined);
+    const current = draftForChat(draftsRef.current, chatId);
+    attachPreparedImages([prepared], { start: current.length, end: current.length, value: current }, chatId);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    if (dropped) {
+      setFlash({ kind: "err", text: `${why} Attached ${name} without a transcript.` });
+      await addPromptImagePaths([path], chatId, false);
+    } else {
+      setFlash({ kind: "err", text: why });
+    }
+  }
+}
+
+async function pickRecording(chatId = activeId) {
+  const picked = await open({
+    multiple: false,
+    title: "Transcribe a recording",
+    filters: [{ name: "Audio and video", extensions: RECORDING_EXTENSIONS }],
+  });
+  if (typeof picked === "string" && picked) await addTranscript(picked, chatId, false);
+}
+
+async function addPromptImagePaths(paths: string[], chatId = activeId, transcribe = true) {
+  let images = attachmentPathsFromDrop(paths);
+  if (transcribe && images.some(isRecordingPath)) {
+    const spoken = await Promise.all(images.map(transcribesDrop));
+    images.forEach((path, i) => {
+      if (spoken[i]) void addTranscript(path, chatId, true);
+    });
+    images = images.filter((_, i) => !spoken[i]);
+  }
   if (!images.length) return;
   const held = imagesForChat(draftImagesRef.current, chatId);
   const room = MAX_PROMPT_IMAGES - held.length;
@@ -2262,6 +2305,7 @@ function noteSubagent(parentId: string, workspace: string, event: SubagentEvent,
     pickPermission,
     addPromptImages,
     addPromptImagePaths,
+    pickRecording,
     pickPromptImages,
     beginPendingEdit,
     savePendingEdit,

@@ -49,14 +49,24 @@ import { refuseLeavingOverlay } from "../lib/overlay";
 
 import {
   blurBrowser,
-  closeBrowserTab as closeBrowserTabState,
-  emptyBrowser,
+  newBrowserTab,
   openBrowserUrl,
   pageUrl,
   selectBrowserTab as selectBrowserTabState,
-  setBrowserPage,
-  type BrowserState,
+  showBrowser,
 } from "../lib/browser";
+import { linkTarget } from "../lib/browser-prefs";
+import {
+  browserPrefs,
+  browserTabs,
+  closeTab as closeBrowserTab,
+  leaveBrowser,
+  reopenTab,
+  updateBrowser,
+  useBrowserPrefs,
+  useBrowserTabs,
+} from "../lib/browser-store";
+import { focusInBrowser } from "../hooks/useBrowserPage";
 import {
   blurPullTabs,
   closePullTab as closePullTabState,
@@ -271,7 +281,8 @@ export function MainView() {
   const [editor, setEditor] = useState<EditorState>(() =>
     loadActiveTab() === "code" ? codeTabEditor() : emptyEditor(),
   );
-  const [browser, setBrowser] = useState<BrowserState>(emptyBrowser);
+  const browser = useBrowserTabs();
+  const browserBeside = useBrowserPrefs().layout === "side";
   const [pulls, setPulls] = useState<PullTabsState>(emptyPullTabs);
   const editorRef = useLiveRef(editor);
   const [dirtyFiles, setDirtyFiles] = useState<Record<string, boolean>>({});
@@ -487,6 +498,7 @@ export function MainView() {
     addPromptImages,
     addPromptImagePaths,
     pickPromptImages,
+    pickRecording,
     beginPendingEdit,
     savePendingEdit,
     closePendingEdit,
@@ -1225,7 +1237,7 @@ export function MainView() {
         return next === prev.items ? prev : { ...prev, items: next };
       });
       setTabMenu(null);
-      setBrowser((prev) => blurBrowser(prev));
+      leaveBrowser();
       setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     },
@@ -1255,7 +1267,7 @@ export function MainView() {
         return next === prev.items ? prev : { ...prev, items: next };
       });
       setTabMenu(null);
-      setBrowser((prev) => blurBrowser(prev));
+      leaveBrowser();
       setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     },
@@ -1274,13 +1286,13 @@ export function MainView() {
 
   const revealSplitRef = useRef<(id: string) => boolean>(() => false);
   library.blurBrowserRef.current = () => {
-    setBrowser((prev) => blurBrowser(prev));
+    leaveBrowser();
     setPulls((prev) => blurPullTabs(prev));
   };
   revealSplitRef.current = (id: string) => {
     if (!id) return false;
     if (!splitGroupForChat(openStrip.items, id)) return false;
-    setBrowser((prev) => blurBrowser(prev));
+    leaveBrowser();
     setPulls((prev) => blurPullTabs(prev));
     setEditor((prev) => (prev.focus === "chat" ? prev : { ...prev, focus: "chat" }));
     const next = focusSplitChat(openStrip.items, id);
@@ -1316,7 +1328,7 @@ export function MainView() {
   const openWorkspaceFile = useCallback(
     (path: string, mode: "preview" | "pin" = "pin", view: "edit" | "diff" = "edit") => {
       closeOverlays();
-      setBrowser((prev) => blurBrowser(prev));
+      leaveBrowser();
       setPulls((prev) => blurPullTabs(prev));
       setEditor((prev) => {
         const next = mode === "preview" ? previewEditorTab(prev, path) : pinEditorTab(prev, path);
@@ -1327,7 +1339,7 @@ export function MainView() {
   );
 
   const showChatSurface = useCallback(() => {
-    setBrowser((prev) => blurBrowser(prev));
+    leaveBrowser();
     setPulls((prev) => blurPullTabs(prev));
     setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
   }, []);
@@ -1335,7 +1347,7 @@ export function MainView() {
   const openPullRequest = useCallback(
     (owner: string, repo: string, number: number) => {
       closeOverlays();
-      setBrowser((prev) => blurBrowser(prev));
+      leaveBrowser();
       setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
       setPulls((prev) => openPullTab(prev, owner, repo, number));
     },
@@ -1345,7 +1357,7 @@ export function MainView() {
   const selectPullTab = useCallback(
     (id: string) => {
       closeOverlays();
-      setBrowser((prev) => blurBrowser(prev));
+      leaveBrowser();
       setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
       setPulls((prev) => selectPullTabState(prev, id));
     },
@@ -1360,36 +1372,68 @@ export function MainView() {
     setPulls((prev) => titlePullTab(prev, id, title));
   }, []);
 
+  const revealBrowser = useCallback(() => {
+    closeOverlays();
+    setPulls((prev) => blurPullTabs(prev));
+    if (browserPrefs().layout !== "side") setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
+  }, [closeOverlays]);
+
+  /** `flip` sends the link to the other browser than the one chosen in Settings. */
   const openBrowserLink = useCallback(
-    (link: string) => {
+    (link: string, flip = false) => {
+      const prefs = browserPrefs();
       const github = githubLink(link);
-      if (github?.kind === "pull") {
+      if (github?.kind === "pull" && prefs.pullsInApp && !flip) {
         openPullRequest(github.owner, github.repo, github.number);
         return;
       }
       const raw = github?.url ?? link;
       if (!pageUrl(raw)) return;
-      closeOverlays();
-      setPulls((prev) => blurPullTabs(prev));
-      setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
-      setBrowser((prev) => openBrowserUrl(prev, raw));
+      if (linkTarget(raw, prefs, flip === true) === "system") {
+        void api.openUrl(raw).catch((e) => setFlash({ kind: "err", text: String(e) }));
+        return;
+      }
+      revealBrowser();
+      updateBrowser((prev) => openBrowserUrl(prev, raw));
     },
-    [closeOverlays, openPullRequest],
+    [revealBrowser, openPullRequest, setFlash],
+  );
+
+  /** Opens the browser itself, whatever Settings says about links. */
+  const openInBrowser = useCallback(
+    (url: string) => {
+      if (!pageUrl(url)) return;
+      revealBrowser();
+      updateBrowser((prev) => openBrowserUrl(prev, url));
+    },
+    [revealBrowser],
+  );
+
+  const browserCommand = useCallback(
+    (command: "show" | "hide" | "toggle" | "new" | "reopen") => {
+      if (command === "hide" || (command === "toggle" && browserTabs().focused)) {
+        updateBrowser(blurBrowser);
+        return;
+      }
+      if (refuseLeavingOverlay()) return;
+      if (command === "reopen") {
+        if (reopenTab()) revealBrowser();
+        return;
+      }
+      revealBrowser();
+      const { home } = browserPrefs();
+      updateBrowser((prev) => (command === "new" ? newBrowserTab(prev, home) : showBrowser(prev, home)));
+    },
+    [revealBrowser],
   );
 
   const selectBrowserTab = useCallback(
     (id: string) => {
-      closeOverlays();
-      setPulls((prev) => blurPullTabs(prev));
-      setEditor((prev) => (prev.focus === "chat" ? prev : selectChatTab(prev)));
-      setBrowser((prev) => selectBrowserTabState(prev, id));
+      revealBrowser();
+      updateBrowser((prev) => selectBrowserTabState(prev, id));
     },
-    [closeOverlays],
+    [revealBrowser],
   );
-
-  const closeBrowserTab = useCallback((id: string) => {
-    setBrowser((prev) => closeBrowserTabState(prev, id));
-  }, []);
 
   useCloseActiveTab(
     {
@@ -1409,15 +1453,15 @@ export function MainView() {
         if (!refuseLeavingOverlay()) closeServers();
       }
       else if (target.kind === "pull") closePullTab(target.id);
-      else if (target.kind === "browser") closeBrowserTab(target.id);
+      else if (target.kind === "browser") {
+        if (!browserBeside || focusInBrowser()) closeBrowserTab(target.id);
+        else if (editor.focus === "file" && editor.activePath) closeFileTab(editor.activePath);
+        else if (activeId) closeChatTab(activeId);
+      }
       else if (target.kind === "file") closeFileTab(target.path);
       else closeChatTab(target.id);
     },
   );
-
-  const noteBrowserPage = useCallback((id: string, patch: { url?: string; title?: string }) => {
-    setBrowser((prev) => setBrowserPage(prev, id, patch));
-  }, []);
 
   const toggleMcpServer = useCallback(
     async (server: DetectedMcpServer, enabled: boolean) => {
@@ -1517,7 +1561,7 @@ export function MainView() {
   const editSkill = useCallback(
     (skill: DetectedSkill) => {
       closeOverlays();
-      setBrowser((prev) => blurBrowser(prev));
+      leaveBrowser();
       setPulls((prev) => blurPullTabs(prev));
       const path = skill.source.startsWith("~/") ? skillEditorPath(skill.source) : skill.source;
       setEditor((prev) => pinEditorTab(prev, path));
@@ -1531,7 +1575,7 @@ export function MainView() {
     !showUsage &&
     !showDocs &&
     !showServers &&
-    !browser.focused &&
+    (!browser.focused || browserBeside) &&
     (showLanding || editor.focus !== "file");
   const addImagePathsRef = useRef(addPromptImagePaths);
   addImagePathsRef.current = addPromptImagePaths;
@@ -1717,6 +1761,7 @@ export function MainView() {
     activeId,
     addPromptImages,
     pickPromptImages,
+    pickRecording,
     allProjectGroups,
     answerPlan,
     answerShell,
@@ -1770,10 +1815,11 @@ export function MainView() {
     closePullTab,
     notePullTitle,
     openBrowserLink,
+    openInBrowser,
+    browserCommand,
     selectBrowserTab,
     closeBrowserTab,
     blurBrowser: showChatSurface,
-    noteBrowserPage,
     editSkill,
     effort,
     expandedAgents,

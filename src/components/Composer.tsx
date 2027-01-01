@@ -25,7 +25,9 @@ import { openaiSpeedChoice, openaiSpeedLabel, openaiSpeedsFor } from "../lib/ope
 import { loadOpenAiSpeed, saveOpenAiSpeed } from "../lib/prefs";
 import { shouldRemeasureComposer, textareaFitHeight } from "../lib/composer-size";
 import { PERMISSION_MODES, permissionLabel, parsePermissionMode } from "../lib/permission";
+import { useAnnotation } from "../hooks/useAnnotation";
 import { useDictation } from "../hooks/useDictation";
+import type { DictationContext } from "../hooks/useSpeech";
 import { isMacOS } from "./WindowButtons";
 import { todosAreOpen, type AgentTodo } from "../lib/todo";
 import type { Model } from "../lib/tauri";
@@ -36,7 +38,8 @@ import { Symbol } from "./Symbol";
 import { composerIconClass, composerShellClass } from "./ui/styles";
 import { TodoSteps } from "./TodoSteps";
 import { ChipSelect, PlanToggle } from "./composer/ComposerChips";
-import { ComposerDictation, MicButton } from "./composer/DictationBar";
+import { AnnotateOverlay } from "./composer/AnnotateOverlay";
+import { ComposerDictation, DictationPreview, FileTranscripts, MicButton, type MicAction } from "./composer/DictationBar";
 import { MentionField, MentionMenu, type MentionMenuRow } from "./composer/MentionField";
 import { ModelSelect, orderModels } from "./composer/ModelSelect";
 import { ProjectSelect, type CreatedProject } from "./composer/ProjectSelect";
@@ -105,6 +108,8 @@ export function Composer({
   onPastes,
   todos = [],
   onDictate,
+  dictationContext,
+  onTranscribeFile,
   onDictateError,
   onDictateCheck,
   onVoiceSettings,
@@ -186,6 +191,10 @@ export function Composer({
   onPastes?: (pastes: PasteBlock[]) => void;
   todos?: AgentTodo[];
   onDictate?: (blob: Blob, mime: string) => Promise<((draft: string, start: number, end: number) => { text: string; cursor: number }) | null>;
+  /** Live dictation with cleanup. Replaces `onDictate`. */
+  dictationContext?: DictationContext;
+  /** Pick a recording and attach its transcript. */
+  onTranscribeFile?: () => void;
   onDictateError?: (message: string) => void;
   /** Asked before the microphone opens. False stops there. */
   onDictateCheck?: () => Promise<boolean>;
@@ -242,6 +251,7 @@ export function Composer({
   const canSend = canSendPrompt(expandPasteTokens(draft, pastes), images) && ready;
   const showUsage = Boolean(usage && usageWindow);
 
+  const annotating = useRef(false);
   const dictation = useDictation({
     box,
     area,
@@ -249,11 +259,39 @@ export function Composer({
     owner: dictationOwner,
     mac: isMacOS(),
     onDictate,
+    context: dictationContext,
     onCheck: onDictateCheck,
     onDraft,
     onSend: () => submit(),
     onError: onDictateError,
+    hosted: annotating,
   });
+  const annotation = useAnnotation({
+    dictation,
+    hosted: annotating,
+    owner: dictationOwner,
+    mac: isMacOS(),
+    onCheck: onDictateCheck,
+    onAttach: (file) => onAddImages?.([file]),
+    onError: onDictateError,
+  });
+  const shot = "src" in annotation.state ? annotation.state : null;
+  const canDictate = Boolean(onDictate || dictationContext);
+  const micActions: MicAction[] = [];
+  if (dictationContext && onAddImages) {
+    micActions.push({ key: "annotate", label: isMacOS() ? "Annotate a screenshot" : "Annotate an image", icon: "pencil", run: () => void annotation.open() });
+  }
+  if (onTranscribeFile) {
+    micActions.push({
+      key: "file",
+      label: "Transcribe a recording",
+      icon: "speaker",
+      run: () =>
+        void (onDictateCheck?.() ?? Promise.resolve(true)).then((ok) => {
+          if (ok) onTranscribeFile();
+        }),
+    });
+  }
 
   function takeImageFiles(list: File[]) {
     if (!list.length) return;
@@ -451,7 +489,7 @@ export function Composer({
   }
 
   const empty = inline && !canSend && !draft.trim();
-  const micLeads = empty && ready && !busy && Boolean(onDictate);
+  const micLeads = empty && ready && !busy && canDictate;
   const idleStop = empty && busy && Boolean(onStop);
   // Keep the chips in view while they explain something, such as a missing sign-in.
   const pinnedChips = chipsOpen || !ready || (Boolean(onPlanMode) && (planMode ?? "off") !== "off");
@@ -539,6 +577,15 @@ export function Composer({
   return (
     <form ref={box} onSubmit={submit} className="relative w-full">
       <CommandDock chatId={commandChatId ?? ""} />
+      {shot ? (
+        <AnnotateOverlay
+          src={shot.src}
+          dictation={dictation}
+          finishing={shot.phase === "finishing"}
+          onDone={annotation.done}
+          onCancel={annotation.cancel}
+        />
+      ) : null}
       <div className="relative">
       <div
         className={`relative box-border outline-none border-0 ${composerShellClass}`}
@@ -590,6 +637,8 @@ export function Composer({
             />
           </div>
         ) : null}
+        {dictationContext ? <FileTranscripts owner={dictationOwner} className={compact ? "px-4 pt-3" : "px-5 pt-4"} /> : null}
+        {shot ? null : <DictationPreview preview={dictation.preview} className={compact ? "px-4 pt-3" : "px-5 pt-4"} />}
         {dragOver ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[inherit] bg-panel/85 text-[13px] text-ink backdrop-blur-sm">
             Drop files
@@ -615,7 +664,7 @@ export function Composer({
           inline={inline}
           area={area}
           mirror={mirror}
-          placeholder={dictation.recording ? "Listening…" : placeholder}
+          placeholder={dictation.preview ? "" : dictation.recording ? "Listening…" : placeholder}
           autoFocus={autoFocus}
           onDraft={onDraft}
           onCursor={(next) => setCursor(next)}
@@ -668,7 +717,9 @@ export function Composer({
                 : projects?.find((row) => projectKey(row.path) === projectKey(workspace))?.name || folderName(workspace)}
             </span>
           ) : null}
-          {onDictate ? <MicButton dictation={dictation} leads={micLeads} compact={Boolean(inline)} onSettings={onVoiceSettings} /> : null}
+          {canDictate ? (
+            <MicButton dictation={dictation} leads={micLeads} compact={Boolean(inline)} actions={micActions} recent={Boolean(dictationContext)} onSettings={onVoiceSettings} />
+          ) : null}
           {showProject ? (
             <ProjectSelect
               workspace={workspace}

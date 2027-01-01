@@ -68,9 +68,20 @@ export function versionText(raw: string): string {
 
 export type MachineKind = { icon: string; place: string };
 
+function ipv4(host: string): number[] | null {
+  const parts = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)?.slice(1).map(Number);
+  return parts?.every((part) => part <= 255) ? parts : null;
+}
+
+/** Tailscale hands out addresses in 100.64.0.0/10. */
+function tailscaleAddress(host: string): boolean {
+  const ip = ipv4(host);
+  return ip ? ip[0] === 100 && ip[1] >= 64 && ip[1] <= 127 : /^fd7a:115c:a1e0:/i.test(host);
+}
+
 export function machineKind(host: string, label = ""): MachineKind {
   if (host.endsWith("@orb") || label.includes("OrbStack")) return { icon: "desktopcomputer", place: "OrbStack" };
-  if (label.includes("Tailscale") || host.startsWith("100.") || host.endsWith(".ts.net")) return { icon: "globe", place: "Tailscale" };
+  if (label.includes("Tailscale") || tailscaleAddress(host) || host.endsWith(".ts.net")) return { icon: "globe", place: "Tailscale" };
   if (label === "Gateway") return { icon: "cable.connector", place: "Gateway" };
   if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(host) || host.endsWith(".local") || host === "localhost") {
     return { icon: "server.rack", place: "Local network" };
@@ -84,6 +95,9 @@ export type FoundMachine = {
   title: string;
   named: boolean;
   kind: MachineKind;
+  /** The network a local address is on, such as `192.168.1.0/24`. Empty for other machines. */
+  subnet: string;
+  os: string;
   /** A saved server at this address, or one whose host key answered here. */
   saved: AgentServer | null;
   /** `saved` is stored under another address. */
@@ -104,12 +118,19 @@ export function foundMachines(
     const hit = here ? null : recognized.find((item) => item.host === row.host && item.port === port);
     const twin = hit ? (saved.find((item) => item.id === hit.server_id) ?? null) : null;
     const named = row.label !== row.host;
+    const ip = ipv4(row.host);
+    let kind = machineKind(row.host, row.label);
+    if (row.os) kind = { icon: "globe", place: "Tailscale" };
+    else if (row.subnet && kind.place === "Remote") kind = { icon: "server.rack", place: "Local network" };
+    const local = kind.place === "Local network" || kind.place === "Gateway";
     return {
       host: row.host,
       port,
       title: named ? row.label.replace(/ · OrbStack$/, "") : row.host,
       named,
-      kind: machineKind(row.host, row.label),
+      kind,
+      subnet: local && ip ? row.subnet || `${ip[0]}.${ip[1]}.${ip[2]}.0/24` : "",
+      os: row.os ?? "",
       saved: here ?? twin,
       moved: Boolean(twin),
     };
@@ -132,6 +153,50 @@ export function foundMachines(
         [row.host, row.title, row.saved?.name ?? "", row.kind.place].some((text) => text.toLowerCase().includes(needle)),
     )
     .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, undefined, { numeric: true }));
+}
+
+export type MachineGroup = {
+  id: string;
+  title: string;
+  /** Shown beside the title in a fixed-width face. */
+  range: string;
+  icon: string;
+  rows: FoundMachine[];
+};
+
+const GROUP_ORDER = ["match", "tailscale", "subnet", "local", "orbstack", "remote"];
+
+function groupOf(row: FoundMachine, moving: AgentServer | null): Omit<MachineGroup, "rows"> {
+  if (moving && row.moved && row.saved?.id === moving.id) return { id: "match", title: "Likely match", range: "", icon: "checkmark.circle.fill" };
+  if (row.subnet) return { id: `subnet:${row.subnet}`, title: "Local network", range: row.subnet, icon: "server.rack" };
+  switch (row.kind.place) {
+    case "Tailscale":
+      return { id: "tailscale", title: "Tailscale", range: "", icon: row.kind.icon };
+    case "OrbStack":
+      return { id: "orbstack", title: "OrbStack", range: "", icon: row.kind.icon };
+    case "Remote":
+      return { id: "remote", title: "Remote", range: "", icon: row.kind.icon };
+    default:
+      return { id: "local", title: "Local network", range: "", icon: "server.rack" };
+  }
+}
+
+/** Splits the picker into Tailscale, one group per subnet, and the rest. Rows keep their order. */
+export function groupMachines(rows: FoundMachine[], moving: AgentServer | null = null): MachineGroup[] {
+  const groups = new Map<string, MachineGroup>();
+  for (const row of rows) {
+    const group = groupOf(row, moving);
+    const held = groups.get(group.id);
+    if (held) held.rows.push(row);
+    else groups.set(group.id, { ...group, rows: [row] });
+  }
+  const rank = (group: MachineGroup) => GROUP_ORDER.indexOf(group.id.split(":")[0]);
+  const sorted = [...groups.values()].sort(
+    (a, b) => rank(a) - rank(b) || a.range.localeCompare(b.range, undefined, { numeric: true }),
+  );
+  const other = groups.get("local");
+  if (other && sorted.some((group) => group.range)) other.title = "Other local machines";
+  return sorted;
 }
 
 export function evidenceText(evidence: ServerEvidence | null): string {

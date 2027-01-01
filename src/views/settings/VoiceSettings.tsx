@@ -17,6 +17,7 @@ import {
   removeSpeech,
   saveSpeechOption,
   saveVoicePrefs,
+  tidyDictation,
   transcribeClip,
   useSpeech,
   type SpeechState,
@@ -31,10 +32,11 @@ import {
   loadMicDevice,
   saveMicDevice,
   SPEECH_LANGUAGES,
-  SPEECH_MODELS,
+  speechLanguageFor,
   speechLanguageLabel,
+  speechLanguagesFor,
   speechSizeLabel,
-  speechTraits,
+  suggestedSpeechModel,
   type MicDevice,
   type SpeechModel,
 } from "../../lib/speech";
@@ -42,8 +44,9 @@ import * as api from "../../lib/tauri";
 import { micQuality, type MicQuality } from "../../lib/voice-audio";
 import { startVoiceRecording, type VoiceClip, type VoiceRecording } from "../../lib/voice-recorder";
 import { useApp } from "../../state/app-state";
-import { Block, Choice, detailClass, flatAreaClass, Group, labelClass, Page, Row, Toggle } from "./SettingsChrome";
+import { Choice, detailClass, Group, Page, Row, Toggle } from "./SettingsChrome";
 import { CopyAction, hoverActions, RowAction, Tag, thisComputer } from "./SettingsList";
+import { CleanupSettings, HistorySettings, PrefToggle, RecordingSettings, SavedText, ShortcutPicker } from "./VoiceExtras";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -56,9 +59,10 @@ export function VoicePane() {
   const speech = useSpeech();
   const fail = useFail();
   const active = activeSpeechModel(speech.modelId, speech.rows);
-  const multi = active ? !active.english : false;
+  const picks = Boolean(active?.picks_language);
+  const language = active ? speechLanguageFor(active, speech.language) : "en";
   const { prefs } = speech;
-  const keys = dictationHotkeyLabel(isMacOS());
+  const keys = dictationHotkeyLabel(isMacOS(), prefs.keys);
 
   useEffect(() => {
     void loadSpeech().then(refreshSpeech);
@@ -74,20 +78,26 @@ export function VoicePane() {
       <Group title="Recognition">
         <Row
           title="Spoken language"
-          text={multi ? "Choosing one is faster and more reliable than detecting it." : "Use a multilingual model to dictate in other languages."}
+          text={
+            picks
+              ? "Choosing one is faster and more reliable than detecting it."
+              : active && !active.english
+                ? `${active.label} hears which language you speak.`
+                : "Use a multilingual model to dictate in other languages."
+          }
         >
           <div className="w-52">
             <OptionSelect
               flat
               label="Spoken language"
-              disabled={!multi}
-              value={multi ? speech.language : "en"}
-              options={SPEECH_LANGUAGES}
+              disabled={!picks}
+              value={language}
+              options={active && picks ? speechLanguagesFor(active) : SPEECH_LANGUAGES}
               onValueChange={(language) => void saveSpeechOption({ language }).catch(fail)}
             />
           </div>
         </Row>
-        {multi && speech.language !== "en" ? (
+        {active?.translate && language !== "en" ? (
           <Toggle
             title="Translate to English"
             text="Write down what you say in English."
@@ -95,10 +105,26 @@ export function VoicePane() {
             onChange={(translate) => void saveSpeechOption({ translate }).catch(fail)}
           />
         ) : null}
-        <Vocabulary saved={speech.vocabulary} />
+        <SavedText
+          option="vocabulary"
+          saved={speech.vocabulary}
+          title="Custom vocabulary"
+          text={`Names and technical terms to recognize, separated by commas.${active?.streams ? " With terms here, live text arrives after each pause." : ""}`}
+          placeholder="TwanAgent, Tauri, Kubernetes, kubectl"
+          maxLength={600}
+        />
+        <PrefToggle prefs={prefs} flag="projectWords" title="Learn names from the project" text="Recognizes the project name, file names, and code names, so “use dictation” becomes “useDictation”." />
       </Group>
 
+      <CleanupSettings speech={speech} />
+
       <Group title="Dictation">
+        <PrefToggle
+          prefs={prefs}
+          flag="livePreview"
+          title="Show text while talking"
+          text={active?.streams ? "Your words appear as you speak." : "Your words appear after each pause."}
+        />
         <Choice
           title="Stop when you pause"
           text="Finish recording after this much silence."
@@ -118,13 +144,17 @@ export function VoicePane() {
           checked={prefs.shortcut}
           onChange={(shortcut) => saveVoicePrefs({ shortcut })}
         />
+        {prefs.shortcut ? <ShortcutPicker prefs={prefs} /> : null}
         <div className="flex flex-wrap gap-x-5 gap-y-1.5 px-3.5 pt-2 text-[12px] text-muted">
           <Hint keys="↵">Finish</Hint>
           <Hint keys={isMacOS() ? "⌘↵" : "Ctrl+↵"}>Finish and send</Hint>
           <Hint keys="Esc">Cancel</Hint>
-          <span>Hold the mic to talk, right-click it to switch microphones.</span>
+          <span>Hold the mic to talk. Right-click it to switch microphones or annotate {isMacOS() ? "a screenshot" : "an image"}.</span>
         </div>
       </Group>
+
+      <RecordingSettings speech={speech} ready={Boolean(active)} />
+      <HistorySettings prefs={prefs} />
     </Page>
   );
 }
@@ -151,17 +181,17 @@ function useDownload() {
     }, fail);
 }
 
-/** The model to suggest to someone without one. */
-function suggestedModel(): SpeechModel {
-  const english = (navigator.language || "en").toLowerCase().startsWith("en");
-  return SPEECH_MODELS.find((model) => model.english === english && speechTraits(model.id).recommended) ?? SPEECH_MODELS[0]!;
+function summary(model: SpeechModel, speech: SpeechState): string {
+  if (model.english) return model.label;
+  const code = speechLanguageFor(model, speech.language);
+  const language = code !== "auto" ? speechLanguageLabel(code) : model.languages.includes("*") ? "Any language" : `${model.languages.length} languages`;
+  return `${model.label} · ${language}${model.translate && speech.translate && code !== "en" ? " → English" : ""}`;
 }
 
 function Status({ speech, active, keys }: { speech: SpeechState; active: SpeechModel | null; keys: string }) {
   const download = useDownload();
-  const busy = speech.download.phase === "downloading" ? SPEECH_MODELS.find((m) => speech.download.phase === "downloading" && m.id === speech.download.id) : undefined;
-  const pick = suggestedModel();
-  const language = !active || active.english ? "English" : speech.language === "auto" ? "Any language" : speechLanguageLabel(speech.language);
+  const busy = speech.download.phase === "downloading" ? speech.rows.find((m) => speech.download.phase === "downloading" && m.id === speech.download.id) : undefined;
+  const pick = suggestedSpeechModel(speech.rows, navigator.language);
   return (
     <div className={cn("flex flex-wrap items-center gap-3.5 rounded-[12px] p-3.5", active ? "bg-ink/[0.03]" : "bg-accent/[0.08] ring-1 ring-accent/30 ring-inset")}>
       <span className={cn("relative flex size-10 shrink-0 items-center justify-center rounded-full", active ? "bg-ok/12 text-ok" : "bg-accent/15 text-accent")}>
@@ -175,10 +205,12 @@ function Status({ speech, active, keys }: { speech: SpeechState; active: SpeechM
           {!speech.loaded
             ? " "
             : active
-              ? `${active.label}${active.english ? "" : ` · ${language}`}${!active.english && speech.translate && speech.language !== "en" ? " → English" : ""}`
+              ? summary(active, speech)
               : busy
                 ? "You can close Settings. The download keeps going."
-                : `Download a voice model once. ${pick.label} (${speechSizeLabel(pick.bytes)}) is a good start.`}
+                : pick
+                  ? `Download a voice model once. ${pick.label} (${speechSizeLabel(pick.bytes)}) is a good start.`
+                  : "Voice models are not available here."}
         </div>
       </div>
       {active ? (
@@ -187,7 +219,7 @@ function Status({ speech, active, keys }: { speech: SpeechState; active: SpeechM
             <Kbd>{keys}</Kbd> to dictate
           </span>
         ) : null
-      ) : speech.loaded && !busy ? (
+      ) : speech.loaded && !busy && pick ? (
         <Button variant="primary" onClick={() => download(pick)}>
           <Symbol name="arrow.down.to.line" className="size-3.5" />
           Download
@@ -202,15 +234,15 @@ type Family = "english" | "multi";
 function Models({ speech, active }: { speech: SpeechState; active: SpeechModel | null }) {
   const [family, setFamily] = useState<Family | null>(null);
   const loading = speech.download.phase === "downloading" ? speech.download.id : "";
-  const lead = active ?? SPEECH_MODELS.find((m) => m.id === loading) ?? suggestedModel();
-  const shown: Family = family ?? (lead.english ? "english" : "multi");
+  const lead = active ?? speech.rows.find((m) => m.id === loading) ?? suggestedSpeechModel(speech.rows, navigator.language);
+  const shown: Family = family ?? (!lead || lead.english ? "english" : "multi");
   const used = speech.rows.reduce((sum, row) => sum + (row.stored ?? (row.status === "ready" ? row.bytes : 0)), 0);
-  const installed = (english: boolean) => SPEECH_MODELS.filter((m) => m.english === english && speech.rows.some((r) => r.id === m.id && r.status === "ready")).length;
+  const installed = (english: boolean) => speech.rows.filter((m) => m.english === english && m.status === "ready").length;
   const badge = (n: number) => (n ? <span className="ml-1 text-muted tabular-nums">{n}</span> : undefined);
   return (
     <Group
       title="Voice models"
-      text={used ? `${speechSizeLabel(used)} on ${thisComputer()}` : "Larger models understand more and take longer."}
+      text={used ? `${speechSizeLabel(used)} on ${thisComputer()}` : "Pick the model that fits your language and computer."}
       action={
         <Segmented
           look="flat"
@@ -225,7 +257,7 @@ function Models({ speech, active }: { speech: SpeechState; active: SpeechModel |
       }
     >
       <div className="grid gap-1.5 px-3.5 pt-1" role="radiogroup" aria-label="Voice model">
-        {SPEECH_MODELS.filter((m) => m.english === (shown === "english")).map((model) => (
+        {speech.rows.filter((m) => m.english === (shown === "english")).map((model) => (
           <ModelRow key={model.id} model={model} speech={speech} on={active?.id === model.id} />
         ))}
       </div>
@@ -259,13 +291,11 @@ function ModelRow({ model, speech, on }: { model: SpeechModel; speech: SpeechSta
   const [confirm, setConfirm] = useState(false);
   const [removing, setRemoving] = useState(false);
   useInnerEscape(ref, confirm, () => setConfirm(false));
-  const traits = speechTraits(model.id);
-  const row = speech.rows.find((r) => r.id === model.id);
-  const status = row?.status ?? "missing";
+  const { status } = model;
   const ready = status === "ready";
   const job = speech.download.phase === "downloading" && speech.download.id === model.id ? speech.download : null;
   const blocked = speech.download.phase === "downloading" && !job;
-  const got = job ? job.received : status === "partial" ? (row?.stored ?? 0) : 0;
+  const got = job ? job.received : status === "partial" ? (model.stored ?? 0) : 0;
   const share = Math.min(100, (got / model.bytes) * 100);
   const choose = () => {
     if (ready && !on) void pickSpeechModel(model.id).catch(fail);
@@ -304,15 +334,16 @@ function ModelRow({ model, speech, on }: { model: SpeechModel; speech: SpeechSta
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-2">
-              <span className="text-[13px] font-medium text-ink">{traits.tier}</span>
-              <span className="text-[11px] text-muted tabular-nums">{speechSizeLabel(model.bytes)}</span>
-              {on ? <Tag tone="accent">In use</Tag> : traits.recommended ? <Tag>Recommended</Tag> : null}
+              <span className="truncate text-[13px] font-medium text-ink">{model.label}</span>
+              <span className="shrink-0 text-[11px] text-muted tabular-nums">{speechSizeLabel(model.bytes)}</span>
+              {on ? <Tag tone="accent">In use</Tag> : model.recommended ? <Tag>Recommended</Tag> : null}
+              {model.streams ? <Tag title="Shows your words while you talk">Live</Tag> : null}
             </span>
-            <span className={cn("block truncate", detailClass)}>{traits.note}</span>
+            <span className={cn("block truncate", detailClass)} title={model.note}>{model.note}</span>
           </span>
           <span className="hidden shrink-0 gap-0.5 @md:grid">
-            <Meter label="Speed" value={traits.speed} on={on} />
-            <Meter label="Accuracy" value={traits.accuracy} on={on} />
+            <Meter label="Speed" value={model.speed} on={on} />
+            <Meter label="Accuracy" value={model.accuracy} on={on} />
           </span>
         </button>
         <div className="flex w-[132px] shrink-0 items-center justify-end gap-1">
@@ -366,45 +397,6 @@ function ModelRow({ model, speech, on }: { model: SpeechModel; speech: SpeechSta
         </div>
       ) : null}
     </div>
-  );
-}
-
-function Vocabulary({ saved }: { saved: string }) {
-  const fail = useFail();
-  const [draft, setDraft] = useState(saved);
-  const pending = useRef<string | null>(null);
-  useEffect(() => {
-    if (pending.current == null) setDraft(saved);
-  }, [saved]);
-  const commit = useCallback(() => {
-    if (pending.current == null) return;
-    const vocabulary = pending.current.trim();
-    pending.current = null;
-    void saveSpeechOption({ vocabulary }).catch(fail);
-  }, [fail]);
-  // Closing Settings unmounts the field without a blur.
-  useEffect(() => commit, [commit]);
-  return (
-    <Block className="py-2.5">
-      <label htmlFor="voice-vocabulary" className={cn("block", labelClass)}>
-        Custom vocabulary
-      </label>
-      <p className={cn("mb-2", detailClass)}>Names and technical terms to recognize, separated by commas.</p>
-      <textarea
-        id="voice-vocabulary"
-        rows={2}
-        maxLength={600}
-        spellCheck={false}
-        value={draft}
-        placeholder="TwanAgent, Tauri, Kubernetes, kubectl"
-        onChange={(event) => {
-          pending.current = event.target.value;
-          setDraft(event.target.value);
-        }}
-        onBlur={commit}
-        className={cn(flatAreaClass, "min-h-14")}
-      />
-    </Block>
   );
 }
 
@@ -487,7 +479,7 @@ function MicCheck({ speech, canTranscribe }: { speech: SpeechState; canTranscrib
     setPhase("working");
     const began = performance.now();
     try {
-      const text = await transcribeClip(clip.wav);
+      const text = tidyDictation(await transcribeClip(clip.wav)).trim();
       if (s.run === run) setResult({ ...base, text, took: performance.now() - began });
     } catch (err) {
       if (s.run === run) setResult({ ...base, error: errorText(err) });
@@ -634,7 +626,7 @@ function MicCheck({ speech, canTranscribe }: { speech: SpeechState; canTranscrib
             <div className="mt-3 grid gap-2 border-t border-ink/[0.07] pt-3" aria-live="polite">
               {result.text ? (
                 <div className="flex items-start gap-2">
-                  <p className="m-0 min-w-0 flex-1 text-[13px] leading-relaxed text-ink select-text">{result.text}</p>
+                  <p className="m-0 min-w-0 flex-1 text-[13px] leading-relaxed whitespace-pre-wrap text-ink select-text">{result.text}</p>
                   <CopyAction text={result.text} label="Copy text" />
                 </div>
               ) : result.text === "" ? (

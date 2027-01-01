@@ -124,7 +124,26 @@ fn scope_slot() -> &'static Mutex<HashMap<String, crate::anthropic::code::Scope>
     SCOPES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+const NO_TOOLS_KEY: &str = "no_tools";
+
+/// Marks a round that only writes text.
+pub(crate) fn no_tools_marker() -> serde_json::Value {
+    serde_json::json!({ NO_TOOLS_KEY: true })
+}
+
+/// Some providers refuse an empty tool list.
+pub(crate) fn drop_empty_tools(body: &mut serde_json::Value) {
+    let empty = body.get("tools").and_then(|tools| tools.as_array()).is_some_and(Vec::is_empty);
+    if let Some(fields) = body.as_object_mut().filter(|_| empty) {
+        fields.remove("tools");
+        fields.remove("tool_choice");
+    }
+}
+
 pub(crate) fn merge_tools(base: serde_json::Value, extra: &[serde_json::Value]) -> serde_json::Value {
+    if extra.iter().any(|tool| tool.get(NO_TOOLS_KEY).is_some()) {
+        return serde_json::Value::Array(Vec::new());
+    }
     let mut tools = base.as_array().cloned().unwrap_or_default();
     for tool in extra {
         let name = tool
@@ -930,6 +949,7 @@ async fn stream_chat(
             &extra_tools,
         ),
     );
+    drop_empty_tools(&mut body);
     // SSE breaks when the body is gzip-decoded mid-stream: reqwest then reports
     // "error decoding response body" and the turn stops after the last tool.
     let mut req = http_client()

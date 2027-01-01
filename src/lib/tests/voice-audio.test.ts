@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { isDictationHotkey } from "../hotkeys.ts";
-import { activeSpeechModel, clockLabel, DEFAULT_VOICE_PREFS, parseVoicePrefs, speechModel, type SpeechModelInfo } from "../speech.ts";
+import { activeSpeechModel, clockLabel, DEFAULT_VOICE_PREFS, parseVoicePrefs, type SpeechModelInfo } from "../speech.ts";
 import { downsample, hasSound, joinChunks, micErrorText, micQuality, SilenceWatch } from "../voice-audio.ts";
 
 const tone = (amp: number, n = 16_000) => Float32Array.from({ length: n }, (_, i) => Math.sin(i / 5) * amp);
@@ -58,7 +58,7 @@ describe("voice settings", () => {
   });
 
   it("falls back to an installed model", () => {
-    const row = (id: string, status: SpeechModelInfo["status"]) => ({ ...speechModel(id), status });
+    const row = (id: string, status: SpeechModelInfo["status"]) => ({ id, status }) as SpeechModelInfo;
     assert.equal(activeSpeechModel("tiny.en", [row("tiny.en", "missing")]), null);
     assert.equal(activeSpeechModel("tiny.en", [row("base.en", "ready")])?.id, "base.en");
     assert.equal(activeSpeechModel("tiny.en", [row("tiny.en", "ready"), row("base.en", "ready")])?.id, "tiny.en");

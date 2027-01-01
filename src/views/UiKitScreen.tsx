@@ -6,6 +6,7 @@ import { AnchoredMenu, MenuItem, MenuSeparator } from "../components/ContextMenu
 import { GridLoader } from "../components/GridLoader";
 import { Symbol } from "../components/Symbol";
 import { Composer } from "../components/Composer";
+import { DictationPreview } from "../components/composer/DictationBar";
 import { SAMPLE_CHAT_ID, appendCommandOutput, clearCommandRunsForChat, noteCommandStream, startCommandRun, watchCommandRun } from "../lib/command-run";
 import { PastePopup } from "../components/PastePopup";
 import { forgetSeenToolSignature, ToolTrail } from "../components/ToolTrail";
@@ -288,6 +289,7 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
               <Section id="composer" title="Composer">
                 <CommandSampleControls />
                 <ComposerSample />
+                <DictationPreview preview={{ settled: "Open the settings page and", pending: "fix the login button" }} />
               </Section>
 
               <Section id="popup" title="Pasted text">

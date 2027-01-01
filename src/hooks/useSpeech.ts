@@ -1,15 +1,15 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { cleanDictation, modelHints, parseReplacements, parseVocabulary, worthRewriting } from "../lib/dictation-cleanup";
 import { fileToBase64 } from "../lib/image";
+import { openLiveStream, type Heard, type LiveStream, type Preview } from "../lib/speech-stream";
 import {
   activeSpeechModel,
   cleanTranscript,
-  DEFAULT_SPEECH_MODEL,
-  normalizeSpeechModel,
   parseVoicePrefs,
   speechDownloadIdle,
   speechDownloadProgress,
   speechDownloadStart,
-  speechModel,
+  speechLanguageFor,
   VOICE_PREFS_KEY,
   type SpeechDownload,
   type SpeechModelInfo,
@@ -28,6 +28,8 @@ export type SpeechState = {
   language: string;
   translate: boolean;
   vocabulary: string;
+  /** One `heard = written` per line. */
+  replacements: string;
   prefs: VoicePrefs;
 };
 
@@ -41,13 +43,14 @@ function readPrefs(): VoicePrefs {
 
 let state: SpeechState = {
   loaded: false,
-  modelId: DEFAULT_SPEECH_MODEL,
+  modelId: "",
   rows: [],
   download: speechDownloadIdle(),
   speed: 0,
   language: "auto",
   translate: false,
   vocabulary: "",
+  replacements: "",
   prefs: readPrefs(),
 };
 const listeners = new Set<() => void>();
@@ -98,14 +101,15 @@ export function loadSpeech(): Promise<void> {
         if (event.done) void refreshSpeech();
       })
       .catch(() => undefined);
-    const [model, language, translate, vocabulary] = await Promise.all([
+    const [model, language, translate, vocabulary, replacements] = await Promise.all([
       setting("speech.model"),
       setting("speech.language"),
       setting("speech.translate"),
       setting("speech.vocabulary"),
+      setting("speech.replacements"),
       refreshSpeech(),
     ]);
-    set({ modelId: normalizeSpeechModel(model), language: language || "auto", translate: translate === "on", vocabulary });
+    set({ modelId: model.trim(), language: language || "auto", translate: translate === "on", vocabulary, replacements });
   })();
   return started;
 }
@@ -118,14 +122,15 @@ export function useSpeech(): SpeechState {
 }
 
 export function pickSpeechModel(id: string): Promise<unknown> {
-  const modelId = normalizeSpeechModel(id);
+  const modelId = id.trim();
   set({ modelId });
   return api.setAppSetting("speech.model", modelId);
 }
 
-export function saveSpeechOption(patch: Partial<Pick<SpeechState, "language" | "translate" | "vocabulary">>): Promise<unknown> {
+export function saveSpeechOption(patch: Partial<Pick<SpeechState, "language" | "translate" | "vocabulary" | "replacements">>): Promise<unknown> {
   set(patch);
   const writes: Promise<unknown>[] = [];
+  if (patch.replacements !== undefined) writes.push(api.setAppSetting("speech.replacements", patch.replacements));
   if (patch.language !== undefined) writes.push(api.setAppSetting("speech.language", patch.language));
   if (patch.translate !== undefined) writes.push(api.setAppSetting("speech.translate", patch.translate ? "on" : "off"));
   if (patch.vocabulary !== undefined) writes.push(api.setAppSetting("speech.vocabulary", patch.vocabulary));
@@ -149,8 +154,9 @@ function putRow(row: SpeechModelInfo) {
 /** Downloads a model and switches to it. Resolves false when the download was stopped. */
 export async function downloadSpeech(id: string): Promise<boolean> {
   if (state.download.phase === "downloading") return false;
-  const model = speechModel(id);
-  const stored = state.rows.find((row) => row.id === model.id)?.stored ?? 0;
+  const model = state.rows.find((row) => row.id === id);
+  if (!model) return false;
+  const stored = model.stored ?? 0;
   cancelled = "";
   mark = { at: 0, bytes: 0 };
   set({ download: speechDownloadProgress(speechDownloadStart(model.id, model.bytes), { id: model.id, received: stored, total: model.bytes, done: false }), speed: 0 });
@@ -190,6 +196,105 @@ export function prepareSpeech() {
   void api.speechPrepare().catch(() => undefined);
 }
 
-export async function transcribeClip(wav: Blob): Promise<string> {
-  return cleanTranscript(await api.transcribe(await fileToBase64(wav), "dictation.wav"));
+export async function transcribeClip(wav: Blob, context: string[] = []): Promise<string> {
+  return cleanTranscript(await api.transcribe(await fileToBase64(wav), "dictation.wav", context));
+}
+
+/** Where a dictation happens. */
+export type DictationContext = {
+  /** Names from the open project. */
+  terms: () => string[];
+  /** The model that rewrites, when the chat has one ready. */
+  rewrite?: api.RewriteTarget;
+  onNotice?: (message: string) => void;
+};
+
+/** One dictation from its first sound to finished text. */
+export type DictationSession = {
+  stream: LiveStream;
+  /** `onRewrite` runs when the chat model takes over. */
+  finish: (wav: Blob, onRewrite?: () => void) => Promise<string>;
+  cancel: () => void;
+};
+
+function spokenLanguage(heard: string): string {
+  const model = activeSpeechModel(state.modelId, state.rows);
+  if (!model) return heard;
+  if (model.translate && state.translate) return "en";
+  const chosen = speechLanguageFor(model, state.language);
+  return heard || (chosen === "auto" ? "" : chosen);
+}
+
+export function tidyDictation(text: string, language = "", project: readonly string[] = []): string {
+  const { prefs } = state;
+  return cleanDictation(text, {
+    language: spokenLanguage(language),
+    vocabulary: parseVocabulary(state.vocabulary),
+    project,
+    replacements: parseReplacements(state.replacements),
+    techWords: prefs.techWords,
+    spokenFormatting: prefs.spokenFormatting,
+    removeFillers: prefs.removeFillers,
+  });
+}
+
+export function startDictation(context: DictationContext, onPreview: (preview: Preview) => void): DictationSession {
+  const id = crypto.randomUUID();
+  const terms = state.prefs.projectWords ? context.terms() : [];
+  const hints = modelHints(terms);
+  let over = false;
+  let stop: (() => void) | undefined;
+  const end = () => {
+    over = true;
+    stop?.();
+    stop = undefined;
+  };
+  const stream = openLiveStream(id, {
+    start: async (key) => {
+      if (state.prefs.livePreview) {
+        stop = await api
+          .onSpeechPreview((event) => {
+            if (!over && event.id === key) onPreview({ settled: event.settled, pending: event.pending });
+          })
+          .catch(() => undefined);
+        if (over) end();
+      }
+      await api.speechStreamStart(key, hints);
+    },
+    push: api.speechStreamPush,
+    finish: api.speechStreamFinish,
+    cancel: api.speechStreamCancel,
+  });
+
+  return {
+    stream,
+    async finish(wav, onRewrite) {
+      const live = await stream.finish();
+      stop?.();
+      stop = undefined;
+      if (over) return "";
+      const heard: Heard = live ?? { text: await transcribeClip(wav, hints), language: "" };
+      const raw = cleanTranscript(heard.text);
+      let text = tidyDictation(raw, heard.language, terms);
+      if (!over && state.prefs.rewrite && context.rewrite && worthRewriting(text)) {
+        onRewrite?.();
+        try {
+          const lead = /^\n+/.exec(text)?.[0] ?? "";
+          const trail = /\n+$/.exec(text)?.[0] ?? "";
+          text = lead + (await api.speechRewrite(id, text, hints, context.rewrite)) + trail;
+        } catch (err) {
+          if (!over) context.onNotice?.(`Kept your words as spoken. ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (!over && text.trim() && state.prefs.history) void api.speechHistoryAdd(text, raw).catch(() => undefined);
+      end();
+      return text;
+    },
+    cancel() {
+      if (over) return;
+      end();
+      stream.cancel();
+      void api.speechCancel(id).catch(() => undefined);
+    },
+  };
 }

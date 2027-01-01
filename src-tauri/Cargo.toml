@@ -46,8 +46,8 @@ tauri-plugin-dialog = "2"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
-symphonia = { version = "0.6", default-features = false, features = ["wav", "mp3", "ogg", "isomp4", "aac", "pcm"] }
-whisper-rs = "0.16"
+symphonia = { version = "0.6", default-features = false, features = ["wav", "mp3", "ogg", "vorbis", "flac", "isomp4", "aac", "alac", "pcm"] }
+transcribe-cpp = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

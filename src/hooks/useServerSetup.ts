@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createMachineScan } from "../lib/machine-scan";
 import { hasProgram, parseAddress, suggestedName, validPort } from "../lib/server-add";
 import * as api from "../lib/tauri";
-import type { AgentServer, HostPrompt, LanHost, RecognizedHost, ServerInspection, ServerLogin, SshDefaults } from "../lib/tauri";
+import type { AgentServer, HostPrompt, ServerInspection, ServerLogin, SshDefaults } from "../lib/tauri";
 
 export type SetupPhase =
   | { kind: "choose"; checking: boolean }
@@ -15,16 +16,31 @@ export type SetupDone = { server: AgentServer; how: "added" | "moved" | "opened"
 
 const CHOOSE: SetupPhase = { kind: "choose", checking: false };
 
+function storage(): Storage | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
+const scan = createMachineScan({
+  discover: () => api.discoverSsh(),
+  onFound: (fn) => api.onSshFound(fn),
+  recognize: (rows) => api.recognizeAgentHosts(rows),
+  storage: storage(),
+});
+
 /** The add-server and change-address flow. Nothing is saved before the review step is confirmed. */
 export function useServerSetup({
   moving,
   defaults,
-  hasSaved,
+  saved,
   onDone,
 }: {
   moving: AgentServer | null;
   defaults: SshDefaults;
-  hasSaved: boolean;
+  saved: AgentServer[];
   onDone: (done: SetupDone) => void;
 }) {
   const [phase, setPhase] = useState<SetupPhase>(CHOOSE);
@@ -34,12 +50,10 @@ export function useServerSetup({
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [found, setFound] = useState<LanHost[]>([]);
-  const [recognized, setRecognized] = useState<RecognizedHost[]>([]);
-  const [scan, setScan] = useState({ round: 0, running: true });
+  const { found, recognized, scanning, at: scannedAt } = useSyncExternalStore(scan.subscribe, scan.get);
+  const savedKey = saved.map((row) => `${row.id} ${row.host}:${row.port}`).sort().join("\n");
   // A reply for an attempt the user walked away from is dropped.
   const attempt = useRef(0);
-  const asked = useRef(new Set<string>());
   const done = useRef(onDone);
   done.current = onDone;
 
@@ -54,54 +68,15 @@ export function useServerSetup({
     [],
   );
 
+  const [started, setStarted] = useState(false);
   useEffect(() => {
-    let gone = false;
-    let unlisten: (() => void) | undefined;
-    const add = (rows: LanHost[]) => {
-      if (gone) return;
-      setFound((current) => {
-        const seen = new Set(current.map((row) => row.host));
-        const fresh = rows.filter((row) => !seen.has(row.host) && seen.add(row.host));
-        return fresh.length ? [...current, ...fresh] : current;
-      });
-    };
-    void api
-      .onSshFound((row) => add([row]))
-      .then((stop) => {
-        if (gone) stop();
-        else unlisten = stop;
-      })
-      .catch(() => undefined);
-    void api
-      .discoverSsh()
-      .then(add)
-      .catch(() => undefined)
-      .finally(() => {
-        if (!gone) setScan((now) => ({ ...now, running: false }));
-      });
-    return () => {
-      gone = true;
-      unlisten?.();
-    };
-  }, [scan.round]);
+    scan.ensure();
+    setStarted(true);
+  }, []);
 
   useEffect(() => {
-    if (!hasSaved || scan.running) return;
-    const todo = found.map((row) => ({ host: row.host, port: row.port || 22 })).filter((row) => !asked.current.has(row.host));
-    if (!todo.length) return;
-    for (const row of todo) asked.current.add(row.host);
-    void api
-      .recognizeAgentHosts(todo)
-      .then((rows) => setRecognized((current) => [...current, ...rows]))
-      .catch(() => undefined);
-  }, [found, hasSaved, scan.running]);
-
-  function rescan() {
-    asked.current.clear();
-    setFound([]);
-    setRecognized([]);
-    setScan((now) => ({ round: now.round + 1, running: true }));
-  }
+    scan.match(savedKey);
+  }, [found, savedKey, scanning]);
 
   function loginFor(nextHost = host, nextUser = user, nextPort = port): ServerLogin | null {
     const parsed = parseAddress(nextHost);
@@ -252,7 +227,9 @@ export function useServerSetup({
     error,
     found,
     recognized,
-    scanning: scan.running,
+    // Before the first scan starts, the list is still about to fill.
+    scanning: scanning || (!started && !found.length),
+    scannedAt,
     canConnect: loginFor() != null,
     setHost: (value: string) => {
       setHost(value);
@@ -263,7 +240,7 @@ export function useServerSetup({
     setPassword,
     setName,
     tidyAddress,
-    rescan,
+    rescan: scan.rescan,
     connect,
     trust,
     back,

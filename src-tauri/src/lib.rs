@@ -38,6 +38,7 @@ use window::isolate_data_dir;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    speech::prepare_process();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .menu(|app| window::install_menu(app))
@@ -330,6 +331,18 @@ pub fn run() {
             speech::speech_remove,
             speech::speech_prepare,
             speech::transcribe,
+            speech::speech_stream_start,
+            speech::speech_stream_push,
+            speech::speech_stream_finish,
+            speech::speech_stream_cancel,
+            speech::speech_transcribe_file,
+            speech::speech_cancel,
+            speech::speech_rewrite,
+            speech::speech_history,
+            speech::speech_history_add,
+            speech::speech_history_remove,
+            speech::speech_screenshot,
+            speech::speech_find_hex,
             browser::browser_open,
             browser::browser_close,
             browser::browser_place,
@@ -337,7 +350,23 @@ pub fn run() {
             browser::browser_forward,
             browser::browser_reload,
             browser::browser_go,
+            browser::browser_reset,
+            browser::browser_configure,
+            browser::browser_act,
+            browser::browser_state,
+            browser::browser_zoom,
+            browser::browser_find,
+            browser::browser_selection,
+            browser::browser_capture,
+            browser::browser_reachable,
+            browser::browser_clear_data,
+            browser::browser_reveal_download,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running TwanAgent");
+        .build(tauri::generate_context!())
+        .expect("error while running TwanAgent")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                speech::shutdown();
+            }
+        });
 }

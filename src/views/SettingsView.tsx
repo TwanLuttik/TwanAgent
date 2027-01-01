@@ -13,6 +13,7 @@ import {
 } from "../lib/provider-status";
 import { useApp } from "../state/app-state";
 import { AppearancePane } from "./settings/AppearancePane";
+import { BrowserSettings } from "./settings/BrowserSettings";
 import { Block, FlatChromeProvider, Group, Line, Page } from "./settings/SettingsChrome";
 import { ProvidersPane, PROVIDER_CARDS, type ProviderCard, type ProviderCardId } from "./settings/ProvidersPane";
 import { VoicePane } from "./settings/VoiceSettings";
@@ -89,6 +90,8 @@ export function SettingsView({
   return (
     <FlatChromeProvider>
           {tab === "appearance" && <AppearancePane />}
+
+          {tab === "browser" && <BrowserSettings />}
 
           {tab === "providers" && (
             <ProvidersPane
