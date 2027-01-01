@@ -380,6 +380,203 @@ impl Read for ThreadedPipe {
     }
 }
 
+/// What a macro step runs.
+pub(crate) enum Program<'a> {
+    Shell(&'a str),
+    /// A program and its arguments, without a shell.
+    Direct(&'a Path, &'a [String]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Exited(Option<i32>),
+    TimedOut,
+    Stopped,
+    #[cfg(windows)]
+    CutShort,
+}
+
+/// The structured result of one macro command. Long output keeps its end.
+pub(crate) struct Captured {
+    pub ended: Ended,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Captured {
+    pub(crate) fn ok(&self) -> bool {
+        self.ended == Ended::Exited(Some(0))
+    }
+
+    pub(crate) fn text(&self) -> String {
+        match (self.stdout.trim_end(), self.stderr.trim_end()) {
+            (out, "") => out.to_string(),
+            ("", err) => err.to_string(),
+            (out, err) => format!("{out}\n{err}"),
+        }
+    }
+}
+
+const CAPTURE_LIMIT: usize = 200_000;
+
+fn drain_tail(pipe: Option<&mut impl Read>, buf: &mut Vec<u8>) -> bool {
+    let Some(pipe) = pipe else { return false };
+    let mut chunk = [0u8; 8192];
+    let mut got = false;
+    // Bounded, so an endless stream still reaches the stop check.
+    for _ in 0..64 {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                got = true;
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > CAPTURE_LIMIT * 2 {
+                    buf.drain(..buf.len() - CAPTURE_LIMIT);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    got
+}
+
+fn captured_text(buf: &[u8]) -> String {
+    let from = buf.len().saturating_sub(CAPTURE_LIMIT);
+    String::from_utf8_lossy(&buf[from..]).replace("\r\n", "\n")
+}
+
+/// The same shell, environment, and process handling as `run_command`, with extra
+/// environment variables, a chosen limit, and a structured result.
+pub(crate) fn capture(
+    workspace: &Path,
+    program: Program<'_>,
+    env: &[(String, String)],
+    cancel: &AtomicBool,
+    timeout: Duration,
+    live: &mut dyn FnMut(&str),
+) -> Result<Captured> {
+    use std::process::{Command, Stdio};
+    #[cfg(windows)]
+    let mut script: Option<CmdScript> = None;
+    let mut cmd = match program {
+        Program::Shell(command) => {
+            crate::shell_guard::refuse_shell_file_edit_in(workspace, command.trim())?;
+            #[cfg(windows)]
+            {
+                let (cmd, made) = cmd_shell(workspace, command.trim())?;
+                script = Some(made);
+                cmd
+            }
+            #[cfg(not(windows))]
+            {
+                let mut cmd = Command::new("sh");
+                cmd.arg("-c").arg(command.trim());
+                cmd
+            }
+        }
+        Program::Direct(path, args) => {
+            let mut cmd = Command::new(path);
+            cmd.args(args);
+            cmd
+        }
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.current_dir(crate::paths::native_source(&workspace.to_string_lossy()))
+            .creation_flags(crate::win::CREATE_NO_WINDOW);
+        if script.is_none() {
+            crate::github::apply(&mut cmd);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.current_dir(workspace);
+        crate::shell_env::apply_vars(&mut cmd);
+        let path = crate::shell_env::merged_path()
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_else(|| "/usr/bin:/bin".into());
+        cmd.env("PATH", crate::shell_env::join_paths(&[&path, "/opt/homebrew/bin:/usr/local/bin"]));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.envs(env.iter().map(|(k, v)| (k, v)))
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|err| Error::Other(format!("could not start command: {err}")))?;
+    #[cfg(windows)]
+    let job = crate::win::Job::hold(&child);
+    #[cfg(windows)]
+    let (mut stdout, mut stderr) = (child.stdout.take().map(ThreadedPipe::new), child.stderr.take().map(ThreadedPipe::new));
+    #[cfg(not(windows))]
+    let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+    #[cfg(unix)]
+    {
+        if let Some(pipe) = stdout.as_ref() {
+            set_nonblocking(pipe);
+        }
+        if let Some(pipe) = stderr.as_ref() {
+            set_nonblocking(pipe);
+        }
+    }
+    let kill = |child: &mut std::process::Child| {
+        #[cfg(windows)]
+        job.kill(child);
+        #[cfg(not(windows))]
+        kill_child(child);
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let started = std::time::Instant::now();
+    let mut shown = started;
+    let mut fresh = false;
+    let ended = loop {
+        fresh |= drain_tail(stdout.as_mut(), &mut out);
+        fresh |= drain_tail(stderr.as_mut(), &mut err);
+        if fresh && shown.elapsed() >= Duration::from_millis(500) {
+            let tail = |buf: &[u8]| captured_text(&buf[buf.len().saturating_sub(6000)..]);
+            live(&Captured { ended: Ended::Stopped, stdout: tail(&out), stderr: tail(&err) }.text());
+            shown = std::time::Instant::now();
+            fresh = false;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            kill(&mut child);
+            break Ended::Stopped;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ended::Exited(status.code()),
+            Ok(None) if started.elapsed() > timeout => {
+                kill(&mut child);
+                break Ended::TimedOut;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+            Err(error) => {
+                kill(&mut child);
+                return Err(Error::Other(error.to_string()));
+            }
+        }
+    };
+    #[cfg(windows)]
+    {
+        let settle = std::time::Instant::now() + Duration::from_millis(500);
+        for pipe in [stdout.as_mut(), stderr.as_mut()].into_iter().flatten() {
+            pipe.finish(settle);
+        }
+    }
+    while drain_tail(stdout.as_mut(), &mut out) {}
+    while drain_tail(stderr.as_mut(), &mut err) {}
+    #[cfg(windows)]
+    let ended = if ended == Ended::Exited(Some(0)) && script.as_ref().is_some_and(CmdScript::cut_short) { Ended::CutShort } else { ended };
+    Ok(Captured { ended, stdout: captured_text(&out), stderr: captured_text(&err) })
+}
+
 /// Run one command with a chosen limit. Used by `ctl selftest`.
 pub(crate) fn run_command_within(workspace: &Path, command: &str, timeout: Duration) -> Result<String> {
     run_command_timed(workspace, command, None, timeout)

@@ -141,6 +141,12 @@ pub struct Chain {
     /// Most plan steps finished so far in this chain.
     #[serde(skip_serializing_if = "is_zero")]
     pub marked: u32,
+    /// Failed runs per macro in this chain.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub macro_failures: BTreeMap<String, u32>,
+    /// Macro runs started in this chain.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub macro_runs: u32,
     /// The chain that ended in a failure, so a retry carries on with the same work.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<Box<Chain>>,
@@ -309,6 +315,42 @@ CREATE TABLE IF NOT EXISTS captain_children (
     summary TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS captain_children_parent ON captain_children(parent_captain_id);
+CREATE TABLE IF NOT EXISTS macros (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS macros_project ON macros(project);
+CREATE TABLE IF NOT EXISTS macro_runs (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    macro_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    captain_id TEXT NOT NULL DEFAULT '',
+    started_by TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    started_at INTEGER NOT NULL DEFAULT 0,
+    ended_at INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    stop INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS macro_runs_macro ON macro_runs(macro_id, seq);
+CREATE INDEX IF NOT EXISTS macro_runs_captain ON macro_runs(captain_id, seq);
+CREATE TABLE IF NOT EXISTS macro_proposals (
+    id TEXT PRIMARY KEY,
+    captain_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL
+);
 ";
 
 /// A member working right now. Stored so another process can list it.
@@ -512,6 +554,7 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
             "captain_members",
             "captain_inbox",
             "captain_children",
+            "macro_proposals",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE captain_id = ?1"), [id])?;
         }
@@ -1136,5 +1179,204 @@ pub fn activity_since(data_dir: &Path, since: i64) -> Result<(i64, Vec<Activity>
         let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         rows.reverse();
         Ok((latest, rows))
+    })
+}
+
+// ---------- Macros ----------
+
+use crate::captain_macros::{project_key, Macro, MacroProposal, MacroRun};
+
+/// Runs kept per macro and in total.
+pub const KEEP_MACRO_RUNS: i64 = 20;
+const KEEP_ALL_RUNS: i64 = 200;
+const KEEP_PROPOSALS: i64 = 50;
+
+pub(crate) fn macro_id() -> String {
+    new_id()
+}
+
+fn bodies<T: serde::de::DeserializeOwned>(conn: &Connection, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<T>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(args, |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Ok(value) = serde_json::from_str(&row?) {
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+/// Every macro on this machine, or those of one project.
+pub fn macros(data_dir: &Path, project: &str) -> Result<Vec<Macro>> {
+    let key = project_key(project);
+    with(data_dir, |conn| {
+        bodies(conn, "SELECT body FROM macros WHERE ?1 = '' OR project = ?1 ORDER BY project, name COLLATE NOCASE", &[&key])
+    })
+}
+
+pub fn get_macro(data_dir: &Path, id: &str) -> Result<Option<Macro>> {
+    with(data_dir, |conn| Ok(bodies(conn, "SELECT body FROM macros WHERE id = ?1", &[&id])?.pop()))
+}
+
+/// Store a validated macro. `was` is the revision it replaces, zero for a new one.
+pub(crate) fn put_macro(data_dir: &Path, row: &Macro, was: u32) -> Result<()> {
+    let body = serde_json::to_string(row)?;
+    let key = project_key(&row.project);
+    with(data_dir, |conn| {
+        let changed = if was == 0 {
+            conn.execute(
+                "INSERT INTO macros (id, project, name, created_by, revision, created_at, updated_at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![row.id, key, row.name, row.created_by, row.revision, row.created_at, row.updated_at, body],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE macros SET project = ?2, name = ?3, revision = ?4, updated_at = ?5, body = ?6 WHERE id = ?1 AND revision = ?7",
+                params![row.id, key, row.name, row.revision, row.updated_at, body, was],
+            )?
+        };
+        if changed == 0 {
+            return Err(Error::Other("this macro changed in the meantime. Open it again.".into()));
+        }
+        Ok(())
+    })
+}
+
+pub fn remove_macro(data_dir: &Path, id: &str) -> Result<bool> {
+    with(data_dir, |conn| {
+        let tx = conn.unchecked_transaction()?;
+        let live: i64 = tx.query_row("SELECT COUNT(*) FROM macro_runs WHERE macro_id = ?1 AND status IN ('waiting', 'running')", [id], |row| row.get(0))?;
+        if live > 0 {
+            return Err(Error::Other("stop this macro before deleting it".into()));
+        }
+        tx.execute("DELETE FROM macro_runs WHERE macro_id = ?1", [id])?;
+        tx.execute("DELETE FROM macro_proposals WHERE target = ?1 AND status = 'pending'", [id])?;
+        let gone = tx.execute("DELETE FROM macros WHERE id = ?1", [id])? > 0;
+        tx.commit()?;
+        Ok(gone)
+    })
+}
+
+/// Insert a new run unless its project already has one going.
+pub(crate) fn open_macro_run(data_dir: &Path, run: &MacroRun) -> Result<()> {
+    let body = serde_json::to_string(run)?;
+    let key = project_key(&run.project);
+    with(data_dir, |conn| {
+        let added = conn.execute(
+            "INSERT INTO macro_runs (id, macro_id, project, captain_id, started_by, status, started_at, ended_at, tokens, body)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9
+             WHERE NOT EXISTS (SELECT 1 FROM macro_runs WHERE project = ?3 AND status IN ('waiting', 'running'))",
+            params![run.id, run.macro_id, key, run.captain_id, run.started_by, run.status, run.started_at, run.tokens as i64, body],
+        )?;
+        if added == 0 {
+            return Err(Error::Other("another macro is already running in this project".into()));
+        }
+        conn.execute(
+            "DELETE FROM macro_runs WHERE status NOT IN ('waiting', 'running') AND (
+               (macro_id = ?1 AND seq NOT IN (SELECT seq FROM macro_runs WHERE macro_id = ?1 ORDER BY seq DESC LIMIT ?2))
+               OR seq NOT IN (SELECT seq FROM macro_runs ORDER BY seq DESC LIMIT ?3))",
+            params![run.macro_id, KEEP_MACRO_RUNS, KEEP_ALL_RUNS],
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn put_macro_run(data_dir: &Path, run: &MacroRun) -> Result<()> {
+    let body = serde_json::to_string(run)?;
+    with(data_dir, |conn| {
+        conn.execute(
+            "UPDATE macro_runs SET status = ?2, ended_at = ?3, tokens = ?4, body = ?5 WHERE id = ?1",
+            params![run.id, run.status, run.ended_at, run.tokens as i64, body],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn macro_run(data_dir: &Path, id: &str) -> Result<Option<MacroRun>> {
+    with(data_dir, |conn| Ok(bodies(conn, "SELECT body FROM macro_runs WHERE id = ?1", &[&id])?.pop()))
+}
+
+/// Runs, newest first. Empty filters match everything.
+pub fn macro_runs(data_dir: &Path, project: &str, captain: &str, limit: i64) -> Result<Vec<MacroRun>> {
+    let key = project_key(project);
+    with(data_dir, |conn| {
+        bodies(
+            conn,
+            "SELECT body FROM macro_runs WHERE (?1 = '' OR project = ?1) AND (?2 = '' OR captain_id = ?2) ORDER BY seq DESC LIMIT ?3",
+            &[&key, &captain, &limit],
+        )
+    })
+}
+
+/// The latest run of every macro.
+pub fn last_macro_runs(data_dir: &Path) -> Result<Vec<MacroRun>> {
+    with(data_dir, |conn| {
+        bodies(conn, "SELECT body FROM macro_runs WHERE seq IN (SELECT MAX(seq) FROM macro_runs GROUP BY macro_id) ORDER BY seq DESC", &[])
+    })
+}
+
+pub fn live_macro_runs(data_dir: &Path) -> Result<Vec<MacroRun>> {
+    with(data_dir, |conn| bodies(conn, "SELECT body FROM macro_runs WHERE status IN ('waiting', 'running') ORDER BY seq", &[]))
+}
+
+/// Changes whenever macros, proposals, or the state of a run change.
+pub fn macro_stamp(data_dir: &Path) -> String {
+    with(data_dir, |conn| {
+        Ok(conn.query_row(
+            "SELECT (SELECT COUNT(*) || '.' || COALESCE(SUM(revision), 0) || '.' || COALESCE(MAX(updated_at), 0) FROM macros) || '/' ||
+                    (SELECT COUNT(*) || '.' || COALESCE(MAX(created_at), 0) FROM macro_proposals WHERE status = 'pending') || '/' ||
+                    COALESCE((SELECT seq || '.' || status FROM macro_runs ORDER BY seq DESC LIMIT 1), '')",
+            [],
+            |row| row.get(0),
+        )?)
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn request_macro_stop(data_dir: &Path, id: &str) -> Result<()> {
+    with(data_dir, |conn| {
+        conn.execute("UPDATE macro_runs SET stop = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    })
+}
+
+pub(crate) fn macro_stop_requested(data_dir: &Path, id: &str) -> bool {
+    with(data_dir, |conn| {
+        Ok(conn.query_row("SELECT stop FROM macro_runs WHERE id = ?1", [id], |row| row.get::<_, bool>(0)).optional()?.unwrap_or(false))
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn put_macro_proposal(data_dir: &Path, row: &MacroProposal) -> Result<()> {
+    let body = serde_json::to_string(row)?;
+    let key = project_key(&row.draft.project);
+    with(data_dir, |conn| {
+        conn.execute(
+            "INSERT INTO macro_proposals (id, captain_id, project, target, status, created_at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET status = ?5, body = ?7",
+            params![row.id, row.captain_id, key, row.draft.id, row.status, row.created_at, body],
+        )?;
+        conn.execute(
+            "DELETE FROM macro_proposals WHERE status != 'pending' AND id NOT IN (SELECT id FROM macro_proposals ORDER BY created_at DESC LIMIT ?1)",
+            [KEEP_PROPOSALS],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn macro_proposal(data_dir: &Path, id: &str) -> Result<Option<MacroProposal>> {
+    with(data_dir, |conn| Ok(bodies(conn, "SELECT body FROM macro_proposals WHERE id = ?1", &[&id])?.pop()))
+}
+
+/// Proposals, newest first. Empty filters match everything.
+pub fn macro_proposals(data_dir: &Path, project: &str, captain: &str, pending: bool) -> Result<Vec<MacroProposal>> {
+    let key = project_key(project);
+    with(data_dir, |conn| {
+        bodies(
+            conn,
+            "SELECT body FROM macro_proposals WHERE (?1 = '' OR project = ?1) AND (?2 = '' OR captain_id = ?2)
+             AND (?3 = 0 OR status = 'pending') ORDER BY created_at DESC, rowid DESC",
+            &[&key, &captain, &pending],
+        )
     })
 }

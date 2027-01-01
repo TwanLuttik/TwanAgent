@@ -41,6 +41,8 @@ const CAPTAIN_TOOLS = new Set([
   "forget",
   "set_job",
   "create_routine",
+  "run_macro",
+  "propose_macro",
   "remove_routine",
   "handoff",
   "message_member",
@@ -50,7 +52,7 @@ const CAPTAIN_TOOLS = new Set([
   "show_card",
 ]);
 
-const MEMBER_DENIED = new Set(["assign", "create_child_captain", "finish_job", "ask_user", "stop_member", "message_member", "remember", "forget", "set_job", "create_routine", "follow_up", "remove_routine", "handoff", "suggest_replies"]);
+const MEMBER_DENIED = new Set(["assign", "create_child_captain", "finish_job", "ask_user", "stop_member", "message_member", "remember", "forget", "set_job", "create_routine", "run_macro", "propose_macro", "follow_up", "remove_routine", "handoff", "suggest_replies"]);
 
 /** What the captain is doing while one of its own tools runs. */
 const OWN_ACTIVITY: Record<string, string> = {
@@ -64,6 +66,8 @@ const OWN_ACTIVITY: Record<string, string> = {
   forget: "is forgetting a note",
   set_job: "is saving its job",
   create_routine: "is setting up a routine",
+  run_macro: "is starting a macro",
+  propose_macro: "is proposing a macro",
   follow_up: "is scheduling a follow-up",
   remove_routine: "is removing a routine",
   handoff: "is handing work over",
@@ -206,7 +210,7 @@ export function quietTurn(messages: readonly ChatMessage[], index: number): bool
     if (next.role === "user") return false;
     if (next.role !== "assistant") continue;
     if (next.author_kind === "teammate") return false;
-    if (next.tool_calls?.some((call) => call.name === "ask_user")) return false;
+    if (next.tool_calls?.some((call) => call.name === "ask_user" || call.name === "run_macro")) return false;
     const text = String(next.content ?? "").trim();
     if (text && !next.tool_calls?.length) return isQuietReply(text);
   }

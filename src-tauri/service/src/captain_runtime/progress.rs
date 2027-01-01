@@ -124,6 +124,34 @@ fn crew(service: &ProjectService, parent: &str, open: Option<&Plan>) -> Vec<Memb
             out.extend(member(service, parent, &row.id, &row.title));
         }
     }
+    let runs = macro_crew(service, parent).into_iter().filter(|m| m.live() || open.is_some_and(|p| p.steps.iter().any(|s| s.open() && (s.member == m.id || plan::same(&s.member, &m.name)))));
+    out.splice(0..0, runs.collect::<Vec<_>>());
+    out
+}
+
+/// The latest run of each macro this captain ran in the last day, tracked like a member.
+fn macro_crew(service: &ProjectService, parent: &str) -> Vec<Member> {
+    use crate::captain_macros as engine;
+    let live = engine::active_for(parent).map(|(id, _)| id).unwrap_or_default();
+    let mut out: Vec<Member> = Vec::new();
+    for run in db::macro_runs(&service.data_dir, "", parent, 10).unwrap_or_default() {
+        if out.iter().any(|m| plan::same(&m.name, &run.name)) || (run.id != live && db::now_ms() - run.started_at > 24 * 3_600_000) {
+            continue;
+        }
+        let at = run.next_step();
+        let state = match run.status.as_str() {
+            engine::WAITING if run.id == live => State::Waiting,
+            engine::RUNNING if run.id == live => State::Working {
+                status: format!("macro step {}/{} {}", (at + 1).min(run.steps.len()), run.steps.len(), run.steps.get(at).map_or("", |s| s.title.as_str())),
+                minutes: (db::now_ms() - run.started_at).max(0) / 60_000,
+            },
+            engine::DONE => State::Ended("Done.".into()),
+            engine::FAILED => State::Ended(format!("Failed: {}", run.error)),
+            engine::STOPPED | engine::DECLINED => State::Ended("Stopped.".into()),
+            _ => State::Lost,
+        };
+        out.push(Member { id: run.id, name: run.name, state, task: format!("macro run. {}", plan::lead(&run.goal, 160)), own: None });
+    }
     out
 }
 
@@ -235,6 +263,9 @@ pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Valu
             out.push_str(&format!(": {}", names.join(", ")));
         }
         out.push('.');
+    }
+    if let Some((_, name)) = crate::captain_macros::active_for(id) {
+        out.push_str(&format!(" The macro {} is still running.", name.replace(['[', ']'], "")));
     }
     if !held && plan::current(messages).is_some() {
         out.push_str(" Update your plan from the reports first. Don't skip steps or call unfinished work done.");
@@ -362,7 +393,7 @@ impl TurnScope {
             return None;
         }
         let (dir, id) = (&self.service.data_dir, self.captain.as_str());
-        if !captain::active_members(id).is_empty() || db::has_followup(dir, id) || capped_out(dir, id) {
+        if !captain::active_members(id).is_empty() || macros::working(id) || db::has_followup(dir, id) || capped_out(dir, id) {
             return None;
         }
         let open = chain_plan(messages)?;

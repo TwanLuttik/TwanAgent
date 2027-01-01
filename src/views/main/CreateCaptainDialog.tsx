@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { ListSkeleton } from "../../components/Skeleton";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { Failure, MemoryPanel, RoutinesPanel, Toggle, useCaptainDetail } from "../../components/CaptainSettingsPanels";
+import { MacrosPanel, useCaptainMacroCount } from "../../components/captain/MacroList";
 import { Symbol } from "../../components/Symbol";
 import {
   Button,
@@ -35,13 +36,14 @@ import { FlatChromeProvider } from "../settings/SettingsChrome";
 import { AvatarPicker, RulesPage, type CaptainLook, BehaviorPage, ModelGroup, ProfilePage, ToolsPage, type RuleLists } from "./CaptainSettingsPages";
 import { useMain } from "./context";
 
-type Tab = "general" | "behavior" | "tools" | "rules" | "routines" | "memory";
+type Tab = "general" | "behavior" | "tools" | "rules" | "routines" | "macros" | "memory";
 const TABS: { id: Tab; label: string; icon: string; group: string }[] = [
   { id: "general", label: "Profile", icon: "person", group: "Captain" },
   { id: "behavior", label: "Behavior", icon: "slider.horizontal.3", group: "Captain" },
   { id: "tools", label: "Tools", icon: "wrench", group: "Access" },
   { id: "rules", label: "Approvals", icon: "lock", group: "Access" },
   { id: "routines", label: "Routines", icon: "clock", group: "Work" },
+  { id: "macros", label: "Macros", icon: "bolt", group: "Work" },
   { id: "memory", label: "Memory", icon: "brain", group: "Work" },
 ];
 const NO_LISTS: RuleLists = { allow: "", ask: "" };
@@ -207,8 +209,9 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
     form.load(readSettings(detail.captain.settings));
   }, [detail, form.loaded]);
 
-  const counts: Partial<Record<Tab, number>> = { routines: detail?.routines.length, memory: detail?.memories.length };
-  const instant = tab === "routines" || tab === "memory";
+  const macros = useCaptainMacroCount(editing.id, editing.project);
+  const counts: Partial<Record<Tab, number>> = { routines: detail?.routines.length, macros: macros || undefined, memory: detail?.memories.length };
+  const instant = tab === "routines" || tab === "macros" || tab === "memory";
   const pending = error ? <Failure text={error} /> : <ListSkeleton label="Loading" className="py-1" />;
 
   return (
@@ -288,6 +291,8 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
               <RulesPage rules={form.settings.rules} lists={form.lists} onChange={(rules) => form.update({ rules })} onLists={form.setLists} />
             ) : tab === "routines" ? (
               <RoutinesPanel id={editing.id} routines={detail.routines} remote={detail.captain.remote} />
+            ) : tab === "macros" ? (
+              <MacrosPanel id={editing.id} home={editing.project} />
             ) : (
               <MemoryPanel id={editing.id} memories={detail.memories} />
             )}

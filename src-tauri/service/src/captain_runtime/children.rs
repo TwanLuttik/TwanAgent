@@ -89,6 +89,9 @@ impl TurnScope {
             if !captain::active_members(id).is_empty() {
                 return Err(err("members are still working. Wait for their reports, or stop them, before finishing the job."));
             }
+            if macros::working(id) {
+                return Err(err("a macro is still running. Wait for its outcome before finishing the job."));
+            }
             if let Some(row) = scheduled(dir, id).first() {
                 return Err(err(format!("follow-up {} \"{}\" is still scheduled. Finish the job when it runs, or remove it with remove_routine first.", row.id, row.title)));
             }
@@ -109,7 +112,7 @@ impl TurnScope {
     /// This turn would leave an active job hanging.
     pub(super) fn leaves_job_open(&self) -> bool {
         let (dir, id) = (&self.service.data_dir, self.captain.as_str());
-        self.family.working && self.finished().is_none() && captain::active_members(id).is_empty() && is_active(dir, id) && !waiting(dir, id)
+        self.family.working && self.finished().is_none() && captain::active_members(id).is_empty() && !macros::working(id) && is_active(dir, id) && !waiting(dir, id)
     }
 }
 
@@ -423,7 +426,7 @@ pub(super) fn strand(dir: &Path, id: &str) {
         return;
     };
     // Members another process runs are only in the database.
-    if phase(&owner) == ACTIVE && !owner.busy && !owner.needs_you && captain::active_members(id).is_empty() && db::members(dir, id).is_empty() && !waiting(dir, id) {
+    if phase(&owner) == ACTIVE && !owner.busy && !owner.needs_you && captain::active_members(id).is_empty() && !macros::working(id) && db::members(dir, id).is_empty() && !waiting(dir, id) {
         pause(dir, id);
     }
 }

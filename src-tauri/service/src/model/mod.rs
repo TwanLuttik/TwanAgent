@@ -226,11 +226,20 @@ fn with_shell_note(messages: &[Value]) -> Vec<Value> {
     let mut out = messages.to_vec();
     let first = out.first().filter(|m| m["role"] == "system").and_then(|m| m["content"].as_str()).map(str::to_string);
     match first {
-        Some(text) if text.starts_with("Reply with the summary only.") || text.contains(SHELL_NOTE) => {}
+        Some(text) if text.starts_with("Reply with the summary only.") || text == crate::captain_macros::AI_SYSTEM || text.contains(SHELL_NOTE) => {}
         Some(text) => out[0]["content"] = Value::String(format!("{text}\n\n{SHELL_NOTE}")),
         None => out.insert(0, serde_json::json!({"role": "system", "content": SHELL_NOTE})),
     }
     out
+}
+
+/// Some providers refuse an empty tool list.
+fn drop_empty_tools(body: &mut Value) {
+    let empty = body.get("tools").and_then(Value::as_array).is_some_and(Vec::is_empty);
+    if let Some(fields) = body.as_object_mut().filter(|_| empty) {
+        fields.remove("tools");
+        fields.remove("tool_choice");
+    }
 }
 
 fn key_for(keys: &ProviderKeys, provider: ProviderId) -> Result<String> {

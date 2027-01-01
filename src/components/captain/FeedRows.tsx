@@ -155,7 +155,7 @@ export const StepsRow = memo(function StepsRow({ id, steps }: { id: string; step
 
 // ---------- Events ----------
 
-function EventLine({ icon, label, subject, detail, children, error, gone }: { icon: string; label: string; subject?: string; detail?: string; children?: ReactNode; error?: string; gone?: boolean }) {
+export function EventLine({ icon, label, subject, detail, children, error, gone }: { icon: string; label: string; subject?: string; detail?: string; children?: ReactNode; error?: string; gone?: boolean }) {
   const [open, setOpen] = useState(false);
   const more = Boolean(detail) || (subject?.length ?? 0) > 70;
   const words = (

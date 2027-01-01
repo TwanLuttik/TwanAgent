@@ -20,6 +20,7 @@ import { VoicePane } from "./settings/VoiceSettings";
 import { StorageInventory } from "./settings/StorageInventory";
 import { PermissionsPane } from "./settings/PermissionsPane";
 import { CredentialsPane } from "./settings/CredentialsPane";
+import { MacrosPane } from "./settings/MacrosPane";
 import { McpPane } from "./settings/McpPane";
 import { ProjectsPane } from "./settings/ProjectsPane";
 
@@ -218,6 +219,8 @@ export function SettingsView({
           )}
 
           {tab === "credentials" && <CredentialsPane />}
+
+          {tab === "macros" && <MacrosPane />}
 
           {tab === "mcp" && <McpPane />}
 

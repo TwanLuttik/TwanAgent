@@ -32,6 +32,8 @@ let cursors: Record<string, number> = {};
 const listeners = new Set<() => void>();
 const activityListeners = new Set<(rows: CaptainActivity[], before: CaptainOverview) => void>();
 const touchListeners = new Set<(id: string) => void>();
+const macroListeners = new Set<() => void>();
+let macroStamp: string | null = null;
 
 /** Local writes land in order, and a list read across one is thrown away. */
 let writes: Promise<unknown> = Promise.resolve();
@@ -58,6 +60,12 @@ export function onCaptainActivity(listener: (rows: CaptainActivity[], before: Ca
 export function onCaptainTouched(listener: (id: string) => void): () => void {
   touchListeners.add(listener);
   return () => touchListeners.delete(listener);
+}
+
+/** Fires when macros or their runs changed on this machine or a server. */
+export function onMacroStamp(listener: () => void): () => void {
+  macroListeners.add(listener);
+  return () => macroListeners.delete(listener);
 }
 
 export function captainRecord(id: string): CaptainRecord | undefined {
@@ -153,6 +161,7 @@ async function readOnce(): Promise<void> {
     activity: CaptainActivity[];
     cursors: Record<string, number>;
     features?: string[];
+    macros?: string;
   }>("", { op: "list", cursors });
   const before = overview;
   cursors = reply.cursors ?? cursors;
@@ -167,6 +176,11 @@ async function readOnce(): Promise<void> {
       approvals: reply.approvals ?? [],
       members: reply.members ?? [],
     });
+  }
+  if (typeof reply.macros === "string") {
+    const moved = macroStamp !== null && macroStamp !== reply.macros;
+    macroStamp = reply.macros;
+    if (moved) for (const listener of macroListeners) listener();
   }
   // A server has no event channel to this window.
   if (before.loaded && overview !== before) {

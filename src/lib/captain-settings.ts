@@ -147,7 +147,7 @@ export type CaptainDetail = {
 };
 
 /** Whether the machine running this captain supports a newer ability. */
-export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry" | "child_captains"): boolean {
+export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry" | "child_captains" | "macros"): boolean {
   return Boolean(row?.features?.includes(feature));
 }
 

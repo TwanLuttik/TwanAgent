@@ -37,6 +37,7 @@ export function aftermaths(messages: readonly ChatMessage[]): (row: number) => A
       return;
     }
     for (const call of message.tool_calls ?? []) {
+      if (call?.name === "run_macro" && text(results.get(call)?.content).startsWith("Started macro")) turns.push({ row, state: "taken" });
       if (call?.name !== "assign" && call?.name !== "message_member") continue;
       const done = results.get(call);
       const result = done ? text(done.content) : "";

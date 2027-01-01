@@ -10,7 +10,7 @@ export type CaptainSettingsTarget = {
   avatar: CaptainAvatarType;
   color: string;
   seed: number;
-  tab?: "routines" | "memory";
+  tab?: "routines" | "macros" | "memory";
 };
 
 let open = false;

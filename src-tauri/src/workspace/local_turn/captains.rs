@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use twanagent_service::captain_db::{self as db, Captain, Child};
+use twanagent_service::captain_macros as macros;
 use twanagent_service::captain_runtime::{self as runtime, Host};
 use twanagent_service::{ClientFrame, Conversation, ProjectService, ServerFrame};
 
@@ -18,6 +19,7 @@ use crate::state::AppState;
 pub mod analytics;
 
 const EVENT: &str = "dev-captains";
+const MACROS_EVENT: &str = "dev-macros";
 
 struct DesktopHost {
     app: AppHandle,
@@ -106,6 +108,36 @@ impl Host for DesktopHost {
 
     fn changed(&self, id: &str) {
         let _ = self.app.emit(EVENT, id);
+    }
+
+    fn complete(&self, call: macros::ModelCall) -> twanagent_service::Result<macros::ModelReply> {
+        let root = folder(&self.app.state::<AppState>(), &call.project).map_err(|err| twanagent_service::Error::Other(err.to_string()))?;
+        let store = super::super::conv::conv_store_dir(&self.dir, &call.project);
+        let account = if call.captain_id.is_empty() {
+            String::new()
+        } else {
+            crate::store::with_conn(&store, |conn| crate::store::get_conversation(conn, &call.captain_id)).ok().and_then(|row| row.provider_account).unwrap_or_default()
+        };
+        service_turn::macro_round(&self.app, &self.dir, &root, &account, call)
+    }
+
+    fn commit_all(&self, root: &Path, message: &str) -> Option<twanagent_service::Result<String>> {
+        let mut args = serde_json::Map::new();
+        args.insert("message".into(), json!(message));
+        Some(super::tools::commit_files(root, &self.dir, &args).map_err(|err| twanagent_service::Error::Other(err.to_string())))
+    }
+
+    fn group_members(&self, root: &Path) -> Option<Vec<(String, PathBuf)>> {
+        let layout = super::super::group::layout(root)?;
+        Some(layout.members.into_iter().map(|m| (m.alias, m.path)).collect())
+    }
+
+    fn macro_progress(&self, run: &macros::MacroRun) {
+        let _ = self.app.emit(MACROS_EVENT, json!({ "run": run }));
+    }
+
+    fn macros_changed(&self, id: &str) {
+        let _ = self.app.emit(MACROS_EVENT, json!({ "changed": id }));
     }
 
     fn created(&self, captain: &Captain) {
@@ -635,6 +667,20 @@ fn localize(reply: &mut Value, home: &str) {
     }
 }
 
+/// A server answers for one project. Name it the way this app does.
+fn localize_macros(reply: &mut Value, home: &str) {
+    let Some(map) = reply.as_object_mut() else { return };
+    for (key, value) in map.iter_mut() {
+        match value {
+            _ if key == "params" || key == "vars" || key == "steps" => {}
+            Value::String(path) if key == "project" && !path.is_empty() => *path = home.into(),
+            Value::Array(rows) => rows.iter_mut().for_each(|row| localize_macros(row, home)),
+            Value::Object(_) => localize_macros(value, home),
+            _ => {}
+        }
+    }
+}
+
 fn without_settings(req: &Value) -> Value {
     let mut copy = req.clone();
     if let Some(map) = copy.as_object_mut() {
@@ -683,6 +729,9 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
             continue;
         };
         next[&server] = reply["latest"].clone();
+        if let Some(stamp) = reply["macros"].as_str() {
+            out["macros"] = json!(format!("{}|{server}={stamp}", text(&out, "macros")));
+        }
         let listed: HashSet<&str> = reply["captains"].as_array().into_iter().flatten().map(|row| text(row, "id")).collect();
         for row in rows.iter().filter(|c| c.remote && !listed.contains(c.id.as_str())) {
             if row.child.is_some() {
@@ -963,6 +1012,14 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
             local_call(state, home, req)
         }
         "adopt" | "export" => Err(Error::Other("unknown captain action".into())),
+        op if is_remote && op.starts_with("macro_") => {
+            introduce_before_turn(state, home, id);
+            let mut reply = call_at(state, home, req).map_err(|err| {
+                if err.to_string().contains("unknown captain action") { Error::Other("Update the server to use macros.".into()) } else { err }
+            })?;
+            localize_macros(&mut reply, home);
+            Ok(reply)
+        }
         op if is_remote => {
             if op == "get" && db::get(dir, id)?.is_none() {
                 runtime::save_identity(dir, home, &without_settings(req), true)?;

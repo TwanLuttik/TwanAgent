@@ -25,6 +25,7 @@ pub(super) fn round(
         Some(effort)
     };
     let mut body = openai::to_responses_body(messages, model, effort, tools);
+    super::drop_empty_tools(&mut body);
     if let Some(tier) = openai::service_tier_for(model, service_tier) {
         body["service_tier"] = Value::String(tier.to_string());
     }

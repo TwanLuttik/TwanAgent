@@ -193,6 +193,11 @@ export function onCaptainsChanged(fn: (id: string) => void): Promise<UnlistenFn>
   return listen<string>("dev-captains", (ev) => fn(ev.payload));
 }
 
+/** A macro run on this machine moved on, or macros changed. */
+export function onMacrosChanged<T>(fn: (event: { run?: T; changed?: string }) => void): Promise<UnlistenFn> {
+  return listen<{ run?: T; changed?: string }>("dev-macros", (ev) => fn(ev.payload ?? {}));
+}
+
 export function webSearch(streamId: string, argumentsJson: string): Promise<string> {
   return invoke("web_search", {
     streamId,

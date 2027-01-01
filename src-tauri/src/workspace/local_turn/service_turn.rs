@@ -610,6 +610,36 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
     }
 }
 
+/// One quiet model call without tools for a macro step.
+pub(super) fn macro_round(
+    app: &AppHandle,
+    data_dir: &Path,
+    root: &Path,
+    account: &str,
+    call: twanagent_service::captain_macros::ModelCall,
+) -> twanagent_service::Result<twanagent_service::captain_macros::ModelReply> {
+    let model = if call.model.trim().is_empty() { twanagent_service::xai::DEFAULT_MODEL } else { call.model.trim() };
+    let stream = format!("macro:{}", call.run_id);
+    let live = super::new_live(root, call.cancel.clone(), "", account);
+    if let Ok(mut map) = super::member_turns().lock() {
+        map.insert(stream.clone(), live);
+    }
+    let wait = stream_round(app, &stream, &stream, None, model, &call.effort, 0, call.messages, &call.cancel, None, true, vec![super::super::chat::no_tools_marker()]);
+    let round = await_round_reporting(wait, |_, _| {});
+    crate::anthropic::code::end_turn(&call.cancel);
+    if let Ok(mut map) = super::member_turns().lock() {
+        map.remove(&stream);
+    }
+    let round = round.map_err(|err| twanagent_service::Error::Other(err.to_string()))?;
+    if let Some(error) = round.error {
+        return Err(twanagent_service::Error::Other(error));
+    }
+    let owner = if call.captain_id.is_empty() { stream.as_str() } else { call.captain_id.as_str() };
+    record_round_usage(data_dir, &call.project, owner, model, round.usage.as_ref(), round.duration_ms);
+    let tokens = round.usage.as_ref().map_or(0, |u| u.prompt_tokens + u.completion_tokens);
+    Ok(twanagent_service::captain_macros::ModelReply { text: round.text, tokens })
+}
+
 /// Skills and MCP servers a captain in this project may choose from.
 pub(super) fn available(data_dir: &Path, workspace: &Path, key: &str) -> (Vec<String>, Vec<String>) {
     let home = crate::workspace::paths::home_dir().unwrap_or_default();

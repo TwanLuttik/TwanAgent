@@ -156,7 +156,7 @@ pub(super) fn waiting(service: &ProjectService, rows: &[Value]) -> Vec<Found> {
     let settled = plan::answered(&rows[from..])
         .into_iter()
         .filter(|(_, name, arguments, result)| {
-            matches!(*name, "assign" | "message_member" | "handoff") && (*name != "assign" || builds(arguments)) && !consents(arguments).is_empty() && (!plan::started_id(result).is_empty() || result.starts_with("Handed to ") || result.starts_with("Assigned "))
+            matches!(*name, "assign" | "message_member" | "handoff" | macros::RUN) && (*name != "assign" || builds(arguments)) && !consents(arguments).is_empty() && (!plan::started_id(result).is_empty() || result.starts_with("Handed to ") || result.starts_with("Assigned ") || result.starts_with(macros::STARTED))
         })
         .map(|(at, ..)| from + at)
         .max();
@@ -266,7 +266,7 @@ fn requests(rows: &[Value]) -> Vec<String> {
 }
 
 impl TurnScope {
-    fn channel(&self) -> Vec<Value> {
+    pub(super) fn channel(&self) -> Vec<Value> {
         let mut rows = self.service.get_conversation(&self.captain).map(|c| c.messages).unwrap_or_default();
         if let Some((at, prompt)) = &self.hold.unstored {
             let at = (*at).min(rows.len());

@@ -44,6 +44,7 @@ export type FeedContext = {
   openFile?: (path: string) => void;
   openPanel?: (view: "routines" | "memory") => void;
   openSettings: () => void;
+  openMacros?: () => void;
   openCaptain?: (id: string, name: string) => (() => void) | undefined;
   answerShell: (approved: boolean, chatId: string) => void;
 };

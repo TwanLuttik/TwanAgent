@@ -163,13 +163,15 @@ body {
 .channel-mark + * {
   margin-top: 0;
 }
-.channel-feed {
+.channel-feed,
+.macro-surface {
   --bubble-fill: color-mix(in srgb, var(--color-ink) 11%, transparent);
   --bubble-hover: color-mix(in srgb, var(--color-ink) 15%, transparent);
   --bubble-well: color-mix(in srgb, var(--color-canvas) 60%, transparent);
   --bubble-edge: color-mix(in srgb, var(--color-ink) 12%, transparent);
 }
-html[data-theme-mode="light"] .channel-feed {
+html[data-theme-mode="light"] .channel-feed,
+html[data-theme-mode="light"] .macro-surface {
   --bubble-fill: color-mix(in srgb, var(--color-ink) 7%, transparent);
   --bubble-hover: color-mix(in srgb, var(--color-ink) 11%, transparent);
   --bubble-well: color-mix(in srgb, var(--color-panel) 80%, transparent);
@@ -324,6 +326,26 @@ html[data-theme-mode="light"] .channel-panel {
 }
 .channel-reply:hover {
   background: color-mix(in srgb, var(--bubble-mine, var(--color-accent)) 18%, transparent);
+}
+
+/* AI steps in macros. */
+:root {
+  --macro-ai: #a996ff;
+  --macro-ai-fill: rgb(124 92 255 / 0.16);
+  --macro-ai-edge: rgb(124 92 255 / 0.38);
+}
+html[data-theme-mode="light"] {
+  --macro-ai: #6a45e0;
+  --macro-ai-fill: rgb(124 92 255 / 0.1);
+  --macro-ai-edge: rgb(124 92 255 / 0.3);
+}
+.macro-ai-row {
+  background: var(--macro-ai-fill);
+  box-shadow: inset 0 0 0 1px var(--macro-ai-edge);
+}
+.macro-ai-output {
+  background: var(--macro-ai-fill);
+  box-shadow: inset 2px 0 0 var(--macro-ai);
 }
 
 /* The captain's name floats over the feed. */

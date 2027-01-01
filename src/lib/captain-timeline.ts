@@ -26,6 +26,7 @@ import {
 } from "./captain-cards.ts";
 import { aftermaths, type Aftermath } from "./captain-findings.ts";
 import { CHILD_TOOL, FINISH_TOOL, splitChildReports, startedChild } from "./captain-children.ts";
+import { isLive, macroCall, PROPOSE_MACRO, RUN_MACRO, type MacroRun } from "./captain-macros.ts";
 import { callFailed, LIMIT_NOTE, outcomeOf, startedMemberId, type MemberReport } from "./captain-member.ts";
 import { TURN_FAILURE_PREFIX, type ChatImage, type ChatMessage, type ChatToolCall } from "./chat-types.ts";
 import { parseToolArgs } from "./tool-text.ts";
@@ -97,6 +98,8 @@ export type FeedItem = Base &
     | { kind: "team"; runs: MemberRun[] }
     /** A child captain this one started. `id` is empty while the call runs. */
     | { kind: "child"; id: string; name: string; task: string; summary: string }
+    /** A macro run or proposal. Its state lives in the macro store. */
+    | { kind: "macro"; what: "run" | "proposal"; id: string; name: string }
     /** The job this child captain was started with. `id` is its parent. */
     | { kind: "brief"; id: string; name: string }
   );
@@ -494,6 +497,14 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
           after.push(() => addChild(call.id, row, { id: started?.id ?? "", name, task: text(asked.task) }, at));
           continue;
         }
+        case RUN_MACRO:
+        case PROPOSE_MACRO: {
+          if (live) continue;
+          const found = result === undefined ? null : macroCall(call.name, result);
+          if (!found) break;
+          after.push(() => add({ ...base(`m:${found.id}`, row, found.name, at), kind: "macro", ...found }));
+          continue;
+        }
         case FINISH_TOOL:
           // Bookkeeping before the final reply, which carries the outcome.
           continue;
@@ -625,6 +636,36 @@ export function withLiveRuns(items: FeedItem[], live: readonly { id: string; nam
   const out = items.map((item) => (item.kind === "team" && item.runs.some((run) => moved.has(run.id)) ? { ...item, runs: item.runs.map((run) => (moved.has(run.id) ? { ...run, later: run.later + 1 } : run)) } : item));
   const end = items[items.length - 1]?.last ?? 0;
   out.push({ kind: "team", key: `t:live:${extra[0].id}`, row: end + 1, last: end + 1, text: extra[0].name, runs: extra });
+  return out;
+}
+
+export type MacroAnchor = Pick<MacroRun, "id" | "name" | "status" | "started_by" | "captain_id" | "started_at">;
+
+/**
+ * Adds cards for runs no call in the transcript names: ones the user started,
+ * and a live one whose call hasn't reached the transcript yet.
+ */
+export function withMacroRuns(items: FeedItem[], runs: readonly MacroAnchor[], captain: string): FeedItem[] {
+  if (!runs.length || !captain) return items;
+  const named = new Set<string>();
+  for (const item of items) if (item.kind === "macro") named.add(item.id);
+  const extra = runs.filter((run) => run.captain_id === captain && !named.has(run.id) && (run.started_by === "user" || isLive(run)));
+  if (!extra.length) return items;
+  extra.sort((a, b) => a.started_at - b.started_at);
+  const out: FeedItem[] = [];
+  let next = 0;
+  const place = (row: number) => {
+    const run = extra[next++];
+    out.push({ kind: "macro", what: "run", id: run.id, name: run.name, text: run.name, key: `m:${run.id}`, row, last: row, at: new Date(run.started_at).toISOString() });
+  };
+  let row = 0;
+  for (const item of items) {
+    const at = item.at ? Date.parse(item.at) : NaN;
+    while (next < extra.length && at > extra[next].started_at) place(row);
+    out.push(item);
+    row = item.last;
+  }
+  while (next < extra.length) place(row + 1);
   return out;
 }
 

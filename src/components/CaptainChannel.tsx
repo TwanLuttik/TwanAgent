@@ -2,6 +2,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { useCaptainApprovals, useCaptainLive, useCaptainRow, useCaptainSelect, useShared } from "../hooks/useCaptainSelect";
 import { useCaptainUnread } from "../hooks/useCaptainUnread";
 import { useChildClosed } from "../hooks/useChildCaptain";
+import { useCaptainMacroScope, useMacroSelect } from "../hooks/useMacros";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { isSameProject } from "../lib/all-projects.ts";
 import type { ChatMessage } from "../lib/chat-types.ts";
@@ -13,7 +14,8 @@ import { currentPlan, planInPlay, planView, type PlanView } from "../lib/captain
 import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
 import { captainRetry, type CaptainRetry } from "../lib/captain-retry.ts";
 import { shareFeed, shareFeedItems, shareMap } from "../lib/captain-share.ts";
-import { buildFeed, starters, withLiveRuns, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
+import { isLive, macroApproval } from "../lib/captain-macros.ts";
+import { buildFeed, starters, withLiveRuns, withMacroRuns, type MacroAnchor, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
 import { chatScrollerFor } from "../lib/chat-scroller.ts";
 import { captainCan, type CaptainApproval, type CaptainDetail } from "../lib/captain-settings.ts";
 import { answerCaptainApproval, captainError, captainOverview, messageCaptainMember, retryCaptain } from "../lib/captain-store.ts";
@@ -34,6 +36,8 @@ import { ChildBrief, ChildClosed } from "./captain/ChildBrief";
 import { ChildCard } from "./captain/ChildCard";
 import { ChildHeader } from "./captain/ChildHeader";
 import { EventRow, QuestionCard, QuickReplies, StepsBody, StepsRow } from "./captain/FeedRows";
+import { MacroFeedCard } from "./captain/MacroCards";
+import { MacroLauncher } from "./captain/MacroList";
 import { PlanCard } from "./captain/PlanCard";
 import { ProgressWidget } from "./captain/ProgressWidget";
 import { DataCard } from "./captain/ResultCards";
@@ -128,8 +132,9 @@ export const CaptainHeader = memo(function CaptainHeader({
       </button>
   );
   return (
-    <div className={`channel-header-row pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-center pt-1.5 ${tight ? "px-6" : "px-[min(11rem,28%)]"}`}>
+    <div className={`channel-header-row pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-center gap-1.5 pt-1.5 ${tight ? "px-6" : "px-[min(11rem,28%)]"}`}>
       {stored?.child ? <ChildHeader chatId={chatId}>{name}</ChildHeader> : name}
+      {stored && !stored.child ? <MacroLauncher id={chatId} home={stored.home || home} /> : null}
     </div>
   );
 });
@@ -242,7 +247,12 @@ export function CaptainChannel({
   const waiting = useCaptainApprovals(chatId);
 
   const built = useCaptainFeed(messages, given);
-  const items = useShared(useMemo(() => withLiveRuns(built.items, live), [built.items, live]), shareFeedItems);
+  const macroScope = useCaptainMacroScope(chatId, where);
+  // Only what places cards, so live output doesn't redraw the feed.
+  const macroRuns = useShared(
+    useMacroSelect(macroScope, (board) => board.runs).map(({ id, name, status, started_by, captain_id, started_at }): MacroAnchor => ({ id, name, status, started_by, captain_id, started_at })),
+  );
+  const items = useShared(useMemo(() => withLiveRuns(withMacroRuns(built.items, macroRuns, chatId), live), [built.items, macroRuns, chatId, live]), shareFeedItems);
   const feed = useRef<HTMLDivElement>(null);
   // Only posts that arrive while the feed is open pop in.
   const [seen, setSeen] = useState({ items, from: -1 });
@@ -281,7 +291,7 @@ export function CaptainChannel({
   const byName = useShared(index.byName, shareMap);
   const signals = useShared(index.signals, shareMap);
   const cards = useShared(index.cards, shareMap);
-  const loose = waiting.filter((row) => !row.member_id || !housed.has(row.member_id));
+  const loose = waiting.filter((row) => (!row.member_id || !housed.has(row.member_id)) && !macroRuns.some((run) => run.captain_id === chatId && macroApproval(run, [row])));
   const attached = shell ? items.some((item) => item.kind === "team" && item.runs.some((run) => shellFor(run, shell))) : false;
 
   const needsDetail = Boolean(stored) && !homeless && built.items.some((item) => item.kind === "event" && (item.event.type === "memory" || item.event.type === "routine"));
@@ -293,6 +303,7 @@ export function CaptainChannel({
   const openMember = useStableCallback((id: string) => onOpenTeammate(id));
   const answerShell = useStableCallback((approved: boolean, id: string) => onShell(approved, id));
   const openSettings = useStableCallback(() => setCaptainSettingsOpen({ ...profile }));
+  const openMacros = useStableCallback(() => setCaptainSettingsOpen({ ...profile, project: profile.project || where, tab: "macros" }));
   const openFile = useStableCallback((path: string) => links.onOpenFile?.(path));
   const compose = useStableCallback((text: string) => {
     const draft = peekComposerDraft(chatId) ?? "";
@@ -329,6 +340,7 @@ export function CaptainChannel({
       openFile: files ? openFile : undefined,
       openPanel: managed ? (view) => focusCaptainPanel(chatId, view) : undefined,
       openSettings,
+      openMacros: managed ? openMacros : undefined,
       openCaptain,
       answerShell,
     }),
@@ -343,14 +355,15 @@ export function CaptainChannel({
   );
 
   const shellId = shell?.chatId ?? "";
+  const macroLive = macroRuns.some((run) => run.captain_id === chatId && isLive(run));
   const plans = useMemo(() => {
     const current = currentPlan(items);
     const inPlay = Boolean(current && planInPlay(items, current, live));
-    const now = { busy, live, waiting: [...waiting.map((row) => row.member_id), shellId].filter(Boolean) };
+    const now = { busy: busy || macroLive, live, waiting: [...waiting.map((row) => row.member_id), shellId].filter(Boolean) };
     const views = new Map<string, PlanView>();
     for (const item of items) if (item.kind === "plan") views.set(item.key, planView(items, item, now, item === current && inPlay));
     return { views, current: current?.key ?? "", pinned: current && inPlay ? current.key : "" };
-  }, [items, live, busy, waiting, shellId]);
+  }, [items, live, busy, macroLive, waiting, shellId]);
   const planViews = useShared(plans.views, sharePlans);
   const pinned = plans.pinned ? (planViews.get(plans.pinned) ?? null) : null;
 
@@ -542,6 +555,12 @@ const FeedRow = memo(function FeedRow({
       return (
         <FeedBlock id={item.key} delay={delay} label={`Child captain ${item.name}`}>
           <ChildCard item={item} />
+        </FeedBlock>
+      );
+    case "macro":
+      return (
+        <FeedBlock id={item.key} delay={delay} label={`${item.what === "run" ? "Macro" : "Proposed macro"}: ${item.name}`}>
+          <MacroFeedCard what={item.what} id={item.id} name={item.name} />
         </FeedBlock>
       );
     case "brief":

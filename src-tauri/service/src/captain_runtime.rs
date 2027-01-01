@@ -23,6 +23,7 @@ use team::reserve;
 mod budget;
 mod children;
 mod choice;
+mod macros;
 mod progress;
 mod retry;
 mod review;
@@ -55,6 +56,20 @@ pub trait Host: Send + Sync {
         Err(err("members can't be continued here"))
     }
     fn changed(&self, _id: &str) {}
+    /// One model call without tools, for a macro step.
+    fn complete(&self, _call: crate::captain_macros::ModelCall) -> Result<crate::captain_macros::ModelReply> {
+        Err(err("no model is available here"))
+    }
+    /// Stage all changes and commit. None leaves it to plain git.
+    fn commit_all(&self, _root: &Path, _message: &str) -> Option<Result<String>> {
+        None
+    }
+    /// The (alias, folder) of each member when `root` is a project group.
+    fn group_members(&self, _root: &Path) -> Option<Vec<(String, PathBuf)>> {
+        None
+    }
+    fn macro_progress(&self, _run: &crate::captain_macros::MacroRun) {}
+    fn macros_changed(&self, _id: &str) {}
     /// The runtime saved a new captain conversation.
     fn created(&self, _captain: &Captain) {}
     /// The server owns the conversation of every captain it has a profile for.
@@ -88,6 +103,7 @@ pub fn start_host(host: Arc<dyn Host>) {
     }
     let _ = db::reset_live(&dir);
     events::interrupted(&dir);
+    macros::recover(&dir);
     children::recover(&dir);
     let _ = std::thread::Builder::new().name("twanagent-captains".into()).spawn(move || loop {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(host.as_ref(), &dir)));
@@ -104,7 +120,7 @@ fn tick(host: &dyn Host, dir: &Path) {
         if member.is_empty() {
             halt(host, dir, &id);
         } else {
-            captain::stop_member_named(&id, &member);
+            stop_one(&id, &member);
         }
     }
     let events = routines::claim_due(dir, db::now_ms()).unwrap_or_default();
@@ -329,6 +345,8 @@ pub fn begin(
                 // The answer continues that work.
                 chain.wakeups = 0;
                 chain.cap.clear();
+                chain.macro_failures.clear();
+                chain.macro_runs = 0;
             } else {
                 if chain.origin == "routine" {
                     let _ = db::routine_status(dir, &chain.source, "Taken over by you", None);
@@ -469,7 +487,7 @@ impl TurnScope {
     fn filter(&self, tools: &mut Vec<Value>) {
         tools.retain(|tool| {
             let name = tool_name(tool);
-            allowed(&self.role, name) && self.offers(name)
+            allowed(&self.role, name) && self.offers(name) && macros::offers(self, name)
         });
     }
 
@@ -481,6 +499,16 @@ impl TurnScope {
     pub(crate) fn check(&self, name: &str, arguments: &str) -> std::result::Result<Option<&'static str>, String> {
         if !allowed(&self.role, name) {
             return Err(format!("Error: {name} is not available to {}.", self.who));
+        }
+        if name == "stop_member" && self.member.is_empty() {
+            if let Some((run, title)) = crate::captain_macros::active_for(&self.captain) {
+                let args: Value = serde_json::from_str(arguments).unwrap_or_default();
+                let wanted = field(&args, "name");
+                if wanted == run || wanted.eq_ignore_ascii_case(&title) {
+                    macros::stop(&self.captain);
+                    return Err(format!("Stopping macro \"{title}\"."));
+                }
+            }
         }
         if name == "handoff" {
             if let Some(held) = self.hold_back(arguments) {
@@ -650,7 +678,7 @@ fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&st
             } else if background {
                 let _ = db::log(dir, id, "needs_you", &reply, true);
             }
-        } else if !captain::active_members(id).is_empty() || db::has_followup(dir, id) {
+        } else if !captain::active_members(id).is_empty() || macros::working(id) || db::has_followup(dir, id) {
             status(dir, &chain, "Running");
             if failed && owner.child.is_some() {
                 children::pause(dir, id);
@@ -743,7 +771,7 @@ fn member_finished(service: &ProjectService, parent: &str, child: &str, name: &s
                 );
             }
             let said = format!("{name}: {report}");
-            let last = captain::active_members(parent).is_empty() && !owner.busy;
+            let last = captain::active_members(parent).is_empty() && !macros::working(parent) && !owner.busy;
             if !(last && children::out_of_followups(dir, &owner, &chain, &said)) {
                 let _ = db::log(dir, parent, "update", &said, true);
             }
@@ -759,6 +787,7 @@ fn member_finished(service: &ProjectService, parent: &str, child: &str, name: &s
 pub fn user_stopped(id: &str) {
     let Some(host) = HOST.get() else {
         captain::stop_members(id);
+        macros::stop(id);
         return;
     };
     let dir = host.data_dir();
@@ -778,6 +807,7 @@ fn stop_all(dir: &Path, id: &str) {
     {
         let _guard = chain_lock();
         captain::stop_members(id);
+        macros::stop(id);
         let _ = db::drop_followups(dir, id);
         children::stopped(dir, id);
         for wake in db::wakes(dir).unwrap_or_default() {
@@ -978,7 +1008,7 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
         let text = format!("[Automatic follow-up, not a new message from the user. Reports are in the conversation.{still} {next}]\n\n{body}");
         (followups, text)
     } else {
-        if !captain::active_members(id).is_empty() {
+        if !captain::active_members(id).is_empty() || macros::working(id) {
             return Ok(());
         }
         let item = items[0].clone();
@@ -1137,6 +1167,9 @@ fn chained(command: &str) -> bool {
 /// (decision, description). An empty decision leaves the default.
 fn decide(rules: &Rules, role: &str, name: &str, args: &Value, permission: &str) -> (String, String) {
     let none = (String::new(), String::new());
+    if role.is_empty() && macros::handles(name) {
+        return macros::decide_macro(rules, name, args, permission);
+    }
     if name.starts_with("mcp__") {
         let rule = if rules.mcp.is_empty() && permission == "read-only" { "ask" } else { rules.mcp.as_str() };
         return (rule.into(), format!("{} {}", name.trim_start_matches("mcp__"), clip(&args.to_string(), 600)));
@@ -1183,7 +1216,7 @@ fn decide(rules: &Rules, role: &str, name: &str, args: &Value, permission: &str)
 
 // ---------- Tools ----------
 
-const OWN_TOOLS: [&str; 14] = ["assign", children::TOOL, children::FINISH, "ask_user", "stop_member", "message_member", "remember", "forget", "set_job", "create_routine", "follow_up", "remove_routine", "handoff", "suggest_replies"];
+const OWN_TOOLS: [&str; 16] = ["assign", macros::RUN, macros::PROPOSE, children::TOOL, children::FINISH, "ask_user", "stop_member", "message_member", "remember", "forget", "set_job", "create_routine", "follow_up", "remove_routine", "handoff", "suggest_replies"];
 
 fn allowed(role: &str, name: &str) -> bool {
     if matches!(name, "set_plan" | "show_card") {
@@ -1239,6 +1272,7 @@ pub fn tool_defs() -> Vec<Value> {
         children::finish_def(),
         cards::replies_def(),
     ];
+    defs.extend(macros::tool_defs());
     defs.extend(cards::shared_defs());
     defs
 }
@@ -1290,6 +1324,9 @@ fn handoff_target(dir: &Path, me: &str, args: &Value) -> Option<Captain> {
 }
 
 fn captain_call(dir: &Path, id: &str, permission: &str, name: &str, arguments: &str) -> Option<String> {
+    if macros::handles(name) {
+        return Some(macros::call(dir, id, name, arguments));
+    }
     if !matches!(name, "remember" | "forget" | "set_job" | "create_routine" | "follow_up" | "remove_routine" | "handoff") {
         return None;
     }
@@ -1472,6 +1509,7 @@ Use create_routine when the user wants recurring or triggered work, and follow_u
             out.push_str(&format!("\n- [{}] {}: {}{}", row.id, row.title, row.trigger, if row.enabled { "" } else { " (paused)" }));
         }
     }
+    out.push_str(&macros::brief(dir, owner, project, permission));
     let others = if owner.child.is_some() { Vec::new() } else { peers(dir, &owner.id) };
     if !others.is_empty() {
         out.push_str("\n\nOther captains you can hand work to:");
@@ -1570,7 +1608,7 @@ pub fn save_identity(dir: &Path, home: &str, req: &Value, remote: bool) -> Resul
 }
 
 /// What this build supports, so the UI can hide controls an older server lacks.
-const FEATURES: [&str; 4] = ["member_message", "follow_up", "retry", "child_captains"];
+const FEATURES: [&str; 5] = ["member_message", "follow_up", "retry", "child_captains", "macros"];
 
 /// One entry point for the UI, locally and over the server protocol.
 pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec<String>, Vec<String>)) -> Result<Value> {
@@ -1589,6 +1627,7 @@ pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec
                 "latest": latest,
                 "activity": activity,
                 "features": FEATURES,
+                "macros": db::macro_stamp(dir),
             }));
         }
         "get" => {
@@ -1668,6 +1707,13 @@ pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec
             nudge();
             json!({ "ok": true })
         }
+        op if macros::controls(op) => {
+            let reply = macros::control(dir, home, req)?;
+            if op == "macro_list" {
+                return Ok(reply);
+            }
+            reply
+        }
         "approve" => json!({ "ok": db::answer_approval(dir, id, field(req, "approval_id"), req["allow"].as_bool().unwrap_or(false))? }),
         "member_message" => {
             known()?;
@@ -1715,12 +1761,18 @@ pub fn adopt(dir: &Path, home: &str, id: &str, bundle: Value) -> Result<()> {
 fn request_stop(dir: &Path, id: &str, member: &str) {
     match HOST.get().filter(|host| host.data_dir() == dir) {
         Some(host) if member.is_empty() => halt(host.as_ref(), dir, id),
-        Some(_) => {
-            captain::stop_member_named(id, member);
-        }
+        Some(_) => stop_one(id, member),
         None => {
             let _ = db::request_stop(dir, id, member);
         }
+    }
+}
+
+fn stop_one(id: &str, member: &str) {
+    if crate::captain_macros::active_for(id).is_some_and(|(run, _)| run == member) {
+        macros::stop(id);
+    } else {
+        captain::stop_member_named(id, member);
     }
 }
 
@@ -1862,6 +1914,9 @@ impl Host for ServerHost {
         let path = Path::new(&owner.home);
         (!owner.home.is_empty() && path.is_dir()).then(|| crate::open_server(path, &self.dir).ok()).flatten()
     }
+    fn complete(&self, call: crate::captain_macros::ModelCall) -> Result<crate::captain_macros::ModelReply> {
+        macros::server_complete(&self.dir, call)
+    }
     fn busy(&self, id: &str) -> bool {
         crate::session::turn_busy(id)
     }
@@ -1960,7 +2015,7 @@ pub(crate) fn server_control(service: &ProjectService, req: &Value) -> Result<Va
         Ok(())
     };
     // The conversation exists before a routine can be queued for it.
-    if matches!(op, "routine_save" | "routine_run") {
+    if matches!(op, "routine_save" | "routine_run" | "macro_builder" | "macro_retry") {
         settle()?;
     }
     if op == "model_set" {

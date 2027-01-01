@@ -16,7 +16,7 @@ export type CaptainRetry = {
 export const CONTINUE_TEXT = "That failed. Please try again from where you left off.";
 
 /** Work a second copy of the same request would start twice. */
-const ONCE_ONLY = new Set(["assign", "create_child_captain", "finish_job", "message_member", "handoff", "create_routine", "follow_up", "run_command"]);
+const ONCE_ONLY = new Set(["assign", "create_child_captain", "finish_job", "message_member", "handoff", "create_routine", "run_macro", "propose_macro", "follow_up", "run_command"]);
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const author = (message: ChatMessage) => text(message.author_kind);

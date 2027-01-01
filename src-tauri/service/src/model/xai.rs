@@ -18,6 +18,7 @@ pub(super) fn round(
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<Round> {
     let mut body = xai::chat_body(model, Some(effort), messages, tools);
+    super::drop_empty_tools(&mut body);
     let done = send(token, body.clone(), cancel, on_delta)?;
     if let Some(error) = done.error.as_deref() {
         let status = [400u16, 422]

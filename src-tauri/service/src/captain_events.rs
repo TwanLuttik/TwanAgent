@@ -19,6 +19,7 @@ pub(crate) const JOB: &str = "job";
 pub(crate) const TURN: &str = "turn";
 pub(crate) const RUN: &str = "run";
 pub(crate) const ROUTINE: &str = "routine";
+pub(crate) const MACRO: &str = "macro";
 pub(crate) const APPROVAL: &str = "approval";
 pub(crate) const NEEDS: &str = "needs_you";
 
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS captain_history (
 /// - `turn`: one captain turn. `source` is the author kind of its prompt.
 /// - `run`: one member pass, with the role and check level it ran at.
 /// - `routine`: one routine run. `source` is the routine id, `label` its title.
+/// - `macro`: one macro run. `source` is the macro id, `member_id` the run id, `label` its name.
 /// - `approval`: a request for permission.
 /// - `needs_you`: `source` says why the captain needed the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +257,10 @@ pub(crate) fn begin_run(dir: &Path, captain: &str, member: &str, name: &str, rol
             ..Event::new(captain, RUN, db::now_ms())
         },
     )
+}
+
+pub(crate) fn begin_macro(dir: &Path, captain: &str, id: &str, run: &str, name: &str) -> String {
+    open(dir, Event { source: id.into(), member_id: run.into(), label: title(name), ..Event::new(captain, MACRO, db::now_ms()) })
 }
 
 /// The captain changed the check level of a pass under way.
