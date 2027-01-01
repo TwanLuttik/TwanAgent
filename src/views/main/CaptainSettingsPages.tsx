@@ -180,7 +180,7 @@ export function ModelGroup({
 }
 
 export function BehaviorPage({ settings, onChange }: { settings: CaptainSettings; onChange: Update }) {
-  const followups = String(settings.max_followups ?? DEFAULT_FOLLOWUPS);
+  const followups = settings.max_followups == null ? "auto" : String(settings.max_followups);
   return (
     <Page title="Behavior" text="What this captain is responsible for and how it works.">
       <Group title="Job" text="Standing instructions it follows in every conversation.">
@@ -189,14 +189,17 @@ export function BehaviorPage({ settings, onChange }: { settings: CaptainSettings
         </Block>
       </Group>
       <Group title="Work">
-        <Row title="Automatic follow-ups" text="How often it continues by itself after a member finishes.">
+        <Row title="Automatic follow-ups" text={`How often it continues by itself after a member finishes. Auto allows ${DEFAULT_FOLLOWUPS}, plus one for each plan step it finishes.`}>
           <div className="w-24">
             <OptionSelect
               flat
               label="Automatic follow-ups"
               value={followups}
-              options={[...new Set([0, 1, 2, 4, 6, 8, 12, Number(followups)])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: n ? String(n) : "Off" }))}
-              onValueChange={(n) => onChange({ max_followups: Number(n) })}
+              options={[
+                { value: "auto", label: "Auto" },
+                ...[...new Set([0, 1, 2, 4, 6, 8, 12, settings.max_followups ?? 0])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: n ? String(n) : "Off" })),
+              ]}
+              onValueChange={(n) => onChange({ max_followups: n === "auto" ? null : Number(n) })}
             />
           </div>
         </Row>

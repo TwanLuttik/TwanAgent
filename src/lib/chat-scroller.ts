@@ -212,6 +212,14 @@ export class ChatScroller {
     this.glide = { from, start: performance.now(), frame: requestAnimationFrame(this.step) };
   }
 
+  /** Bring a row into view, `gap` below the top, and stop following the end. */
+  reveal(row: Element, gap: number) {
+    this.letGo();
+    this.leaveEnd();
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    this.el.scrollTo({ top: Math.max(0, this.contentTop(row) - gap), behavior: reduce ? "auto" : "smooth" });
+  }
+
   private readonly step = (now: number) => {
     const glide = this.glide;
     if (!glide) return;

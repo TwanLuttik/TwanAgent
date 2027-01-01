@@ -92,6 +92,8 @@ fn question(call: &Value) -> Option<String> {
 
 pub(crate) struct Shaped {
     pub row: Value,
+    /// Where `row` sat before shaping.
+    pub at: usize,
     /// The user's message that answered an `ask_user` call.
     pub answers: bool,
 }
@@ -147,7 +149,7 @@ pub(crate) fn shape(rows: &[Value]) -> Vec<Shaped> {
         if text(row, "role") == "tool" || repeated[at] {
             continue;
         }
-        out.push(Shaped { row: row.clone(), answers: answers[at] });
+        out.push(Shaped { row: row.clone(), at, answers: answers[at] });
         for (slot, call) in calls(row).iter().enumerate() {
             let result = match found.get(&(at, slot)) {
                 Some(&index) => rows[index].clone(),
@@ -157,7 +159,7 @@ pub(crate) fn shape(rows: &[Value]) -> Vec<Shaped> {
                     "content": if question(call).is_some() { UNANSWERED } else { UNFINISHED },
                 }),
             };
-            out.push(Shaped { row: result, answers: false });
+            out.push(Shaped { row: result, at, answers: false });
         }
     }
     out

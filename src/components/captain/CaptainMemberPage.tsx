@@ -33,18 +33,17 @@ import { useCaptainProfile } from "../CaptainChannel";
 import { Failure } from "../CaptainSettingsPanels";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { PopChoice, PopMenu } from "../composer/PopMenu";
-import { GridLoader } from "../GridLoader";
 import { RiseSwap } from "../RiseSwap";
 import { RunningElapsed } from "../RunningElapsed";
 import { ListSkeleton } from "../Skeleton";
 import { Symbol } from "../Symbol";
 import { forgetSeenToolSignature } from "../ToolTrail";
-import { Button, Segmented } from "../ui";
+import { Button, Segmented, Spinner } from "../ui";
 import { controlTransition, focusRing } from "../ui/styles";
 import { Decisions, MEMBER_TEXT, MemberFiles, MemberSteps, ReportCard } from "./MemberActivity";
 import { CopyIcon, MemberMark, SectionHead, stampLabel } from "./MemberBits";
 import { MemberFollowUp } from "./MemberFollowUp";
-import { PlanBar, PlanSteps } from "./ResultCards";
+import { PlanBar, PlanSteps } from "./PlanCard";
 
 type Tab = "activity" | "task" | "files";
 
@@ -210,8 +209,8 @@ export function CaptainMemberPage({
         {working ? (
           <div className={cn("rounded-[12px] px-3 py-2.5", waiting ? "bg-warn/[0.09]" : "bg-ink/[0.045]")}>
             <div className="flex items-start gap-2.5">
-              <span className="flex h-5 w-3.5 shrink-0 items-center justify-center">
-                {waiting ? <Symbol name="exclamationmark.triangle" className="size-3.5 text-warn" /> : queued ? <Symbol name="clock" className="size-3.5 text-muted" /> : <GridLoader size={12} label="Working" />}
+              <span className="flex h-5 w-[15px] shrink-0 items-center justify-center">
+                {waiting ? <Symbol name="team.failed" className="size-[15px] text-warn" /> : queued ? <Symbol name="team.queued" className="size-[15px] text-muted" /> : <Spinner className="size-[15px] text-accent" label="Working" />}
               </span>
               <div className="min-w-0 flex-1">
                 {waiting ? (

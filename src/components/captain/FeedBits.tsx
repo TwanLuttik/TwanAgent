@@ -38,6 +38,8 @@ export type FeedContext = {
   openSettings: () => void;
   openCaptain?: (id: string, name: string) => (() => void) | undefined;
   memberNamed: (name: string) => string;
+  /** Feed key of the card holding this member's latest work. */
+  cardOf: (id: string) => string;
   answerShell: (approved: boolean, chatId: string) => void;
 };
 

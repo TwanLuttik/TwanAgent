@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyn
 import { createPortal } from "react-dom";
 import type { ChatImage } from "../lib/core";
 import { isFileAttachment, prettyFilePath } from "../lib/image";
-import { fitShot, foldedShots, sameImages, sameShotInfo, SHOT_MIN_WIDTH, shotAddress, type ShotInfo } from "../lib/page-shot";
+import { fitShot, foldedShots, sameImages, sameShotInfo, shotAddress, type ShotInfo } from "../lib/page-shot";
 import { loadScreenshotSize, subscribePrefs, type ScreenshotSize } from "../lib/prefs";
 import { flipsLink, useOpenLink } from "./ChatMarkdown";
 import { FileIcon } from "./FileIcon";
@@ -16,7 +16,6 @@ const MAX_ZOOM = 8;
 const LIGHTBOX_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const LIGHTBOX_ENTER_MS = 180;
 const LIGHTBOX_EXIT_MS = 150;
-const CAPTION_PX = 28;
 
 type PromptImagesProps = {
   images: ChatImage[];
@@ -199,7 +198,6 @@ function ShotGroup({
   onOpen: (id: string) => void;
 }) {
   const size = useScreenshotSize();
-  if (images.length === 1) return <ShotCard image={images[0]!} info={info?.[0]} size={size} onOpen={onOpen} />;
   const shown = foldedShots(images.length, expanded);
   return (
     <div className="flex flex-wrap items-start gap-2">
@@ -209,6 +207,7 @@ function ShotGroup({
           image={img}
           info={info?.[i]}
           size={size}
+          several={images.length > 1}
           more={i === shown - 1 ? images.length - shown : 0}
           onOpen={onOpen}
           onExpand={onExpand}
@@ -224,87 +223,13 @@ function shotName(image: ChatImage, info?: ShotInfo): string {
   return `${host}${rest}`;
 }
 
-function Address({ image, info }: { image: ChatImage; info?: ShotInfo }) {
-  if (!info?.url) return <span className="min-w-0 truncate">{image.name || "Screenshot"}</span>;
-  const { host, rest } = shotAddress(info.url);
-  return (
-    <span className="min-w-0 truncate">
-      <span className="text-ink/85">{host}</span>
-      {rest}
-    </span>
-  );
-}
-
-function Warning({ info }: { info?: ShotInfo }) {
-  if (!info?.warning) return null;
-  return (
-    <span title={info.notes.join("\n")} className="flex shrink-0 items-center gap-1 text-warn">
-      <Symbol name="exclamationmark.triangle" className="size-3" />
-      {info.warning}
-    </span>
-  );
-}
-
-function OpenPage({ url, className = "" }: { url?: string; className?: string }) {
-  const openLink = useOpenLink();
-  if (!url) return null;
-  return (
-    <IconButton
-      label="Open page"
-      size="sm"
-      tone="flat"
-      className={className}
-      onClick={(event) => openLink(url, flipsLink(event))}
-    >
-      <Symbol name="arrow.up.forward" className="size-3" />
-    </IconButton>
-  );
-}
-
-/** One shot, whole, with the address it came from underneath. */
-function ShotCard({ image, info, size, onOpen }: { image: ChatImage; info?: ShotInfo; size: ScreenshotSize; onOpen: (id: string) => void }) {
-  const box = fitShot(image, size, false);
-  const width = Math.max(box.width, SHOT_MIN_WIDTH);
-  const name = shotName(image, info);
-  return (
-    <figure style={{ width: width + 2 }} className="group m-0 max-w-full overflow-hidden rounded-[10px] border border-ink/12 bg-panel transition-colors duration-150 hover:border-ink/25">
-      <button
-        type="button"
-        aria-label={`Enlarge ${name}`}
-        onClick={() => onOpen(image.id)}
-        className={`relative flex w-full cursor-zoom-in justify-center bg-wash ${focusRing} focus-visible:ring-inset`}
-      >
-        <span className="block max-w-full" style={{ width: box.width, aspectRatio: `${box.width} / ${box.height}` }}>
-          <Picture src={imageSrc(image)} alt={`Screenshot of ${name}`} />
-        </span>
-        <span aria-hidden className="pointer-events-none absolute top-2 right-2 flex size-6 items-center justify-center rounded-[6px] bg-black/60 text-white opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100">
-          <Symbol name="arrow.up.left.and.arrow.down.right" className="size-3" />
-        </span>
-      </button>
-      <figcaption style={{ height: CAPTION_PX }} className="flex items-center gap-1.5 border-t border-ink/10 pr-1 pl-2.5 text-[11px] text-muted">
-        <Symbol name="globe" className="size-3 shrink-0" />
-        <span className="flex min-w-0 flex-1" title={info?.url || image.name}>
-          <Address image={image} info={info} />
-        </span>
-        {info?.warning ? (
-          <Warning info={info} />
-        ) : width >= 300 && image.width && image.height ? (
-          <span className="shrink-0 pr-1 tabular-nums text-muted/70">
-            {image.width}×{image.height}
-          </span>
-        ) : null}
-        <OpenPage url={info?.url} />
-      </figcaption>
-    </figure>
-  );
-}
-
-/** One of several shots. The address shows on hover. */
+/** One shot, alone or in a group, with nothing around the picture. */
 const ShotTile = memo(
   function ShotTile({
     image,
     info,
     size,
+    several,
     more,
     onOpen,
     onExpand,
@@ -312,17 +237,18 @@ const ShotTile = memo(
     image: ChatImage;
     info?: ShotInfo;
     size: ScreenshotSize;
+    several: boolean;
     more: number;
     onOpen: (id: string) => void;
     onExpand: () => void;
   }) {
-    const box = fitShot(image, size, true);
+    const box = fitShot(image, size, several);
     const name = shotName(image, info);
     return (
       <button
         type="button"
         aria-label={more ? `Show ${more} more screenshots` : `Enlarge ${name}`}
-        title={more ? undefined : [info?.url || image.name, ...(info?.notes ?? [])].filter(Boolean).join("\n")}
+        title={more ? undefined : info?.notes.join("\n") || undefined}
         onClick={() => (more ? onExpand() : onOpen(image.id))}
         style={{ width: box.width, aspectRatio: `${box.width} / ${box.height}` }}
         className={`group relative block max-w-full overflow-hidden rounded-[8px] bg-wash text-left ${more ? "cursor-pointer" : "cursor-zoom-in"} ${focusRing}`}
@@ -332,27 +258,19 @@ const ShotTile = memo(
           <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[15px] font-medium text-white tabular-nums hover:bg-black/50">
             +{more}
           </span>
-        ) : (
-          <>
-            {info?.warning ? (
-              <span className="absolute top-1.5 left-1.5 flex h-5 max-w-[calc(100%-12px)] items-center gap-1 rounded-[5px] bg-black/70 px-1.5 text-[11px] whitespace-nowrap text-[#ffb340] backdrop-blur-sm">
-                <Symbol name="exclamationmark.triangle" className="size-3 shrink-0" />
-                <span className="truncate">{info.warning}</span>
-              </span>
-            ) : null}
-            {info?.url ? (
-              <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 to-transparent px-2 pt-5 pb-1.5 text-[11px] text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-                {name}
-              </span>
-            ) : null}
-          </>
-        )}
+        ) : info?.warning ? (
+          <span className="absolute top-1.5 left-1.5 flex h-5 max-w-[calc(100%-12px)] items-center gap-1 rounded-[5px] bg-black/70 px-1.5 text-[11px] whitespace-nowrap text-[#ffb340] backdrop-blur-sm">
+            <Symbol name="exclamationmark.triangle" className="size-3 shrink-0" />
+            <span className="truncate">{info.warning}</span>
+          </span>
+        ) : null}
         <Edge />
       </button>
     );
   },
   (a, b) =>
     a.size === b.size &&
+    a.several === b.several &&
     a.more === b.more &&
     a.onOpen === b.onOpen &&
     sameImages([a.image], [b.image]) &&

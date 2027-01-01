@@ -350,6 +350,19 @@ html[data-theme-mode="light"] .channel-header {
 html[data-theme-mode="light"] .channel-header:hover {
   background: color-mix(in srgb, var(--color-ink) 5%, var(--color-panel));
 }
+/* Progress of the work under way, pinned under the captain's name. */
+.channel-progress-panel {
+  background: color-mix(in srgb, var(--color-ink) 6%, var(--color-canvas));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent),
+    0 14px 36px -12px rgb(0 0 0 / 0.6);
+}
+html[data-theme-mode="light"] .channel-progress-panel {
+  background: var(--color-panel);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 9%, transparent),
+    0 12px 30px -12px rgb(0 0 0 / 0.25);
+}
 /* An open MCP or Skills card takes the row. */
 :has(> div > .chat-docks > [data-dock-open]) > .channel-header-row {
   visibility: hidden;

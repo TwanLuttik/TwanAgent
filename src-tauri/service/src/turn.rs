@@ -696,22 +696,17 @@ pub fn run_live_turn_driven(
         _ => None,
     };
     let model_name = model_id(request).to_string();
-    // No tool-round cap. Compaction bounds context, and the user stops a runaway turn.
+    let mut held: Option<HeldReply> = None;
+    let mut asides = Asides::default();
+    // No tool-round cap, except on unattended captain work. Compaction bounds
+    // context, and the user stops a runaway turn.
     loop {
         if cancelled(&cancel) {
             return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
         }
-        if scope.as_ref().is_some_and(|scope| scope.over_budget()) {
-            return stop_with_message(
-                service,
-                &mut conversation,
-                &mut saved_len,
-                &mut on_event,
-                "this automatic run reached its step limit.",
-            );
-        }
         if let Some(scope) = &scope {
-            let notes = scope.inbox();
+            let mut notes = scope.inbox();
+            notes.extend(scope.late_posts(&conversation.messages));
             if !notes.is_empty() {
                 conversation.messages.extend(notes);
                 service.save_conversation(&conversation)?;
@@ -745,17 +740,25 @@ pub fn run_live_turn_driven(
         if let Some(prepare) = prepare.as_mut() {
             prepare();
         }
-        let context =
-            crate::compact::messages_for_context(&conversation.messages, compaction.as_ref());
+        if let Some(crate::captain_runtime::Pace::Tell(text)) = scope.as_ref().map(|scope| scope.pace()) {
+            asides.tell(conversation.messages.len(), &compaction, text);
+        }
+        let cut_off = scope.as_ref().filter(|scope| scope.closing());
+        let spliced = asides.splice(&conversation.messages, &compaction);
+        let rows = spliced.as_ref().unwrap_or(&conversation.messages);
         // The previous tool status stays on the live tail until the next frame.
         // A model call that has not sent a token yet would otherwise keep saying
         // "Running …" after that command already finished.
         on_event(TurnEvent::Status("Waiting for the model".into()));
         let elide = !crate::compact::history_is_append_only(&model_name);
-        let mut prompt = if conversation.kind == "captain" {
-            crate::compact::channel_messages(&context, elide)
-        } else {
-            crate::compact::api_messages_with(&context, elide)
+        let mut prompt = match conversation.kind.as_str() {
+            kind @ ("captain" | "teammate") => {
+                crate::compact::team_messages(rows, compaction.as_ref(), kind == "captain", elide)
+            }
+            _ => crate::compact::api_messages_with(
+                &crate::compact::messages_for_context(rows, compaction.as_ref()),
+                elide,
+            ),
         };
         let block = crate::capabilities::prompt_block(request.conversation_id.trim());
         if !block.is_empty() {
@@ -764,7 +767,7 @@ pub fn run_live_turn_driven(
         let mut saw_delta = false;
         let mut saw_reasoning = false;
         let mut noted_thinking = false;
-        let round = match complete(&prompt, &mut |text| {
+        let mut round = match complete(&prompt, &mut |text| {
             if text == crate::model::THINKING_PING {
                 if !noted_thinking {
                     noted_thinking = true;
@@ -880,6 +883,17 @@ pub fn run_live_turn_driven(
             conversation.context_usage = Some(usage_value(usage));
         }
         overflow_retries = 0;
+        if let Some(scope) = cut_off {
+            let wrote = round.tool_calls.is_empty() && !round.text.trim().is_empty();
+            if !wrote && scope.may_retry_closing() {
+                continue;
+            }
+            let report = if wrote { round.text.as_str() } else { "" };
+            round.text = scope.cut_short(report, &conversation.messages);
+            round.tool_calls.clear();
+            round.content_blocks.clear();
+            held = None;
+        }
         let unanswered =
             round.tool_calls.is_empty() && round.text.trim().is_empty() && !saw_delta;
         let automatic = matches!(conversation.kind.as_str(), "captain" | "teammate");
@@ -904,7 +918,7 @@ pub fn run_live_turn_driven(
         if !saw_reasoning && !round.reasoning.trim().is_empty() {
             on_event(TurnEvent::Reasoning(round.reasoning.trim().to_string()));
         }
-        if round.tool_calls.is_empty() && scope.as_ref().is_some_and(|scope| scope.has_inbox()) {
+        if round.tool_calls.is_empty() && cut_off.is_none() && scope.as_ref().is_some_and(|scope| scope.has_inbox()) {
             // A member was written to while it finished. The next round reads that.
             if !round.text.trim().is_empty() {
                 push_partial(&mut conversation, &round, &model_name);
@@ -912,6 +926,23 @@ pub fn run_live_turn_driven(
             continue;
         }
         if round.tool_calls.is_empty() {
+            match held.as_ref() {
+                None => {
+                    if let Some(check) = scope.as_ref().and_then(|scope| scope.before_closing(&conversation.messages)) {
+                        let at = conversation.messages.len();
+                        let said = if round.text.trim().is_empty() { crate::captain_runtime::QUIET } else { round.text.as_str() };
+                        asides.push(at, &compaction, json!({ "role": "assistant", "content": said }));
+                        asides.tell(at, &compaction, check);
+                        held = Some(HeldReply { reply: round.text.clone(), acted: false });
+                        continue;
+                    }
+                }
+                Some(held) if !held.acted && (round.text.trim().is_empty() || crate::captain_runtime::is_quiet(&round.text)) => {
+                    round.text = held.reply.clone();
+                    round.content_blocks.clear();
+                }
+                Some(_) => {}
+            }
             crate::files::set_command_cancel(None);
             let reply = round.text.clone();
             let text = if reply.trim().is_empty() && !saw_delta {
@@ -946,6 +977,9 @@ pub fn run_live_turn_driven(
             shown.messages = public_messages(&conversation);
             on_event(TurnEvent::Done(shown));
             return Ok(conversation);
+        }
+        if let Some(held) = held.as_mut() {
+            held.acted = true;
         }
         let calls: Vec<serde_json::Value> = round
             .tool_calls
@@ -1172,6 +1206,54 @@ pub fn run_live_turn_driven(
         if cancelled(&cancel) {
             return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event);
         }
+    }
+}
+
+/// A captain's reply held back for a plan check.
+struct HeldReply {
+    reply: String,
+    /// The captain did more since, so the held reply is out of date.
+    acted: bool,
+}
+
+/// Rows only the model sees during this turn. Each stays where it was added,
+/// so earlier turns keep their cached prefix.
+#[derive(Default)]
+struct Asides {
+    rows: Vec<(usize, serde_json::Value)>,
+    folded: Option<crate::compact::Compaction>,
+}
+
+impl Asides {
+    fn push(&mut self, at: usize, folded: &Option<crate::compact::Compaction>, row: serde_json::Value) {
+        self.follow(at, folded);
+        self.rows.push((at, row));
+    }
+
+    fn tell(&mut self, at: usize, folded: &Option<crate::compact::Compaction>, text: String) {
+        self.push(at, folded, json!({ "role": "user", "content": text, "author_kind": "wake" }));
+    }
+
+    /// A fold moves rows. Asides go after whatever is there now.
+    fn follow(&mut self, at: usize, folded: &Option<crate::compact::Compaction>) {
+        if self.folded != *folded {
+            self.folded = folded.clone();
+            for (place, _) in &mut self.rows {
+                *place = at;
+            }
+        }
+    }
+
+    fn splice(&mut self, messages: &[serde_json::Value], folded: &Option<crate::compact::Compaction>) -> Option<Vec<serde_json::Value>> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        self.follow(messages.len(), folded);
+        let mut out = messages.to_vec();
+        for (i, (at, row)) in self.rows.iter().enumerate() {
+            out.insert((at + i).min(out.len()), row.clone());
+        }
+        Some(out)
     }
 }
 
@@ -1697,7 +1779,15 @@ fn fold_once(
     if cancelled(cancel) {
         return FoldStep::Stopped;
     }
-    let prompt = crate::compact::compaction_prompt(&plan.older, &plan.previous_summary);
+    let prompt = match conversation.kind.as_str() {
+        kind @ ("captain" | "teammate") => crate::compact::team_compaction_prompt(
+            &plan.older,
+            &plan.previous_summary,
+            &conversation.messages[..plan.through],
+            kind == "captain",
+        ),
+        _ => crate::compact::compaction_prompt(&plan.older, &plan.previous_summary),
+    };
     let _hide = crate::capabilities::HideTools::new();
     let round = match complete(&prompt, &mut |_| {}) {
         Ok(round) => round,

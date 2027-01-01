@@ -61,6 +61,7 @@ export function MemberIcon({
   disabled,
   pressed,
   className,
+  iconClass = "size-3.5",
 }: {
   icon: string;
   label: string;
@@ -70,6 +71,7 @@ export function MemberIcon({
   disabled?: boolean;
   pressed?: boolean;
   className?: string;
+  iconClass?: string;
 }) {
   return (
     <IconButton
@@ -82,7 +84,7 @@ export function MemberIcon({
       className={cn(pressed && "bg-wash-strong text-ink!", className)}
       {...tip(label, { keys, side })}
     >
-      <Symbol name={icon} className="size-3.5" />
+      <Symbol name={icon} className={iconClass} />
     </IconButton>
   );
 }

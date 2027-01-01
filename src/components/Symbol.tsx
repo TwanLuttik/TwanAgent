@@ -12,7 +12,69 @@ const thick = {
   strokeWidth: 2.5,
 };
 
+/** One weight and one ring for the controls and states on a team card. */
+const team = (children: ReactNode) => (
+  <g {...stroke} strokeWidth={2.2}>
+    {children}
+  </g>
+);
+const teamState = (children: ReactNode) =>
+  team(
+    <>
+      <circle cx="12" cy="12" r="9.4" fill="currentColor" fillOpacity={0.16} />
+      {children}
+    </>,
+  );
+
 const ICONS: Record<string, ReactNode> = {
+  "team.message": team(
+    <>
+      <path d="M12 3.4c5 0 9 3.6 9 8s-4 8-9 8c-1.1 0-2.2-.2-3.2-.5l-4.6 1.5 1.3-3.9C4 15.1 3 13.3 3 11.4c0-4.4 4-8 9-8Z" />
+      <path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01" strokeWidth={2.5} />
+    </>,
+  ),
+  "team.stop": team(
+    <>
+      <circle cx="12" cy="12" r="9.4" />
+      <rect x="8.6" y="8.6" width="6.8" height="6.8" rx="1.6" fill="currentColor" stroke="none" />
+    </>,
+  ),
+  "team.expand": team(<path d="m6.5 9.5 5.5 5.5 5.5-5.5" />),
+  "team.details": team(
+    <>
+      <rect x="3" y="4.2" width="18" height="15.6" rx="3.6" />
+      <path d="M14.5 4.4v15.2" />
+      <path d="M17.7 9v2.4" />
+    </>,
+  ),
+  "team.reply": team(<path d="M9.5 5.5 4 11l5.5 5.5M4.5 11H14a6 6 0 0 1 6 6v1.5" />),
+  "team.retry": team(<path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.8h4.8" />),
+  "team.resume": team(<path d="M8 6.2v11.6a1 1 0 0 0 1.5.9l9.3-5.8a1 1 0 0 0 0-1.8L9.5 5.3A1 1 0 0 0 8 6.2Z" />),
+  "team.done": teamState(<path d="m8 12.4 2.8 2.8 5.4-5.8" />),
+  "team.failed": teamState(
+    <>
+      <path d="M12 7.4v5.2" />
+      <path d="M12 16.4h.01" strokeWidth={2.8} />
+    </>,
+  ),
+  "team.stopped": teamState(<rect x="8.8" y="8.8" width="6.4" height="6.4" rx="1.5" fill="currentColor" stroke="none" />),
+  "team.paused": teamState(<path d="M9.6 9v6M14.4 9v6" />),
+  "team.queued": team(<path d="M12 2.6a9.4 9.4 0 1 1 0 18.8 9.4 9.4 0 0 1 0-18.8ZM12 7.6V12l3 2" />),
+  "team.todo": team(<circle cx="12" cy="12" r="9.4" />),
+  "team.skipped": team(
+    <>
+      <circle cx="12" cy="12" r="9.4" />
+      <path d="M8.2 12h7.6" />
+    </>,
+  ),
+  "team.held": teamState(<circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none" />),
+  "team.jump": team(<path d="M12 19V5M6 11l6-6 6 6" />),
+  "team.members": team(
+    <>
+      <circle cx="9" cy="8" r="3.6" />
+      <path d="M2.8 19.5c.5-3.2 3-5.2 6.2-5.2s5.7 2 6.2 5.2M16 4.7a3.6 3.6 0 0 1 0 6.6M18 14.8c1.8.8 2.9 2.4 3.2 4.7" />
+    </>,
+  ),
   "folder.badge.plus": (
     <>
       <path d="M11.5 18.6H6.2a2.6 2.6 0 0 1-2.6-2.6V7.6A2.6 2.6 0 0 1 6.2 5h2.9c.7 0 1.3.3 1.7.9l1.1 1.5h5.9a2.6 2.6 0 0 1 2.6 2.6v1.4" {...stroke} />

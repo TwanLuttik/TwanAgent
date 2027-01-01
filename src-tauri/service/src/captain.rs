@@ -231,7 +231,7 @@ pub fn keep_member_posts(memory: &mut Vec<Value>, disk: &[Value]) {
 }
 
 /// Stored rows gain empty author fields. A turn's copy often omits them.
-fn same_channel_row(left: &Value, right: &Value) -> bool {
+pub(crate) fn same_channel_row(left: &Value, right: &Value) -> bool {
     if left == right {
         return true;
     }
@@ -638,8 +638,13 @@ pub fn teammate_is_running(conversation: &Conversation) -> bool {
     !current_run(&conversation.messages).iter().any(is_final_assistant)
 }
 
+/// The closing reply of the member's latest stretch of work.
+pub(crate) fn closing(messages: &[Value]) -> Option<&str> {
+    current_run(messages).iter().rev().find(|row| is_final_assistant(row))?.get("content")?.as_str().map(str::trim)
+}
+
 /// Rows since the member was last given something to do.
-fn current_run(messages: &[Value]) -> &[Value] {
+pub(crate) fn current_run(messages: &[Value]) -> &[Value] {
     let from = messages
         .iter()
         .rposition(|row| row.get("role").and_then(Value::as_str) == Some("user"))

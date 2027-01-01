@@ -27,6 +27,10 @@ Reply with the summary only. Do not mention that you are summarizing.";
 
 const CHANNEL_INSTRUCTIONS: &str = "This is a team channel. Keep what each team member reported, including failures, and name the member who reported it.";
 
+const PLAN_INSTRUCTIONS: &str = "This work follows a plan. For each step, keep what is finished, what is partly done, and what is left. Never describe unfinished work as done.";
+/// Room for the requests that would otherwise fall off the front of a long transcript.
+const REQUESTS_CAP: usize = 16_000;
+
 const COMPACT_NOTICE: &str = "Your conversation was summarized due to context constraints. Here is the summary of the conversation so far:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +219,10 @@ pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
             if crate::captain_context::is_steer(msg) {
                 return Some(crate::captain_context::steer_for_model(msg));
             }
+            // A notice from the runtime to a member carries on with the same task.
+            if crate::captain_context::is_followup(msg) {
+                return api_message(msg, false);
+            }
             let mut out = api_message(msg, !elide || latest_assistant == Some(index))?;
             if role(msg) == "user" && !is_summary_message(msg) {
                 remind_request(&mut out);
@@ -227,6 +235,35 @@ pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
 /// The provider copy of a captain channel, also when the visible window holds
 /// no row that marks it as one.
 pub fn channel_messages(context: &[Value], elide: bool) -> Vec<Value> {
+    channel_copy(context, elide, &Default::default())
+}
+
+/// The provider copy for a captain or member. After a fold, the summary carries
+/// an exact record of the request and progress, so neither depends on the summary.
+pub fn team_messages(stored: &[Value], current: Option<&Compaction>, captain: bool, elide: bool) -> Vec<Value> {
+    let mut context = messages_for_context(stored, current);
+    let through = current
+        .map(|state| state.through as usize)
+        .filter(|_| context.first().is_some_and(is_summary_message))
+        .unwrap_or(0);
+    if through > 0 {
+        let record = crate::captain_plan::kept(&stored[..through], captain);
+        if !record.is_empty() {
+            context[0]["content"] = json!(format!("{}\n\n{record}", content_str(&context[0])));
+        }
+    }
+    if !captain {
+        return api_messages_with(&context, elide);
+    }
+    let shift = usize::from(through > 0);
+    let busy = crate::captain_plan::busy_rows(stored, through)
+        .into_iter()
+        .map(|(at, plan)| (at - through + shift, plan))
+        .collect();
+    channel_copy(&context, elide, &busy)
+}
+
+fn channel_copy(context: &[Value], elide: bool, busy: &std::collections::HashMap<usize, String>) -> Vec<Value> {
     use crate::captain_context as channel;
     let shaped = channel::shape(context);
     let latest_assistant = shaped
@@ -244,7 +281,10 @@ pub fn channel_messages(context: &[Value], elide: bool) -> Vec<Value> {
             let mut out = api_message(msg, !elide || latest_assistant == Some(index))?;
             // Follow-ups and answers carry on with the same task.
             if role(msg) == "user" && !item.answers && !channel::is_followup(msg) {
-                remind_request(&mut out);
+                match busy.get(&item.at) {
+                    Some(plan) => remind_under_way(&mut out, plan),
+                    None => remind_request(&mut out),
+                }
             }
             Some(out)
         })
@@ -280,6 +320,30 @@ fn remind_request(last: &mut Value) {
         format!("{text}\n\n{LATEST_REQUEST}")
     };
     last["content"] = Value::String(joined);
+}
+
+/// A message sent while work is under way usually concerns that work.
+fn remind_under_way(last: &mut Value, plan: &str) {
+    let Some(text) = last.get("content").and_then(Value::as_str) else {
+        return;
+    };
+    let work = if plan.is_empty() { "your members' work".to_string() } else { format!("your plan \"{plan}\"") };
+    last["content"] = json!(format!(
+        "{text}\n\nThis message arrived while {work} was still under way. Answer it first. Unless it drops or replaces that work, the work stays yours to see through."
+    ));
+}
+
+/// `compaction_prompt` for a captain or member, told the request and plan it serves.
+pub fn team_compaction_prompt(older: &[Value], previous: &str, folded: &[Value], captain: bool) -> Vec<Value> {
+    let mut prompt = compaction_prompt(older, previous);
+    let record = crate::captain_plan::kept(folded, captain);
+    if !record.is_empty() {
+        let body = content_str(&prompt[1]);
+        prompt[1]["content"] = json!(format!(
+            "{PLAN_INSTRUCTIONS} The assistant gets the record below word for word, so don't repeat it. Spend the summary on findings, decisions, and partial progress.\n\n{record}\n\n{body}"
+        ));
+    }
+    prompt
 }
 
 pub fn compaction_prompt(older: &[Value], previous: &str) -> Vec<Value> {
@@ -536,6 +600,7 @@ fn api_message(msg: &Value, latest_assistant: bool) -> Option<Value> {
 
 fn render_transcript(messages: &[Value]) -> String {
     let mut lines = Vec::new();
+    let mut requests = Vec::new();
     for msg in messages {
         if is_summary_message(msg) {
             if let Some(body) = summary_body(&content_str(msg)) {
@@ -570,6 +635,7 @@ fn render_transcript(messages: &[Value]) -> String {
                 } else {
                     format!("\n[images: {}]", images.join(", "))
                 };
+                requests.push(lines.len());
                 lines.push(format!("User: {text}{attached}").trim().to_string());
             }
             "assistant" => {
@@ -599,7 +665,39 @@ fn render_transcript(messages: &[Value]) -> String {
             _ => {}
         }
     }
-    cap_tail(&lines.join("\n\n"))
+    let whole = lines.join("\n\n");
+    let count = whole.chars().count();
+    if count <= TRANSCRIPT_CAP {
+        return whole;
+    }
+    // The front falls off. What was asked for there must survive.
+    let dropped = count - TRANSCRIPT_CAP;
+    let mut lost = Vec::new();
+    let mut offset = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if offset >= dropped {
+            break;
+        }
+        if requests.contains(&i) {
+            lost.push(line.as_str());
+        }
+        offset += line.chars().count() + 2;
+    }
+    let mut head: Vec<String> = Vec::new();
+    let mut used = 0;
+    for line in lost.iter().rev() {
+        let line = clip(line, REQUESTS_CAP);
+        used += line.chars().count();
+        if used > REQUESTS_CAP && !head.is_empty() {
+            break;
+        }
+        head.push(line);
+    }
+    if head.is_empty() {
+        return cap_tail(&whole);
+    }
+    head.reverse();
+    format!("Earlier requests (the work between them was left out):\n{}\n\n…\n\n{}", head.join("\n\n"), cap_tail(&whole))
 }
 
 fn tool_line(call: &Value) -> String {
@@ -614,6 +712,9 @@ fn tool_line(call: &Value) -> String {
         .or_else(|| call.pointer("/function/arguments").and_then(Value::as_str))
         .unwrap_or("");
     let args = args.trim();
+    if let Some(line) = crate::captain_plan::call_for_summary(name, args) {
+        return line;
+    }
     if args.is_empty() {
         name.to_string()
     } else {
@@ -1180,6 +1281,31 @@ mod tests {
         assert!(prompt.contains("Team member Scout: Couldn't continue: boom"), "{prompt}");
         assert!(prompt.contains("Automatic follow-up: Scout has finished."), "{prompt}");
         assert!(prompt.contains(CHANNEL_INSTRUCTIONS));
+    }
+
+    #[test]
+    fn a_long_transcript_keeps_its_request() {
+        let mut older = vec![user("Rewrite the docs")];
+        older.extend((0..300).map(|i| tool_result(&i.to_string(), &"x".repeat(500))));
+        let prompt = content_str(&compaction_prompt(&older, "")[1]);
+        assert!(prompt.contains("User: Rewrite the docs"));
+    }
+
+    #[test]
+    fn folded_team_work_keeps_its_plan() {
+        use crate::captain_plan::tests::plan;
+        let mut stored = vec![json!({ "role": "user", "content": "Ship the docs", "author_kind": "user" })];
+        stored.extend(plan("1", &[("Build", "done", ""), ("Review", "todo", "")]));
+        stored.push(json!({ "role": "user", "content": "status?", "author_kind": "user" }));
+        let live = team_messages(&stored, None, true, false);
+        assert!(content_str(&live[0]).contains("This is a new request."));
+        assert!(content_str(&live[3]).contains("your plan \"Ship\" was still under way"));
+        let state = commit_fold(&mut stored, "Built it.", 3).unwrap();
+        let out = team_messages(&stored, Some(&state), true, false);
+        let first = content_str(&out[0]);
+        assert!(first.contains("Built it.") && first.contains("Ship the docs") && first.contains("- [todo] Review"), "{first}");
+        assert_eq!(out[1], live[3]);
+        assert!(content_str(&team_compaction_prompt(&stored[..3], "", &stored[..3], true)[1]).contains("- [todo] Review"));
     }
 
     #[test]

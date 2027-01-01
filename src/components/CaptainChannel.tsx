@@ -7,6 +7,7 @@ import { captainActivityLabel, focusCaptainPanel } from "../lib/captain.ts";
 import { captainAvatarColor, captainBubbleFill } from "../lib/captain-avatar.ts";
 import { feedSlots, feedTimeLabel, firstArrival } from "../lib/captain-feed.ts";
 import { plainPreview } from "../lib/captain-member.ts";
+import { currentPlan, planInPlay, planView, type PlanView } from "../lib/captain-progress.ts";
 import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
 import { captainRetry, type CaptainRetry } from "../lib/captain-retry.ts";
 import { buildFeed, starters, withLiveRuns, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
@@ -27,7 +28,9 @@ import { CaptainAvatar } from "./CaptainAvatar";
 import { useCaptainDetail } from "./CaptainSettingsPanels";
 import { Chevron, FEED_TEXT as TEXT, FeedBlock, FeedCtx, Panel, Pill, useEntrance, useFeed, type FeedContext } from "./captain/FeedBits";
 import { EventRow, QuestionCard, QuickReplies, StepsBody, StepsRow } from "./captain/FeedRows";
-import { DataCard, PlanCard } from "./captain/ResultCards";
+import { CurrentPlanCtx, PlanCard, PlanCtx } from "./captain/PlanCard";
+import { ProgressWidget } from "./captain/ProgressWidget";
+import { DataCard } from "./captain/ResultCards";
 import { shellFor, TeamCard } from "./captain/TeamCard";
 import { ChatMarkdown, PlainLinks, useWorkspaceFileLinks } from "./ChatMarkdown";
 import { PromptImages } from "./PromptImages";
@@ -242,8 +245,9 @@ export function CaptainChannel({
   const unread = useCaptainUnread(chatId, messages, built.items);
   const layout = useMemo(() => feedSlots(items), [items]);
 
-  const { byName, signals, housed } = useMemo(() => {
+  const { byName, signals, housed, cards } = useMemo(() => {
     const byName = new Map<string, string>();
+    const cards = new Map<string, string>();
     const signals = new Map<string, string>();
     const housed = new Set<string>();
     for (const item of items) {
@@ -251,11 +255,12 @@ export function CaptainChannel({
       for (const run of item.runs) {
         if (!run.id) continue;
         byName.set(run.name.toLowerCase(), run.id);
+        cards.set(run.id, item.key);
         signals.set(run.id, `${run.key}|${run.started}|${run.report ? 1 : 0}|${run.notes.length}|${run.decisions.length}`);
         if (!run.report && !run.later) housed.add(run.id);
       }
     }
-    return { byName, signals, housed };
+    return { byName, signals, housed, cards };
   }, [items]);
   const loose = waiting.filter((row) => !row.member_id || !housed.has(row.member_id));
   const attached = shell ? items.some((item) => item.kind === "team" && item.runs.some((run) => shellFor(run, shell))) : false;
@@ -313,11 +318,22 @@ export function CaptainChannel({
       openSettings,
       openCaptain,
       memberNamed: (name) => byName.get(name.trim().toLowerCase()) ?? "",
+      cardOf: (id) => cards.get(id) ?? "",
       answerShell,
     }),
     // `shell` is rebuilt by callers on every render.
-    [chatId, where, captainName, remote, busy, reportsStand, live, waiting, shell?.chatId, shell?.command, detail, signals, canTalk, built.asking, direct, files, managed, byName],
+    [chatId, where, captainName, remote, busy, reportsStand, live, waiting, shell?.chatId, shell?.command, detail, signals, canTalk, built.asking, direct, files, managed, byName, cards],
   );
+
+  const shellId = shell?.chatId ?? "";
+  const plans = useMemo(() => {
+    const current = currentPlan(items);
+    const inPlay = Boolean(current && planInPlay(items, current, live));
+    const now = { busy, live, waiting: [...waiting.map((row) => row.member_id), shellId].filter(Boolean) };
+    const views = new Map<string, PlanView>();
+    for (const item of items) if (item.kind === "plan") views.set(item.key, planView(items, item, now, item === current && inPlay));
+    return { views, current: current?.key ?? "", pinned: current && inPlay ? (views.get(current.key) ?? null) : null };
+  }, [items, live, busy, waiting, shellId]);
 
   const answer = (row: CaptainApproval) => (approved: boolean) => {
     void answerCaptainApproval(row, approved).catch(() => undefined);
@@ -338,6 +354,8 @@ export function CaptainChannel({
 
   return (
     <FeedCtx.Provider value={context}>
+      <PlanCtx.Provider value={plans.views}>
+      <CurrentPlanCtx.Provider value={plans.current}>
       <div ref={feed} className="channel-feed @container flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
         {empty ? (
           <div className={`flex flex-col items-center gap-3 pb-8 text-center ${homeless ? "pt-[22vh]" : "pt-[14vh]"}`}>
@@ -402,6 +420,9 @@ export function CaptainChannel({
           </div>
         ) : null}
       </div>
+      <ProgressWidget feedRef={feed} view={plans.pinned} asking={built.asking} />
+      </CurrentPlanCtx.Provider>
+      </PlanCtx.Provider>
     </FeedCtx.Provider>
   );
 }
@@ -473,7 +494,7 @@ const FeedRow = memo(function FeedRow({
     case "plan":
       return (
         <FeedBlock id={item.key} delay={delay} label={`Plan: ${item.plan.title}`}>
-          <PlanCard plan={item.plan} />
+          <PlanCard id={item.key} plan={item.plan} />
         </FeedBlock>
       );
     case "card":

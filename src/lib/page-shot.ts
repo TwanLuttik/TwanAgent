@@ -89,9 +89,6 @@ const SHOT_BOX: Record<ShotSize, Box & { row: number }> = {
 
 const ATTACHED_BOX: Box & { row: number } = { width: 280, height: 200, row: 112 };
 
-/** Narrowest card that still has room for its caption. */
-export const SHOT_MIN_WIDTH = 200;
-
 function natural(image: Pick<ChatImage, "width" | "height">): Box {
   const width = Number(image.width);
   const height = Number(image.height);
@@ -124,10 +121,10 @@ export function foldedShots(count: number, expanded: boolean): number {
   return expanded || count <= SHOTS_SHOWN + 1 ? count : SHOTS_SHOWN;
 }
 
-/** Rough height of a group of shots, caption included. */
+/** Rough height of a group of shots. */
 export function shotsHeight(images: readonly Pick<ChatImage, "width" | "height">[], size: ShotSize): number {
   if (!images.length) return 0;
-  if (images.length === 1) return fitShot(images[0]!, size, false).height + 30;
+  if (images.length === 1) return fitShot(images[0]!, size, false).height;
   return SHOT_BOX[size].row;
 }
 

@@ -61,7 +61,7 @@ function isClosing(message: ChatMessage): boolean {
 export function outcomeOf(message: Pick<ChatMessage, "content" | "error">): MemberReport["outcome"] {
   const body = text(message.content);
   if (message.error || body.startsWith(TURN_FAILURE_PREFIX) || /^failed[:.]/i.test(body)) return "failed";
-  return /^stopped\.?$/i.test(body) ? "stopped" : "done";
+  return /^stopped\.?$/i.test(body) || body.startsWith("Stopped early at the step limit") ? "stopped" : "done";
 }
 
 export function callFailed(result: string): boolean {
@@ -676,6 +676,17 @@ export function runSummary(messages: ChatMessage[], root = ""): RunSummary {
     lastStatus: work.lastStatus,
     messages,
   };
+}
+
+/** Every stretch of a member's work. A continued member keeps the plan it left open. */
+export function runSummaries(messages: readonly ChatMessage[], root = ""): RunSummary[] {
+  let carried: Plan | null = null;
+  return memberRuns(messages).map((rows) => {
+    const run = runSummary(rows, root);
+    if (!run.plan && carried) run.plan = carried;
+    carried = run.plan && !run.plan.finished ? run.plan : null;
+    return run;
+  });
 }
 
 const LEAD_CHARS = 260;

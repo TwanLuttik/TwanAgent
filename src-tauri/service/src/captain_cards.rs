@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 pub(crate) const PLAN_STATES: [&str; 4] = ["todo", "active", "done", "skipped"];
-const MAX_STEPS: usize = 12;
+const MAX_STEPS: usize = 20;
 const MAX_CARD_CHARS: usize = 16_000;
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -31,13 +31,13 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 /// Tools a captain and its members share.
 pub(crate) fn shared_defs() -> Vec<Value> {
     vec![
-        tool("set_plan", "Show the user a checklist of the steps for this work, and keep it current. Send the whole list each time. The same title updates that plan in place; a new title starts another.",
+        tool("set_plan", "Show the user a checklist of the steps for this work, and keep it current. The app holds you to it. Send the whole list each time. The same title updates that plan in place; a new title starts another. Mark a step done only once its result is in and checked. To drop a step, mark it skipped instead of removing it.",
             json!({
                 "title": s("Short name of the goal."),
-                "steps": list("Every step, in order. At most 12.", json!({
+                "steps": list("Every step, in order. At most 20.", json!({
                     "text": s("A few words."),
                     "status": { "type": "string", "enum": PLAN_STATES },
-                    "member": s("Optional name of the member doing this step."),
+                    "member": s("Optional exact name of the member doing this step."),
                 }), &["text", "status"]),
             }), &["title", "steps"]),
         tool("show_card", "Show the user a result as an interactive card. Use one kind per call and fill only the matching list. Use real data only. Your reply should not repeat what the card shows.",
@@ -166,36 +166,6 @@ fn replies(args: &Value) -> Result<String, String> {
     Ok("They will appear under your reply. Now write that reply.".into())
 }
 
-/// The newest plan in a transcript while steps are still open, as lines for a prompt.
-pub(crate) fn open_plan(messages: &[Value]) -> String {
-    for (at, row) in messages.iter().enumerate().rev() {
-        for call in rows(row, "tool_calls").iter().rev() {
-            if text(call, "name") != "set_plan" {
-                continue;
-            }
-            let shown = messages[at + 1..]
-                .iter()
-                .find(|next| text(next, "role") == "tool" && text(next, "tool_call_id") == text(call, "id"))
-                .is_some_and(|next| text(next, "content").starts_with("Plan shown"));
-            if !shown {
-                continue;
-            }
-            let args: Value = serde_json::from_str(text(call, "arguments")).unwrap_or_default();
-            let steps = rows(&args, "steps");
-            if steps.iter().all(|step| matches!(state(step), "done" | "skipped")) {
-                return String::new();
-            }
-            let mut out = format!("\"{}\"", text(&args, "title"));
-            for step in steps {
-                let who = text(step, "member");
-                out.push_str(&format!("\n- [{}] {}{}", state(step), text(step, "text"), if who.is_empty() { String::new() } else { format!(" ({who})") }));
-            }
-            return out;
-        }
-    }
-    String::new()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,20 +181,5 @@ mod tests {
         assert_eq!(run("show_card", json!({"kind":"stats","title":"t","stats":[{"label":"a","value":3}]})), "Card shown.");
         assert!(run("show_card", json!({"kind":"findings","title":"t"})).starts_with("Error"));
         assert!(run("suggest_replies", json!({"replies":[]})).starts_with("Error"));
-    }
-
-    #[test]
-    fn only_an_open_plan_is_recalled() {
-        let call = |id: &str, status: &str, result: &str| {
-            vec![
-                json!({"role":"assistant","tool_calls":[{"id":id,"name":"set_plan","arguments":json!({"title":"Ship","steps":[{"text":"Build","status":status,"member":"Bo"}]}).to_string()}]}),
-                json!({"role":"tool","tool_call_id":id,"content":result}),
-            ]
-        };
-        let mut rows = call("1", "active", "Plan shown: 0 of 1 steps done.");
-        rows.extend(call("2", "done", "Error: no"));
-        assert_eq!(open_plan(&rows), "\"Ship\"\n- [active] Build (Bo)");
-        rows.extend(call("3", "done", "Plan shown: 1 of 1 steps done."));
-        assert_eq!(open_plan(&rows), "");
     }
 }

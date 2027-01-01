@@ -9,6 +9,7 @@ pub mod captain;
 mod captain_cards;
 mod captain_context;
 pub mod captain_db;
+mod captain_plan;
 pub mod captain_routines;
 pub mod captain_runtime;
 mod codec;

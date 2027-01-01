@@ -241,18 +241,3 @@ pub(super) fn user_notes(service: &ProjectService, child: &str) -> String {
     notes.reverse();
     notes.join("\n")
 }
-
-/// Recent members for the captain's prompt.
-pub(super) fn roster(service: &ProjectService, id: &str) -> String {
-    let live = db::members(&service.data_dir, id);
-    let mut out = String::new();
-    for row in captain::team(service, id).into_iter().take(8) {
-        let state = match live.iter().find(|m| m.id == row.id) {
-            Some(m) if m.status == QUEUED => "queued",
-            Some(_) => "working",
-            None => "finished",
-        };
-        out.push_str(&format!("\n- {} ({}): {state}", row.title, row.id));
-    }
-    out
-}

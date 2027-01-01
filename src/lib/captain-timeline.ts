@@ -88,7 +88,7 @@ export type FeedItem = Base &
     | { kind: "note"; name: string; detail: string }
     | { kind: "steps"; steps: FeedSteps }
     | { kind: "event"; event: FeedEvent }
-    | { kind: "plan"; plan: Plan }
+    | { kind: "plan"; plan: Plan; /** Row of its latest update. */ updated: number }
     | { kind: "card"; card: ResultCard }
     | { kind: "team"; runs: MemberRun[] }
   );
@@ -482,9 +482,10 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
             const before = plans.get(id);
             if (before && !before.plan.finished) {
               before.plan = plan;
+              before.updated = row;
               return;
             }
-            const next: Extract<FeedItem, { kind: "plan" }> = { ...base(`p:${call.id}`, row, plan.title, at), kind: "plan", plan };
+            const next: Extract<FeedItem, { kind: "plan" }> = { ...base(`p:${call.id}`, row, plan.title, at), kind: "plan", plan, updated: row };
             plans.set(id, next);
             add(next);
           });

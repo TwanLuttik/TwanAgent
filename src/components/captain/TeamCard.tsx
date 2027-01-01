@@ -9,17 +9,18 @@ import { cn } from "../../lib/cn";
 import { shotInfoFor } from "../../lib/page-shot";
 import { tip } from "../../lib/tooltip";
 import { ChatMarkdown } from "../ChatMarkdown";
-import { GridLoader } from "../GridLoader";
 import { PromptImages } from "../PromptImages";
 import { RiseSwap } from "../RiseSwap";
 import { RunningElapsed } from "../RunningElapsed";
 import { Symbol } from "../Symbol";
 import { LineChangeCounts } from "../ToolBody";
+import { Spinner } from "../ui/spinner";
 import { controlTransition, focusRing } from "../ui/styles";
 import { Chevron, FeedError, Panel, Pill, useFeed, useFeedAction, useLatch, type FeedContext } from "./FeedBits";
 import { ChangedFile, StepList } from "./MemberActivity";
 import { MemberIcon, MemberMark } from "./MemberBits";
-import { DataCard, PlanBar, PlanSteps } from "./ResultCards";
+import { PlanBar, PlanSteps } from "./PlanCard";
+import { DataCard } from "./ResultCards";
 
 const TEXT = "member-text text-[12.5px] leading-[1.5] text-ink/85";
 /** Ends where the captain's bubbles end, until the feed gets narrow. */
@@ -89,7 +90,7 @@ export function TeamCard({ runs }: { runs: MemberRun[] }) {
     <Panel compact className={WIDTH} tone={waiting ? "warn" : undefined}>
       <div className="flex min-h-8 items-center gap-2 border-b border-ink/[0.07] px-3 text-[11.5px] text-muted">
         <span className="flex w-5 shrink-0 justify-center">
-          <Symbol name="person.2" className="size-3.5" />
+          <Symbol name="team.members" className="size-[15px]" />
         </span>
         <span className="font-medium text-ink/85">{runs.length} members</span>
         <span className="min-w-0 flex-1 truncate">{facts}</span>
@@ -128,11 +129,14 @@ function useNear<T extends HTMLElement>() {
 const workingLabel = (label: string) => <span className="channel-working">{label}</span>;
 
 const OUTCOME: Record<string, { label: string; icon: string; tone: string }> = {
-  done: { label: "Done", icon: "checkmark.circle.fill", tone: "text-ok" },
-  failed: { label: "Failed", icon: "exclamationmark.triangle.fill", tone: "text-err" },
-  stopped: { label: "Stopped", icon: "stop.fill", tone: "text-muted" },
-  lost: { label: "Interrupted", icon: "pause", tone: "text-muted" },
+  done: { label: "Done", icon: "team.done", tone: "text-ok" },
+  failed: { label: "Failed", icon: "team.failed", tone: "text-err" },
+  stopped: { label: "Stopped", icon: "team.stopped", tone: "text-muted" },
+  lost: { label: "Interrupted", icon: "team.paused", tone: "text-muted" },
 };
+
+/** Size shared by every icon on the right of a row. */
+const GLYPH = "size-[15px]";
 
 type Drawer = "" | "task" | "steps" | "files" | "plan" | `check:${string}`;
 
@@ -241,24 +245,24 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
         {on ? (
           <>
             {live && state !== "queued" ? <RunningElapsed startedAt={live.started_at} className="shrink-0 text-[11.5px] text-muted tabular-nums" /> : null}
-            {state === "working" ? <GridLoader size={11} label="Working" /> : null}
+            {state === "working" ? <Spinner className={cn(GLYPH, "text-accent")} label="Working" /> : state === "queued" ? <Symbol name="team.queued" className={cn(GLYPH, "text-muted")} /> : null}
           </>
         ) : outcome ? (
           <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted tabular-nums" title={outcome.label}>
             {span >= 1000 ? <span className={grouped ? "@max-md:hidden" : ""}>{formatSpan(span)}</span> : null}
             {state !== "done" ? <span className={state === "failed" ? "text-err" : ""}>{outcome.label}</span> : <span className="sr-only">Done</span>}
-            <Symbol name={outcome.icon} className={cn("size-[13px]", outcome.tone)} />
+            <Symbol name={outcome.icon} className={cn(GLYPH, outcome.tone)} />
           </span>
         ) : null}
         <span className="-my-0.5 -mr-1.5 -ml-1 flex shrink-0 items-center empty:hidden">
-          {canWrite && on ? <MemberIcon icon="bubble.left" label={`Message ${run.name}`} side="top" pressed={writing} onClick={() => setWriting(!writing)} /> : null}
+          {canWrite && on ? <MemberIcon icon="team.message" iconClass={GLYPH} label={`Message ${run.name}`} side="top" pressed={writing} onClick={() => setWriting(!writing)} /> : null}
           {live ? <StopControl name={run.name} onStop={() => act(() => stopCaptain(feed.chatId, run.id, feed.home))} /> : null}
           {grouped ? (
-            <button type="button" tabIndex={-1} aria-hidden onClick={() => setUnfolded(!body)} className="flex size-6 cursor-pointer items-center justify-center text-muted hover:text-ink">
-              <Chevron open={body} />
+            <button type="button" tabIndex={-1} aria-hidden onClick={() => setUnfolded(!body)} className={cn("flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-muted hover:bg-wash hover:text-ink", controlTransition)}>
+              <Symbol name="team.expand" className={cn(GLYPH, "transition-transform duration-150 motion-reduce:transition-none", body && "rotate-180")} />
             </button>
           ) : run.id ? (
-            <MemberIcon icon="sidebar.right" label="Open details" side="top" onClick={() => feed.openMember(run.id)} />
+            <MemberIcon icon="team.details" iconClass={GLYPH} label="Open details" side="top" onClick={() => feed.openMember(run.id)} />
           ) : null}
         </span>
       </div>
@@ -359,13 +363,13 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
           {!on && (canWrite || canReply || (grouped && run.id)) && !writing ? (
             <span className="ml-auto flex min-w-0 items-center">
               {canWrite && state !== "done" ? (
-                <Chip icon={state === "failed" ? "arrow.clockwise" : "play"} tone="strong" disabled={busy} onClick={() => void write(state === "failed" ? RETRY_TEXT : RESUME_TEXT)}>
+                <Chip icon={state === "failed" ? "team.retry" : "team.resume"} tone="strong" disabled={busy} onClick={() => void write(state === "failed" ? RETRY_TEXT : RESUME_TEXT)}>
                   {state === "failed" ? "Retry" : "Resume"}
                 </Chip>
               ) : null}
-              {canWrite ? <Action icon="bubble.left" label="Follow up" onClick={() => setWriting(true)} /> : null}
-              {canReply ? <Action icon="arrow.turn.down.right" flip label={canWrite ? `Ask ${feed.captain}` : "Reply"} onClick={() => feed.reply?.({ who: run.name, text: plainPreview(full, 240) })} /> : null}
-              {grouped && run.id ? <Action icon="sidebar.right" label="Details" bare onClick={() => feed.openMember(run.id)} /> : null}
+              {canWrite ? <Action icon="team.message" label="Follow up" onClick={() => setWriting(true)} /> : null}
+              {canReply ? <Action icon="team.reply" label={canWrite ? `Ask ${feed.captain}` : "Reply"} onClick={() => feed.reply?.({ who: run.name, text: plainPreview(full, 240) })} /> : null}
+              {grouped && run.id ? <Action icon="team.details" label="Details" bare onClick={() => feed.openMember(run.id)} /> : null}
             </span>
           ) : null}
           </Results>
@@ -403,7 +407,7 @@ const CHIP_TONE = {
 function Chip({ icon, children, open, expanded, onClick, tone = "plain", disabled, className }: { icon?: string; children: ReactNode; open?: boolean; expanded?: boolean; onClick: () => void; tone?: keyof typeof CHIP_TONE; disabled?: boolean; className?: string }) {
   return (
     <button type="button" aria-expanded={open ?? expanded} disabled={disabled} onClick={onClick} className={cn(CHIP, CHIP_TONE[tone][open ? 1 : 0], className)}>
-      {icon ? <Symbol name={icon} className="size-3 shrink-0" /> : null}
+      {icon ? <Symbol name={icon} className={icon.startsWith("team.") ? "size-[13px]" : "size-3"} /> : null}
       {children}
     </button>
   );
@@ -413,12 +417,12 @@ function Chip({ icon, children, open, expanded, onClick, tone = "plain", disable
 const Crowded = createContext(false);
 
 /** An action that shows only its icon when the row is crowded. */
-function Action({ icon, label, onClick, flip = false, bare = false }: { icon: string; label: string; onClick: () => void; flip?: boolean; bare?: boolean }) {
+function Action({ icon, label, onClick, bare = false }: { icon: string; label: string; onClick: () => void; bare?: boolean }) {
   const crowded = useContext(Crowded);
   const iconOnly = bare || crowded;
   return (
     <button type="button" aria-label={label} onClick={onClick} {...tip(iconOnly ? label : undefined, { side: "top" })} className={cn(CHIP, CHIP_TONE.plain[0])}>
-      <Symbol name={icon} className={cn("size-3 shrink-0", flip && "-scale-x-100")} />
+      <Symbol name={icon} className={iconOnly ? "size-3.5" : "size-[13px]"} />
       {iconOnly ? null : <span className="max-w-32 truncate">{label}</span>}
     </button>
   );
@@ -532,7 +536,7 @@ function StopControl({ name, onStop }: { name: string; onStop: () => Promise<boo
     return () => window.clearTimeout(id);
   }, [asking]);
   if (stopping) return <span className="px-1.5 text-[12px] text-muted">Stopping…</span>;
-  if (!asking) return <MemberIcon icon="stop.fill" label={`Stop ${name}`} side="top" onClick={() => setAsking(true)} className="hover:text-err!" />;
+  if (!asking) return <MemberIcon icon="team.stop" iconClass={GLYPH} label={`Stop ${name}`} side="top" onClick={() => setAsking(true)} className="hover:bg-err/15! hover:text-err!" />;
   return (
     <button
       type="button"

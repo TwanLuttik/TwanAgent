@@ -81,6 +81,21 @@ impl Captain {
     pub fn followups(&self) -> u32 {
         self.settings.max_followups.unwrap_or(4).min(12)
     }
+
+    /// Follow-ups this chain may use. A limit the user chose stays exact.
+    pub fn budget(&self, chain: &Chain) -> u32 {
+        if self.settings.max_followups.is_some() {
+            return self.followups();
+        }
+        self.followups() + chain.credit.min(MAX_CREDIT)
+    }
+}
+
+/// Enough for a long plan the user asked for to run to its end.
+pub const MAX_CREDIT: u32 = 20;
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// What the current chain of automatic turns is doing.
@@ -95,6 +110,12 @@ pub struct Chain {
     pub hops: u32,
     /// Permission cap set by the captain that handed this over.
     pub cap: String,
+    /// Extra follow-ups earned by finishing plan steps.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub credit: u32,
+    /// Most plan steps finished so far in this chain.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub marked: u32,
     /// The chain that ended in a failure, so a retry carries on with the same work.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<Box<Chain>>,

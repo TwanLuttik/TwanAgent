@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { memberRuns, runSummary, transcriptMark, type RunSummary } from "../lib/captain-member";
+import { runSummaries, transcriptMark, type RunSummary } from "../lib/captain-member";
 import { captainError, onCaptainTouched, serverCaptainTranscript } from "../lib/captain-store";
 import type { ChatMessage } from "../lib/chat-types";
 import * as api from "../lib/tauri";
@@ -130,7 +130,7 @@ export function useCaptainMember({
 
 export type MemberRuns = { runs: RunSummary[]; instructions: string };
 
-type Shared = { data: MemberRuns | null; mark: string; signal: string | null; busy: boolean; again: string | null; listeners: Set<() => void> };
+type Shared = { data: MemberRuns | null; mark: string; signal: string | null; busy: boolean; again: string | null; readAt: number; listeners: Set<() => void> };
 const shared = new Map<string, Shared>();
 const SHARED_KEPT = 60;
 const AT_ONCE = 3;
@@ -152,7 +152,7 @@ function enqueue(task: () => Promise<void>) {
 function sharedFor(key: string): Shared {
   let entry = shared.get(key);
   if (!entry) {
-    entry = { data: null, mark: "", signal: null, busy: false, again: null, listeners: new Set() };
+    entry = { data: null, mark: "", signal: null, busy: false, again: null, readAt: 0, listeners: new Set() };
     shared.set(key, entry);
     for (const [old, row] of shared) {
       if (shared.size <= SHARED_KEPT) break;
@@ -168,6 +168,7 @@ function loadShared(entry: Shared, captainId: string, home: string, id: string, 
     return;
   }
   entry.busy = true;
+  entry.readAt = Date.now();
   entry.signal = signal;
   enqueue(async () => {
     try {
@@ -175,7 +176,7 @@ function loadShared(entry: Shared, captainId: string, home: string, id: string, 
       const mark = `${transcriptMark(data.messages)}:${data.updatedAt}`;
       if (mark !== entry.mark) {
         entry.mark = mark;
-        entry.data = { runs: memberRuns(data.messages).map((rows) => runSummary(rows, home)), instructions: data.instructions };
+        entry.data = { runs: runSummaries(data.messages, home), instructions: data.instructions };
         for (const listener of entry.listeners) listener();
       }
     } catch {
@@ -226,9 +227,11 @@ export function useMemberRuns({
     const entry = sharedFor(key);
     if (entry.signal !== wanted) loadShared(entry, captainId, home, id, remote, wanted);
     if (!working) return;
+    const every = remote ? REMOTE_POLL_MS : LOCAL_POLL_MS + 500;
     const timer = window.setInterval(() => {
-      if (!document.hidden) loadShared(entry, captainId, home, id, remote, wanted);
-    }, remote ? REMOTE_POLL_MS : LOCAL_POLL_MS + 500);
+      // Several views follow one member. One read serves them all.
+      if (!document.hidden && Date.now() - entry.readAt >= every * 0.8) loadShared(entry, captainId, home, id, remote, wanted);
+    }, every);
     return () => window.clearInterval(timer);
   }, [key, captainId, home, id, remote, working, enabled, wanted]);
   return data;

@@ -70,7 +70,7 @@ const Step = memo(function Step({
     return (
       <div className={cn("rounded-[10px] px-3 py-2", step.from ? "bg-ink/[0.045]" : "bg-accent/10")}>
         <p className="m-0 mb-0.5 flex items-center gap-1.5 text-[12px] font-medium text-ink">
-          <Symbol name="bubble.left" className="size-3 text-muted" />
+          <Symbol name="team.message" className="size-[13px] text-muted" />
           {step.from || "You"}
           {step.at ? <span className="font-normal text-muted tabular-nums">{formatMessageTime(step.at)}</span> : null}
         </p>
@@ -185,8 +185,8 @@ export function ReportCard({ report, at }: { report: MemberReport; at: string })
     <section className={cn("rounded-[12px] px-3.5 pt-2 pb-3", failed ? "bg-err/[0.08]" : "bg-ink/[0.045]")}>
       <div className="-mr-1.5 flex min-h-7 items-center gap-1.5">
         <Symbol
-          name={failed ? "exclamationmark.triangle" : stopped ? "stop" : "checkmark.circle.fill"}
-          className={cn("size-3.5", failed ? "text-err" : stopped ? "text-muted" : "text-ok")}
+          name={failed ? "team.failed" : stopped ? "team.stopped" : "team.done"}
+          className={cn("size-[15px]", failed ? "text-err" : stopped ? "text-muted" : "text-ok")}
         />
         <h3 className="m-0 text-[12px] font-medium text-ink">{title}</h3>
         {time ? <span className="text-[12px] text-muted tabular-nums">{time}</span> : null}
