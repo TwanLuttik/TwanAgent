@@ -364,6 +364,106 @@ pub async fn get_conversation(
     .await
 }
 
+fn todo_calls(calls: &serde_json::Value) -> Vec<serde_json::Value> {
+    calls
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter(|call| call.get("name").and_then(|n| n.as_str()) == Some("todo_write"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `todo_write` calls after the last prompt of one stored chat, oldest first.
+fn latest_todo_calls(conn: &rusqlite::Connection, id: &str) -> Result<Vec<serde_json::Value>> {
+    use rusqlite::OptionalExtension;
+    let start: Option<(i64, i64)> = conn
+        .prepare_cached(
+            "SELECT sort_order, id FROM messages WHERE conversation_id = ?1 AND role = 'user'
+             ORDER BY sort_order DESC, id DESC LIMIT 1",
+        )?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let (order, row_id) = start.unwrap_or((i64::MIN, i64::MIN));
+    let mut stmt = conn.prepare_cached(
+        "SELECT tool_calls FROM messages
+         WHERE conversation_id = ?1 AND sort_order >= ?2 AND (sort_order > ?2 OR id > ?3)
+           AND role = 'assistant' AND instr(tool_calls, 'todo_write') > 0
+         ORDER BY sort_order ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![id, order, row_id], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut out = Vec::new();
+    for raw in rows {
+        if let Ok(calls) = serde_json::from_str::<serde_json::Value>(&raw?) {
+            out.extend(todo_calls(&calls));
+        }
+    }
+    Ok(out)
+}
+
+fn latest_todo_calls_in(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let role = |m: &serde_json::Value| m.get("role").and_then(|r| r.as_str()).unwrap_or("").to_string();
+    let start = messages
+        .iter()
+        .rposition(|m| role(m) == "user")
+        .map_or(0, |i| i + 1);
+    messages[start..]
+        .iter()
+        .filter(|m| role(m) == "assistant")
+        .filter_map(|m| m.get("tool_calls"))
+        .flat_map(todo_calls)
+        .collect()
+}
+
+/// Todo calls for the sidebar chips of many chats. Reading whole transcripts for
+/// them pulled every conversation of every project into the window at launch.
+/// Chats without calls are left out.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn conversation_todos(
+    state: State<'_, AppState>,
+    workspace: Option<String>,
+    ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, Vec<serde_json::Value>>> {
+    let workspace = workspace.unwrap_or_default();
+    let data_dir = state.data_dir.clone();
+    let remote = workspace.trim().is_empty() || remote_workspace(&state, &workspace);
+    crate::workspace::commands::off_main(move || {
+        let mut out = std::collections::HashMap::new();
+        if remote {
+            let conn = crate::appdb::open(&data_dir)?;
+            for id in ids {
+                let Ok(row) = crate::appdb::sidebar_transcript_by_id(&conn, &id) else {
+                    continue;
+                };
+                let Some(row) = super::local_turn::captains::cached_captain(&data_dir, &id, row)
+                else {
+                    continue;
+                };
+                let calls = latest_todo_calls_in(&row.messages);
+                if !calls.is_empty() {
+                    out.insert(id, calls);
+                }
+            }
+            return Ok(out);
+        }
+        let _ = import_conversations_json(&data_dir, &workspace);
+        with_store(&data_dir, &workspace, |conn| {
+            for id in ids {
+                let calls = latest_todo_calls(conn, &id)?;
+                if !calls.is_empty() {
+                    out.insert(id, calls);
+                }
+            }
+            Ok(out)
+        })
+    })
+    .await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn save_conversation(
     state: State<'_, AppState>,
@@ -578,13 +678,17 @@ pub fn reorder_sidebar(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_journey_knowledge(
+pub async fn get_journey_knowledge(
     state: State<'_, AppState>,
     workspace: String,
     journey_id: String,
 ) -> Result<String> {
-    let dir = conv_store_dir(&state.data_dir, &workspace);
-    store::with_conn(&dir, |conn| store::get_knowledge(&dir, conn, &journey_id))
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || {
+        let dir = conv_store_dir(&data_dir, &workspace);
+        store::with_conn(&dir, |conn| store::get_knowledge(&dir, conn, &journey_id))
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -664,6 +768,32 @@ mod tests {
             ordered.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
             ["c", "a", "b"]
         );
+    }
+
+    #[test]
+    fn todo_calls_come_from_the_latest_turn_only() {
+        use serde_json::json;
+        let dir = temp_ws();
+        let call = |id: &str, name: &str| json!({"id": id, "name": name, "arguments": "{}"});
+        let messages = vec![
+            json!({"role":"user","content":"one"}),
+            json!({"role":"assistant","content":"","tool_calls":[call("old","todo_write")]}),
+            json!({"role":"user","content":"two"}),
+            json!({"role":"assistant","content":"","tool_calls":[call("r","read_file"), call("new","todo_write")]}),
+            json!({"role":"tool","tool_call_id":"new","content":"ok"}),
+        ];
+        let conn = store::open(dir.path()).unwrap();
+        let conv: Conversation = serde_json::from_value(json!({
+            "id":"c1","title":"t","created_at":"2026-01-01T00:00:00Z",
+            "updated_at":"2026-01-01T00:00:00Z","messages":messages
+        }))
+        .unwrap();
+        store::save_conversation(&conn, &conv).unwrap();
+        let calls = latest_todo_calls(&conn, "c1").unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "new");
+        assert_eq!(calls, latest_todo_calls_in(&conv.messages));
+        assert!(latest_todo_calls(&conn, "missing").unwrap().is_empty());
     }
 
     #[test]

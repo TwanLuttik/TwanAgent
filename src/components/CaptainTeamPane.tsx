@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ListSkeleton } from "./Skeleton";
 import {
   captainMemberPick,
   channelItems,
@@ -152,7 +153,7 @@ export function CaptainTeamPane({
               {error ? (
                 <Failure text={error} />
               ) : !detail ? (
-                <p className="m-0 text-[13px] text-muted">Loading…</p>
+                <ListSkeleton label="Loading" className="py-1" />
               ) : view === "routines" ? (
                 <RoutinesPanel id={chatId} routines={detail.routines} remote={detail.captain.remote} />
               ) : (

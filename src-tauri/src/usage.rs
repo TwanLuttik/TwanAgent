@@ -318,8 +318,12 @@ pub fn usage_record(state: State<'_, AppState>, event: UsageRecord) -> Result<Op
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn usage_list(state: State<'_, AppState>, since: Option<String>) -> Result<Vec<UsageEvent>> {
-    list_since(&state.data_dir, since.as_deref())
+pub async fn usage_list(
+    state: State<'_, AppState>,
+    since: Option<String>,
+) -> Result<Vec<UsageEvent>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || list_since(&data_dir, since.as_deref())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -541,13 +545,15 @@ fn folder_name(path: &str) -> String {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn usage_cloud(state: State<'_, AppState>) -> Result<Vec<CloudUsageProject>> {
-    cloud_usage(&state.data_dir)
+pub async fn usage_cloud(state: State<'_, AppState>) -> Result<Vec<CloudUsageProject>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || cloud_usage(&data_dir)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn usage_db_info(state: State<'_, AppState>) -> UsageDbInfo {
-    db_info(&state.data_dir)
+pub async fn usage_db_info(state: State<'_, AppState>) -> Result<UsageDbInfo> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || Ok(db_info(&data_dir))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

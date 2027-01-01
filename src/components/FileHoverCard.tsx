@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ListSkeleton } from "./Skeleton";
 import { createPortal } from "react-dom";
 import { watchFileRefresh } from "../lib/file-exists";
 import { fileRefreshRevision, subscribeFileRefresh } from "../lib/file-structure";
@@ -182,7 +183,7 @@ function PreviewBody({
         </div>
       </div>
       {info === null ? (
-        <div className="px-2.5 pb-2 text-[11px] text-muted">Loading…</div>
+        <ListSkeleton label="Loading preview" rows={3} className="border-t border-line bg-panel px-2.5 py-3" />
       ) : info === "error" ? (
         <div className="px-2.5 pb-2 text-[11px] text-muted">Couldn’t read this file</div>
       ) : meta?.preview ? (

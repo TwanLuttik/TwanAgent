@@ -1,5 +1,6 @@
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { afterInput } from "../lib/after-input";
+import { CodeSkeleton, TreeSkeleton } from "./Skeleton";
+import { afterInput, afterQuiet } from "../lib/after-input";
 import { oneGroupRepo } from "../lib/all-projects";
 import { useGroupMembers } from "../lib/project-groups";
 import { ALL_DIFF_PATH } from "../lib/editor";
@@ -29,7 +30,7 @@ import { shellSessions } from "../lib/shell-terminal";
 import { loadOpenFileTree, saveOpenFileTree } from "../lib/prefs";
 import * as api from "../lib/tauri";
 import type { Entry, GitBranches, GitChange, GitCommit, GitIdentity, GitRepoSummary, GitWorktree } from "../lib/tauri";
-import { Terminal } from "./Terminal";
+import { hasTerminalView, Terminal } from "./Terminal";
 import { fileNodeMap } from "./workspace/fileNodes";
 import { FilesPane, visibleRange } from "./workspace/FilesPane";
 import { GitPane } from "./workspace/GitPane";
@@ -96,25 +97,25 @@ export const Workspace = memo(function Workspace({
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() =>
     openTreeState(loadOpenFileTree(workspace)),
   );
-  const [children, setChildren] = useState<Record<string, Entry[]>>({});
+  const [children, setChildren] = useState<Record<string, Entry[]>>(() => paneMemory.get(workspace)?.children ?? {});
   const [selected, setSelected] = useState<string[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [creating, setCreating] = useState<string | null>(null);
   const [newFileParent, setNewFileParent] = useState<string | null>(null);
-  const [changes, setChanges] = useState<GitChange[]>([]);
-  const [ignored, setIgnored] = useState<string[] | null>(null);
+  const [changes, setChanges] = useState<GitChange[]>(() => paneMemory.get(workspace)?.changes ?? []);
+  const [ignored, setIgnored] = useState<string[] | null>(() => paneMemory.get(workspace)?.ignored ?? null);
   const groupMembers = useGroupMembers(workspace);
-  const [branches, setBranches] = useState<GitBranches>({ current: null, branches: [] });
-  const [summary, setSummary] = useState<GitRepoSummary | null>(null);
-  const [identity, setIdentity] = useState<GitIdentity | null>(null);
-  const [history, setHistory] = useState<GitCommit[]>([]);
-  const [worktrees, setWorktrees] = useState<GitWorktree[]>([]);
+  const [branches, setBranches] = useState<GitBranches>(() => paneMemory.get(workspace)?.branches ?? NO_BRANCHES);
+  const [summary, setSummary] = useState<GitRepoSummary | null>(() => paneMemory.get(workspace)?.summary ?? null);
+  const [identity, setIdentity] = useState<GitIdentity | null>(() => paneMemory.get(workspace)?.identity ?? null);
+  const [history, setHistory] = useState<GitCommit[]>(() => paneMemory.get(workspace)?.history ?? []);
+  const [worktrees, setWorktrees] = useState<GitWorktree[]>(() => paneMemory.get(workspace)?.worktrees ?? []);
   const [branchError, setBranchError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [gitBusy, setGitBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [gitMissing, setGitMissing] = useState(false);
-  const [treeReady, setTreeReady] = useState(false);
+  const [gitMissing, setGitMissing] = useState(() => paneMemory.get(workspace)?.gitMissing ?? false);
+  const [treeReady, setTreeReady] = useState(() => paneMemory.has(workspace));
   // Terminals stay unmounted until the conversation can take a click. The shell
   // is created in xterm, which blocks the main thread. The first mount used to
   // start that shell immediately, so selecting a chat after launch froze the
@@ -123,7 +124,9 @@ export const Workspace = memo(function Workspace({
   const refreshGen = useRef(0);
   const branchGen = useRef(0);
   const lastStatsAt = useRef<number | null>(null);
-  const lastNamesAt = useRef<number | null>(null);
+  const lastNamesAt = useRef<number | null>(paneMemory.get(workspace)?.namesAt ?? null);
+  /** When this project's git names last arrived. */
+  const namesAt = useRef<number | null>(paneMemory.get(workspace)?.namesAt ?? null);
   const statsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeKindRef = useRef<string | null>(null);
   const switchedToGitRef = useRef(false);
@@ -143,20 +146,29 @@ export const Workspace = memo(function Workspace({
     setRenaming(null);
     setCreating(null);
     setNewFileParent(null);
-    setTreeReady(false);
+    // A project seen before shows what it had while the refresh runs.
+    const seen = paneMemory.get(workspace);
+    setTreeReady(Boolean(seen));
     setTerminalReady(false);
-    setChildren({});
-    setChanges([]);
-    setIgnored(null);
-    setBranches({ current: null, branches: [] });
-    setSummary(null);
-    setIdentity(null);
-    setHistory([]);
-    setWorktrees([]);
+    setChildren(seen?.children ?? {});
+    setChanges(seen?.changes ?? []);
+    setIgnored(seen?.ignored ?? null);
+    setBranches(seen?.branches ?? NO_BRANCHES);
+    setSummary(seen?.summary ?? null);
+    setIdentity(seen?.identity ?? null);
+    setHistory(seen?.history ?? []);
+    setWorktrees(seen?.worktrees ?? []);
     setBranchError(null);
     setError(null);
-    setGitMissing(false);
+    setGitMissing(seen?.gitMissing ?? false);
+    // The clock belongs to the project being left. Keeping it skipped this one's status.
+    lastNamesAt.current = seen?.namesAt ?? null;
+    namesAt.current = seen?.namesAt ?? null;
   }
+  useEffect(() => {
+    if (!treeReady || !workspace || filePaneNeedsReload(boundWorkspace, workspace)) return;
+    rememberPane(workspace, { children, changes, ignored, gitMissing, branches, summary, identity, history, worktrees, namesAt: namesAt.current });
+  }, [treeReady, workspace, boundWorkspace, children, changes, ignored, gitMissing, branches, summary, identity, history, worktrees]);
   const activeKind = pane.tabs.find((tab) => tab.id === pane.activeId)?.kind ?? null;
   // Set during render so the refresh this tab change recreates still requests stats.
   if (switchedOntoGitTab(activeKindRef.current, activeKind)) switchedToGitRef.current = true;
@@ -296,6 +308,9 @@ export const Workspace = memo(function Workspace({
     if (gen !== refreshGen.current || !git) return;
     startTransition(() => {
       if (gen !== refreshGen.current) return;
+      namesAt.current = Date.now();
+      const seen = paneMemory.get(workspace);
+      if (seen) seen.namesAt = namesAt.current;
       setGitMissing(git.missing);
       const awaitingStats = !plan.run && activeKind === "git";
       setChanges((prev) => keepSame(prev, awaitingStats ? keepLineCounts(prev, git.rows) : git.rows));
@@ -331,11 +346,11 @@ export const Workspace = memo(function Workspace({
       if (gen !== branchGen.current) return;
       startTransition(() => {
         if (gen !== branchGen.current) return;
-        setBranches(next);
-        setSummary(repo);
-        setIdentity(who);
-        setHistory(log);
-        setWorktrees(trees);
+        setBranches(keepSameAs(next));
+        setSummary(keepSameAs(repo));
+        setIdentity(keepSameAs(who));
+        setHistory(keepSameAs(log));
+        setWorktrees(keepSameAs(trees));
         setBranchError(null);
       });
     } catch (e) {
@@ -345,6 +360,7 @@ export const Workspace = memo(function Workspace({
         if (gen !== branchGen.current) return;
         if (text.includes("open that repository")) {
           setBranchError(null);
+          setBranches((prev) => (prev === NO_BRANCHES ? { ...prev } : prev));
           return;
         }
         setBranchError(text);
@@ -399,7 +415,7 @@ export const Workspace = memo(function Workspace({
       void refreshBranches();
       return;
     }
-    return afterInput(() => {
+    return afterQuiet(() => {
       void refreshBranches();
     });
   }, [workspace, refreshBranches, activeKind]);
@@ -743,18 +759,22 @@ export const Workspace = memo(function Workspace({
               aria-hidden={!active}
             >
               {tab.kind === "terminal" ? (
-                terminalReady ? <Terminal workspace={workspace} sessionKey={tab.id} active={active} /> : null
+                terminalReady || hasTerminalView(workspace, tab.id) ? <Terminal workspace={workspace} sessionKey={tab.id} active={active} /> : active ? <CodeSkeleton label="Starting terminal" /> : null
               ) : null}
               {tab.kind === "files" ? <StableFiles model={fileModel} act={act} shown={active} /> : null}
-              {tab.kind === "git" ? <StableGit model={gitModel} act={act} /> : null}
+              {tab.kind === "git" ? <StableGit model={gitModel} act={act} shown={active} /> : null}
               {tab.kind === "context" ? <ContextPane active={active} /> : null}
             </div>
           );
         })}
       </div>
       {pending || !treeReady ? (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-canvas" data-pane-loading>
-          <span className="size-4 animate-spin rounded-full border border-muted/40 border-t-transparent" aria-label="Loading" />
+        <div className="absolute inset-0 z-20 flex flex-col bg-canvas" data-pane-loading>
+          {activeKind === "terminal" ? (
+            <CodeSkeleton label="Starting terminal" />
+          ) : (
+            <TreeSkeleton />
+          )}
         </div>
       ) : null}
       </div>
@@ -824,7 +844,14 @@ const StableFiles = memo(function StableFiles({ model, act }: { model: FilesMode
   );
 }, (prev, next) => !next.shown || prev.model === next.model);
 
-const StableGit = memo(function StableGit({ model, act }: { model: GitModel; act: { current: PaneAct } }) {
+// The git pane is built the first time its tab opens, then stays for its drafts.
+const StableGit = memo(function StableGit({ model, act, shown }: { model: GitModel; act: { current: PaneAct }; shown: boolean }) {
+  const opened = useRef(shown);
+  if (!opened.current) {
+    if (!shown) return null;
+    if (model.branches === NO_BRANCHES && !model.branchError && !model.grouped) return <TreeSkeleton label="Loading git" />;
+    opened.current = true;
+  }
   return (
     <GitPane
       branches={model.branches}
@@ -858,6 +885,34 @@ const StableGit = memo(function StableGit({ model, act }: { model: GitModel; act
     />
   );
 });
+
+const NO_BRANCHES: GitBranches = { current: null, branches: [] };
+
+type PaneMemory = {
+  children: Record<string, Entry[]>;
+  changes: GitChange[];
+  ignored: string[] | null;
+  gitMissing: boolean;
+  branches: GitBranches;
+  summary: GitRepoSummary | null;
+  identity: GitIdentity | null;
+  history: GitCommit[];
+  worktrees: GitWorktree[];
+  namesAt: number | null;
+};
+
+/** What each recent project's pane showed. Oldest first. */
+const paneMemory = new Map<string, PaneMemory>();
+
+subscribeFileRefresh(() => {
+  for (const memory of paneMemory.values()) memory.namesAt = null;
+});
+
+function rememberPane(workspace: string, memory: PaneMemory) {
+  paneMemory.delete(workspace);
+  paneMemory.set(workspace, memory);
+  if (paneMemory.size > 8) paneMemory.delete(paneMemory.keys().next().value!);
+}
 
 function openTreeState(paths: string[]): Record<string, boolean> {
   const state: Record<string, boolean> = { "": true };

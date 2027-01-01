@@ -23,8 +23,16 @@ export type ProjectRow = {
   missing?: boolean;
 };
 
+const projectKeys = new Map<string, string>();
+
 export function projectKey(path: string): string {
-  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  let key = projectKeys.get(path);
+  if (key === undefined) {
+    if (projectKeys.size > 2000) projectKeys.clear();
+    key = path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    projectKeys.set(path, key);
+  }
+  return key;
 }
 
 export function mergeProjectRows(fromDisk: ProjectRow[], recents: string[]): ProjectRow[] {

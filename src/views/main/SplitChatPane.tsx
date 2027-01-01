@@ -1,3 +1,4 @@
+import { TranscriptSkeleton } from "../../components/Skeleton";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { DitherBackground } from "../../components/DitherBackground";
 import { insertCompactionEvent } from "../../lib/compact";
@@ -111,6 +112,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     messages: liveMessages,
     model,
     models,
+    openingId,
     pendingByChat,
     removePendingAt,
     runningTurns,
@@ -137,7 +139,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     if (chatId) void sendRef.current(chatId, letter);
   }, [chatId]);
   // Only a pane that has nothing to show yet is loading. Flipping focus must not
-  // replace a transcript that is already on screen with Loading….
+  // replace a transcript that is already on screen with a loading placeholder.
   const [loading, setLoading] = useState(
     () => (splitPaneCache(chatId)?.messages.length ?? 0) === 0,
   );
@@ -241,6 +243,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
     return () => ro.disconnect();
   }, [centered]);
 
+  const showSkeleton =
+    messages.length === 0 && !activeRunning && queued.length === 0 && (active ? openingId === chatId : loading && streamEmpty);
   const group = splitGroupForChat(tabItems, chatId);
   const pane = group && group.chatIds[1] === chatId ? 1 : 0;
 
@@ -337,7 +341,6 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
             liveModel={runningTurns[chatId]?.model || ""}
             centeredWithoutStream={centered}
             activeRunning={activeRunning}
-            transcriptPending={!active && loading && messages.length === 0}
             conversationId={chatId}
             mentionFiles={mentionFiles}
             subagents={chatId === activeId ? subagents : NO_SUBAGENTS}
@@ -373,6 +376,7 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
           />
         </div>
       </div>
+      {showSkeleton ? <TranscriptSkeleton pad={pad} tight channel={captain} /> : null}
       <PinnedPromptHost />
       <div ref={dockRef} data-composer-dock="" className="pointer-events-none absolute inset-x-0 z-10">
         <ComposerDockChrome>

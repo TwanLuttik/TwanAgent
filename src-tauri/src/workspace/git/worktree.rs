@@ -764,6 +764,11 @@ fn dir_size_except(path: &Path, skip: &[&str]) -> u64 {
     tree_size(path, skip, false)
 }
 
+/// Disk space a generated folder occupies, including any `.git` a package manager left in it.
+pub(super) fn generated_size(path: &Path) -> u64 {
+    tree_size(path, &[], true)
+}
+
 /// Disk space one `.git` folder occupies.
 fn git_dir_size(path: &Path) -> u64 {
     tree_size(path, &[], true)

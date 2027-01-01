@@ -478,6 +478,47 @@ html[data-theme-mode="light"] .new-thread-dialog .composer-shell::before {
   -webkit-mask-image: var(--chat-mask);
   mask-image: var(--chat-mask);
 }
+/* Placeholders wait a moment, so a load that finishes at once does not flash. */
+.skeleton {
+  pointer-events: none;
+  opacity: 0;
+  animation: skeleton-in 180ms ease-out 120ms forwards, skeleton-pulse 1.6s ease-in-out 300ms infinite alternate;
+}
+.skeleton-bar {
+  display: block;
+  flex-shrink: 0;
+  max-width: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+}
+.skeleton-block {
+  display: block;
+  flex-shrink: 0;
+  max-width: 100%;
+  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+}
+.skeleton-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 35%, transparent 95%);
+  mask-image: linear-gradient(to bottom, #000 35%, transparent 95%);
+}
+.skeleton-fade-up {
+  -webkit-mask-image: linear-gradient(to top, #000 45%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 45%, transparent 100%);
+}
+@keyframes skeleton-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes skeleton-pulse {
+  from { opacity: 1; }
+  to { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: skeleton-in 1ms linear 120ms forwards;
+  }
+}
+
 .chat-fade {
   --chat-top: #000;
   --chat-top-clear: 0px;

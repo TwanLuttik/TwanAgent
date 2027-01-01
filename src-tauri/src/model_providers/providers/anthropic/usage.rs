@@ -90,10 +90,11 @@ fn store_account_usage(data_dir: &std::path::Path, usage: &AccountUsage) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn account_usage_cached(
+pub async fn account_usage_cached(
     state: tauri::State<'_, crate::state::AppState>,
-) -> Option<AccountUsage> {
-    cached_account_usage(&state.data_dir)
+) -> crate::error::Result<Option<AccountUsage>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || Ok(cached_account_usage(&data_dir))).await
 }
 
 #[tauri::command(rename = "account_usage", rename_all = "snake_case")]
@@ -572,10 +573,11 @@ pub async fn claude_accounts_usage() -> Result<Vec<AccountUsage>, String> {
 }
 
 #[tauri::command(rename = "claude_accounts_usage_cached", rename_all = "snake_case")]
-pub fn claude_accounts_usage_cached(
+pub async fn claude_accounts_usage_cached(
     state: tauri::State<'_, crate::state::AppState>,
-) -> Vec<AccountUsage> {
-    cached_claude_accounts_usage(&state.data_dir)
+) -> crate::error::Result<Vec<AccountUsage>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || Ok(cached_claude_accounts_usage(&data_dir))).await
 }
 
 /// `include_active` tries the OAuth account marked in use before the CLI login.

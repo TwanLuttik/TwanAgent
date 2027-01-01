@@ -9,13 +9,13 @@ use super::{
     AccountUsageSample, McpDraft, McpListRow, SkillState,
 };
 use crate::error::Result;
-use crate::state::AppState;
+use crate::state::{run_blocking, AppState};
 use crate::workspace::{expand_folder_path, FolderSuggestion};
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn app_list_projects(state: State<'_, AppState>) -> Result<Vec<FolderSuggestion>> {
-    let conn = open(&state.data_dir)?;
-    list_projects(&conn)
+pub async fn app_list_projects(state: State<'_, AppState>) -> Result<Vec<FolderSuggestion>> {
+    let data_dir = state.data_dir.clone();
+    run_blocking(move || list_projects(&*open(&data_dir)?)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -61,21 +61,30 @@ pub fn app_set_setting(state: State<'_, AppState>, key: String, value: String) -
 
 /// Allowance readings saved as each account is refreshed. The usage page draws the line from these.
 #[tauri::command(rename_all = "snake_case")]
-pub fn account_usage_history(state: State<'_, AppState>) -> Result<Vec<AccountUsageSample>> {
-    let conn = open(&state.data_dir)?;
-    list_account_usage_samples(&conn)
+pub async fn account_usage_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<AccountUsageSample>> {
+    let data_dir = state.data_dir.clone();
+    run_blocking(move || list_account_usage_samples(&*open(&data_dir)?)).await
 }
 
 fn catalog_conn(state: &AppState) -> Result<super::Conn> {
-    let conn = open(&state.data_dir)?;
+    catalog_conn_in(&state.data_dir)
+}
+
+fn catalog_conn_in(data_dir: &std::path::Path) -> Result<super::Conn> {
+    let conn = open(data_dir)?;
     ensure_imported(&conn)?;
     Ok(conn)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn mcp_catalog(state: State<'_, AppState>, project_path: String) -> Result<Vec<McpListRow>> {
-    let conn = catalog_conn(&state)?;
-    list_mcp(&conn, project_path.trim())
+pub async fn mcp_catalog(
+    state: State<'_, AppState>,
+    project_path: String,
+) -> Result<Vec<McpListRow>> {
+    let data_dir = state.data_dir.clone();
+    run_blocking(move || list_mcp(&*catalog_conn_in(&data_dir)?, project_path.trim())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -126,13 +135,16 @@ pub fn mcp_remove(state: State<'_, AppState>, name: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn skill_states(
+pub async fn skill_states(
     state: State<'_, AppState>,
     project_path: String,
     names: Vec<String>,
 ) -> Result<Vec<SkillState>> {
-    let conn = catalog_conn(&state)?;
-    catalog_skill_states(&conn, project_path.trim(), &names)
+    let data_dir = state.data_dir.clone();
+    run_blocking(move || {
+        catalog_skill_states(&*catalog_conn_in(&data_dir)?, project_path.trim(), &names)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -34,6 +34,25 @@ export function afterInput(work: () => void, clock?: IdleClock, timeoutMs = PANE
   };
 }
 
+/** How long work nobody is looking at waits after a switch. */
+export const QUIET_DELAY_MS = 600;
+
+/**
+ * For work that only warms something hidden. Switching through several chats
+ * cancels each one, so it runs once the reader has settled.
+ */
+export function afterQuiet(work: () => void, ms = QUIET_DELAY_MS, clock?: IdleClock): () => void {
+  const host = clock ?? browserClock();
+  let cancelIdle: (() => void) | null = null;
+  const id = host.setTimeout(() => {
+    cancelIdle = afterInput(work, host);
+  }, ms);
+  return () => {
+    host.clearTimeout(id);
+    cancelIdle?.();
+  };
+}
+
 function browserClock(): IdleClock {
   return {
     requestIdleCallback:

@@ -2,8 +2,9 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { cloudSendWaiting } from "../lib/hosted";
 import { detectMcp, withMcpAuth, type DetectedMcpServer } from "../lib/mcp";
 import { detectSkills, parseSkillOrigin, type DetectedSkill, type SkillFileInput } from "../lib/skill";
-import { subscribeFileRefresh } from "../lib/file-structure";
+import { onCapabilitiesChanged, subscribeFileRefresh } from "../lib/file-structure";
 import { keepSame } from "../lib/keep-same";
+import { afterQuiet } from "../lib/after-input";
 import type { RemoteWorkspace } from "../lib/permission";
 import type { McpCatalogRow, SkillFile } from "../lib/tauri";
 import * as api from "../lib/tauri";
@@ -15,6 +16,21 @@ function keeping<T>(set: Update<T>): Update<T> {
   return (update) =>
     set((prev) => keepSame(prev, typeof update === "function" ? (update as (prev: T) => T)(prev) : update));
 }
+
+/** How long a project's lists are reused when switching back to it. */
+const FRESH_MS = 20_000;
+
+type Known = { servers?: DetectedMcpServer[]; skills?: DetectedSkill[]; at: number };
+const known = new Map<string, Known>();
+const homeSkills = new Map<string, { text: Promise<string>; at: number }>();
+
+function forgetCapabilities() {
+  for (const entry of known.values()) entry.at = 0;
+  homeSkills.clear();
+}
+// Toggles and edits announce themselves here, including while no project is open.
+subscribeFileRefresh(forgetCapabilities);
+onCapabilitiesChanged(forgetCapabilities);
 
 /** MCP servers and skills for the open project. A cloud project reads the paired machine. */
 export function useCapabilities({
@@ -39,18 +55,42 @@ export function useCapabilities({
     let cancelled = false;
     const putServers = keeping(setMcpServers);
     const putSkills = keeping(setSkills);
+    const entry = known.get(workspace) ?? { at: 0 };
+    known.set(workspace, entry);
+    // Show this project's own lists now rather than the previous project's.
+    if (entry.servers) putServers(entry.servers);
+    if (entry.skills) putSkills(entry.skills);
+    const keepServers: Update<DetectedMcpServer[]> = (next) => {
+      if (typeof next !== "function") entry.servers = next;
+      putServers(next);
+    };
+    const keepSkills: Update<DetectedSkill[]> = (next) => {
+      if (typeof next !== "function") entry.skills = next;
+      putSkills(next);
+    };
     const load = () => {
       if (cloudSendWaiting(Boolean(workspace), remoteKnown, remoteWorkspace, linkReady)) return;
       if (remoteWorkspace && workspace) {
-        void loadHosted(workspace, () => cancelled, putServers, putSkills);
+        entry.at = 0;
+        void loadHosted(workspace, () => cancelled, keepServers, keepSkills);
         return;
       }
-      void loadLocal(workspace, () => cancelled, putServers, putSkills);
+      const started = Date.now();
+      entry.at = -started;
+      void loadLocal(workspace, () => cancelled, keepServers, keepSkills).then((ok) => {
+        if (ok && !cancelled && entry.at === -started) entry.at = started;
+      });
     };
-    load();
-    const stopRefresh = subscribeFileRefresh(load);
+    let stopLater = () => {};
+    if (remoteWorkspace || !entry.servers || !entry.skills) load();
+    else if (!(entry.at > 0 && Date.now() - entry.at < FRESH_MS)) stopLater = afterQuiet(load);
+    const stopRefresh = subscribeFileRefresh(() => {
+      stopLater();
+      load();
+    });
     return () => {
       cancelled = true;
+      stopLater();
       stopRefresh();
     };
   }, [workspace, remoteWorkspace, remoteKnown, linkReady, setMcpServers, setSkills]);
@@ -113,16 +153,21 @@ async function loadLocal(
   isCancelled: () => boolean,
   setMcpServers: Update<DetectedMcpServer[]>,
   setSkills: Update<DetectedSkill[]>,
-) {
-  try {
-    const rows = await api.mcpCatalog(workspace);
-    if (!isCancelled()) setMcpServers(rows.map(catalogToServer));
-  } catch {
-    if (!isCancelled()) setMcpServers([]);
-  }
+): Promise<boolean> {
+  let ok = true;
+  // Both lists load side by side.
+  const servers = api.mcpCatalog(workspace).then(
+    (rows) => {
+      if (!isCancelled()) setMcpServers(rows.map(catalogToServer));
+    },
+    () => {
+      ok = false;
+      if (!isCancelled()) setMcpServers([]);
+    },
+  );
   try {
     const inputs = await localSkillInputs(workspace);
-    if (isCancelled()) return;
+    if (isCancelled()) return false;
     const base = detectSkills(inputs, null);
     let statesKnown = true;
     let states: { name: string; enabled: boolean }[] = [];
@@ -134,16 +179,19 @@ async function loadLocal(
     } catch {
       statesKnown = false;
     }
-    if (isCancelled()) return;
+    if (isCancelled()) return false;
     if (!statesKnown) {
       setSkills(base);
-      return;
+      return false;
     }
     const enabled = new Map(states.map((row) => [row.name, row.enabled]));
     setSkills(base.map((row) => ({ ...row, enabled: enabled.get(row.name) ?? true })));
   } catch {
+    ok = false;
     if (!isCancelled()) setSkills([]);
   }
+  await servers;
+  return ok;
 }
 
 function catalogToServer(row: McpCatalogRow): DetectedMcpServer {
@@ -171,7 +219,16 @@ async function localSkillInputs(workspace: string): Promise<SkillFileInput[]> {
 
 async function skillText(workspace: string, file: SkillFile): Promise<string> {
   try {
-    if (file.home) return await api.readUserSkill(file.read_path);
+    if (file.home) {
+      // Every project lists the same skills from the home folder.
+      let held = homeSkills.get(file.read_path);
+      if (!held || Date.now() - held.at > FRESH_MS) {
+        held = { text: api.readUserSkill(file.read_path), at: Date.now() };
+        homeSkills.set(file.read_path, held);
+        held.text.catch(() => homeSkills.delete(file.read_path));
+      }
+      return await held.text;
+    }
     if (!workspace) return "";
     return await api.readFile(workspace, file.path);
   } catch {

@@ -38,8 +38,11 @@ fn store_runtime(data_dir: &std::path::Path, status: &grok_cli::DevRuntime) {
 
 /// The snapshot from the last launch, with no CLI or network. Null until one probe has finished.
 #[tauri::command(rename_all = "snake_case")]
-pub fn runtime_cached(state: State<'_, AppState>) -> Option<grok_cli::DevRuntime> {
-    cached_runtime(&state.data_dir)
+pub async fn runtime_cached(
+    state: State<'_, AppState>,
+) -> crate::error::Result<Option<grok_cli::DevRuntime>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || Ok(cached_runtime(&data_dir))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -1,5 +1,5 @@
 import { folderName, mergeProjectRows, projectKey, type ProjectRow } from "./core.ts";
-import { formatRelativeAge } from "./relative-time.ts";
+import { formatRelativeAge, parsedStamp } from "./relative-time.ts";
 import type { ConversationSummary, Journey as JourneySummary } from "./tauri.ts";
 
 export type ProjectSidebarData = {
@@ -156,7 +156,7 @@ function threadServer(source: ThreadSource): string {
 type ListedSidebarChat = SidebarThread;
 
 function sidebarChatStamp(value: string | undefined): number {
-  const parsed = Date.parse(value ?? "");
+  const parsed = parsedStamp(value);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
@@ -221,26 +221,36 @@ function collectSidebarChats(groups: readonly ThreadSource[], extra: readonly Th
       items.push(listedSidebarChat(source, row));
     }
   }
+  if (!extra.length) return items;
+  const byId = new Map<string, ListedSidebarChat[]>();
+  for (const item of items) {
+    const list = byId.get(item.id);
+    if (list) list.push(item);
+    else byId.set(item.id, [item]);
+  }
   for (const source of extra) {
     for (const row of source.conversations) {
       if (!row.id || !isProjectChat(row)) continue;
       const owners = claims.get(row.id) ?? 0;
       // Two projects already use this id. A checkout copy cannot tell which one it is.
       if (owners > 1) continue;
-      const matches = items.filter((item) => item.id === row.id);
+      const matches = byId.get(row.id) ?? [];
       if (owners === 1 || matches.length > 0) {
         if (matches.length !== 1) continue;
         const item = matches[0];
         if (!item) continue;
         if (isArchivedConversation(row)) {
           items.splice(items.indexOf(item), 1);
+          byId.delete(row.id);
           continue;
         }
         refreshListedChat(item, row, source.path);
         continue;
       }
       if (isArchivedConversation(row)) continue;
-      items.push(listedSidebarChat(source, row));
+      const added = listedSidebarChat(source, row);
+      items.push(added);
+      byId.set(row.id, [added]);
     }
   }
   return items;
@@ -339,7 +349,7 @@ function sidebarChatIsActive(
   hold: SidebarChatHold,
 ): boolean {
   if (staying.has(row.id)) return true;
-  const stamp = Date.parse(row.updatedAt);
+  const stamp = parsedStamp(row.updatedAt);
   const parkedAt = hold.parked[row.id];
   if (Number.isFinite(parkedAt) && (!Number.isFinite(stamp) || stamp <= parkedAt)) return false;
   if (activeIds?.has(row.id)) return true;
@@ -414,7 +424,7 @@ export function projectHasArchived(conversations: { archived?: boolean }[]): boo
 }
 
 export function isSameProject(a: string, b: string): boolean {
-  return Boolean(a) && Boolean(b) && projectKey(a) === projectKey(b);
+  return Boolean(a) && Boolean(b) && (a === b || projectKey(a) === projectKey(b));
 }
 
 export type ProjectGroupMember = { path: string; alias: string; name: string };

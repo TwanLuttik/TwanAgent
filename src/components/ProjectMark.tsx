@@ -102,6 +102,8 @@ type SharedLogo = {
   listeners: Set<() => void>;
   stop: () => void;
   refresh: number;
+  /** When the last lookup started. */
+  at: number;
   reload: (rescan?: boolean) => void;
 };
 const logos = new Map<string, SharedLogo>();
@@ -109,10 +111,11 @@ const logos = new Map<string, SharedLogo>();
 function sharedLogo(path: string): SharedLogo {
   const known = logos.get(path);
   if (known) return known;
-  const logo: SharedLogo = { url: null, listeners: new Set(), stop: () => {}, refresh: 0, reload: () => {} };
+  const logo: SharedLogo = { url: null, listeners: new Set(), stop: () => {}, refresh: 0, at: 0, reload: () => {} };
   let generation = 0;
   logo.reload = (rescan = false) => {
     const mine = ++generation;
+    logo.at = Date.now();
     findLogo(path, rescan).then(
       (url) => {
         if (mine !== generation || url === logo.url) return;
@@ -120,7 +123,9 @@ function sharedLogo(path: string): SharedLogo {
         logo.listeners.forEach((listener) => listener());
       },
       // A failed poll keeps the icon already on screen.
-      () => undefined,
+      () => {
+        if (mine === generation) logo.at = 0;
+      },
     );
   };
   logos.set(path, logo);
@@ -135,7 +140,10 @@ function watchLogo(path: string, listener: () => void): () => void {
     const stopTree = subscribeFileStructure(() => {
       const next = fileStructureSignature(path);
       if (next === tree) return;
+      const first = !tree;
       tree = next;
+      // The first snapshot is not a change. A lookup from moments ago still holds.
+      if (first && Date.now() - logo.at < LOGO_POLL_MS) return;
       logo.reload(true);
     });
     const stopPoll = subscribeLogoPoll(logo.reload);
@@ -143,7 +151,8 @@ function watchLogo(path: string, listener: () => void): () => void {
       stopTree();
       stopPoll();
     };
-    logo.reload();
+    // Switching between projects remounts the same marks.
+    if (Date.now() - logo.at >= LOGO_POLL_MS) logo.reload();
   }
   return () => {
     logo.listeners.delete(listener);

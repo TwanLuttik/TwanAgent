@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { ListSkeleton } from "../../components/Skeleton";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { Failure, MemoryPanel, RoutinesPanel, Toggle, useCaptainDetail } from "../../components/CaptainSettingsPanels";
 import { Symbol } from "../../components/Symbol";
@@ -157,7 +158,7 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
 
   const counts: Partial<Record<Tab, number>> = { routines: detail?.routines.length, memory: detail?.memories.length };
   const instant = tab === "routines" || tab === "memory";
-  const pending = error ? <Failure text={error} /> : <p className="m-0 text-[13px] text-muted">Loading…</p>;
+  const pending = error ? <Failure text={error} /> : <ListSkeleton label="Loading" className="py-1" />;
 
   return (
     <Dialog

@@ -194,5 +194,7 @@ export function useLibrary(deps: LibraryDeps) {
     noteHostedTranscript: hosted.noteHostedTranscript,
     reorderChats: projects.reorderChats,
     shownMessages,
+    shownId,
+    openingChatRef,
   };
 }

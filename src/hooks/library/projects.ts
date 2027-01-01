@@ -7,6 +7,7 @@ import { forgetPaneWorkspace, movePaneWorkspace } from "../../lib/pane-sessions"
 import { shellSessions } from "../../lib/shell-terminal";
 import { resetComposerDrafts } from "../../lib/composer-draft";
 import { liveTurnMessages } from "../../lib/turn";
+import { cancelDeferredTranscript, clearTranscriptPreview } from "../../lib/transcript-open";
 import { publishProjectGroups } from "../../lib/project-groups";
 import { publishWorktreeList, worktreeForPath, worktreeListsFor } from "../../lib/worktree";
 import type { GitWorktree } from "../../lib/tauri";
@@ -136,8 +137,9 @@ export function bindProjectActions(scope: LibraryScope) {
   }
 
   function hideSubagents() {
-    setSubagents([]);
-    setExpandedAgents({});
+    // Already empty stays the same value, or every chat switch renders once more.
+    setSubagents((prev) => (prev.length ? [] : prev));
+    setExpandedAgents((prev) => (Object.keys(prev).length ? {} : prev));
   }
 
   function toggleSubagent(agentId: string) {
@@ -345,6 +347,11 @@ export function bindProjectActions(scope: LibraryScope) {
     // A global captain has no project, so it must not become a sidebar folder.
     if (!globalCaptain && !isLinkedWorktreePath(path, worktreeListsFor(path))) rememberOpenedProject(path, name, remote);
     if (!isSameProject(path, workspace)) {
+      // A chat still loading for the project being left must not land here.
+      scope.openGeneration.current += 1;
+      if (scope.openingChatRef.current) clearTranscriptPreview(scope.openingChatRef.current);
+      cancelDeferredTranscript();
+      scope.openingChatRef.current = "";
       const entering = allProjectGroups.find((group) => isSameProject(group.path, path));
       // Show the project we are opening from the rows it already has, in this same
       // update. Clearing first would paint the empty gap onto the cloud project.
@@ -395,12 +402,14 @@ export function bindProjectActions(scope: LibraryScope) {
         setTurnStartedAt(runningTurns[prefer]?.startedAt ?? 0);
         scope.showSubagents(prefer);
         paintedChatsRef.current.add(prefer);
-      } else if (savedId && shownMessages.current.has(savedId)) {
+        setOpeningId("");
+      } else if (savedId && shownMessages.current.get(savedId)?.length) {
         const shown = shownMessages.current.get(savedId) ?? [];
         scope.showChatSettings(entering?.conversations.find((row) => row.id === savedId), savedId);
         setActiveId(savedId);
         setMessages(shown);
         paintedChatsRef.current.add(savedId);
+        setOpeningId("");
         setRunningActivity(null);
         setTurnStartedAt(0);
         scope.hideSubagents();
@@ -410,6 +419,7 @@ export function bindProjectActions(scope: LibraryScope) {
         // messages until the cached copy arrives, and mark this chat as opening.
         scope.showChatSettings(entering.conversations.find((row) => row.id === savedId), savedId);
         activeIdRef.current = savedId;
+        paintedChatsRef.current.delete(savedId);
         setActiveId(savedId);
         setOpeningId(savedId);
         setRunningActivity(null);
@@ -418,6 +428,7 @@ export function bindProjectActions(scope: LibraryScope) {
       } else {
         setActiveId("");
         setMessages([]);
+        setOpeningId("");
         setRunningActivity(null);
         setTurnStartedAt(0);
         scope.hideSubagents();
@@ -510,6 +521,16 @@ export function bindProjectActions(scope: LibraryScope) {
   function openProjectFromSidebar(path: string) {
     if (isSameProject(path, workspace)) {
       toggleProjectCollapsed(path);
+      return;
+    }
+    const savedId = loadConversation(path);
+    const group = allProjectGroups.find((row) => isSameProject(row.path, path));
+    const row = savedId ? group?.conversations.find((item) => item.id === savedId) : undefined;
+    const liveHere = isSameProject(runningWsRef.current, path) && liveByChatRef.current.has(runningIdRef.current);
+    if (row && !row.archived && group && !group.remote && !group.server && !scope.hostedChatsRef.current && !liveHere) {
+      // The same path as a click on the chat: the last turns paint first, and a
+      // load still running for the project being left is dropped.
+      void scope.openChat(savedId, undefined, path).catch((e) => setFlash({ kind: "err", text: String(e) }));
       return;
     }
     applyWorkspace(path);

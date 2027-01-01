@@ -24,6 +24,8 @@ const CHAT_LIMIT_ATTR = "data-chat-limit";
 const CHAT_MORE_ATTR = "data-chat-more";
 /** The reader scrolled up against the top, where no scroll event fires. */
 export const CHAT_OLDER_EVENT = "chat-older";
+/** On a turn whose prompt is mounted but whose first rows are not. */
+export const CHAT_CUT_ATTR = "data-chat-cut";
 /** Lays one turn out at its real size even off screen. */
 const MEASURE_ATTR = "data-chat-measure";
 
@@ -75,8 +77,9 @@ function readAnchor(el: HTMLElement): ChatAnchor | null {
   const turn = turns[index];
   if (!turn) return null;
   const rows = rowsIn(turn);
-  const prompt = promptOf(turn);
   const at = rows.findIndex((row) => row.getBoundingClientRect().bottom > edge);
+  // Rows counted from the start would shift once the missing ones mount.
+  const prompt = at > 0 && turn.hasAttribute(CHAT_CUT_ATTR) ? "" : promptOf(turn);
   const row = at < 0 || prompt ? at : rows.length - 1 - at;
   return {
     fromEnd: turns.length - 1 - index,
@@ -94,6 +97,7 @@ function findRow(el: HTMLElement, anchor: ChatAnchor): Element | null {
   (turn.closest(`[${CHAT_SETTLED_ATTR}]`) ?? turn).setAttribute(MEASURE_ATTR, "");
   if (anchor.row < 0) return turn;
   const rows = rowsIn(turn);
+  if (anchor.prompt && anchor.row > 0 && turn.hasAttribute(CHAT_CUT_ATTR)) return null;
   return rows[anchor.prompt ? anchor.row : rows.length - 1 - anchor.row] ?? turn;
 }
 
@@ -176,13 +180,18 @@ export class ChatScroller {
   }
 
   /** The reader is at the top of the mounted turns. Placement near the top is not the reader. */
-  readerWantsOlder(): boolean {
+  readerWantsOlder(within = CHAT_NEAR_BOTTOM_PX): boolean {
     return (
       this.place.kind === "free" &&
       !this.stick.current &&
       (!this.place.shift || performance.now() > this.place.shift.until) &&
-      this.el.scrollTop <= CHAT_NEAR_BOTTOM_PX
+      this.el.scrollTop <= within
     );
+  }
+
+  /** The view follows the end, so rows added above it cannot move what is read. */
+  following(): boolean {
+    return this.place.kind === "free" && this.stick.current;
   }
 
   /** Older turns mount on the next commit. Keep what is on screen still. */

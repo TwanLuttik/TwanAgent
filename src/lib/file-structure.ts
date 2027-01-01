@@ -29,6 +29,18 @@ export function bumpFileRefresh(): void {
   refreshListeners.forEach((listener) => listener());
 }
 
+const capabilityListeners = new Set<() => void>();
+
+/** This window changed a skill, an MCP server, or a file. Cached lists are out of date. */
+export function noteCapabilitiesChanged(): void {
+  capabilityListeners.forEach((listener) => listener());
+}
+
+export function onCapabilitiesChanged(listener: () => void): () => void {
+  capabilityListeners.add(listener);
+  return () => capabilityListeners.delete(listener);
+}
+
 export function fileStructureSignature(workspace: string | null): string {
   if (!workspace) return "";
   return signatures.get(workspace) ?? "";

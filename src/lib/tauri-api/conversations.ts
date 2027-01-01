@@ -192,6 +192,14 @@ export function getConversation(
   });
 }
 
+/**
+ * The `todo_write` calls of each chat's latest turn, by chat id. Chats without any are left out.
+ * An empty workspace finds cloud chats by id.
+ */
+export function conversationTodos(workspace: string, ids: string[]): Promise<Record<string, ToolCall[]>> {
+  return invoke("conversation_todos", { workspace: workspace || null, ids });
+}
+
 export function saveConversation(workspace: string, conversation: Conversation): Promise<Conversation> {
   return invoke("save_conversation", { workspace, conversation });
 }

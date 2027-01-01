@@ -10,7 +10,8 @@ import { GithubComment } from "../GithubComment";
 import { Symbol } from "../Symbol";
 import { slideTransition } from "../ui/nav";
 import { controlTransition, focusRing } from "../ui/styles";
-import { GitEmpty, GitIconButton, GitLineStats, GitPathLabel, GitSpinner, GitStatus, relativeCommitTime } from "./gitBits";
+import { GitEmpty, GitIconButton, GitLineStats, GitPathLabel, GitStatus, relativeCommitTime } from "./gitBits";
+import { ListSkeleton } from "../Skeleton";
 
 const FACE = `flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] ${controlTransition} ${focusRing}`;
 
@@ -164,10 +165,7 @@ function CommitDetailView({ hash, detail }: { hash: string; detail: string | nul
   return (
     <div className="relative pt-2 pb-3 pl-7">
       {detail == null ? (
-        <p className="flex items-center gap-2 text-[12px] text-muted">
-          <GitSpinner />
-          Loading commit…
-        </p>
+        <ListSkeleton label="Loading commit" rows={3} className="py-1 pr-2.5" />
       ) : !parsed ? (
         <pre className="pr-2.5 font-sans text-[12px] break-words whitespace-pre-wrap text-muted">{detail.trim() || "No details for this commit."}</pre>
       ) : (

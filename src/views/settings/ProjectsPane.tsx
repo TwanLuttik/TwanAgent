@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { ListSkeleton } from "../../components/Skeleton";
 import { Button } from "../../components/Button";
 import { RemoveGroupDialog } from "../../components/GroupProjectsDialog";
 import {
@@ -275,7 +276,7 @@ export function ProjectsPane() {
     >
       {total === 0 ? (
         sidebarReady === false ? (
-          <p className="m-0 text-[12px] text-muted">Loading projects…</p>
+          <ListSkeleton label="Loading projects" className="py-2" />
         ) : (
           <EmptyState icon="folder" title="No projects yet" text="Open a folder, clone a repo, or connect a machine to get started.">
             <Button size="sm" onClick={add}>

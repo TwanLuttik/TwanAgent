@@ -212,6 +212,8 @@ export type SidebarSlice = {
   legacyProjectsRoot: string;
   /** Todo chip for the open chat. Stable until the todo content changes. */
   openTodoBadge: TodoBadge | null;
+  /** The chat that badge was read from. Empty while the open chat is still loading. */
+  openTodoFor: string;
   openChat: MainFn;
   openListedChat: MainFn;
   openingId: string;

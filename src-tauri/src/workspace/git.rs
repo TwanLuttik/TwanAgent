@@ -18,12 +18,15 @@ use crate::remote::ssh::{ExecRequest, Pool};
 
 #[path = "git/actions.rs"]
 mod actions;
+#[path = "git/cleanup.rs"]
+mod cleanup;
 #[path = "git/pull_request.rs"]
 mod pull_request;
 #[path = "git/worktree.rs"]
 mod worktree;
 
 pub use actions::{fetch_action_runs, GitActionRun, GitActionsSnapshot};
+pub use cleanup::{clean_generated, cleanable_folders, CleanReport, CleanableFolder};
 pub use pull_request::{
     git_branch_pull_request, git_create_pull_request, git_pull_request_checkout,
     git_pull_request_draft, git_pull_request_page, git_pull_requests, git_remote_url,

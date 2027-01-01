@@ -6,6 +6,7 @@ import { parseChatUsage, putChatUsage, type ChatUsage } from "../lib/context";
 import type { ChatMessage, ChatToolCall, ConversationActivity, LiveToolRow } from "../lib/core";
 import { clearLiveStream, setLiveStream } from "../lib/live-stream";
 import { forgetSidebarChat, isArchivedConversation, isLocalCloudDraft, isSameProject, preferredOpenConversation, unlistedSidebarChats } from "../lib/all-projects";
+import { keepSameAs } from "../lib/keep-same";
 import { emptySubagentDock } from "../lib/subagent";
 import { parsePermissionMode } from "../lib/permission";
 import {
@@ -17,6 +18,7 @@ import {
   saveConversation,
 } from "../lib/prefs";
 import { rememberTurnClock } from "../lib/turn-clock";
+import { beginTranscriptLoad, confirmTranscript, doubtTranscript } from "../lib/transcript-open";
 import { activityFromToolCall } from "../lib/tool-text";
 import { movedCaptains } from "../lib/captain-settings";
 import { captainOverview, captainRecord, onCaptainActivity, serverCaptainTranscript } from "../lib/captain-store";
@@ -43,6 +45,8 @@ type Follower = {
 type TurnLibrary = {
   persist: TurnDeps["persist"];
   shownMessages: TurnDeps["shownMessagesRef"];
+  /** The chat a click is loading right now. */
+  openingChatRef?: RefObject<string>;
   adoptWorktreeName?: TurnDeps["adoptWorktreeName"];
   placeChatOnWorktree?: TurnDeps["placeChatOnWorktree"];
   watchHosted?: (ws: string, id: string) => void;
@@ -62,6 +66,7 @@ type SessionInput = Omit<TurnDeps, "liveByChatRef" | "persist" | "shownMessagesR
   /** A composer project pick on a new chat. Skip opening the project's saved conversation. */
   keepDraftProjectRef?: RefObject<boolean>;
   paintedChatsRef?: RefObject<Set<string>>;
+  openGeneration?: RefObject<number>;
   libraryRef: RefObject<TurnLibrary | null>;
 };
 
@@ -107,6 +112,7 @@ export function useChatSession(input: SessionInput) {
   keepDraftProjectRef,
   libraryRef,
   paintedChatsRef,
+  openGeneration,
   deletedIdsRef,
 } = input;
   const liveByChatRef = useRef(new Map<string, LiveChat>());
@@ -341,6 +347,7 @@ export function useChatSession(input: SessionInput) {
       if (gone) return;
       const id = event.stream_id;
       if (!id) return;
+      doubtTranscript(id);
       if (event.kind === "channel" && event.conversation?.messages) {
         const messages = event.conversation.messages as ChatMessage[];
         const owner = turnsRef.current.get(id);
@@ -361,6 +368,7 @@ export function useChatSession(input: SessionInput) {
     });
     void api.onChatPrompted((event) => {
       if (gone || !event.id) return;
+      doubtTranscript(event.id);
       if (event.captain) {
         followCaptain(event.id, event.workspace);
         return;
@@ -464,11 +472,11 @@ export function useChatSession(input: SessionInput) {
       // reload open the previous conversation over the one just sent.
       const pending = unlistedSidebarChats(fresh, listed, deletedIdsRef.current, hostedChats);
       for (const id of listed) forgetSidebarChat(id);
-      setConversations(
-        [
+      const freshById = new Map(fresh.map((item) => [item.id, item]));
+      const nextRows = [
           ...pending,
           ...rows.map((row) => {
-            const live = fresh.find((item) => item.id === row.id);
+            const live = freshById.get(row.id);
             const liveUsed = live?.models_used?.filter((model) => model.trim()) ?? [];
             const modelChanged = Boolean(live?.model && live.model !== row.model);
             if (!live || (!modelChanged && liveUsed.length === 0)) return row;
@@ -485,8 +493,9 @@ export function useChatSession(input: SessionInput) {
               ...(liveUsed.length ? { models_used: liveUsed } : {}),
             };
           }),
-        ],
-      );
+        ];
+      // The same rows keep their list, so a project switch does not rebuild the sidebar for nothing.
+      setConversations(keepSameAs(nextRows));
       const visible = rows.filter((row) => !isArchivedConversation(row));
       const saved = loadConversation(ws);
       const savedRow = rows.find((row) => row.id === saved);
@@ -524,7 +533,10 @@ export function useChatSession(input: SessionInput) {
       // project switch is the hitch that blocks the window. A chat from another
       // open tab is not in this list, and must not be replaced either.
       const keepCurrent = kept.keep;
-      const openingHere = !keepCurrent && Boolean(want) && rows.some((row) => row.id === want);
+      // A click is already reading this chat. A second read here only made both slower.
+      const openedByClick = !hostedChats && !keepCurrent && Boolean(want) && libraryRef.current?.openingChatRef?.current === want;
+      const openingHere = !keepCurrent && !openedByClick && Boolean(want) && rows.some((row) => row.id === want);
+      const generation = openGeneration?.current ?? 0;
       // Start this chat before the background downloads. The list call used to
       // queue every transcript first, so the window waited behind chats nobody opened.
       const fullPromise = openingHere
@@ -552,6 +564,10 @@ export function useChatSession(input: SessionInput) {
         warmLater();
         return;
       }
+      if (openedByClick) {
+        warmLater();
+        return;
+      }
       if (!want) {
         setActiveId("");
         setMessages([]);
@@ -574,10 +590,26 @@ export function useChatSession(input: SessionInput) {
         warmLater();
         return;
       }
-      const full = fullPromise ? await fullPromise : null;
+      // Send waits for this read instead of using the messages of the chat that was left.
+      const finishLoad = hostedChats || !fullPromise ? null : beginTranscriptLoad(found.id);
+      let full: Awaited<typeof fullPromise> = null;
+      try {
+        full = fullPromise ? await fullPromise : null;
+      } catch (error) {
+        finishLoad?.(null);
+        if ((openGeneration?.current ?? 0) === generation) setOpeningId?.((prev) => (prev === found.id ? "" : prev));
+        throw error;
+      }
       warmLater();
-      if (!full) return;
-      if (!isSameProject(ws, workspaceRef.current)) return;
+      if (!full) {
+        finishLoad?.(null);
+        return;
+      }
+      // Another chat was picked while this one loaded. That click wins.
+      if (!isSameProject(ws, workspaceRef.current) || (openGeneration?.current ?? 0) !== generation) {
+        finishLoad?.(null);
+        return;
+      }
       setActiveId(found.id);
       setUnseenFinished((prev) => clearUnseenFinished(prev, found.id));
       const transcript = (full.messages as ChatMessage[]) ?? [];
@@ -597,6 +629,8 @@ export function useChatSession(input: SessionInput) {
         liveByChat: liveByChatRef.current,
       });
       setMessages(live ?? withNotice);
+      finishLoad?.(live ?? withNotice);
+      if (!hostedChats && !live) confirmTranscript(found.id, withNotice);
       setOpeningId?.("");
       if (!live && withNotice !== transcript) {
         // The notice is not a reply. Touching the clock is what makes the thread say "now".
@@ -743,6 +777,7 @@ export function useChatSession(input: SessionInput) {
       keepDraftProjectRef,
       libraryRef,
       paintedChatsRef,
+      openGeneration,
     ],
   );
 
@@ -815,6 +850,7 @@ export async function rejoinLocalTurn(input: {
   const running = await api.localTurns();
   const row = running.find((item) => item.conversation_id === input.chatId);
   if (!row) return;
+  doubtTranscript(input.chatId);
   const ac = new AbortController();
   input.turns.set(input.chatId, ac);
   input.liveTurns?.set(input.chatId, ac);

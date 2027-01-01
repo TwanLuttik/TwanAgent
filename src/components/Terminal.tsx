@@ -2,12 +2,136 @@ import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { afterInput } from "../lib/after-input";
-import { shellSessionId } from "../lib/shell-sessions";
+import { afterInput, afterQuiet } from "../lib/after-input";
+import { shellSessionId, type ShellSession } from "../lib/shell-sessions";
 import { shellSessions } from "../lib/shell-terminal";
 import { browserFitClock, createPaneFitGate, onPaneFit, paneLayoutMoving } from "../lib/terminal-fit";
 import { attachTerminalLinks, attachXtermInput } from "../lib/term-io";
 import { openUrl } from "../lib/tauri";
+
+/** One xterm per shell. It outlives the component, so returning to a project does not rebuild it. */
+type TermView = {
+  id: string;
+  node: HTMLDivElement;
+  term: XTerm;
+  fit: FitAddon;
+  theme: string;
+  error: string | null;
+  onError: ((error: string | null) => void) | null;
+  attached: boolean;
+  dispose: () => void;
+};
+
+const KEPT_VIEWS = 6;
+/** Oldest first. */
+const views = new Map<string, TermView>();
+
+export function hasTerminalView(workspace: string, sessionKey: string): boolean {
+  return views.has(shellSessionId(workspace, sessionKey));
+}
+
+function dropView(view: TermView) {
+  if (views.get(view.id) === view) views.delete(view.id);
+  view.dispose();
+}
+
+function errorOf(session: ShellSession): string | null {
+  return session.phase === "error" ? session.error : null;
+}
+
+function createView(id: string, workspace: string, host: HTMLElement): TermView {
+  const node = document.createElement("div");
+  node.style.height = "100%";
+  node.style.width = "100%";
+  host.appendChild(node);
+  const theme = xtermTheme();
+  const term = new XTerm({
+    cursorBlink: true,
+    fontSize: 12,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    theme,
+    scrollback: 4000,
+    macOptionClickForcesSelection: true,
+    rightClickSelectsWord: true,
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(node);
+  fit.fit();
+
+  let gone = false;
+  let written = 0;
+  const setError = (error: string | null) => {
+    view.error = error;
+    view.onError?.(error);
+  };
+  const unsub = shellSessions.subscribe((ev) => {
+    if (ev.type === "disposed") {
+      if (ev.id === id) dropView(view);
+      return;
+    }
+    if (ev.type === "data") {
+      if (ev.id !== id) return;
+      term.write(ev.chunk);
+      written += ev.chunk.length;
+      return;
+    }
+    if (ev.session.id === id) setError(errorOf(ev.session));
+  });
+  attachXtermInput(
+    term,
+    (data) => shellSessions.write(id, data),
+    (data) => shellSessions.writeBytes(id, data),
+  );
+  const detachLinks = attachTerminalLinks(term, (url) => void openUrl(url));
+  term.onResize(({ cols, rows }) => {
+    if (!paneIsShown(node)) return;
+    shellSessions.resize(id, cols, rows);
+  });
+  const view: TermView = {
+    id,
+    node,
+    term,
+    fit,
+    theme: JSON.stringify(theme),
+    error: null,
+    onError: null,
+    attached: false,
+    dispose: () => {
+      if (gone) return;
+      gone = true;
+      unsub();
+      detachLinks();
+      term.dispose();
+      node.remove();
+    },
+  };
+  void (async () => {
+    const session = await shellSessions.open(id, workspace, term.cols, term.rows);
+    if (gone) return;
+    setError(errorOf(session));
+    shellSessions.resize(id, term.cols, term.rows);
+    if (session.buffer.length > written) {
+      const pending = session.buffer.slice(written);
+      term.write(pending);
+      written += pending.length;
+    }
+  })();
+  views.set(id, view);
+  for (const old of [...views.values()]) {
+    if (views.size <= KEPT_VIEWS) break;
+    if (!old.attached && old !== view) dropView(old);
+  }
+  return view;
+}
+
+function syncTheme(view: TermView) {
+  const theme = xtermTheme();
+  const key = JSON.stringify(theme);
+  if (key === view.theme) return;
+  view.theme = key;
+  view.term.options.theme = theme;
+}
 
 export function Terminal({
   workspace,
@@ -19,8 +143,8 @@ export function Terminal({
   active: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const termRef = useRef<XTerm | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const viewRef = useRef<TermView | null>(null);
+  const buildNow = useRef<(() => void) | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const [error, setError] = useState<string | null>(null);
@@ -29,95 +153,70 @@ export function Terminal({
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    let cancelled = false;
-    let term: XTerm | null = null;
     let stopWatch: (() => void) | null = null;
-    let unsub: (() => void) | null = null;
-    let detachLinks: (() => void) | null = null;
-    // Opening xterm builds a canvas on the main thread. Wait until a click on
-    // the conversation can land first. Cancel keeps a fast project switch from
-    // constructing a shell for the folder we already left.
-    const cancelIdle = afterInput(() => {
-      if (cancelled || !host.current) return;
-      const node = host.current;
-      const created = new XTerm({
-        cursorBlink: true,
-        fontSize: 12,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-        theme: xtermTheme(),
-        scrollback: 4000,
-        macOptionClickForcesSelection: true,
-        rightClickSelectsWord: true,
-      });
-      term = created;
-      const fit = new FitAddon();
-      created.loadAddon(fit);
-      created.open(node);
-      fit.fit();
-      termRef.current = created;
-      fitRef.current = fit;
-
-      let written = 0;
-      unsub = shellSessions.subscribe((ev) => {
-        if (ev.type === "data") {
-          if (ev.id !== id) return;
-          created.write(ev.chunk);
-          written += ev.chunk.length;
-          return;
-        }
-        if (ev.session.id !== id) return;
-        setError(ev.session.phase === "error" ? ev.session.error : null);
-      });
-
-      attachXtermInput(
-        created,
-        (data) => shellSessions.write(id, data),
-        (data) => shellSessions.writeBytes(id, data),
-      );
-      detachLinks = attachTerminalLinks(created, (url) => void openUrl(url));
-      created.onResize(({ cols, rows }) => {
-        if (!paneIsShown(node)) return;
-        shellSessions.resize(id, cols, rows);
-      });
-
-      void (async () => {
-        const session = await shellSessions.open(id, workspace, created.cols, created.rows);
-        if (cancelled) return;
-        setError(session.phase === "error" ? session.error : null);
-        shellSessions.resize(id, created.cols, created.rows);
-        if (session.buffer.length > written) {
-          const pending = session.buffer.slice(written);
-          created.write(pending);
-          written += pending.length;
-        }
-      })();
-
-      stopWatch = watchTerminalBox(node, () => fit.fit());
-      if (activeRef.current) created.focus();
-    });
-
-    return () => {
-      cancelled = true;
-      cancelIdle();
-      stopWatch?.();
-      unsub?.();
-      detachLinks?.();
-      term?.dispose();
-      termRef.current = null;
-      fitRef.current = null;
+    const attach = (view: TermView) => {
+      viewRef.current = view;
+      view.attached = true;
+      view.onError = setError;
+      setError(view.error);
+      stopWatch = watchTerminalBox(el, () => view.fit.fit());
+      if (activeRef.current) view.term.focus();
     };
-  }, [workspace, sessionKey, id]);
+    let kept = views.get(id);
+    if (kept) {
+      const phase = shellSessions.get(id)?.phase;
+      // A shell that ended starts again, as it did when every visit built a new view.
+      if (phase === "running" || phase === "starting") {
+        views.delete(id);
+        views.set(id, kept);
+        el.appendChild(kept.node);
+        syncTheme(kept);
+        attach(kept);
+      } else {
+        dropView(kept);
+        kept = undefined;
+      }
+    }
+    let cancelIdle = () => {};
+    if (!kept) {
+      // Opening xterm measures fonts on the main thread. Wait until a click on
+      // the conversation can land first. Cancel keeps a fast project switch from
+      // constructing a shell for the folder we already left.
+      const build = () => {
+        buildNow.current = null;
+        cancelIdle();
+        if (!viewRef.current) attach(createView(id, workspace, el));
+      };
+      buildNow.current = build;
+      cancelIdle = activeRef.current ? afterInput(build) : afterQuiet(build);
+    }
+    return () => {
+      cancelIdle();
+      buildNow.current = null;
+      stopWatch?.();
+      const view = viewRef.current;
+      viewRef.current = null;
+      if (!view) return;
+      view.attached = false;
+      view.onError = null;
+      view.node.remove();
+    };
+  }, [workspace, id]);
 
+  const wasActive = useRef(active);
   useEffect(() => {
+    // Picking the tab does not wait. Arriving with it already open does.
+    if (active && !wasActive.current) buildNow.current?.();
+    wasActive.current = active;
     if (!active) return;
-    const term = termRef.current;
-    const fit = fitRef.current;
-    const id = requestAnimationFrame(() => {
-      if (host.current && host.current.clientWidth > 0) fit?.fit();
-      term?.focus();
-      applyXtermTheme(term);
+    const frame = requestAnimationFrame(() => {
+      const view = viewRef.current;
+      if (!view) return;
+      if (host.current && host.current.clientWidth > 0) view.fit.fit();
+      view.term.focus();
+      syncTheme(view);
     });
-    return () => cancelAnimationFrame(id);
+    return () => cancelAnimationFrame(frame);
   }, [active]);
 
   return (
@@ -126,7 +225,7 @@ export function Terminal({
       <div
         ref={host}
         className="term min-h-0 flex-1 px-1.5"
-        onMouseDown={() => termRef.current?.focus()}
+        onMouseDown={() => viewRef.current?.term.focus()}
       />
     </div>
   );
@@ -178,9 +277,4 @@ export function xtermTheme() {
     selectionInactiveBackground: accentFill(0.55),
     selectionForeground: cssVar("--color-on-accent") || "#ffffff",
   };
-}
-
-export function applyXtermTheme(term: XTerm | null) {
-  if (!term) return;
-  term.options.theme = xtermTheme();
 }

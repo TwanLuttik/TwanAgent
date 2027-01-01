@@ -17,6 +17,9 @@ export type CenterChat = {
   running?: boolean;
 };
 
+/** Every mousedown clears the picks. Keeping the empty list avoids a render each time. */
+const noPicks = (current: string[]) => (current.length ? [] : current);
+
 export function CenterTabs({
   editor,
   chats,
@@ -76,18 +79,18 @@ export function CenterTabs({
   useEffect(() => {
     function onKey(ev: KeyboardEvent) {
       if (ev.key !== "Escape") return;
-      setPicked([]);
+      setPicked(noPicks);
     }
     function onPointer(ev: MouseEvent) {
       const target = ev.target;
       if (!(target instanceof Element)) {
-        setPicked([]);
+        setPicked(noPicks);
         return;
       }
       const onTab = Boolean(target.closest(".chrome-tab"));
       if (ev.button === 2 && onTab) return;
       if (onTab && (ev.metaKey || ev.ctrlKey)) return;
-      setPicked([]);
+      setPicked(noPicks);
     }
     window.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onPointer, true);
@@ -102,7 +105,7 @@ export function CenterTabs({
   }
 
   function openChat(id: string) {
-    setPicked([]);
+    setPicked(noPicks);
     onChat(id);
   }
 
@@ -232,7 +235,7 @@ export function CenterTabs({
             const ids = picked.includes(menu.id) ? picked : [menu.id];
             if (ids.length > 1) onSplitSelected(ids);
             else onSplit(menu.id);
-            setPicked([]);
+            setPicked(noPicks);
             onCloseMenu();
           }}
           onUnsplit={() => {

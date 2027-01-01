@@ -151,6 +151,14 @@ pub async fn run_blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(Error::Other(e.to_string())))
 }
 
+/// `run_blocking` for work that needs the app state.
+pub async fn run_with_state<T: Send + 'static>(
+    app: tauri::AppHandle,
+    f: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    run_blocking(move || f(&app.state::<AppState>())).await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")

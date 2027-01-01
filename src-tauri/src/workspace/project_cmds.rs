@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, State};
 use crate::error::Result;
 use crate::state::AppState;
 use crate::workspace::git::{
+    clean_generated, cleanable_folders, CleanReport, CleanableFolder,
     project_removal as inner_project_removal, project_storage, remove_project_worktrees, GitTarget,
     ProjectRemoval,
 };
@@ -163,17 +164,22 @@ pub async fn open_folder(app: AppHandle, path: String) -> Result<String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn suggest_folders(path: String) -> Vec<FolderSuggestion> {
-    inner_suggest_folders(&path)
+pub async fn suggest_folders(path: String) -> Vec<FolderSuggestion> {
+    off_main(move || Ok(inner_suggest_folders(&path)))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn create_project(app: AppHandle, name: String) -> Result<String> {
-    let state = app.state::<AppState>();
-    let root = inner_create_project(&state.projects_root, &name)?;
-    let canon = state.register_workspace(&app, &root)?;
-    remember_project(&state, &canon);
-    Ok(path_string(&canon))
+pub async fn create_project(app: AppHandle, name: String) -> Result<String> {
+    off_main(move || {
+        let state = app.state::<AppState>();
+        let root = inner_create_project(&state.projects_root, &name)?;
+        let canon = state.register_workspace(&app, &root)?;
+        remember_project(&state, &canon);
+        Ok(path_string(&canon))
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -230,8 +236,72 @@ pub async fn delete_project_worktrees(
     .await
 }
 
+/// The saved local project at `path` and every other saved project.
+/// `None` for a group folder or a server mount, which hold nothing to clean here.
+fn cleanable_project(
+    state: &AppState,
+    path: &str,
+) -> Result<Option<(GitTarget, Vec<std::path::PathBuf>)>> {
+    let root = expand_folder_path(path)?;
+    let data_dir = &state.data_dir;
+    if crate::workspace::group::is_group(data_dir, path)
+        || crate::remote::project_for_workspace(state, &root)?.is_some()
+    {
+        return Ok(None);
+    }
+    let roots = [
+        state.projects_root.clone(),
+        state.legacy_projects_root.clone(),
+    ];
+    let mut known: Vec<std::path::PathBuf> = list_projects_from(data_dir, &roots)
+        .into_iter()
+        .filter_map(|row| std::fs::canonicalize(&row.path).ok())
+        .collect();
+    let saved = known.contains(&root)
+        || crate::workspace::group::member_of(data_dir, path).is_some()
+        || state.opened_workspaces().contains(&root);
+    if !saved {
+        return Err(crate::error::Error::Other(
+            "only saved projects can be cleaned".into(),
+        ));
+    }
+    known.retain(|other| other != &root);
+    Ok(Some((GitTarget::local_in(&root, &roots, data_dir)?, known)))
+}
+
+/// Generated folders, such as `node_modules` and `target`, that this project can rebuild.
 #[tauri::command(rename_all = "snake_case")]
-pub fn delete_project(state: State<'_, AppState>, path: String) -> Result<()> {
+pub async fn project_cleanable(app: AppHandle, path: String) -> Result<Vec<CleanableFolder>> {
+    crate::state::run_with_state(app, move |state| match cleanable_project(state, &path)? {
+        Some((target, others)) => cleanable_folders(&target, &others),
+        None => Ok(Vec::new()),
+    })
+    .await
+}
+
+/// Delete chosen folders from `project_cleanable`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn clean_project(
+    app: AppHandle,
+    path: String,
+    folders: Vec<String>,
+) -> Result<CleanReport> {
+    crate::state::run_with_state(app, move |state| match cleanable_project(state, &path)? {
+        Some((target, others)) => clean_generated(&target, &others, &folders),
+        None => Err(crate::error::Error::Other(
+            "this project has nothing to clean".into(),
+        )),
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn delete_project(app: AppHandle, path: String) -> Result<()> {
+    // Removing a project folder can take seconds.
+    crate::state::run_with_state(app, move |state| delete_project_now(state, path)).await
+}
+
+fn delete_project_now(state: &AppState, path: String) -> Result<()> {
     if crate::workspace::group::is_group(&state.data_dir, &path) {
         crate::workspace::group::delete_group(&state.data_dir, Path::new(&path))?;
         if let Ok(root) = expand_folder_path(&path) {

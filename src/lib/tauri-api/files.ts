@@ -1,4 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import { noteCapabilitiesChanged } from "../file-structure.ts";
+
+function changing<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  return invoke<T>(cmd, args).finally(noteCapabilitiesChanged);
+}
 
 export type Entry = {
   name: string;
@@ -49,7 +54,7 @@ export function readUserMcp(path: string): Promise<string> {
 }
 
 export function writeUserMcp(path: string, contents: string): Promise<void> {
-  return invoke("write_user_mcp", { path, contents });
+  return changing("write_user_mcp", { path, contents });
 }
 
 export function openUserMcp(path: string): Promise<void> {
@@ -61,11 +66,11 @@ export function mcpAuthNames(): Promise<string[]> {
 }
 
 export function mcpClearAuth(name: string): Promise<void> {
-  return invoke("mcp_clear_auth", { name });
+  return changing("mcp_clear_auth", { name });
 }
 
 export function mcpSignIn(name: string): Promise<void> {
-  return invoke("mcp_sign_in", { name });
+  return changing("mcp_sign_in", { name });
 }
 
 export type McpCatalogRow = {
@@ -92,19 +97,19 @@ export function mcpAdd(input: {
   args: string[];
   template: string;
 }): Promise<McpCatalogRow> {
-  return invoke("mcp_add", input);
+  return changing("mcp_add", input);
 }
 
 export function mcpSetDefault(name: string, enabled: boolean): Promise<void> {
-  return invoke("mcp_set_default", { name, enabled });
+  return changing("mcp_set_default", { name, enabled });
 }
 
 export function mcpSetProject(projectPath: string, name: string, mode: "default" | "on" | "off"): Promise<void> {
-  return invoke("mcp_set_project", { projectPath, project_path: projectPath, name, mode });
+  return changing("mcp_set_project", { projectPath, project_path: projectPath, name, mode });
 }
 
 export function mcpRemove(name: string): Promise<void> {
-  return invoke("mcp_remove", { name });
+  return changing("mcp_remove", { name });
 }
 
 export type SkillState = {
@@ -119,7 +124,7 @@ export function skillStates(projectPath: string, names: string[]): Promise<Skill
 }
 
 export function skillSetProject(projectPath: string, name: string, mode: "default" | "on" | "off"): Promise<void> {
-  return invoke("skill_set_project", { projectPath, project_path: projectPath, name, mode });
+  return changing("skill_set_project", { projectPath, project_path: projectPath, name, mode });
 }
 
 export type SkillFile = {
@@ -142,7 +147,7 @@ export function loadSkill(workspace: string, name: string): Promise<string> {
 }
 
 export function writeUserSkill(path: string, contents: string): Promise<void> {
-  return invoke("write_user_skill", { path, contents });
+  return changing("write_user_skill", { path, contents });
 }
 
 export function resolveFile(workspace: string, path: string): Promise<string> {
@@ -168,23 +173,23 @@ export function filePreview(workspace: string, path: string): Promise<FilePrevie
 }
 
 export function renamePath(workspace: string, path: string, name: string): Promise<string> {
-  return invoke("rename_path", { workspace, path, name });
+  return changing("rename_path", { workspace, path, name });
 }
 
 export function movePaths(workspace: string, paths: string[], dest: string): Promise<string[]> {
-  return invoke("move_paths", { workspace, paths, dest });
+  return changing("move_paths", { workspace, paths, dest });
 }
 
 export function deletePaths(workspace: string, paths: string[]): Promise<void> {
-  return invoke("delete_paths", { workspace, paths });
+  return changing("delete_paths", { workspace, paths });
 }
 
 export function createDir(workspace: string, parent: string, name: string): Promise<string> {
-  return invoke("create_dir", { workspace, parent, name });
+  return changing("create_dir", { workspace, parent, name });
 }
 
 export function writeFile(workspace: string, path: string, contents: string): Promise<void> {
-  return invoke("write_file", { workspace, path, contents });
+  return changing("write_file", { workspace, path, contents });
 }
 
 export function editFile(
@@ -193,7 +198,7 @@ export function editFile(
   oldString: string,
   newString: string,
 ): Promise<void> {
-  return invoke("edit_file", {
+  return changing("edit_file", {
     workspace,
     path,
     oldString,

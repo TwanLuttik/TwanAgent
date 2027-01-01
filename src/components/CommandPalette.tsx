@@ -25,6 +25,8 @@ import { ProjectMark } from "./ProjectMark";
 import { Symbol } from "./Symbol";
 import { useMainSlice, useSidebar } from "../views/main/context";
 
+const NO_FILES: PaletteFile[] = [];
+
 /**
  * ⌘K jumps to a running chat, a finished chat, a project, or a file.
  * Tab, or the Files button, is the extra step that searches files in one project.
@@ -104,7 +106,7 @@ export function CommandPalette() {
   }, [open]);
 
   const fileScope = open && mode === "files" ? fileProject?.path ?? "" : "";
-  const cachedFiles = fileScope ? fileStructureFiles(fileScope) : [];
+  const cachedFiles = fileScope ? fileStructureFiles(fileScope) : NO_FILES;
   const currentFiles =
     cachedFiles.length || (fileScope && fileStructureSignature(fileScope))
       ? cachedFiles
@@ -114,7 +116,7 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (!fileScope) {
-      setLoadedFiles([]);
+      setLoadedFiles((prev) => (prev.length ? [] : prev));
       setFilesStatus("idle");
       return;
     }
@@ -148,17 +150,14 @@ export function CommandPalette() {
     };
   }, [fileScope, workspace, mentionFiles]);
 
-  const palette = useMemo(
-    () =>
-      buildPalette({
-        mode,
-        query,
-        groups,
-        files: mode === "files" ? currentFiles : [],
-        runningIds: runningTurns,
-      }),
-    [mode, query, groups, currentFiles, runningTurns],
-  );
+  // A closed palette is not rebuilt on every chat switch. The last one stays for the closing fade.
+  const lastPalette = useRef<ReturnType<typeof buildPalette> | null>(null);
+  const paletteFiles = mode === "files" ? currentFiles : NO_FILES;
+  const palette = useMemo(() => {
+    if (!open) return (lastPalette.current ??= buildPalette({ mode, query, groups: [], files: [], runningIds: {} }));
+    lastPalette.current = buildPalette({ mode, query, groups, files: paletteFiles, runningIds: runningTurns });
+    return lastPalette.current;
+  }, [open, mode, query, groups, paletteFiles, runningTurns]);
   const items = palette.items;
   const selected = items.length ? Math.min(active, items.length - 1) : 0;
   const selectedItem = items[selected];

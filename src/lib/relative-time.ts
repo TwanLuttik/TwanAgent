@@ -6,11 +6,29 @@ export function formatElapsed(ms: number): string {
   return `${min}:${String(sec).padStart(2, "0")}`;
 }
 
+// Building a formatter per call is slow, and every reply on screen asks for one.
+let clockFormat: Intl.DateTimeFormat | null = null;
+
 /** Local clock time for a finished reply, such as `3:04 PM`. */
 export function formatMessageTime(iso: string): string {
   const then = Date.parse(iso);
   if (!Number.isFinite(then)) return "";
-  return new Date(then).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  clockFormat ??= new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+  return clockFormat.format(then);
+}
+
+const stamps = new Map<string, number>();
+
+/** `Date.parse` for lists that sort the same timestamps again and again. */
+export function parsedStamp(iso: string | undefined): number {
+  if (!iso) return Number.NaN;
+  let value = stamps.get(iso);
+  if (value === undefined) {
+    if (stamps.size > 5000) stamps.clear();
+    value = Date.parse(iso);
+    stamps.set(iso, value);
+  }
+  return value;
 }
 
 /** How long until the compact age label (`now`, `5m`, `2h`) can change. */

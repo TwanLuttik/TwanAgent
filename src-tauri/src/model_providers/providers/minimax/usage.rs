@@ -278,10 +278,11 @@ fn store_account_usage(data_dir: &std::path::Path, usage: &AccountUsage) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn minimax_account_usage_cached(
+pub async fn minimax_account_usage_cached(
     state: tauri::State<'_, crate::state::AppState>,
-) -> Option<AccountUsage> {
-    cached_account_usage(&state.data_dir)
+) -> crate::error::Result<Option<AccountUsage>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || Ok(cached_account_usage(&data_dir))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

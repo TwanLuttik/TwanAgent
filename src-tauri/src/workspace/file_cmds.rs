@@ -112,8 +112,8 @@ pub async fn read_pdf(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn read_user_mcp(path: String) -> Result<String> {
-    crate::workspace::mcp::read_user_mcp(&path)
+pub async fn read_user_mcp(path: String) -> Result<String> {
+    off_main(move || crate::workspace::mcp::read_user_mcp(&path)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -127,8 +127,8 @@ pub fn open_user_mcp(path: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn mcp_auth_names() -> Result<Vec<String>> {
-    crate::workspace::mcp::mcp_auth_names()
+pub async fn mcp_auth_names() -> Result<Vec<String>> {
+    off_main(crate::workspace::mcp::mcp_auth_names).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -143,7 +143,7 @@ pub async fn mcp_sign_in(name: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn list_skill_files(
+pub async fn list_skill_files(
     state: State<'_, AppState>,
     workspace: Option<String>,
 ) -> Result<Vec<crate::workspace::skills::SkillFileRow>> {
@@ -155,24 +155,32 @@ pub fn list_skill_files(
         Some(path) => Some(state.require_workspace(path)?),
         None => None,
     };
-    crate::workspace::skills::list_skill_files(root.as_deref())
+    off_main(move || crate::workspace::skills::list_skill_files(root.as_deref())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn load_skill(state: State<'_, AppState>, workspace: String, name: String) -> Result<String> {
+pub async fn load_skill(
+    state: State<'_, AppState>,
+    workspace: String,
+    name: String,
+) -> Result<String> {
     let root = state.require_workspace(&workspace)?;
-    let home = crate::workspace::paths::home_dir().unwrap_or_default();
-    let conn = crate::appdb::open(&state.data_dir)?;
-    crate::appdb::ensure_imported(&conn)?;
-    let disabled = crate::appdb::disabled_skill_names(&conn, &workspace)?;
-    Ok(twanagent_service::capabilities::load_skill_filtered(
-        &root, &home, &name, &disabled,
-    ))
+    let data_dir = state.data_dir.clone();
+    off_main(move || {
+        let home = crate::workspace::paths::home_dir().unwrap_or_default();
+        let conn = crate::appdb::open(&data_dir)?;
+        crate::appdb::ensure_imported(&conn)?;
+        let disabled = crate::appdb::disabled_skill_names(&conn, &workspace)?;
+        Ok(twanagent_service::capabilities::load_skill_filtered(
+            &root, &home, &name, &disabled,
+        ))
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn read_user_skill(path: String) -> Result<String> {
-    crate::workspace::skills::read_user_skill(&path)
+pub async fn read_user_skill(path: String) -> Result<String> {
+    off_main(move || crate::workspace::skills::read_user_skill(&path)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -181,8 +189,13 @@ pub fn write_user_skill(path: String, contents: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn resolve_file(state: State<'_, AppState>, workspace: String, path: String) -> Result<String> {
-    WorkspaceFiles::open(&state, &workspace)?.resolve(&path)
+pub async fn resolve_file(
+    state: State<'_, AppState>,
+    workspace: String,
+    path: String,
+) -> Result<String> {
+    let files = WorkspaceFiles::open(&state, &workspace)?;
+    off_main(move || files.resolve(&path)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

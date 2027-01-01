@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { DocumentSkeleton } from "../components/Skeleton";
 import { FileIcon } from "../components/FileIcon";
 import { GithubComment } from "../components/GithubComment";
 import { Symbol } from "../components/Symbol";
@@ -97,7 +98,7 @@ export function PullRequestView({
           </div>
         </div>
       ) : null}
-      {!error && !page ? <p className="px-6 py-5 text-[13px] text-muted">Loading pull request…</p> : null}
+      {!error && !page ? <DocumentSkeleton label="Loading pull request" /> : null}
       {page ? <PullRequestBody page={page} /> : null}
     </div>
   );

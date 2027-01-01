@@ -32,7 +32,11 @@ pub fn ssh_defaults() -> super::super::discover::SshDefaults {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn remote_home(state: State<'_, AppState>, id: String) -> Result<String> {
+pub async fn remote_home(app: AppHandle, id: String) -> Result<String> {
+    crate::state::run_with_state(app, move |state| remote_home_now(state, id)).await
+}
+
+fn remote_home_now(state: &AppState, id: String) -> Result<String> {
     let conn = super::open_db(&state)?;
     let machine = config::machine_by_id(&conn, &id)?
         .ok_or_else(|| Error::NotFound("machine not found".into()))?;
@@ -59,9 +63,9 @@ pub fn remote_home(state: State<'_, AppState>, id: String) -> Result<String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn list_machines(state: State<'_, AppState>) -> Result<Vec<Machine>> {
-    let conn = super::open_db(&state)?;
-    config::list_machines(&conn)
+pub async fn list_machines(app: AppHandle) -> Result<Vec<Machine>> {
+    crate::state::run_with_state(app, |state| config::list_machines(&*super::open_db(state)?))
+        .await
 }
 
 /// Size and live usage for the cloud-machine hover card.
@@ -137,7 +141,11 @@ pub fn save_machine(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn delete_machine(state: State<'_, AppState>, id: String) -> Result<()> {
+pub async fn delete_machine(app: AppHandle, id: String) -> Result<()> {
+    crate::state::run_with_state(app, move |state| delete_machine_now(state, id)).await
+}
+
+fn delete_machine_now(state: &AppState, id: String) -> Result<()> {
     let conn = super::open_db(&state)?;
     let projects = config::list_remote_projects(&conn)?;
     for project in projects.iter().filter(|p| p.machine_id == id) {
@@ -152,17 +160,21 @@ pub fn delete_machine(state: State<'_, AppState>, id: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn list_remote_projects(state: State<'_, AppState>) -> Result<Vec<RemoteProject>> {
-    let conn = super::open_db(&state)?;
-    config::list_remote_projects(&conn)
+pub async fn list_remote_projects(app: AppHandle) -> Result<Vec<RemoteProject>> {
+    crate::state::run_with_state(app, |state| {
+        config::list_remote_projects(&*super::open_db(state)?)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn test_machine(state: State<'_, AppState>, id: String) -> Result<super::TestMachineResult> {
-    let conn = super::open_db(&state)?;
-    let machine = config::machine_by_id(&conn, &id)?
-        .ok_or_else(|| Error::NotFound("machine not found".into()))?;
-    probe(&state, &machine)
+pub async fn test_machine(app: AppHandle, id: String) -> Result<super::TestMachineResult> {
+    crate::state::run_with_state(app, move |state| {
+        let machine = config::machine_by_id(&*super::open_db(state)?, &id)?
+            .ok_or_else(|| Error::NotFound("machine not found".into()))?;
+        probe(state, &machine)
+    })
+    .await
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -210,8 +222,20 @@ fn prompt(machine: &Machine, host: &KnownHost, changed: bool) -> HostPrompt {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn accept_host(
-    state: State<'_, AppState>,
+pub async fn accept_host(
+    app: AppHandle,
+    machine_id: String,
+    fingerprint: String,
+    key_type: String,
+) -> Result<()> {
+    crate::state::run_with_state(app, move |state| {
+        accept_host_now(state, machine_id, fingerprint, key_type)
+    })
+    .await
+}
+
+fn accept_host_now(
+    state: &AppState,
     machine_id: String,
     fingerprint: String,
     key_type: String,

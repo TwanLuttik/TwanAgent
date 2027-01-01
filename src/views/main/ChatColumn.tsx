@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { DitherBackground } from "../../components/DitherBackground";
 import { McpDock } from "../../components/McpDock";
 import { PinnedPromptHost } from "../../components/PinnedPrompt";
+import { TranscriptSkeleton } from "../../components/Skeleton";
 import { SkillDock } from "../../components/SkillDock";
 import { ConversationDocks } from "../../components/SubagentDock";
 import { ActivityStatus, ChatTranscript, DropImagesHint, PendingUserMessage } from "../../components/ChatTranscript";
@@ -126,6 +127,8 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
     // A captain is an ongoing conversation, so its composer always stays docked.
     !captain && !transcriptPending && showingTranscript && transcriptMessages.length === 0 && !activeRunning && queued.length === 0;
   const reduceMotion = useReducedMotion();
+  const showSkeleton =
+    transcriptPending && queued.length === 0 && !pendingShell && (!showingTranscript || !activeRunning);
     return (
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="relative min-h-0 flex-1">
@@ -211,7 +214,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                 liveModel={runningTurns[transcriptId]?.model || ""}
                 centeredWithoutStream={centeredWithoutStream}
                 activeRunning={activeRunning}
-                transcriptPending={transcriptPending}
                 conversationId={transcriptId}
                 mentionFiles={mentionFiles}
                 subagents={subagents}
@@ -225,8 +227,6 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                 onChooseOption={transcriptId ? onChooseOption : undefined}
               />
               )
-            ) : transcriptPending ? (
-              <ActivityStatus label="Loading…" />
             ) : null}
             {pendingShell && !captain && (
               <div className="mb-4">
@@ -270,6 +270,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
             <StreamBottomPad composerPad={composerPad} centeredWithoutStream={centeredWithoutStream} />
           </motion.div>
         </div>
+        {showSkeleton ? <PendingTranscript pad={composerPad} channel={captain} /> : null}
         <PinnedPromptHost />
         {pendingPlan ? (
           <PlanApproval
@@ -288,6 +289,10 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
         </div>
       </div>
     );
+}
+
+function PendingTranscript({ pad, channel }: { pad: number; channel: boolean }) {
+  return useLiveStreamEmpty() ? <TranscriptSkeleton pad={pad} channel={channel} /> : null;
 }
 
 /** The backdrop leaves with the first message, on the same signal that docks the composer. */
@@ -414,7 +419,6 @@ export const LiveTranscript = memo(function LiveTranscript({
   liveModel = "",
   centeredWithoutStream,
   activeRunning,
-  transcriptPending,
   conversationId,
   mentionFiles,
   subagents = [],
@@ -437,7 +441,6 @@ export const LiveTranscript = memo(function LiveTranscript({
   liveModel?: string;
   centeredWithoutStream: boolean;
   activeRunning: boolean;
-  transcriptPending: boolean;
   conversationId: string;
   mentionFiles: Parameters<typeof ChatTranscript>[0]["mentionFiles"];
   subagents?: SubagentRecord[];
@@ -480,7 +483,6 @@ export const LiveTranscript = memo(function LiveTranscript({
           scrollerRef={scrollerRef}
           onChooseOption={pendingShell || pendingPlan ? undefined : onChooseOption}
         />
-      {transcriptPending && !activeRunning ? <ActivityStatus label="Loading…" /> : null}
       {activeRunning && !pendingShell && !pendingPlan && (
         <TurnStatus turns={turns} id={conversationId} fallback={runningActivity} startedAt={startedAt} />
       )}

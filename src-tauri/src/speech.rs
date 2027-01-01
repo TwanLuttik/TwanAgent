@@ -664,8 +664,9 @@ fn embedded_plist_has_microphone(path: &std::path::Path) -> bool {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn speech_models(state: State<'_, AppState>) -> Result<Vec<SpeechModelInfo>> {
-    list_models(&state.data_dir)
+pub async fn speech_models(state: State<'_, AppState>) -> Result<Vec<SpeechModelInfo>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || list_models(&data_dir)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { afterLayout } from "../lib/after-layout";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { RiseSwap } from "./RiseSwap";
@@ -489,6 +490,10 @@ function tailRoom(tail: HTMLElement): number {
   return Math.max(0, limit.clientWidth - pad - siblings - gaps);
 }
 
+const DIGIT_PX = 8;
+/** The last fit per summary, so a chat opened again starts with the right chips. */
+const fittedTails = new Map<string, number>();
+
 /**
  * Clauses after the headline. They drop off whole, as "N more",
  * instead of a sentence that ends mid-word.
@@ -504,37 +509,43 @@ function SummaryTail({
 }) {
   const frame = useRef<HTMLSpanElement>(null);
   const sizer = useRef<HTMLSpanElement>(null);
-  const [shown, setShown] = useState(chips.length);
   const signature = chips.map((chip) => `${chip.key}:${chip.count}:${chip.label}`).join("|");
+  const [shown, setShown] = useState(() => fittedTails.get(signature) ?? chips.length);
+  const chipsRef = useRef(chips);
+  chipsRef.current = chips;
 
   useLayoutEffect(() => {
     const box = frame.current;
     const measure = sizer.current;
     if (!box || !measure) return;
     const limit = box.parentElement?.parentElement;
+    let sizes: { widths: number[]; gap: number; more: number } | null = null;
     const fit = () => {
       const available = tailRoom(box);
       if (available <= 0) return;
-      const nodes = [...measure.querySelectorAll<HTMLElement>("[data-summary-chip]")];
-      const more = measure.querySelector<HTMLElement>("[data-summary-more]");
-      const widths = nodes.map((node) => node.offsetWidth);
-      const gap =
-        nodes.length > 1
-          ? Math.max(0, (nodes[1]?.offsetLeft ?? 0) - (nodes[0]?.offsetLeft ?? 0) - (nodes[0]?.offsetWidth ?? 0))
-          : 0;
-      const moreLabel = more?.querySelector<HTMLElement>("[data-summary-more-label]");
+      if (!sizes) {
+        const nodes = [...measure.querySelectorAll<HTMLElement>("[data-summary-chip]")];
+        const widths = nodes.map((node) => node.offsetWidth);
+        if (!widths[0]) return;
+        const gap =
+          nodes.length > 1
+            ? Math.max(0, (nodes[1]?.offsetLeft ?? 0) - (nodes[0]?.offsetLeft ?? 0) - (widths[0] ?? 0))
+            : 0;
+        const more = measure.querySelector<HTMLElement>("[data-summary-more]");
+        sizes = { widths, gap, more: more?.offsetWidth ?? 0 };
+      }
+      const { widths, gap, more } = sizes;
       const next = fitSummaryVisible(widths, gap, available, (firstHidden) => {
-        const hidden = chips.slice(firstHidden).reduce((sum, chip) => sum + chip.count, 0);
-        if (moreLabel) moreLabel.textContent = `${hidden} more`;
-        return more?.offsetWidth ?? 0;
+        // The sizer holds two digits. Only the digit count changes the width.
+        const hidden = chipsRef.current.slice(firstHidden).reduce((sum, chip) => sum + chip.count, 0);
+        return more + (String(hidden).length - 2) * DIGIT_PX;
       });
+      if (fittedTails.size > 400) fittedTails.clear();
+      fittedTails.set(signature, next);
       setShown((current) => (current === next ? current : next));
     };
-    fit();
-    const observer = new ResizeObserver(fit);
-    if (limit) observer.observe(limit);
-    return () => observer.disconnect();
-  }, [chips, signature]);
+    return afterLayout(limit ?? box, fit);
+  }, [signature]);
 
   const hidden = chips.slice(shown).reduce((sum, chip) => sum + chip.count, 0);
   const squeeze = shown <= 1;

@@ -271,11 +271,16 @@ fn plan_paths(workspace: &str) -> Option<(PathBuf, PathBuf)> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn grok_plan(workspace: String, session_id: String) -> GrokPlanSnapshot {
-    let Some((home, path)) = plan_paths(&workspace) else {
-        return GrokPlanSnapshot::missing();
-    };
-    read_grok_plan(&home, &path, &session_id)
+pub async fn grok_plan(workspace: String, session_id: String) -> GrokPlanSnapshot {
+    // Finding the session can scan every folder under the Grok home.
+    crate::state::run_blocking(move || {
+        Ok(match plan_paths(&workspace) {
+            Some((home, path)) => read_grok_plan(&home, &path, &session_id),
+            None => GrokPlanSnapshot::missing(),
+        })
+    })
+    .await
+    .unwrap_or_else(|_| GrokPlanSnapshot::missing())
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { keepSame } from "../lib/keep-same";
 import { CHAT_BOTTOM_PAD_FALLBACK, chatBottomPadding, forgetChatScroll } from "../lib/chat-scroll";
 import { insertCompactionEvent } from "../lib/compact";
 import { cloudSendWaiting, commitHostedConfigToggle, linkChatsOnServer, projectLink } from "../lib/hosted";
@@ -172,6 +173,10 @@ function stripToStored(items: TabItem[], homes: Record<string, string>): StoredT
   }
   return out;
 }
+
+/** Folders the remote lookup found on this machine. */
+const localFolders = new Set<string>();
+const MENTION_WALK_DELAY_MS = 2500;
 
 export function MainView() {
   const { setFlash } = useApp();
@@ -536,6 +541,7 @@ export function MainView() {
     keepDraftProjectRef,
     libraryRef,
     paintedChatsRef,
+    openGeneration,
     workspace,
     activeId,
     messages,
@@ -639,7 +645,7 @@ export function MainView() {
         .catch(() => undefined)
         .finally(again);
     };
-    const start = window.setTimeout(watch, 1500);
+    const start = window.setTimeout(watch, fileStructureSignature(workspace) ? 1500 : 400);
     return () => {
       gone = true;
       window.clearTimeout(start);
@@ -654,6 +660,7 @@ export function MainView() {
     }
     let gone = false;
     let seenSignature = "";
+    let walkTimer = 0;
     const apply = () => {
       const signature = fileStructureSignature(workspace);
       if (signature === seenSignature && signature) return;
@@ -668,18 +675,29 @@ export function MainView() {
         setMentionFiles([]);
         return;
       }
-      void collectWorkspaceFiles((path) => api.listDir(workspace, path)).then((files) => {
-        if (!gone && !fileStructureFiles(workspace).length) setMentionFiles(files);
-      });
+      // The folder walk below reads every directory. The tree snapshot brings the
+      // same list in one call, so the walk only covers a snapshot that is late.
+      if (walkTimer) return;
+      setMentionFiles((prev) => (prev.length ? [] : prev));
+      walkTimer = window.setTimeout(() => {
+        if (gone || fileStructureSignature(workspace)) return;
+        void collectWorkspaceFiles((path) =>
+          gone || fileStructureSignature(workspace) ? Promise.resolve([]) : api.listDir(workspace, path),
+        ).then((files) => {
+          if (!gone && !fileStructureFiles(workspace).length) setMentionFiles(files);
+        });
+      }, MENTION_WALK_DELAY_MS);
     };
     apply();
     const stop = subscribeFileStructure(apply);
     return () => {
       gone = true;
+      window.clearTimeout(walkTimer);
       stop();
     };
   }, [workspace, opened]);
 
+  const openedForRef = useRef("");
   const openProjectFolder = useCallback(() => {
     const asked = workspaceRef.current;
     if (!asked) return;
@@ -709,15 +727,21 @@ export function MainView() {
     }
     // The empty chat only points at a project. Opening the folder waits until a
     // real chat is on screen, so the composer does not rebuild on each pick.
-    if (activeIdRef.current) openProjectFolder();
+    if (activeIdRef.current) {
+      openedForRef.current = projectKey(workspace);
+      openProjectFolder();
+    }
     let cancelled = false;
     let remoteTimer = 0;
     // Drop the previous project's cloud mark before this lookup returns.
     // Otherwise the project just opened inherits that icon.
-    remoteForRef.current = "";
-    remoteKnownRef.current = false;
+    // A folder already found to be local stays known, so its chats and skills
+    // load once instead of stopping and starting again.
+    const knownLocal = localFolders.has(projectKey(workspace));
+    remoteForRef.current = knownLocal ? workspace : "";
+    remoteKnownRef.current = knownLocal;
     linkReadyRef.current = false;
-    setRemoteKnown(false);
+    setRemoteKnown(knownLocal);
     setLinkReady(false);
     setRemoteWorkspace(null);
     const watchRemote = () => {
@@ -726,6 +750,8 @@ export function MainView() {
         .workspaceRemote(asked)
         .then((row) => {
           if (cancelled || !isSameProject(asked, workspaceRef.current)) return;
+          if (row) localFolders.delete(projectKey(asked));
+          else localFolders.add(projectKey(asked));
           remoteForRef.current = asked;
           const next = row
             ? {
@@ -739,7 +765,7 @@ export function MainView() {
                 paired: row.paired,
               }
             : null;
-          setRemoteWorkspace(next);
+          setRemoteWorkspace((prev) => keepSame(prev, next));
           remoteKnownRef.current = true;
           setRemoteKnown(true);
           if (!next?.paired || !next.online) {
@@ -779,7 +805,6 @@ export function MainView() {
     };
   }, [pathsReady, workspace, openProjectFolder, setFlash]);
 
-  const openedForRef = useRef("");
   useEffect(() => {
     if (!pathsReady || !workspace || !activeId) return;
     const key = projectKey(workspace);
@@ -994,7 +1019,11 @@ export function MainView() {
 
   const worktreeTick = useSyncExternalStore(subscribeWorktreeLists, worktreeNameRevision, worktreeNameRevision);
   useEffect(() => {
-    if (activeId && messages.length) paintedChatsRef.current.add(activeId);
+    // A chat that is still loading has the previous chat's messages on screen.
+    // Marking that one as painted told the project reload to skip reading it.
+    if (activeId && messages.length && libraryRef.current?.shownId.current === activeId) {
+      paintedChatsRef.current.add(activeId);
+    }
   }, [activeId, messages]);
   useEffect(() => {
     if (!workspace || !activeId) return;
@@ -1569,6 +1598,7 @@ export function MainView() {
     () => sidebarTodoBadge(todosInLatestTurn(messages as ChatMessage[])),
     [openTodoSig],
   );
+  const openTodoFor = library.shownId.current === activeId && openingId !== activeId ? activeId : "";
   const sidebarRef = useRef<SidebarSlice | null>(null);
   if (!sidebarRef.current) sidebarRef.current = {
     activeId,
@@ -1582,6 +1612,7 @@ export function MainView() {
     forgetProjectRow,
     legacyProjectsRoot,
     openTodoBadge,
+    openTodoFor,
     openChat,
     openListedChat,
     openingId,
@@ -1616,6 +1647,7 @@ export function MainView() {
     sidebar.conversations !== conversations ||
     sidebar.legacyProjectsRoot !== legacyProjectsRoot ||
     sidebar.openTodoBadge !== openTodoBadge ||
+    sidebar.openTodoFor !== openTodoFor ||
     sidebar.openingId !== openingId ||
     sidebar.projectSettings !== projectSettings ||
     sidebar.projectsRoot !== projectsRoot ||
@@ -1641,6 +1673,7 @@ export function MainView() {
       forgetProjectRow,
       legacyProjectsRoot,
       openTodoBadge,
+      openTodoFor,
       openChat,
       openListedChat,
       openingId,

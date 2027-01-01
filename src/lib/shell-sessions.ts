@@ -37,7 +37,8 @@ export type ShellSessionIo = {
 
 export type ShellStoreEvent =
   | { type: "data"; id: string; chunk: string }
-  | { type: "state"; session: ShellSession };
+  | { type: "state"; session: ShellSession }
+  | { type: "disposed"; id: string };
 
 export function shellSessionId(workspace: string, tabId: string): string {
   return `${projectKey(workspace)}::${tabId}`;
@@ -177,6 +178,7 @@ export function createShellSessionStore(io: ShellSessionIo) {
     const session = sessions.get(id);
     sessions.delete(id);
     epochs.set(id, (epochs.get(id) ?? 0) + 1);
+    for (const fn of [...listeners]) fn({ type: "disposed", id });
     if (session?.ptyId) await io.kill(session.ptyId);
   }
 

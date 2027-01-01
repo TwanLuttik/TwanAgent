@@ -4,6 +4,7 @@ import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
 import { BrowserPane } from "./BrowserPane";
 import { afterInput } from "../../lib/after-input";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { isSameProject } from "../../lib/all-projects";
 import { holdPaneSelection, paneProjectFollow } from "../../lib/pane-follow";
 import { filePanePending } from "../../lib/pane-sessions";
@@ -170,6 +171,13 @@ export function ChatStage() {
   }, [memberPick, captainId, paneCollapsed]);
   const showTeam = Boolean(captainId) && paneMode === "team";
   const paneShown = paneAvailable && (!paneCollapsed || paneSliding);
+  // The pane is memoized. New handlers on each render rebuilt it with every chat switch.
+  const openFromPane = useStableCallback((path: string) => {
+    rememberOpenedProject(path);
+    openProjectFromSidebar(path);
+  });
+  const collapsePane = useStableCallback(() => slidePane(true));
+  const showTeamPane = useStableCallback(() => setPaneMode("team"));
 
   // Conversations sit straight on the window background. Other screens keep their fill.
   const chatShown = !chatHidden && !browserTab && !(editor.focus === "file" && editor.activePath && opened);
@@ -393,12 +401,9 @@ export function ChatStage() {
                   selectedPath={paneSelectedPath}
                   onOpenFile={openWorkspaceFile}
                   onRefresh={bumpFiles}
-                  onOpenWorkspace={(path) => {
-                    rememberOpenedProject(path);
-                    openProjectFromSidebar(path);
-                  }}
-                  onCollapse={() => slidePane(true)}
-                  onShowTeam={captainId && !showTeam ? () => setPaneMode("team") : undefined}
+                  onOpenWorkspace={openFromPane}
+                  onCollapse={collapsePane}
+                  onShowTeam={captainId && !showTeam ? showTeamPane : undefined}
                   pending={paneSwitching}
                   caption={isWindows() && paneShown ? <WindowButtons /> : null}
                 />

@@ -168,8 +168,10 @@ export function arrangeSettingsProjects(
 }
 
 /** One section per machine, in the order each machine first appears. */
-export function settingsProjectsByMachine(items: readonly SettingsProjectItem[]): { machine: string; items: SettingsProjectItem[] }[] {
-  const sections = new Map<string, SettingsProjectItem[]>();
+export function settingsProjectsByMachine<T extends { row: SettingsProject } = SettingsProjectItem>(
+  items: readonly T[],
+): { machine: string; items: T[] }[] {
+  const sections = new Map<string, T[]>();
   for (const item of items) {
     const list = sections.get(item.row.machine);
     if (list) list.push(item);

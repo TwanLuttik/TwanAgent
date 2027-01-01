@@ -112,6 +112,33 @@ export function projectStorage(path: string): Promise<ProjectRemoval> {
   return invoke("project_removal", { path, breakdown: true });
 }
 
+export type CleanableKind = "deps" | "rust" | "build" | "venv" | "cache";
+
+/** A generated folder the project can rebuild. */
+export type CleanableFolder = {
+  path: string;
+  /** Path inside its checkout. */
+  rel: string;
+  kind: CleanableKind;
+  /** The linked worktree holding it. */
+  worktree?: string;
+  bytes: number;
+};
+
+export type CleanReport = {
+  freed: number;
+  removed: string[];
+  failed: { path: string; error: string }[];
+};
+
+export function projectCleanable(path: string): Promise<CleanableFolder[]> {
+  return invoke("project_cleanable", { path });
+}
+
+export function cleanProject(path: string, folders: string[]): Promise<CleanReport> {
+  return expiringStorage(path, invoke("clean_project", { path, folders }));
+}
+
 /** Delete every linked worktree. The main checkout stays. Returns the folders that were removed. */
 export function deleteProjectWorktrees(path: string): Promise<string[]> {
   return expiringStorage(path, invoke("delete_project_worktrees", { path }));

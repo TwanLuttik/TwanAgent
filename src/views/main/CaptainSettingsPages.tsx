@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ListSkeleton } from "../../components/Skeleton";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { Symbol } from "../../components/Symbol";
 import { Button, OptionSelect, Segmented, type OptionItem } from "../../components/ui";
@@ -238,7 +239,7 @@ function Choices({
       }
     >
       {value === null ? null : options === null && !all.length ? (
-        <Empty>Loading…</Empty>
+        <ListSkeleton label="Loading" rows={3} className="p-3" />
       ) : all.length ? (
         <Block className="grid gap-2.5">
           <div className="flex flex-wrap items-center gap-1">

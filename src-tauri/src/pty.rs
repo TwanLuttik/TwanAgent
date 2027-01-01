@@ -275,14 +275,17 @@ pub fn kill_pty(id: &str) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn pty_open(app: AppHandle, workspace: String, cols: u16, rows: u16) -> Result<String> {
-    let state = app.state::<AppState>();
-    let root = state.require_workspace(&workspace)?;
-    if let Some(project) = crate::remote::project_for_workspace(&state, &root)? {
-        let app = app.clone();
-        return spawn_remote_pty(app, &state, &project, cols, rows);
-    }
-    spawn_pty(app, &root, cols, rows)
+pub async fn pty_open(app: AppHandle, workspace: String, cols: u16, rows: u16) -> Result<String> {
+    crate::state::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let root = state.require_workspace(&workspace)?;
+        if let Some(project) = crate::remote::project_for_workspace(&state, &root)? {
+            let app = app.clone();
+            return spawn_remote_pty(app, &state, &project, cols, rows);
+        }
+        spawn_pty(app, &root, cols, rows)
+    })
+    .await
 }
 
 fn spawn_remote_pty(

@@ -1,6 +1,6 @@
 import { TRANSCRIPT_PAGE_MESSAGES, cachedTranscript, cachedTranscriptIsLoaded, openedTranscriptIsCurrent, transcriptTailIsComplete } from "../../lib/chat-window";
 import { afterInput } from "../../lib/after-input";
-import { beginTranscriptLoad, cancelDeferredTranscript, clearTranscriptPreview, deferTranscriptCommit, hasDeferredTranscript, setTranscriptPreview } from "../../lib/transcript-open";
+import { beginTranscriptLoad, cancelDeferredTranscript, clearTranscriptPreview, confirmTranscript, deferTranscriptCommit, doubtTranscript, hasDeferredTranscript, setTranscriptPreview, transcriptCheck } from "../../lib/transcript-open";
 import { activityFromToolCall, type ChatMessage } from "../../lib/core";
 import { isSameProject, patchSidebarConversations } from "../../lib/all-projects";
 import { parseChatUsage, putChatUsage } from "../../lib/context";
@@ -14,7 +14,7 @@ import { hostedCaptainTranscript, isHostedCaptain } from "../../lib/hosted-capta
 import { clearLiveStream, clearSecondaryLiveStream, getLiveStream, setLiveStream, setSecondaryLiveStream } from "../../lib/live-stream";
 import { focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
 import { rejoinLocalTurn } from "../useChatSession";
-import { NEW_THREAD_DRAFT, chatHasRunningTurn, clearUnseenFinished, rememberComposerChipChat, mergeHostedTranscript, patchRunningTurn, transcriptKeepingLiveTurn, type RunningTurn } from "../../lib/turn";
+import { NEW_THREAD_DRAFT, chatHasRunningTurn, clearUnseenFinished, rememberComposerChipChat, mergeHostedTranscript, patchRunningTurn, refreshTranscript, transcriptEndsWith, transcriptKeepingLiveTurn, type RunningTurn } from "../../lib/turn";
 import { emptyGrokPlan, grokPlanFromPayload, planModeEngaged } from "../../lib/plan";
 import { providerProfile } from "../../lib/provider";
 import { saveConversation } from "../../lib/prefs";
@@ -23,6 +23,9 @@ import type { LibraryScope } from "./scope";
 
 /** "dialog" floats the composer over the open chat instead of leaving it. */
 export type NewChatKind = "chat" | "captain" | "dialog";
+
+/** Rows compared to learn whether a cached transcript is still current. */
+const TRANSCRIPT_CHECK_MESSAGES = 4;
 
 export function bindOpenChat(scope: LibraryScope) {
   const {
@@ -217,7 +220,7 @@ export function bindOpenChat(scope: LibraryScope) {
           ? insertCompactionEvent(raw, full.compaction.through)
           : raw;
       const current = shownMessages.current.get(id) ?? painted;
-      const merged = mergeHostedTranscript(mergeHostedTranscript(painted, current), noticed);
+      const merged = refreshTranscript(mergeHostedTranscript(painted, current), noticed);
       scope.noteHostedTranscript(id, merged.length ? merged : painted, full.created_at);
       if (merged === painted && merged === current) return;
       if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
@@ -238,11 +241,24 @@ export function bindOpenChat(scope: LibraryScope) {
 
   async function repairCachedReply(path: string, id: string, painted: ChatMessage[], generation: number) {
     try {
+      const check = transcriptCheck(id, painted);
+      if (check === "none") return;
+      if (check === "tail") {
+        // This list was complete. Only its end can have moved since.
+        const tail = await api.getConversation(path, id, TRANSCRIPT_CHECK_MESSAGES);
+        if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
+        if (transcriptEndsWith(painted, (tail.messages as ChatMessage[]) ?? [])) {
+          confirmTranscript(id, painted);
+          return;
+        }
+      }
       const full = await api.getConversation(path, id);
       if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
       const disk = (full.messages as ChatMessage[]) ?? [];
-      const merged = transcriptAfterDiskRead(id, mergeHostedTranscript(painted, disk));
-      if (!merged || merged === painted) return;
+      const merged = transcriptAfterDiskRead(id, refreshTranscript(painted, disk));
+      if (!merged) return;
+      confirmTranscript(id, merged);
+      if (merged === painted) return;
       shownMessages.current.set(id, merged);
       setMessages(merged);
     } catch {
@@ -259,6 +275,7 @@ export function bindOpenChat(scope: LibraryScope) {
       turns: turnsRef.current,
       liveTurns: turnsRef.current,
       onRunning: (running, startedAt) => {
+        doubtTranscript(id);
         setRunningTurns((prev) =>
           running
             ? patchRunningTurn(prev, id, { startedAt: startedAt || prev[id]?.startedAt || Date.now() })
@@ -433,7 +450,7 @@ export function bindOpenChat(scope: LibraryScope) {
       } else {
         // The cache can be the tool rows from before the reply was saved.
         // Idle, so this read does not hold the database ahead of the next chat's tail.
-        afterInput(() => {
+        if (transcriptCheck(id, painted) !== "none") afterInput(() => {
           if (generation !== openGeneration.current) return;
           void repairCachedReply(path, id, painted, generation);
         });
@@ -539,6 +556,7 @@ export function bindOpenChat(scope: LibraryScope) {
       const shown = transcriptAfterDiskRead(id, noticed, full.kind || known?.kind);
       const serverCaptain = hostedChatsRef.current && isHostedCaptain(full.kind || known?.kind, Boolean(captainRecord(id)), raw);
       if (shown) shownMessages.current.set(id, shown);
+      if (shown && !hostedChatsRef.current) confirmTranscript(id, shown);
       if (hostedChatsRef.current && shown) scope.noteHostedTranscript(id, shown, known?.created_at || full.created_at);
       paintedChatsRef.current.add(id);
       const stillOpen = openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id);

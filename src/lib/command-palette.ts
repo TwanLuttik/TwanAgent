@@ -1,5 +1,6 @@
 import { isEmptyChatDraft } from "./all-projects.ts";
 import { folderName, projectKey } from "./project-rows.ts";
+import { parsedStamp } from "./relative-time.ts";
 
 /** Finished chats shown before the user starts searching. */
 export const PALETTE_FINISHED_LIMIT = 5;
@@ -249,16 +250,18 @@ function toChat(row: ChatRow, running: boolean): PaletteChatItem {
   };
 }
 
+const collator = new Intl.Collator();
+
 function byRecent(a: ChatRow, b: ChatRow): number {
   const delta = timeValue(b.updatedAt) - timeValue(a.updatedAt);
   if (delta) return delta;
-  const title = a.title.localeCompare(b.title);
+  const title = collator.compare(a.title, b.title);
   if (title) return title;
-  return a.id.localeCompare(b.id);
+  return collator.compare(a.id, b.id);
 }
 
 function timeValue(iso: string): number {
-  const value = Date.parse(iso);
+  const value = parsedStamp(iso);
   return Number.isFinite(value) ? value : 0;
 }
 

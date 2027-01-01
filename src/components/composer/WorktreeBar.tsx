@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { projectKey } from "../../lib/core";
+import { keepSameAs } from "../../lib/keep-same";
 import {
   pullRequestChoices,
   subscribeWorktreeLists,
@@ -12,6 +13,11 @@ import * as api from "../../lib/tauri";
 import { MenuItem, MenuLabel, MenuSeparator } from "../ContextMenu";
 import { Symbol } from "../Symbol";
 import { PopChoice, PopMenu } from "./PopMenu";
+
+const NO_PULLS: GitPullRequest[] = [];
+/** Pull requests per checkout, so switching back between projects does not ask GitHub again. */
+const knownPulls = new Map<string, { at: number; rows: GitPullRequest[] }>();
+const PULLS_FRESH_MS = 30_000;
 
 export function WorktreeBar({
   workspace,
@@ -35,7 +41,7 @@ export function WorktreeBar({
   const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState(false);
   const [draft, setDraft] = useState("");
-  const [requests, setRequests] = useState<GitPullRequest[]>([]);
+  const [requests, setRequests] = useState<GitPullRequest[]>(() => knownPulls.get(workspace)?.rows ?? NO_PULLS);
   const [showClosed, setShowClosed] = useState(false);
   const [seenWorkspace, setSeenWorkspace] = useState(workspace);
   const button = useRef<HTMLButtonElement>(null);
@@ -44,7 +50,7 @@ export function WorktreeBar({
   useEffect(() => subscribeWorktreeLists(() => setTick((n) => n + 1)), []);
   if (seenWorkspace !== workspace) {
     setSeenWorkspace(workspace);
-    setRequests([]);
+    setRequests(knownPulls.get(workspace)?.rows ?? NO_PULLS);
     setShowClosed(false);
     setOpen(false);
     setNaming(false);
@@ -63,19 +69,24 @@ export function WorktreeBar({
   void tick;
   useEffect(() => {
     if (!workspace || !pullsEnabled) return;
+    const known = knownPulls.get(workspace);
+    if (known && Date.now() - known.at < PULLS_FRESH_MS) return;
     let cancelled = false;
     let fresh = false;
-    void api.gitPullRequestsCached(workspace).then(
-      (cached) => {
-        if (!cancelled && !fresh && cached.length) setRequests(cached);
-      },
-      () => undefined,
-    );
+    if (!known) {
+      void api.gitPullRequestsCached(workspace).then(
+        (cached) => {
+          if (!cancelled && !fresh && cached.length) setRequests(cached);
+        },
+        () => undefined,
+      );
+    }
     void api.gitPullRequests(workspace).then(
       (next) => {
+        knownPulls.set(workspace, { at: Date.now(), rows: next });
         if (cancelled) return;
         fresh = true;
-        setRequests(next);
+        setRequests(keepSameAs(next));
       },
       () => undefined,
     );

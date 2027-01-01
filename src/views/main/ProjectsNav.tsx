@@ -1,3 +1,4 @@
+import { ThreadListSkeleton } from "../../components/Skeleton";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
@@ -10,12 +11,13 @@ import { Symbol } from "../../components/Symbol";
 import { UsageTeaser } from "../../components/UsageTeaser";
 import { tip } from "../../lib/tooltip";
 import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder } from "../../lib/all-projects";
-import { folderName, projectKey, type ChatMessage } from "../../lib/core";
+import { folderName, projectKey } from "../../lib/core";
 import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
 import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarList, loadSidebarRecentDays, saveSidebarChatHold, saveSidebarList, subscribeSidebarChatHold } from "../../lib/prefs";
 import { projectGitKey, projectGitLabel, sameGitLabels, type ProjectGit } from "../../lib/project-git";
 import { publishProjectGroups } from "../../lib/project-groups";
-import { sidebarTodoBadge, todosInLatestTurn, type TodoBadge } from "../../lib/todo";
+import { sidebarTodoBadge, todosFromMessages, type TodoBadge } from "../../lib/todo";
+import { runPool } from "../../lib/hosted";
 import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { GitWorktree } from "../../lib/tauri.ts";
@@ -111,6 +113,7 @@ export function ProjectsNav({
     removeChat,
     forgetProjectRow,
     openTodoBadge,
+    openTodoFor,
     openingId,
     openSidebarChat,
     projectSettings,
@@ -443,20 +446,28 @@ export function ProjectsNav({
   });
 }
 
-  const todoWatch = allProjectGroups
-    .flatMap((group: { remote?: boolean; path: string; conversations: ConversationSummary[] }) =>
-      group.conversations.map((row) => `${group.remote ? "1" : "0"}\t${group.path}\t${row.id}\t${row.updated_at}`),
-    )
-    .join("\n");
-  const openTodoKey = `${workspace}\t${activeId}\t${
+  // Only the project folders show todo chips, so the thread list never asks for them.
+  const todoWatch = useMemo(
+    () =>
+      projectsOpen
+        ? allProjectGroups
+            .flatMap((group: { remote?: boolean; path: string; conversations: ConversationSummary[] }) =>
+              group.conversations.map((row) => `${group.remote ? "1" : "0"}\t${group.path}\t${row.id}\t${row.updated_at}`),
+            )
+            .join("\n")
+        : "",
+    [allProjectGroups, projectsOpen],
+  );
+  const openTodoKey = `${workspace}\t${activeId}\t${openTodoFor}\t${
     openTodoBadge ? `${openTodoBadge.done}/${openTodoBadge.total}` : ""
   }`;
-  const openTodo = useRef({ workspace, activeId });
-  openTodo.current = { workspace, activeId };
+  const openTodo = useRef({ workspace, activeId, openTodoFor });
+  openTodo.current = { workspace, activeId, openTodoFor };
   const runningRef = useRef(runningTurns);
   runningRef.current = runningTurns;
-  const todoRowsRef = useRef<{ path: string; id: string; updated: string }[]>([]);
+  const todoSeen = useRef(new Map<string, { updated: string; badge: TodoBadge | null }>());
   useEffect(() => {
+    if (!projectsOpen) return;
     const rows = todoWatch
       .split("\n")
       .filter(Boolean)
@@ -471,65 +482,68 @@ export function ProjectsNav({
         return { remote, path, id: tail.slice(0, idEnd), updated: tail.slice(idEnd + 1) };
       })
       .filter((row: { path: string; id: string }) => row.path && row.id);
-    const previous = new Map(todoRowsRef.current.map((row) => [`${row.path}\t${row.id}`, row.updated]));
-    todoRowsRef.current = rows;
-    if (!rows.length) {
-      setTodoByChat({});
-      return;
+    const { workspace: openWorkspace, activeId: openId, openTodoFor: badgeFor } = openTodo.current;
+    // Until its transcript is here, the open chat's badge is still the previous chat's.
+    const openKey = openWorkspace && openId && badgeFor === openId ? sidebarTodoKey(openWorkspace, openId) : "";
+    const seen = todoSeen.current;
+    const keyed: { remote: boolean; path: string; id: string; updated: string; key: string }[] = rows.map(
+      (row: { remote: boolean; path: string; id: string; updated: string }) => ({ ...row, key: sidebarTodoKey(row.path, row.id) }),
+    );
+    const wanted = new Map<string, typeof keyed>();
+    for (const row of keyed) {
+      if (row.key === openKey) {
+        seen.set(row.key, { updated: row.updated, badge: openTodoBadge ?? null });
+        continue;
+      }
+      if (row.id in runningRef.current) {
+        // Read again once the turn ends, even when its clock did not move.
+        seen.delete(row.key);
+        continue;
+      }
+      if (seen.get(row.key)?.updated === row.updated) continue;
+      const source = row.remote ? "" : row.path;
+      const list = wanted.get(source);
+      if (list) list.push(row);
+      else wanted.set(source, [row]);
     }
-    const { workspace: openWorkspace, activeId: openId } = openTodo.current;
-    const openKey = openWorkspace && openId ? `${projectKey(openWorkspace)}\t${openId}` : "";
-    let cancelled = false;
-    void (async () => {
-      const found: Record<string, TodoBadge> = {};
-      await Promise.all(
-        rows.map(async (row: { remote: boolean; path: string; id: string; updated: string }) => {
-          const key = `${row.path}\t${row.id}`;
-          const isOpen = openKey === `${projectKey(row.path)}\t${row.id}`;
-          const badgeKey = sidebarTodoKey(row.path, row.id);
-          if (isOpen) {
-            if (openTodoBadge) found[badgeKey] = openTodoBadge;
-            return;
-          }
-          if (row.id in runningRef.current) return;
-          if (previous.get(key) === row.updated) return;
-          try {
-            const full = row.remote ? await api.getConversationById(row.id) : await api.getConversation(row.path, row.id);
-            const badge = sidebarTodoBadge(todosInLatestTurn((full.messages as ChatMessage[]) ?? []));
-            if (badge) found[badgeKey] = badge;
-          } catch {
-            /* a chat that cannot be read just has no todo chip */
-          }
-        }),
-      );
-      if (cancelled) return;
+    const publish = () => {
+      const next: Record<string, TodoBadge> = {};
+      for (const row of keyed) {
+        if (row.key !== openKey && row.id in runningRef.current) continue;
+        const badge = seen.get(row.key)?.badge;
+        if (badge) next[row.key] = badge;
+      }
       setTodoByChat((prev) => {
-        const next: Record<string, TodoBadge> = {};
-        for (const row of rows) {
-          const key = `${row.path}\t${row.id}`;
-          const badgeKey = sidebarTodoKey(row.path, row.id);
-          const isOpen = openKey === `${projectKey(row.path)}\t${row.id}`;
-          if (badgeKey in found) next[badgeKey] = found[badgeKey];
-          else if (
-            prev[badgeKey] &&
-            !prev[badgeKey].finished &&
-            !isOpen &&
-            previous.get(key) === row.updated &&
-            !(row.id in runningRef.current)
-          ) {
-            next[badgeKey] = prev[badgeKey];
-          }
-        }
-        const prevIds = Object.keys(prev);
         const nextIds = Object.keys(next);
-        if (prevIds.length === nextIds.length && nextIds.every((id) => prev[id] === next[id])) return prev;
+        if (Object.keys(prev).length === nextIds.length && nextIds.every((id) => prev[id] === next[id])) return prev;
         return next;
       });
-    })();
+    };
+    publish();
+    if (!wanted.size) return;
+    let cancelled = false;
+    // One read per project, a few at a time. What was read is kept even when this pass is replaced.
+    void runPool([...wanted], 3, async ([source, list]) => {
+      if (cancelled) return;
+      try {
+        const calls = (await api.conversationTodos(source, list.map((row) => row.id))) ?? {};
+        for (const row of list) {
+          const found = calls[row.id];
+          const badge = found?.length
+            ? sidebarTodoBadge(todosFromMessages([{ role: "assistant", content: "", tool_calls: found }]))
+            : null;
+          seen.set(row.key, { updated: row.updated, badge });
+        }
+      } catch {
+        /* a project that cannot be read just has no todo chips */
+      }
+    }).then(() => {
+      if (!cancelled) publish();
+    });
     return () => {
       cancelled = true;
     };
-  }, [todoWatch, openTodoKey, setTodoByChat]);
+  }, [todoWatch, openTodoKey, projectsOpen, setTodoByChat]);
 
   useEffect(() => {
     if (!captainMenu) return;
@@ -891,7 +905,9 @@ export function ProjectsNav({
             onStay={stayThread}
           />
           )
-        ) : null}
+        ) : (
+          <ThreadListSkeleton />
+        )}
       </div>
       {!projectsOpen && pastChats.length ? (
         <div className="relative z-20 shrink-0 border-t border-line/40 px-2 pt-1.5 pb-1">

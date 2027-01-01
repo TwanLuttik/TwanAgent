@@ -8,8 +8,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactElement,
   type ReactNode,
 } from "react";
+import { createPathBatcher, createTextCache } from "../lib/markdown-cache";
 import Markdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -157,28 +159,45 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
   className: string;
   base?: string;
 }) {
-  const remark = useMemo(() => (base ? pluginsFor(base) : REMARK), [base]);
-  const { workspace, onOpenFile } = useContext(FileLinkContext);
-  const openLink = useContext(OpenLinkContext);
-  const candidateKey = useMemo(() => fileCandidates(shown).join("\0"), [shown]);
-  const paths = useMemo(() => (candidateKey ? candidateKey.split("\0") : EMPTY_PATHS), [candidateKey]);
-  const existing = useExistingFiles(workspace, paths);
-  const components = useMemo(
-    () => markdownComponents(existing, workspace, onOpenFile, openLink),
-    [existing, workspace, onOpenFile, openLink],
-  );
+  const { workspace } = useContext(FileLinkContext);
+  const parsed = useMemo(() => parsedMarkdown(shown, base), [shown, base]);
+  const existing = useExistingFiles(workspace, parsed.paths);
   return (
     <div
       className={`[overflow-wrap:break-word] [&_li:has(input[type=checkbox])]:list-none ${
         className || "text-[13px] leading-[1.65] text-ink/80"
       }`}
     >
-      <Markdown remarkPlugins={remark} components={components}>
-        {linkifyBareUrls(closeOpenFence(shown))}
-      </Markdown>
+      <ExistingFiles.Provider value={existing}>{parsed.tree}</ExistingFiles.Provider>
     </div>
   );
 });
+
+const ExistingFiles = createContext<Set<string>>(new Set());
+const parsedCache = createTextCache<{ tree: ReactElement; paths: string[] }>();
+
+/**
+ * `Markdown` is a plain function, so its tree can outlive the component. What
+ * differs per chat reaches the links through context, and one shared set of
+ * components keeps the DOM in place when that changes.
+ */
+function parsedMarkdown(text: string, base?: string) {
+  return parsedCache.get(base ? `${base}\0${text}` : text, () => {
+    const paths = fileCandidates(text);
+    return {
+      tree: Markdown({
+        remarkPlugins: base ? pluginsFor(base) : REMARK,
+        components: COMPONENTS,
+        children: linkifyBareUrls(closeOpenFence(text)),
+      }),
+      paths: paths.length ? paths : EMPTY_PATHS,
+    };
+  });
+}
+
+const lookUpFiles = createPathBatcher(async (workspace, paths) =>
+  (await api.existingFiles(workspace, paths)).map(normalizeWorkspacePath),
+);
 
 function useSettledStream(text: string, live: boolean): string {
   const [shown, setShown] = useState(text);
@@ -240,7 +259,6 @@ function useExistingFiles(workspace: string | null, paths: string[]): Set<string
       if (workspace) publishFileExists(workspace, key, paths, new Set());
       return;
     }
-    let cancelled = false;
     const run = () => {
       const missing = uncachedFileExists(workspace, paths);
       const known = new Set(paths.filter((path) => fileExistsSnapshot(workspace, path).has(path)));
@@ -248,21 +266,16 @@ function useExistingFiles(workspace: string | null, paths: string[]): Set<string
         publishFileExists(workspace, key, paths, known);
         return;
       }
-      void api
-        .existingFiles(workspace, missing)
+      void lookUpFiles(workspace, missing)
         .then((rows) => {
-          if (cancelled) return;
-          for (const row of rows) known.add(normalizeWorkspacePath(row));
+          // Kept even when this reply is gone, so the next visit has it.
+          for (const row of rows) known.add(row);
           publishFileExists(workspace, key, paths, known);
         })
         .catch(() => undefined);
     };
     run();
-    const stop = watchFileRefresh(run);
-    return () => {
-      cancelled = true;
-      stop();
-    };
+    return watchFileRefresh(run);
   }, [workspace, key, paths]);
   return existing;
 }
@@ -315,13 +328,7 @@ function UrlText({ value }: { value: string }) {
   );
 }
 
-function markdownComponents(
-  existing: Set<string>,
-  workspace: string | null,
-  onOpenFile: ((path: string) => void) | undefined,
-  openLink: (href: string) => void,
-): Components {
-  return {
+const COMPONENTS: Components = {
     p: ({ children }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
     h1: ({ children }) => (
       <h1 className="mt-4 mb-2 text-[16px] font-semibold tracking-tight text-ink first:mt-0">{children}</h1>
@@ -349,6 +356,7 @@ function markdownComponents(
     strong: ({ children }) => <strong className="font-semibold text-ink">{children}</strong>,
     em: ({ children }) => <em>{children}</em>,
     a: ({ href, children }) => {
+      const openLink = useContext(OpenLinkContext);
       const label = bareUrlLabel(href ?? "", nodeText(children));
       const github = href ? githubLink(href) : null;
       return (
@@ -368,11 +376,7 @@ function markdownComponents(
         </a>
       );
     },
-    code: ({ children }) => (
-      <MarkdownCode existing={existing} workspace={workspace} onOpenFile={onOpenFile}>
-        {children}
-      </MarkdownCode>
-    ),
+    code: ({ children }) => <MarkdownCode>{children}</MarkdownCode>,
     pre: ({ children }) => (
       <InPreContext.Provider value={true}>
         <CodeBlock>{children}</CodeBlock>
@@ -417,8 +421,7 @@ function markdownComponents(
           className="pointer-events-none mr-2 size-3.5 translate-y-px appearance-none rounded-[4px] border border-muted/70 bg-transparent align-[-0.125em] disabled:opacity-100 checked:border-ok checked:bg-ok"
         />
       ) : null,
-  };
-}
+};
 
 function CodeBlock({ children }: { children: ReactNode }) {
   const [copied, setCopied] = useState(false);
@@ -446,18 +449,10 @@ function CodeBlock({ children }: { children: ReactNode }) {
   );
 }
 
-function MarkdownCode({
-  children,
-  existing,
-  workspace,
-  onOpenFile,
-}: {
-  children: ReactNode;
-  existing: Set<string>;
-  workspace: string | null;
-  onOpenFile?: (path: string) => void;
-}) {
+function MarkdownCode({ children }: { children?: ReactNode }) {
   const inPre = useContext(InPreContext);
+  const existing = useContext(ExistingFiles);
+  const { workspace, onOpenFile } = useContext(FileLinkContext);
   if (inPre) return <code>{children}</code>;
   const raw = nodeText(children);
   const path = normalizeWorkspacePath(raw);

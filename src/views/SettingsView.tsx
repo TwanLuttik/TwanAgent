@@ -214,8 +214,9 @@ export function SettingsView({
           {tab === "storage" && (
             <Page
               title="Storage"
-              text="Usage history is a local database. Projects and chats on this Mac are listed below, with their open worktrees. Cloud projects stay on the paired machine."
+              text="See what your projects take up and free space by removing generated folders. Cloud projects stay on the paired machine."
             >
+              <StorageInventory />
               <Group
                 title="Usage database"
                 action={
@@ -261,7 +262,6 @@ export function SettingsView({
                 <Line label="Size" value={db ? formatBytes(db.bytes) : "—"} />
                 <Line label="Status" value={db ? (db.exists ? "On disk" : "Not created yet") : "—"} ok={db?.exists} />
               </Group>
-              <StorageInventory />
             </Page>
           )}
 

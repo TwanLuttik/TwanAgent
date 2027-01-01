@@ -27,14 +27,6 @@ export function DockShell({
   const openRef = useRef(false);
   openRef.current = open;
 
-  useLayoutEffect(() => {
-    const el = shell.current;
-    // Only a settled pill has the width we want to return to. Mid-animation it is wrong.
-    if (!el || open || width != null) return;
-    const measured = Math.round(el.getBoundingClientRect().width);
-    if (measured) pill.current = measured;
-  });
-
   function toggle() {
     if (openRef.current) {
       openRef.current = false;
@@ -43,7 +35,9 @@ export function DockShell({
       return;
     }
     openRef.current = true;
-    const from = pill.current || Math.round(shell.current?.getBoundingClientRect().width ?? 0);
+    // Only a settled pill has the width we want to return to. Mid-animation it is wrong.
+    const settled = width == null ? Math.round(shell.current?.getBoundingClientRect().width ?? 0) : 0;
+    const from = settled || pill.current || Math.round(shell.current?.getBoundingClientRect().width ?? 0);
     if (from) pill.current = from;
     setWidth(from || null);
     setOpen(true);

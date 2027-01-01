@@ -1,7 +1,7 @@
 // Runs inside the page before the app loads. Stands in for the Tauri backend:
 // a project with chats and files, and turns that stream, read, edit, and create files.
 // Everything is plain and self-contained because Playwright serializes this function.
-export function installBackend({ chats = 6, rounds = 5, wave = 1500 } = {}) {
+export function installBackend({ chats = 6, rounds = 5, wave = 1500, expose = false } = {}) {
   const ROOT = "/work/projects";
   const WS = `${ROOT}/billing`;
   const MODEL = "grok-4.7";
@@ -153,6 +153,15 @@ export function installBackend({ chats = 6, rounds = 5, wave = 1500 } = {}) {
       if (!c) throw "conversation not found";
       if (headOnly) return { ...c, messages: [] };
       return tailMessages ? { ...c, messages: c.messages.slice(-tailMessages) } : c;
+    },
+    conversation_todos: ({ ids }) => {
+      const out = {};
+      for (const id of ids) {
+        const rows = store.get(id)?.messages || [];
+        const calls = rows.slice(rows.findLastIndex((m) => m.role === "user") + 1).flatMap((m) => m.tool_calls || []).filter((c) => c.name === "todo_write");
+        if (calls.length) out[id] = calls;
+      }
+      return out;
     },
     save_conversation: ({ workspace, conversation }) => {
       const prev = store.get(conversation.id);
@@ -358,6 +367,9 @@ export function installBackend({ chats = 6, rounds = 5, wave = 1500 } = {}) {
   }
   const pending = new Map();
   const originals = new Map([...files].map(([p, f]) => [p, { ...f }]));
+
+  // Other benchmarks build on the same stand-in backend.
+  if (expose) window.benchBackend = { ROOT, WS, MODEL, files, dirs, projects, store, owners, handlers, stats, counts, list, prose, source, rand, stamp, emitRaw };
 
   window.bench = {
     counting: false,

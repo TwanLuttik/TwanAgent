@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { MediaSkeleton } from "./Skeleton";
 import {
   useCallback,
   useEffect,
@@ -72,7 +73,7 @@ export function Media({
     return <div className="min-h-0 flex-1 overflow-auto px-4 py-3 text-[13px] text-err">{error}</div>;
   }
   if (!src) {
-    return <div className="min-h-0 flex-1 px-4 py-3 text-[12px] text-muted">Opening…</div>;
+    return <MediaSkeleton />;
   }
   if (kind === "image") {
     return <ImagePreview src={src} path={path} onMeta={onMeta} />;

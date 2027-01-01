@@ -333,8 +333,9 @@ pub fn check_server_route(id: &str) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn custom_models(state: State<'_, AppState>) -> Result<Vec<CustomModel>> {
-    list(&state.data_dir)
+pub async fn custom_models(state: State<'_, AppState>) -> Result<Vec<CustomModel>> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || list(&data_dir)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

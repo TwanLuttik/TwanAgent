@@ -1,4 +1,5 @@
 import { Prec, Transaction, type Extension } from "@codemirror/state";
+import { CodeSkeleton, DocumentSkeleton } from "./Skeleton";
 import { EditorView, keymap } from "@codemirror/view";
 import { langs } from "@uiw/codemirror-extensions-langs";
 import CodeMirror, { ExternalChange, type BasicSetupOptions, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
@@ -384,7 +385,7 @@ const OpenEditor = memo(function OpenEditor({
             : null}
         </div>
       ) : (
-        <div className="min-h-0 flex-1 px-4 py-3 text-[12px] text-muted">Opening…</div>
+        markdownView === "viewer" ? <DocumentSkeleton label="Loading file" centered /> : <CodeSkeleton />
       )}
       <div className="flex h-7 shrink-0 items-center gap-2 border-t border-line/70 bg-sidebar/40 px-3 text-[11px] text-muted">
         <span className="min-w-0 truncate font-mono">

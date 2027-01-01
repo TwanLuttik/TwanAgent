@@ -58,6 +58,34 @@ export function beginTranscriptLoad(id: string): (messages: ChatMessage[] | null
   };
 }
 
+/** How long a transcript that matched the database is trusted without another look. */
+export const TRANSCRIPT_FRESH_MS = 60_000;
+
+/** Keyed by the list itself, so a transcript that was dropped is not kept alive here. */
+const confirmed = new WeakMap<ChatMessage[], { id: string; at: number; epoch: number }>();
+const doubted = new Map<string, number>();
+
+/** This exact list was compared with the database and holds all of it. */
+export function confirmTranscript(id: string, messages: ChatMessage[], now = Date.now()): void {
+  if (id && messages.length) confirmed.set(messages, { id, at: now, epoch: doubted.get(id) ?? 0 });
+}
+
+/** Something outside this window wrote to the chat. */
+export function doubtTranscript(id: string): void {
+  doubted.set(id, (doubted.get(id) ?? 0) + 1);
+}
+
+/**
+ * What a cached transcript needs before it is trusted.
+ * "none": just checked. "tail": it was complete once, so only its end can have grown.
+ * "full": a turn or another path built it, and it may miss the saved reply.
+ */
+export function transcriptCheck(id: string, messages: ChatMessage[], now = Date.now()): "none" | "tail" | "full" {
+  const known = confirmed.get(messages);
+  if (!known || known.id !== id || known.epoch !== (doubted.get(id) ?? 0)) return "full";
+  return now - known.at < TRANSCRIPT_FRESH_MS ? "none" : "tail";
+}
+
 /** Which chat the messages on screen belong to. A switch updates the id first. */
 let screenTranscriptId = "";
 

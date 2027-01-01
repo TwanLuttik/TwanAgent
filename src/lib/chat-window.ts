@@ -176,6 +176,67 @@ export function visibleTranscriptEnd<T extends WindowTurn, I>(
   return { settled: shown, tail: shownTail, hidden: true };
 }
 
+type SizedRow = { kind: string; content?: string; images?: readonly unknown[]; shots?: readonly unknown[] };
+type SizedTurn = { user?: SizedRow; rest: readonly SizedRow[] };
+
+/** Estimated pixels mounted with the first frame of a chat. Enough to cover a tall window. */
+export const FIRST_PAINT_PX = 1100;
+/** Estimated pixels added per later step. */
+export const FILL_STEP_PX = 900;
+/** How much transcript stays mounted above the view, in viewports. */
+export const FILL_AHEAD = 1.5;
+
+/** A low guess of a row's height, so a guess that is off mounts too much rather than too little. */
+export function guessedRowHeight(row: SizedRow): number {
+  const text = row.content ?? "";
+  if (row.kind === "user") return row.images?.length ? 140 : 60 + Math.min(80, Math.floor(text.length / 80) * 20);
+  if (row.kind === "thinking") return 28;
+  if (row.kind === "tools") return row.shots?.length ? 240 : 28;
+  if (row.kind === "compaction") return 32;
+  let lines = 0;
+  let from = 0;
+  while (from < text.length && lines < 200) {
+    const end = text.indexOf("\n", from);
+    const stop = end < 0 ? text.length : end;
+    lines += stop === from ? 0.5 : Math.ceil((stop - from) / 100);
+    from = stop + 1;
+  }
+  return 16 + lines * 20;
+}
+
+/**
+ * Rows to mount so that `px` more estimated height sits above the `from` rows
+ * already mounted. Finished turns mount whole. Returns `cap` once nothing is left to add.
+ */
+export function rowsForHeight(
+  settled: readonly SizedTurn[],
+  tail: readonly SizedRow[],
+  from: number,
+  px: number,
+  cap: number,
+): number {
+  let rows = 0;
+  let height = 0;
+  const take = (row: SizedRow) => {
+    rows += 1;
+    if (rows > from) height += guessedRowHeight(row);
+  };
+  for (let i = tail.length - 1; i >= 0; i--) {
+    take(tail[i]!);
+    // One row left over is the prompt. Taking it now costs less than another step.
+    if (rows > from && height >= px && i > 1) return Math.min(cap, rows);
+  }
+  if (rows > from && height >= px && settled.length) return Math.min(cap, rows);
+  for (let t = settled.length - 1; t >= 0; t--) {
+    const turn = settled[t]!;
+    for (let i = turn.rest.length - 1; i >= 0; i--) take(turn.rest[i]!);
+    if (turn.user) take(turn.user);
+    if (rows >= cap) return cap;
+    if (rows > from && height >= px) return t === 0 ? cap : rows;
+  }
+  return cap;
+}
+
 /** How many turns stay mounted. Older turns stay in memory but are not rendered. */
 export const CHAT_WINDOW_TURNS = 24;
 

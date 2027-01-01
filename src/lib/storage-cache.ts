@@ -1,5 +1,5 @@
 import { folderName, projectKey } from "./project-rows.ts";
-import type { FolderSuggestion, GitWorktree, ProjectRemoval } from "./tauri.ts";
+import type { CleanableFolder, CleanReport, FolderSuggestion, GitWorktree, ProjectRemoval } from "./tauri.ts";
 
 export type StorageProject = {
   name: string;
@@ -10,7 +10,29 @@ export type StorageProject = {
   split?: StorageSplit;
   chats: number | null;
   worktrees: { path: string; branch: string; bytes: number | null }[];
+  /** Generated folders that can be removed. Absent until they were looked for. */
+  cleanable?: CleanableFolder[];
 };
+
+/** The row right after a cleanup, before it is measured again. */
+function afterClean<T extends StorageProject>(row: T, report: CleanReport): T {
+  const gone = new Set(report.removed);
+  const folders = row.cleanable ?? [];
+  const perTree = new Map<string, number>();
+  for (const folder of folders) {
+    if (!folder.worktree || !gone.has(folder.path)) continue;
+    const key = projectKey(folder.worktree);
+    perTree.set(key, (perTree.get(key) ?? 0) + folder.bytes);
+  }
+  const less = (bytes: number | null, by: number) => (bytes == null ? null : Math.max(0, bytes - by));
+  return {
+    ...row,
+    bytes: less(row.bytes, report.freed),
+    ...(row.split ? { split: { ...row.split, repo: Math.max(0, row.split.repo - report.freed) } } : {}),
+    worktrees: row.worktrees.map((tree) => ({ ...tree, bytes: less(tree.bytes, perTree.get(projectKey(tree.path)) ?? 0) })),
+    cleanable: folders.filter((folder) => !gone.has(folder.path)),
+  };
+}
 
 export type StorageSplit = {
   /** Project files, worktrees, and git history. */
@@ -49,6 +71,8 @@ export type StorageCloud = {
   name: string;
   path: string;
   host: string;
+  /** The local folder the sidebar lists it under. */
+  mount?: string;
   chats: number | null;
 };
 
@@ -68,6 +92,7 @@ export type StorageSource = {
   projectRemoval: (path: string) => Promise<ProjectRemoval>;
   gitWorktrees: (path: string) => Promise<GitWorktree[]>;
   loadCloud: () => Promise<StorageCloud[]>;
+  scanCleanable?: (path: string) => Promise<CleanableFolder[]>;
 };
 
 export type StorageSnapshot = {
@@ -172,9 +197,11 @@ export function createStorageCache(source: StorageSource, store: KeyStore | null
   };
 
   async function measure(project: FolderSuggestion, name: string, prev: Measured | undefined): Promise<Measured> {
-    const [chats, size] = await Promise.all([
+    const [chats, size, cleanable] = await Promise.all([
       source.listConversations(project.path).then((rows) => rows.length).catch(() => null),
       source.projectRemoval(project.path).catch(() => null),
+      // A failed scan is remembered as empty, so it does not rerun on every visit.
+      source.scanCleanable ? source.scanCleanable(project.path).catch(() => [] as CleanableFolder[]) : undefined,
     ]);
     if (!size) {
       return prev
@@ -198,6 +225,7 @@ export function createStorageCache(source: StorageSource, store: KeyStore | null
         branch: branchFor.get(projectKey(row.path)) || folderName(row.path),
         bytes: row.bytes,
       })),
+      ...(cleanable ? { cleanable } : {}),
       at: now(),
     };
   }
@@ -216,7 +244,8 @@ export function createStorageCache(source: StorageSource, store: KeyStore | null
     const rows: (Measured | undefined)[] = projects.map((project, index) => {
       const prev = known.get(projectKey(project.path));
       const name = project.name || folderName(project.path);
-      const outdated = prev != null && prev.bytes != null && !prev.split;
+      const outdated =
+        prev != null && prev.bytes != null && (!prev.split || (source.scanCleanable != null && !Array.isArray(prev.cleanable)));
       const age = prev?.at && !outdated ? now() - prev.at : Infinity;
       if (force || age < 0 || age >= STORAGE_MAX_AGE_MS) due.push({ index, project, name, prev });
       return prev && { ...prev, name, path: project.path };
@@ -252,6 +281,35 @@ export function createStorageCache(source: StorageSource, store: KeyStore | null
     return run;
   }
 
+  /** Show what a cleanup freed at once, then measure those projects again. */
+  function cleaned(reports: { path: string; report: CleanReport }[]): Promise<void> {
+    const byKey = new Map(reports.map(({ path, report }) => [projectKey(path), report]));
+    const apply = () => {
+      const rows = read(store).local ?? saved.local;
+      if (!rows) return;
+      const local = rows.map((row) => {
+        const report = byKey.get(projectKey(row.path));
+        return report ? { ...afterClean(row, report), at: 0 } : row;
+      });
+      save({ local });
+      publish(visible(local));
+    };
+    // A scan in flight would write its older figures over this.
+    forced = false;
+    const run: Promise<void> = (running ?? Promise.resolve())
+      .then(() => {
+        apply();
+        return syncLocal(false);
+      })
+      .finally(() => {
+        if (running !== run) return;
+        running = null;
+        forced = false;
+      });
+    running = run;
+    return run;
+  }
+
   async function runCloud(): Promise<void> {
     try {
       const cloud = byName(await source.loadCloud());
@@ -264,6 +322,7 @@ export function createStorageCache(source: StorageSource, store: KeyStore | null
 
   return {
     get: () => snapshot,
+    cleaned,
     subscribe(cb: () => void) {
       listeners.add(cb);
       return () => {

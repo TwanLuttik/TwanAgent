@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { ChatLogo } from "../../components/ConversationList";
 import { GridLoader } from "../../components/GridLoader";
+import { RailSkeleton } from "../../components/Skeleton";
 import { PortsPill } from "../../components/PortsPill";
 import { useProjectLogo } from "../../components/ProjectMark";
 import { RunningElapsed } from "../../components/RunningElapsed";
@@ -258,7 +259,7 @@ export function SidebarRail({
                 </div>
               );
             })
-          : null}
+          : <RailSkeleton />}
       </div>
 
       <div className="mb-2 flex shrink-0 flex-col items-center gap-0.5">

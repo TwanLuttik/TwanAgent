@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { CodeSkeleton } from "./Skeleton";
 import { isAllDiffPath } from "../lib/editor";
 import { fileRefreshRevision, subscribeFileRefresh } from "../lib/file-structure";
 import {
@@ -55,7 +56,7 @@ export function GitDiffView({
   }
   if (all) {
     if (!files) {
-      return <div className="min-h-0 flex-1 px-4 py-3 text-[12px] text-muted">Loading changes…</div>;
+      return <CodeSkeleton label="Loading changes" />;
     }
     if (files.length === 0) {
       return <div className="min-h-0 flex-1 px-4 py-3 text-[12px] text-muted">No changes</div>;
@@ -82,7 +83,7 @@ export function GitDiffView({
     );
   }
   if (!sections) {
-    return <div className="min-h-0 flex-1 px-4 py-3 text-[12px] text-muted">Loading changes…</div>;
+    return <CodeSkeleton label="Loading changes" />;
   }
   if (sections.length === 0) {
     return <div className="min-h-0 flex-1 px-4 py-3 text-[12px] text-muted">No changes</div>;

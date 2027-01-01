@@ -622,8 +622,9 @@ pub async fn finalize_image(state: State<'_, AppState>, path: String) -> Result<
 }
 
 #[tauri::command(rename = "image_data_url", rename_all = "snake_case")]
-pub fn chat_image_data_url(state: State<'_, AppState>, path: String) -> Result<String> {
-    image_data_url(&state.data_dir, &path)
+pub async fn chat_image_data_url(state: State<'_, AppState>, path: String) -> Result<String> {
+    let data_dir = state.data_dir.clone();
+    crate::state::run_blocking(move || image_data_url(&data_dir, &path)).await
 }
 
 #[cfg(test)]

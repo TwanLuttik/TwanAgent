@@ -174,6 +174,7 @@ export function chatKeptAfterReload(input: {
  * That save is what gets written back, so a restart would miss the answer too.
  */
 export function mergeHostedTranscript(shown: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
+  if (shown === incoming) return shown;
   if (incoming.length === 0) return shown;
   if (shown.length === 0) return incoming;
   if (isEmptyLivePlaceholder(shown)) return incoming;
@@ -185,6 +186,35 @@ export function mergeHostedTranscript(shown: ChatMessage[], incoming: ChatMessag
   const base = incoming.length >= shown.length ? incoming : shown;
   const extra = base === incoming ? shown : incoming;
   return attachPlainReply(base, extra);
+}
+
+/**
+ * `mergeHostedTranscript` for a reread of a chat that is already painted.
+ * Rows that did not change keep their object, and a reread that changes nothing
+ * returns `shown`, so the transcript is not built and laid out again.
+ */
+export function refreshTranscript(shown: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
+  const merged = mergeHostedTranscript(shown, incoming);
+  if (merged === shown || !shown.length) return merged;
+  let changed = merged.length !== shown.length;
+  const rows = merged.map((row, index) => {
+    const kept = shown[index];
+    if (kept && row && (kept === row || sameTranscriptRow(kept, row))) {
+      if (kept === row) return kept;
+      const next = copyOneSidedRowFields(kept, row);
+      if (next !== kept) changed = true;
+      return next;
+    }
+    changed = true;
+    return row;
+  });
+  return changed ? rows : shown;
+}
+
+/** The last stored rows are the ones this transcript ends on. */
+export function transcriptEndsWith(shown: ChatMessage[], tail: ChatMessage[]): boolean {
+  if (!tail.length || tail.length > shown.length) return false;
+  return rangeEquals(tail, shown, shown.length - tail.length);
 }
 
 /**
@@ -371,8 +401,8 @@ function findTailStart(rows: ChatMessage[], stored: ChatMessage[]): number | nul
   return null;
 }
 
-function rangeEquals(rows: ChatMessage[], stored: ChatMessage[], start: number): boolean {
-  for (let i = 0; i < rows.length; i++) {
+function rangeEquals(rows: ChatMessage[], stored: ChatMessage[], start: number, count = rows.length): boolean {
+  for (let i = 0; i < count; i++) {
     const left = rows[i];
     const right = stored[start + i];
     if (!left || !right || !sameTranscriptRow(left, right)) return false;
@@ -383,7 +413,7 @@ function rangeEquals(rows: ChatMessage[], stored: ChatMessage[], start: number):
 function suffixPrefixOverlap(shown: ChatMessage[], incoming: ChatMessage[]): number {
   const max = Math.min(shown.length, incoming.length);
   for (let size = max; size > 0; size--) {
-    if (rangeEquals(incoming.slice(0, size), shown, shown.length - size)) return size;
+    if (rangeEquals(incoming, shown, shown.length - size, size)) return size;
   }
   return 0;
 }
@@ -402,6 +432,9 @@ const ONE_SIDED_ROW_FIELDS = ["model", "reasoning", "thinking", "reasoning_items
 
 function sameTranscriptRow(left: ChatMessage, right: ChatMessage): boolean {
   if (left === right) return true;
+  // Most pairs differ here, and serializing both rows to learn that is costly.
+  if (left.role !== right.role || (left.content ?? "") !== (right.content ?? "")) return false;
+  if ((left.tool_call_id ?? "") !== (right.tool_call_id ?? "")) return false;
   const a = stableRow(left) as Record<string, unknown>;
   const b = stableRow(right) as Record<string, unknown>;
   // A painted reply has no model yet. The saved copy of that same reply does.
@@ -492,13 +525,6 @@ function toolCallIds(message: ChatMessage): string[] {
   return ids;
 }
 
-function sameToolCall(a: ChatMessage, b: ChatMessage): boolean {
-  const left = toolCallIds(a);
-  const right = toolCallIds(b);
-  if (!left.length || !right.length) return false;
-  return left.some((id) => right.includes(id));
-}
-
 function containsAssistantText(messages: ChatMessage[], text: string): boolean {
   const want = text.trim();
   if (!want) return false;
@@ -514,13 +540,29 @@ function containsAssistantText(messages: ChatMessage[], text: string): boolean {
  */
 function applyLongerAssistantContent(base: ChatMessage[], extra: ChatMessage[]): ChatMessage[] {
   let next: ChatMessage[] | null = null;
+  // The first assistant row per tool call, built once instead of searched per row.
+  let byCall: Map<string, number> | null = null;
   for (const message of extra) {
     if (!message || message.role !== "assistant" || message.error) continue;
+    const ids = toolCallIds(message);
+    if (!ids.length) continue;
     const full = String(message.content ?? "");
     if (!full.trim()) continue;
-    const rows = next ?? base;
-    const index = rows.findIndex((row) => row?.role === "assistant" && sameToolCall(row, message));
+    if (!byCall) {
+      byCall = new Map();
+      for (let i = 0; i < base.length; i++) {
+        const row = base[i];
+        if (row?.role !== "assistant") continue;
+        for (const id of toolCallIds(row)) if (!byCall.has(id)) byCall.set(id, i);
+      }
+    }
+    let index = -1;
+    for (const id of ids) {
+      const at = byCall.get(id);
+      if (at !== undefined && (index < 0 || at < index)) index = at;
+    }
     if (index < 0) continue;
+    const rows = next ?? base;
     const kept = rows[index];
     if (!kept) continue;
     const short = String(kept.content ?? "");
@@ -537,6 +579,7 @@ function applyLongerAssistantContent(base: ChatMessage[], extra: ChatMessage[]):
 
 /** Put `extra`'s concluding reply onto `base` when this turn's tool list lost it. */
 function attachPlainReply(base: ChatMessage[], extra: ChatMessage[]): ChatMessage[] {
+  if (base === extra) return base;
   if (promptCount(base) !== promptCount(extra)) return base;
   const next = applyLongerAssistantContent(base, extra);
   const reply = plainReply(extra);
