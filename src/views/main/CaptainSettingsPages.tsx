@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ListSkeleton } from "../../components/Skeleton";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { Symbol } from "../../components/Symbol";
 import { Button, OptionSelect, Segmented, type OptionItem } from "../../components/ui";
 import { controlTransition, focusRing } from "../../components/ui/styles";
-import { CAPTAIN_AVATAR_COLORS, CAPTAIN_AVATAR_TYPES, captainAvatarColor, captainAvatarSwatch, captainBubbleFill, type CaptainAvatarType } from "../../lib/captain-avatar";
+import { CAPTAIN_AVATAR_COLORS, captainAvatarColor, captainAvatarSwatch, captainBubbleFill, newCaptainSeed, type CaptainAvatarType } from "../../lib/captain-avatar";
 import { DEFAULT_FOLLOWUPS, type CaptainRules, type CaptainSettings, type RuleKey, type RuleValue } from "../../lib/captain-settings";
 import { captainAvailable } from "../../lib/captain-store";
 import { cn } from "../../lib/cn";
@@ -12,82 +12,63 @@ import { Block, Empty, Group, Page, Row, Toggle, flatAreaClass, flatFieldClass }
 
 type Update = (patch: Partial<CaptainSettings>) => void;
 
-const TYPE_LABEL: Record<CaptainAvatarType, string> = {
-  wave: "Wave",
-  rings: "Rings",
-  crest: "Crest",
-  spark: "Spark",
-};
-
 export type CaptainLook = { avatar: CaptainAvatarType; color: string; seed: number };
 
 function bubbleColor(color: string): string {
   return `rgb(${captainBubbleFill(captainAvatarColor(color)).join(" ")})`;
 }
 
-/** Shape and color of a captain. Used when creating one and in its settings. */
-export function AvatarPicker({ look, onChange }: { look: CaptainLook; onChange: (look: CaptainLook) => void }) {
-  const redraw = () => onChange({ ...look, seed: look.seed + 1 + (Date.now() % 97) });
+/** The captain's glistening sphere and its color. Used when creating one and in its settings. */
+export function AvatarPicker({ look, onChange, chat = false }: { look: CaptainLook; onChange: (look: CaptainLook) => void; chat?: boolean }) {
   return (
-    <div className="grid gap-3">
-      <div role="group" aria-label="Avatar shape" className="grid grid-cols-4 gap-2">
-        {CAPTAIN_AVATAR_TYPES.map((type) => {
-          const selected = type === look.avatar;
-          return (
-            <button
-              key={type}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onChange({ ...look, avatar: type })}
-              className={cn(
-                "flex cursor-pointer flex-col items-center gap-2 rounded-[12px] py-3 text-[12px]",
-                controlTransition,
-                focusRing,
-                selected ? "bg-wash-strong text-ink ring-1 ring-ink/25 ring-inset" : "bg-ink/[0.04] text-muted hover:bg-ink/[0.07] hover:text-ink",
-              )}
-            >
-              <CaptainAvatar still type={type} color={look.color} seed={look.seed} className="size-9 rounded-full [image-rendering:pixelated]" />
-              {TYPE_LABEL[type]}
-            </button>
-          );
-        })}
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2 p-1" role="listbox" aria-label="Avatar color">
-          {CAPTAIN_AVATAR_COLORS.map((swatch) => {
-            const selected = swatch.id === look.color;
-            return (
-              <button
-                key={swatch.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                aria-label={swatch.name}
-                title={swatch.name}
-                onClick={() => onChange({ ...look, color: swatch.id })}
-                className={cn(
-                  "size-5 cursor-pointer rounded-full ring-offset-2 ring-offset-canvas outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                  selected ? "ring-2 ring-ink" : "hover:ring-2 hover:ring-ink/25",
-                )}
-                style={{ background: captainAvatarSwatch(swatch) }}
-              />
-            );
-          })}
+    <div className="grid gap-3 rounded-[12px] bg-ink/[0.04] p-3">
+      <div className="flex items-center gap-4">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden
+          onClick={() => onChange({ ...look, seed: newCaptainSeed() })}
+          className="flex shrink-0 cursor-pointer rounded-[10px] p-1 transition-transform duration-150 active:scale-95 motion-reduce:transition-none"
+        >
+          <CaptainAvatar color={look.color} seed={look.seed} className="size-16 [image-rendering:pixelated]" />
+        </button>
+        <div className="grid min-w-0 flex-1 justify-items-start gap-3">
+          <div className="flex flex-wrap gap-2 p-1" role="listbox" aria-label="Avatar color">
+            {CAPTAIN_AVATAR_COLORS.map((swatch) => {
+              const selected = swatch.id === look.color;
+              return (
+                <button
+                  key={swatch.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  aria-label={swatch.name}
+                  title={swatch.name}
+                  onClick={() => onChange({ ...look, color: swatch.id })}
+                  className={cn(
+                    "size-5 cursor-pointer rounded-full ring-offset-2 ring-offset-canvas outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    selected ? "ring-2 ring-ink" : "hover:ring-2 hover:ring-ink/25",
+                  )}
+                  style={{ background: captainAvatarSwatch(swatch) }}
+                />
+              );
+            })}
+          </div>
+          <Button variant="toolbar" size="sm" onClick={() => onChange({ ...look, seed: newCaptainSeed() })}>
+            <Symbol name="arrow.clockwise" className="size-3.5" />
+            Shuffle
+          </Button>
         </div>
-        <Button variant="toolbar" size="sm" onClick={redraw}>
-          <Symbol name="arrow.clockwise" className="size-3.5" />
-          Shuffle
-        </Button>
       </div>
+      {chat ? <Preview look={look} /> : null}
     </div>
   );
 }
 
-/** The captain as it looks in conversation. */
+/** How a conversation with this captain is tinted. */
 function Preview({ look }: { look: CaptainLook }) {
   return (
-    <div aria-hidden className="flex items-end gap-2.5 rounded-[12px] bg-ink/[0.04] p-4">
-      <CaptainAvatar type={look.avatar} color={look.color} seed={look.seed} className="size-9 shrink-0 rounded-full [image-rendering:pixelated]" />
+    <div aria-hidden className="flex items-end gap-2.5 border-t border-ink/[0.06] px-1 pt-3 pb-1">
       <span className="rounded-[16px] bg-ink/10 px-3.5 py-2 text-[13px] text-ink">On it.</span>
       <span className="ml-auto rounded-[16px] px-3.5 py-2 text-[13px] text-white" style={{ background: bubbleColor(look.color) }}>
         Can you take this?
@@ -106,7 +87,10 @@ export function ProfilePage({
   onProject,
   onLook,
   onSubmit,
+  model,
 }: {
+  /** The model section, shown under the identity. */
+  model?: ReactNode;
   name: string;
   project: string;
   movedFrom: boolean;
@@ -136,10 +120,10 @@ export function ProfilePage({
           </div>
         </Row>
       </Group>
+      {model}
       <Group title="Appearance" text="The color also tints your messages to this captain.">
         <Block className="grid gap-3">
-          <Preview look={look} />
-          <AvatarPicker look={look} onChange={onLook} />
+          <AvatarPicker chat look={look} onChange={onLook} />
         </Block>
       </Group>
     </Page>
@@ -160,9 +144,42 @@ export function JobInput({ value, rows = 4, onChange }: { value: string; rows?: 
   );
 }
 
-export function BehaviorPage({ settings, models, onChange }: { settings: CaptainSettings; models: { id?: string; name?: string }[]; onChange: Update }) {
-  const choices = models.filter((row) => row.id).map((row) => ({ value: row.id!, label: row.name?.trim() || row.id! }));
-  if (settings.model && !choices.some((row) => row.value === settings.model)) choices.push({ value: settings.model, label: settings.model });
+/** This captain's model, and the one new captains start with. */
+export function ModelGroup({
+  model,
+  options,
+  onModel,
+  shared,
+  sharedOptions,
+  lastUsed,
+  onShared,
+}: {
+  model: string;
+  options: OptionItem[];
+  onModel: (model: string) => void;
+  shared: string;
+  sharedOptions: OptionItem[];
+  /** Name of the model used when no shared default is set. */
+  lastUsed: string;
+  onShared: (model: string) => void;
+}) {
+  return (
+    <Group title="Model">
+      <Row title="This captain" text="Used for your messages, routines, follow-ups, and its team. The composer changes the same model.">
+        <div className="w-60 max-w-full">
+          <OptionSelect flat label="Model for this captain" value={model} placeholder="Loading" disabled={!model} options={options} onValueChange={onModel} />
+        </div>
+      </Row>
+      <Row title="Default for new captains" text={shared ? "Every new captain starts with this model." : `Every new captain starts with the model you last picked in a chat${lastUsed ? `, now ${lastUsed}` : ""}.`}>
+        <div className="w-60 max-w-full">
+          <OptionSelect flat label="Default model for new captains" value={shared} options={[{ value: "", label: "Last used model" }, ...sharedOptions]} onValueChange={onShared} />
+        </div>
+      </Row>
+    </Group>
+  );
+}
+
+export function BehaviorPage({ settings, onChange }: { settings: CaptainSettings; onChange: Update }) {
   const followups = String(settings.max_followups ?? DEFAULT_FOLLOWUPS);
   return (
     <Page title="Behavior" text="What this captain is responsible for and how it works.">
@@ -172,11 +189,6 @@ export function BehaviorPage({ settings, models, onChange }: { settings: Captain
         </Block>
       </Group>
       <Group title="Work">
-        <Row title="Model" text="Leave on the chat's model to switch from the composer.">
-          <div className="w-52">
-            <OptionSelect flat label="Model" value={settings.model} options={[{ value: "", label: "Same as the chat" }, ...choices]} onValueChange={(model) => onChange({ model })} />
-          </div>
-        </Row>
         <Row title="Automatic follow-ups" text="How often it continues by itself after a member finishes.">
           <div className="w-24">
             <OptionSelect

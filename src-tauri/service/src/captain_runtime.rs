@@ -19,7 +19,10 @@ use crate::store::Conversation;
 use crate::{ProjectService, TurnRequest};
 use team::reserve;
 
+mod choice;
+mod retry;
 mod team;
+pub use choice::{choose_model, current_model, ModelChoice};
 pub(crate) use team::queues;
 
 pub const QUIET: &str = "NO_UPDATE";
@@ -286,6 +289,7 @@ pub fn begin(
     {
         let _guard = chain_lock();
         let mut chain = db::chain(dir, id);
+        chain.failed = None;
         if auto {
             request.permission = capped(&request.permission, &chain.cap);
         } else {
@@ -395,6 +399,7 @@ impl Turn {
     pub fn finish(self, stopped: bool, error: Option<String>) {
         let scope = self.scope.clone();
         drop(self);
+        choice::settle(&scope.service, &scope.captain);
         end_turn(&scope.service, &scope.captain, stopped, error.as_deref());
     }
 }
@@ -429,6 +434,15 @@ impl TurnScope {
     pub(crate) fn check(&self, name: &str, arguments: &str) -> std::result::Result<Option<&'static str>, String> {
         if !allowed(&self.role, name) {
             return Err(format!("Error: {name} is not available to {}.", self.who));
+        }
+        if matches!(name, "request_credential" | "run_interactive") {
+            let Some(owner) = self.owner() else {
+                return Err("Error: this captain was removed.".into());
+            };
+            if owner.settings.rules.shell == "deny" {
+                return Err(format!("Error: the user blocked shell commands for {}.", owner.name));
+            }
+            return Ok(None);
         }
         if !name.starts_with("mcp__")
             && !matches!(name, "run_command" | "write_file" | "edit_file" | "git_commit" | "handoff" | "create_routine" | "follow_up")
@@ -572,7 +586,7 @@ fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&st
                     }
                 }
             }
-            let _ = db::set_chain(dir, id, &Chain::default());
+            let _ = db::set_chain(dir, id, &retry::closed(&chain, failed));
         }
     } else {
         abandon(dir, &owner, &chain, "Failed", "I could not finish.");
@@ -592,6 +606,7 @@ fn queue_followup(dir: &Path, id: &str, label: &str, prompt: &str, keep: bool) -
         return false;
     };
     let mut chain = db::chain(dir, id);
+    chain.failed = None;
     // One already waiting carries this report too.
     if !db::has_followup(dir, id) {
         if chain.wakeups >= owner.followups() && !keep {
@@ -835,8 +850,21 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
     if captain::pending_ask_id(&conversation.messages).is_some() {
         return Ok(());
     }
+    let mut restored = None;
     let followups: Vec<Wake> = items.iter().filter(|w| w.kind == "wake").cloned().collect();
-    let (batch, text) = if !followups.is_empty() {
+    let (batch, text) = if let Some(asked) = items.iter().find(|w| w.kind == retry::RETRY) {
+        match retry::replay(dir, id, &conversation.messages, asked) {
+            Some(again) => {
+                restored = Some(again.chain);
+                (vec![again.wake], again.text)
+            }
+            None => {
+                db::take_wake(dir, asked.id)?;
+                nudge();
+                return Ok(());
+            }
+        }
+    } else if !followups.is_empty() {
         let body = followups.iter().map(|w| w.prompt.as_str()).collect::<Vec<_>>().join("\n\n");
         let others = captain::active_members(id).len();
         let still = if others > 0 { format!(" {others} other member(s) are still working.") } else { String::new() };
@@ -878,8 +906,11 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
     let first = &batch[0];
     let chain = {
         let _guard = chain_lock();
-        let chain = if first.kind == "wake" {
+        let chain = if let Some(chain) = restored {
+            chain
+        } else if first.kind == "wake" {
             let mut chain = db::chain(dir, id);
+            chain.failed = None;
             chain.wakeups = chain.wakeups.max(1);
             chain
         } else {
@@ -887,7 +918,7 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
             if automatic(&old) {
                 abandon(dir, &owner, &old, "Paused", "I stopped before finishing.");
             }
-            Chain { origin: first.kind.clone(), source: first.source.clone(), cap: first.cap.clone(), wakeups: 0, hops: first.hops }
+            Chain { origin: first.kind.clone(), source: first.source.clone(), cap: first.cap.clone(), wakeups: 0, hops: first.hops, failed: None }
         };
         db::set_chain(dir, id, &chain)?;
         chain
@@ -1043,7 +1074,7 @@ fn allowed(role: &str, name: &str) -> bool {
         return OWN_TOOLS.contains(&name)
             || captain::captain_tool_allowed(name)
             || name.starts_with("mcp__")
-            || matches!(name, "git_status" | "git_diff" | "git_log" | "list_chats" | "read_chat" | "browser_screenshot");
+            || matches!(name, "git_status" | "git_diff" | "git_log" | "list_chats" | "read_chat" | "browser_screenshot" | "request_credential" | "run_interactive");
     }
     if OWN_TOOLS.contains(&name) || matches!(name, "create_chat" | "send_prompt" | "update_journey_knowledge") {
         return false;
@@ -1098,6 +1129,17 @@ pub fn member_tool_defs() -> Vec<Value> {
 
 pub fn tool_name(tool: &Value) -> &str {
     tool.get("function").and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Tell the user a captain's turn is waiting on them.
+pub fn needs_user(dir: &Path, id: &str, text: &str) {
+    let _ = db::log(dir, id, "needs_you", text, true);
+    changed(id);
+}
+
+/// Whether this captain's current work came from another captain.
+pub fn handed_off(dir: &Path, id: &str) -> bool {
+    db::chain(dir, id).origin == "handoff"
 }
 
 /// Narrow the full tool list for a live captain or member round. Other ids are left alone.
@@ -1387,7 +1429,7 @@ pub fn save_identity(dir: &Path, home: &str, req: &Value, remote: bool) -> Resul
 }
 
 /// What this build supports, so the UI can hide controls an older server lacks.
-const FEATURES: [&str; 2] = ["member_message", "follow_up"];
+const FEATURES: [&str; 3] = ["member_message", "follow_up", "retry"];
 
 /// One entry point for the UI, locally and over the server protocol.
 pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec<String>, Vec<String>)) -> Result<Value> {
@@ -1482,6 +1524,7 @@ pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec
             known()?;
             team::from_user(dir, id, field(req, "member_id"), field(req, "text"))?
         }
+        "retry" => retry::request(dir, &known()?, field(req, "prompt"))?,
         "stop" => {
             request_stop(dir, id, field(req, "member_id"));
             json!({ "ok": true })
@@ -1764,6 +1807,14 @@ pub(crate) fn server_control(service: &ProjectService, req: &Value) -> Result<Va
     if matches!(op, "routine_save" | "routine_run") {
         settle()?;
     }
+    if op == "model_set" {
+        settle()?;
+        let store = match db::get(dir, id)?.filter(|_| elsewhere) {
+            Some(owner) => (ServerHost { dir: dir.clone() }).open(&owner).ok_or_else(|| err("the project folder is missing"))?.store_dir,
+            None => service.store_dir.clone(),
+        };
+        return choose_model(dir, &store, id, req);
+    }
     let reply = control(dir, &home, req, &|| crate::capabilities::available(&[PathBuf::from(&home)], &crate::capabilities::user_home(), None))?;
     if matches!(op, "save" | "get" | "adopt") {
         settle()?;
@@ -1971,6 +2022,113 @@ mod tests {
             assert_eq!(db::routine(dir, &row.id).unwrap().unwrap().last_status, want);
             assert_eq!(db::get(dir, "q-a").unwrap().unwrap().activity > 0, index == 1);
         }
+    }
+
+    fn fail(service: &ProjectService, turn: Turn, req: &TurnRequest) {
+        let ws = crate::tools::LocalWorkspace { root: service.project.clone() };
+        let mut broken = round("", None);
+        broken.error = Some("invalid request".into());
+        let outcome = crate::turn::run_live_turn_with(service, req, &ws, &mut |_, _| Ok(broken.clone()), None, None, None, |_| {}, None);
+        turn.finish(false, outcome.err().map(|e| e.to_string()));
+    }
+
+    #[test]
+    fn a_retry_reruns_the_failed_routine_with_its_trigger() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, host) = setup(root.path(), "r");
+        let dir = &service.data_dir;
+        db::ensure(dir, "r-a", "a", &service.project.to_string_lossy()).unwrap();
+        let row = routines::save_routine(dir, Routine { captain_id: "r-a".into(), title: "CI".into(), prompt: "Check".into(), trigger: "ci_failed".into(), enabled: true, quiet: true, ..Default::default() }).unwrap();
+        routines::run_now(dir, &row, "run 42 broke").unwrap();
+        deliver_all(&host);
+        let prompt = lock(&host.started)[0].1.clone();
+        let (turn, req) = start(&service, "r-a", &prompt, "ask");
+        fail(&service, turn, &req);
+        assert_eq!(db::routine(dir, &row.id).unwrap().unwrap().last_status, "Failed");
+
+        let again = |prompt: &str| control(dir, "", &json!({"op":"retry","id":"r-a","prompt":prompt}), &Default::default).unwrap();
+        again("something older");
+        deliver_all(&host);
+        assert_eq!(lock(&host.started).len(), 1);
+        again(&prompt);
+        again(&prompt);
+        deliver_all(&host);
+        deliver_all(&host);
+        assert_eq!(lock(&host.started).len(), 2);
+        let second = lock(&host.started)[1].1.clone();
+        assert!(second.contains("run 42 broke") && !second.contains(QUIET));
+        assert_eq!(db::routine(dir, &row.id).unwrap().unwrap().last_status, "Running");
+
+        // A follow-up inside that routine keeps belonging to it.
+        let (turn, req) = start(&service, "r-a", &second, "ask");
+        assert!(turn.scope_call("set_job", r#"{"job":"x"}"#).starts_with("Error"));
+        queue_followup(dir, "r-a", "Bo", "Bo has finished.", false);
+        reply(&service, turn, &req, "On it");
+        deliver_all(&host);
+        let wake = lock(&host.started)[2].1.clone();
+        let (turn, req) = start(&service, "r-a", &wake, "ask");
+        fail(&service, turn, &req);
+        again(&wake);
+        deliver_all(&host);
+        let third = lock(&host.started)[3].1.clone();
+        assert!(third.ends_with("Bo has finished."));
+        let (turn, req) = start(&service, "r-a", &third, "ask");
+        reply(&service, turn, &req, "Fixed");
+        assert_eq!(db::routine(dir, &row.id).unwrap().unwrap().last_status, "Reported");
+        again(&third);
+        deliver_all(&host);
+        assert_eq!(lock(&host.started).len(), 4);
+    }
+
+    #[test]
+    fn a_retried_handoff_still_reports_back() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, host) = setup(root.path(), "rh");
+        let dir = &service.data_dir;
+        db::ensure(dir, "rh-b", "b", &service.project.to_string_lossy()).unwrap();
+        let (turn, _) = start(&service, "rh-a", "go", "ask");
+        turn.scope_call("handoff", r#"{"captain":"b","message":"Check CI"}"#);
+        turn.finish(false, None);
+        deliver_all(&host);
+        let prompt = lock(&host.started)[0].1.clone();
+        let (turn, req) = start(&service, "rh-b", &prompt, "ask");
+        fail(&service, turn, &req);
+        for wake in db::wakes(dir).unwrap() {
+            db::take_wake(dir, wake.id).unwrap();
+        }
+        control(dir, "", &json!({"op":"retry","id":"rh-b","prompt":prompt}), &Default::default).unwrap();
+        deliver_all(&host);
+        let again = lock(&host.started)[1].1.clone();
+        let (turn, req) = start(&service, "rh-b", &again, "ask");
+        reply(&service, turn, &req, "CI is green");
+        assert!(db::wakes(dir).unwrap().iter().any(|w| w.captain_id == "rh-a" && w.prompt.contains("CI is green")));
+    }
+
+    #[test]
+    fn a_chosen_model_reaches_background_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, _host) = setup(root.path(), "cm");
+        let dir = &service.data_dir;
+        server_control(&service, &json!({"op":"save","id":"cm-new","name":"Ada"})).unwrap();
+        let set = |model: &str, missing: bool| server_control(&service, &json!({"op":"model_set","id":"cm-new","model":model,"effort":"high","context_window":1000,"if_missing":missing})).unwrap();
+        assert_eq!(set("one", true)["model"], "one");
+        assert_eq!(set("two", true)["model"], "one");
+        let row = service.get_conversation("cm-new").unwrap();
+        let owner = db::get(dir, "cm-new").unwrap().unwrap();
+        assert_eq!(model_for(&owner, row.model.as_deref().unwrap_or("")), "one");
+        assert_eq!((effort_for(&owner, &row).as_str(), row.context_window), ("high", Some(1000)));
+
+        // A model fixed by older settings gives way, and a choice made mid-turn stays.
+        server_control(&service, &json!({"op":"save","id":"cm-new","settings":{"model":"fixed"}})).unwrap();
+        assert_eq!(set("two", true)["model"], "fixed");
+        let (turn, mut req) = start(&service, "cm-new", "hi", "ask");
+        req.already_prompted = false;
+        set("two", false);
+        reply(&service, turn, &req, "hello");
+        let row = service.get_conversation("cm-new").unwrap();
+        let owner = db::get(dir, "cm-new").unwrap().unwrap();
+        assert_eq!(model_for(&owner, row.model.as_deref().unwrap_or("")), "two");
+        assert_eq!(row.messages.len(), 2);
     }
 
     #[test]

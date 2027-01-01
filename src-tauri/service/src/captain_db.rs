@@ -95,6 +95,9 @@ pub struct Chain {
     pub hops: u32,
     /// Permission cap set by the captain that handed this over.
     pub cap: String,
+    /// The chain that ended in a failure, so a retry carries on with the same work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Box<Chain>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -8,6 +8,7 @@ export type SettingsTab =
   | "projects"
   | "servers"
   | "permissions"
+  | "credentials"
   | "mcp"
   | "storage";
 
@@ -30,6 +31,7 @@ export const SETTINGS_TABS: readonly SettingsSection[] = [
   { id: "projects", label: "Projects", icon: "settings.projects", group: "System" },
   { id: "servers", label: "Servers", icon: "settings.servers", group: "System" },
   { id: "permissions", label: "Permissions", icon: "settings.permissions", group: "System" },
+  { id: "credentials", label: "Credentials", icon: "settings.credentials", group: "System" },
   { id: "mcp", label: "MCP", icon: "settings.mcp", group: "System" },
   { id: "storage", label: "Storage", icon: "settings.storage", group: "System" },
 ];

@@ -14,6 +14,7 @@ pub use model_providers::minimax;
 pub use model_providers::openai;
 mod attachment;
 mod command_surface;
+mod credentials;
 mod heic;
 mod image;
 mod paths;
@@ -224,6 +225,7 @@ pub fn run() {
             workspace::local_turn::local_turn_start,
             workspace::local_turn::local_turn_stop,
             workspace::local_turn::captains::captain_control,
+            workspace::local_turn::credentials::credential_control,
             workspace::local_turn::local_turns,
             workspace::local_turn::local_turn_shell,
             workspace::local_turn::local_turn_plan,

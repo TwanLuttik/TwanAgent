@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useShownCommand } from "../hooks/useShownCommand";
+import { Spinner } from "./ui/spinner";
 import {
   clearCommandRun,
   commandEndLabel,
@@ -51,7 +52,7 @@ export const CommandDock = memo(function CommandDock({ chatId }: { chatId: strin
  * Eases its height between nothing and its content. A grid row follows content
  * that grows mid-transition, where a measured pixel height would jump at the end.
  */
-function Fold({ open, lift = false, children }: { open: boolean; lift?: boolean; children: ReactNode }) {
+export function Fold({ open, lift = false, children }: { open: boolean; lift?: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const kept = useRef<ReactNode>(null);
   if (children) kept.current = children;
@@ -238,10 +239,7 @@ function Action({ children }: { children: ReactNode }) {
 function StatusMark({ phase, failed, stopped }: { phase: CommandPhase; failed: boolean; stopped: boolean }) {
   if (phase === "running") {
     return (
-      <span
-        className="size-3 animate-spin rounded-full border-[1.5px] border-accent/80 border-t-transparent motion-reduce:animate-none"
-        aria-hidden
-      />
+      <Spinner className="size-3 text-accent/80" />
     );
   }
   if (phase === "background") {

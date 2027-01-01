@@ -4,6 +4,7 @@
 
 pub mod captains;
 mod context;
+pub mod credentials;
 mod drive;
 pub mod inspect;
 mod service_turn;

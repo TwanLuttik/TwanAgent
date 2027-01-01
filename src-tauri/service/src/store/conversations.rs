@@ -500,6 +500,19 @@ pub fn set_conversation_compaction(
     Ok(())
 }
 
+/// Change only the model settings of one chat. Messages and the clock stay as they are.
+pub fn set_conversation_model(conn: &Connection, id: &str, model: &str, effort: &str, context_window: Option<u64>) -> Result<()> {
+    let effort = Some(effort.trim()).filter(|value| !value.is_empty());
+    let n = conn.execute(
+        "UPDATE conversations SET model = ?1, effort = ?2, context_window = ?3 WHERE id = ?4",
+        params![model.trim(), effort, context_window.filter(|v| *v > 0).map(|v| v as i64), id],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound("conversation not found".into()));
+    }
+    Ok(())
+}
+
 pub fn set_conversation_archived(conn: &Connection, id: &str, archived: bool) -> Result<()> {
     let n = conn.execute(
         "UPDATE conversations SET archived = ?1 WHERE id = ?2",

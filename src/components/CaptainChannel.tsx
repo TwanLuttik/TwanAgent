@@ -8,10 +8,11 @@ import { captainAvatarColor, captainBubbleFill } from "../lib/captain-avatar.ts"
 import { feedSlots, feedTimeLabel, firstArrival } from "../lib/captain-feed.ts";
 import { plainPreview } from "../lib/captain-member.ts";
 import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
+import { captainRetry, type CaptainRetry } from "../lib/captain-retry.ts";
 import { buildFeed, starters, withLiveRuns, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
 import { chatScrollerFor } from "../lib/chat-scroller.ts";
 import { captainCan, type CaptainApproval } from "../lib/captain-settings.ts";
-import { answerCaptainApproval, captainOverview, messageCaptainMember, subscribeCaptains } from "../lib/captain-store.ts";
+import { answerCaptainApproval, captainError, captainOverview, messageCaptainMember, retryCaptain, subscribeCaptains } from "../lib/captain-store.ts";
 import {
   isGlobalCaptainHome,
   loadCaptainProfiles,
@@ -68,10 +69,9 @@ function Face({ profile, size, still = true }: { profile: CaptainProfile; size: 
   return (
     <CaptainAvatar
       still={still}
-      type={profile.avatar}
       color={profile.color}
       seed={profile.seed}
-      className={`${size} shrink-0 rounded-full [image-rendering:pixelated]`}
+      className={`${size} shrink-0 [image-rendering:pixelated]`}
     />
   );
 }
@@ -105,7 +105,7 @@ export function CaptainHeader({
         className={`channel-header pointer-events-auto flex h-8 max-w-[18rem] min-w-0 cursor-pointer items-center gap-2 rounded-full pr-3.5 pl-1.5 text-[13px] font-medium text-ink transition-colors ${focusRing}`}
       >
         <span className="relative flex shrink-0">
-          <Face profile={profile} size="size-5" still={!busy} />
+          <Face profile={profile} size="size-6" still={!busy} />
           {waiting || busy ? (
             <span
               className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-canvas ${waiting ? "bg-warn" : "bg-ok"}`}
@@ -329,14 +329,19 @@ export function CaptainChannel({
     </Button>
   );
   const job = stored?.settings.job.trim() ?? "";
-  const lastAsk = [...items].reverse().find((item) => item.kind === "user");
+  const retry = useMemo(() => captainRetry(messages), [messages]);
+  const replays = captainCan(stored, "retry");
+  const runRetry = useStableCallback(async (again: CaptainRetry) => {
+    if (again.auto && replays) await retryCaptain(chatId, again.auto, where);
+    else onAnswer(again.text);
+  });
 
   return (
     <FeedCtx.Provider value={context}>
       <div ref={feed} className="channel-feed @container flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
         {empty ? (
           <div className={`flex flex-col items-center gap-3 pb-8 text-center ${homeless ? "pt-[22vh]" : "pt-[14vh]"}`}>
-            <Face profile={profile} size="size-[54px]" still={homeless} />
+            <Face profile={profile} size="size-16" still={homeless} />
             <p className="m-0 text-[15px] font-semibold text-ink">{captainName}</p>
             <p className="m-0 -mt-2 line-clamp-3 max-w-[26rem] text-[13px] leading-relaxed text-muted">
               {homeless ? "This captain has no project yet. Choose one before you message it." : job || "Give me a goal. I'll plan it, bring in a team, and keep you posted here."}
@@ -360,7 +365,8 @@ export function CaptainChannel({
                 hasNext={place.joinsNext && !nextFresh}
                 delay={delay}
                 other={item.kind === "handoff" ? profiles.find((row) => (item.id ? row.id === item.id : row.name.trim() === item.name)) : undefined}
-                retry={item.kind === "captain" && item.failed && index === items.length - 1 && !busy ? (lastAsk?.text ?? "") : ""}
+                retry={item.kind === "captain" && item.failed && index === items.length - 1 && !busy ? retry : null}
+                onRetry={runRetry}
                 onAnswer={send}
               />
             </Fragment>
@@ -437,6 +443,7 @@ const FeedRow = memo(function FeedRow({
   delay,
   other,
   retry,
+  onRetry,
   onAnswer,
 }: {
   item: FeedItem;
@@ -444,7 +451,8 @@ const FeedRow = memo(function FeedRow({
   hasNext: boolean;
   delay: number;
   other?: CaptainProfile;
-  retry: string;
+  retry: CaptainRetry | null;
+  onRetry: (retry: CaptainRetry) => Promise<void>;
   onAnswer: (text: string) => void;
 }) {
   switch (item.kind) {
@@ -491,7 +499,7 @@ const FeedRow = memo(function FeedRow({
       if (item.failed) {
         return (
           <FeedBlock id={item.key} delay={delay} className="mt-3.5">
-            <Failed text={item.text} retry={retry} />
+            <Failed text={item.text} retry={retry} onRetry={onRetry} />
           </FeedBlock>
         );
       }
@@ -501,21 +509,36 @@ const FeedRow = memo(function FeedRow({
   }
 });
 
-function Failed({ text, retry }: { text: string; retry: string }) {
+function Failed({ text, retry, onRetry }: { text: string; retry: CaptainRetry | null; onRetry: (retry: CaptainRetry) => Promise<void> }) {
   const { send } = useFeed();
   const [sent, setSent] = useState(false);
+  const [problem, setProblem] = useState("");
+  // A replay starts a moment later. Offer the button again if nothing came of it.
+  useEffect(() => {
+    if (!sent) return;
+    const id = window.setTimeout(() => setSent(false), 8000);
+    return () => window.clearTimeout(id);
+  }, [sent]);
   return (
     <Panel tone="err" className="flex items-start gap-2.5 px-3.5 py-3">
       <Symbol name="exclamationmark.triangle" className="mt-[3px] size-3.5 shrink-0 text-err" />
-      <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap text-ink/85 [overflow-wrap:anywhere]">{text}</p>
+      <div className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
+        <p className="m-0 text-ink/85">{text}</p>
+        {problem ? <p className="m-0 mt-1 text-[12px] text-err">Couldn't retry: {problem}</p> : null}
+      </div>
       {retry && send ? (
         <Pill
           icon="arrow.clockwise"
           disabled={sent}
+          title={retry.title}
           className="shrink-0"
           onClick={() => {
             setSent(true);
-            send(retry);
+            setProblem("");
+            onRetry(retry).catch((error) => {
+              setSent(false);
+              setProblem(captainError(error));
+            });
           }}
         >
           Try again

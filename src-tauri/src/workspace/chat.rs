@@ -164,6 +164,7 @@ pub(crate) fn merge_tools(base: serde_json::Value, extra: &[serde_json::Value]) 
             tools.push(tool.clone());
         }
     }
+    super::local_turn::credentials::extend_run_command(&mut tools, extra);
     super::tool_schema::without_captain_denied(&mut tools, extra);
     super::tool_schema::without_subagent_denied(&mut tools, extra);
     serde_json::Value::Array(tools)

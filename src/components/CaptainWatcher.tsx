@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { captainOverview, captainRecord, markCaptainSeen, onCaptainActivity, startCaptains, subscribeCaptains } from "../lib/captain-store";
-import type { CaptainNews, CaptainOverview } from "../lib/captain-settings";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { answerCaptainApproval, captainOverview, captainRecord, markCaptainSeen, onCaptainActivity, startCaptains, subscribeCaptains } from "../lib/captain-store";
+import type { CaptainOverview } from "../lib/captain-settings";
+import { addNotice, liveNotices, noticeFrom, type CaptainNotice } from "../lib/captain-notice";
+import { profileFromStored } from "../lib/captain-profile";
+import { isCaptainProject } from "../lib/create-captain";
+import { folderName, projectKey } from "../lib/project-rows";
 import { useMain } from "../views/main/context";
-import { Symbol } from "./Symbol";
+import { CaptainNoticeStack, type NoticeFace } from "./captain/CaptainNotice";
 
-type Notice = Pick<CaptainNews, "captain_id" | "name" | "home" | "kind" | "text"> & { key: string };
+const PLAIN_FACE: NoticeFace = { avatar: "wave", color: "blue", seed: 0 };
 let noticeCount = 0;
 
 export function useCaptains(): CaptainOverview {
@@ -13,34 +17,30 @@ export function useCaptains(): CaptainOverview {
 
 /** Keeps captain state fresh and speaks up when a captain off screen has news. */
 export function CaptainWatcher() {
-  const { activeId, splitChatIds, openSidebarChat } = useMain();
+  const { activeId, splitChatIds, openSidebarChat, allProjectGroups } = useMain();
   const snapshot = useCaptains();
-  const [notices, setNotices] = useState<Notice[]>([]);
+  const [notices, setNotices] = useState<CaptainNotice[]>([]);
+  const [now, setNow] = useState(() => Date.now());
   const shownRef = useRef<string[]>([]);
   shownRef.current = [String(activeId ?? ""), ...(splitChatIds ?? [])];
   const [focused, setFocused] = useState(() => document.hasFocus());
 
   useEffect(() => {
-    let gone = false;
     startCaptains();
     const stopListening = onCaptainActivity((activity) => {
-      for (const row of [...activity].reverse()) {
-        if (!row.notify) continue;
-        if (document.hasFocus() && shownRef.current.includes(row.captain_id)) continue;
-        noticeCount += 1;
-        const key = String(noticeCount);
-        setNotices((prev) => [...prev.filter((item) => item.captain_id !== row.captain_id).slice(-2), { ...row, key }]);
-        setTimeout(() => {
-          if (!gone) setNotices((prev) => prev.filter((item) => item.key !== key));
-        }, row.kind === "update" ? 10000 : 20000);
-      }
+      // Rows arrive oldest first, so a captain's latest news is the one kept.
+      const fresh = activity
+        .filter((row) => row.notify && !(document.hasFocus() && shownRef.current.includes(row.captain_id)))
+        .map((row) => noticeFrom(row, String(++noticeCount), captainOverview().approvals));
+      if (!fresh.length) return;
+      setNow(Date.now());
+      setNotices((prev) => fresh.reduce<CaptainNotice[]>(addNotice, prev));
     });
     const onFocus = () => setFocused(true);
     const onBlur = () => setFocused(false);
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
     return () => {
-      gone = true;
       stopListening();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
@@ -54,37 +54,60 @@ export function CaptainWatcher() {
     for (const row of snapshot.captains) {
       if (ids.has(row.id) && row.activity > row.seen) markCaptainSeen(row.id);
     }
-    setNotices((prev) => (prev.some((row) => ids.has(row.captain_id)) ? prev.filter((row) => !ids.has(row.captain_id)) : prev));
+    setNotices((prev) => (prev.some((row) => ids.has(row.captainId)) ? prev.filter((row) => !ids.has(row.captainId)) : prev));
   }, [snapshot, shown, focused]);
 
-  if (!notices.length) return null;
+  const showing = notices.length > 0;
+  useEffect(() => {
+    if (!showing) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 20_000);
+    return () => window.clearInterval(id);
+  }, [showing, focused]);
+
+  const visible = useMemo(() => liveNotices(notices, snapshot.approvals), [notices, snapshot.approvals]);
+  useEffect(() => {
+    setNotices((prev) => liveNotices(prev, snapshot.approvals));
+  }, [snapshot.approvals]);
+
+  const dismiss = (key: string) => setNotices((prev) => prev.filter((row) => row.key !== key));
+  const open = (notice: CaptainNotice) => {
+    const home = captainRecord(notice.captainId)?.home || notice.home;
+    if (home) void openSidebarChat(home, notice.captainId);
+  };
+
   return (
-    <div className="fixed right-4 bottom-4 z-[70] flex w-80 max-w-[calc(100%-2rem)] flex-col gap-2" aria-live="polite">
-      {notices.map((notice) => {
-        const dismiss = () => setNotices((prev) => prev.filter((row) => row.key !== notice.key));
-        return (
-          <div key={notice.key} className="flex items-start gap-2 rounded-[10px] border border-line bg-canvas p-3 shadow-lg">
-            <button
-              type="button"
-              className="min-w-0 flex-1 cursor-pointer text-left"
-              onClick={() => {
-                dismiss();
-                const home = captainRecord(notice.captain_id)?.home || notice.home;
-                if (home) void openSidebarChat(home, notice.captain_id);
-              }}
-            >
-              <span className={`block truncate text-[13px] font-semibold ${notice.kind === "error" ? "text-err" : notice.kind === "needs_you" ? "text-warn" : "text-ink"}`}>
-                {notice.name || "Captain"}
-                {notice.kind === "needs_you" ? " needs you" : ""}
-              </span>
-              <span className="mt-0.5 line-clamp-3 text-[12px] leading-snug text-muted">{notice.text}</span>
-            </button>
-            <button type="button" aria-label="Dismiss" onClick={dismiss} className="cursor-pointer p-0.5 text-muted hover:text-ink">
-              <Symbol name="xmark" className="size-3" />
-            </button>
-          </div>
-        );
-      })}
-    </div>
+    <CaptainNoticeStack
+      notices={visible}
+      awake={focused}
+      now={now}
+      faceOf={(id) => {
+        const row = captainRecord(id);
+        return (row && profileFromStored(row)) || PLAIN_FACE;
+      }}
+      projectOf={(notice) => {
+        const row = captainRecord(notice.captainId);
+        const home = row?.home || notice.home;
+        if (!isCaptainProject(home)) return "";
+        const key = projectKey(home);
+        const named = allProjectGroups?.find((group) => group.path && projectKey(group.path) === key)?.name;
+        // A server project's folder on this machine is only an id.
+        return named || (row?.remote ? "" : folderName(home));
+      }}
+      answerOf={(notice) => {
+        const row = notice.approvalId ? snapshot.approvals.find((item) => item.id === notice.approvalId) : undefined;
+        if (!row) return undefined;
+        return (allow) => {
+          dismiss(notice.key);
+          void answerCaptainApproval(row, allow).catch(() => open(notice));
+        };
+      }}
+      onOpen={(notice) => {
+        dismiss(notice.key);
+        open(notice);
+      }}
+      onDismiss={dismiss}
+      onClear={() => setNotices([])}
+    />
   );
 }

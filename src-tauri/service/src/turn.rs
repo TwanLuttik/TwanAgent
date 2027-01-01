@@ -1003,7 +1003,7 @@ pub fn run_live_turn_driven(
                     Ok(result) => result,
                     Err(err) => format!("Error: {err}"),
                 };
-                outputs.push(Some(cap_tool_text(&result)));
+                outputs.push(Some(cap_tool_text(&workspace.redact(result))));
             }
         } else {
             for call in &round.tool_calls {
@@ -1040,7 +1040,7 @@ pub fn run_live_turn_driven(
                     &call.name,
                     &call.arguments,
                 ) {
-                    outputs.push(Some(cap_tool_text(&text)));
+                    outputs.push(Some(cap_tool_text(&workspace.redact(text))));
                     continue;
                 }
                 if call.name == "spawn_subagent" {
@@ -1148,7 +1148,7 @@ pub fn run_live_turn_driven(
                 if refreshes(&call.name, &result) {
                     on_event(TurnEvent::Refresh);
                 }
-                outputs.push(Some(cap_tool_text(&result)));
+                outputs.push(Some(cap_tool_text(&workspace.redact(result))));
             }
         }
         for (index, handle) in pending_spawns {
@@ -1557,6 +1557,7 @@ fn parallel_file_tools(conversation: &Conversation, calls: &[crate::model::ToolC
 
 fn refreshes(name: &str, result: &str) -> bool {
     name == "run_command"
+        || name == "run_interactive"
         || result.starts_with("Wrote ")
         || result.starts_with("Edited ")
         || result.starts_with("Committed ")

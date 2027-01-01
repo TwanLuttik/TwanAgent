@@ -46,14 +46,14 @@ fn browser_tool() -> serde_json::Value {
         "type": "function",
         "function": {
             "name": "browser_screenshot",
-            "description": "Open an http or https page in a hidden browser and return a screenshot. The picture is shown in the chat. Use this to look at a page, not to read its source.",
+            "description": "Open an http or https page in a hidden browser and return a screenshot. The picture is shown in the chat. Use this to look at a page, not to read its source. The result also reports redirects, HTTP errors, a blank page, and script errors on local pages.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "http or https link. Omit to recapture the page already open." },
+                    "url": { "type": "string", "description": "http or https link. Omit to reload and recapture the last page this chat captured." },
                     "width": { "type": "number", "description": "Viewport width in points. Defaults to 1280. Clamped to 320–1600." },
                     "height": { "type": "number", "description": "Viewport height in points. Defaults to 800. Clamped to 240–1200." },
-                    "settle_ms": { "type": "integer", "description": "Wait after load before the shot, in milliseconds. Defaults to 800. Capped at 5000." }
+                    "settle_ms": { "type": "integer", "description": "Minimum wait after load before the shot, in milliseconds. Defaults to 800. Capped at 5000. The browser then waits a few more seconds for pending requests, images, and animations, or for a blank page to render. 0 skips that." }
                 }
             }
         }

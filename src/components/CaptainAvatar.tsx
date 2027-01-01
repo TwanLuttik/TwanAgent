@@ -1,56 +1,92 @@
-import { useEffect, useMemo, useRef } from "react";
-import { CAPTAIN_AVATAR_SIZE, captainAvatarColor, captainAvatarFrames, captainAvatarInk, type CaptainAvatarType } from "../lib/captain-avatar.ts";
+import { useLayoutEffect, useRef } from "react";
+import {
+  CAPTAIN_AVATAR_FRAME_MS,
+  CAPTAIN_AVATAR_FRAMES,
+  CAPTAIN_AVATAR_SIZE,
+  captainAvatarColor,
+  captainAvatarFrame,
+  captainAvatarInk,
+  type CaptainAvatarColor,
+} from "../lib/captain-avatar.ts";
 
 const SIZE = CAPTAIN_AVATAR_SIZE;
 
-/** The captain's mark. Frames are already drawn. This only plays them. */
+/** Every moving avatar steps on one timer. */
+const players = new Set<(frame: number) => void>();
+let clock = 0;
+
+function currentFrame(): number {
+  return Math.floor(performance.now() / CAPTAIN_AVATAR_FRAME_MS) % CAPTAIN_AVATAR_FRAMES;
+}
+
+function play(player: (frame: number) => void): () => void {
+  players.add(player);
+  if (!clock) {
+    clock = window.setInterval(() => {
+      const frame = currentFrame();
+      for (const each of players) each(frame);
+    }, CAPTAIN_AVATAR_FRAME_MS);
+  }
+  return () => {
+    players.delete(player);
+    if (!players.size) {
+      window.clearInterval(clock);
+      clock = 0;
+    }
+  };
+}
+
+/** RGBA for each level at each pixel. */
+function inks(color: CaptainAvatarColor): Uint8ClampedArray {
+  const table = new Uint8ClampedArray(6 * SIZE * SIZE * 4);
+  for (let level = 1; level <= 5; level++) {
+    for (let i = 0; i < SIZE * SIZE; i++) {
+      const ink = captainAvatarInk(color, i % SIZE, Math.floor(i / SIZE), level);
+      if (ink) table.set(ink, (level * SIZE * SIZE + i) * 4);
+    }
+  }
+  return table;
+}
+
+/** The captain's mark: a glistening dithered sphere. */
 export function CaptainAvatar({
   still = false,
-  type = "wave",
   seed = 0,
   color = "blue",
-  className = "mt-0.5 size-9 shrink-0 rounded-full [image-rendering:pixelated]",
+  className = "mt-0.5 size-9 shrink-0 [image-rendering:pixelated]",
 }: {
   /** Freeze on the first frame. The sidebar and channel play the loop. */
   still?: boolean;
-  type?: CaptainAvatarType;
   seed?: number;
-  /** A palette id. Solids stay one color. Gradients fade across the circle. */
+  /** A palette id. Solids stay one color. Gradients fade across the mark. */
   color?: string;
   className?: string;
 }) {
-  const frames = useMemo(() => captainAvatarFrames(type, seed), [type, seed]);
-  const palette = useMemo(() => captainAvatarColor(color), [color]);
   const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = ref.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
-    let frame = 0;
-    let timer = 0;
-    const paint = () => {
-      const pixels = frames[frame] ?? frames[0];
-      const image = ctx.createImageData(SIZE, SIZE);
-      const data = image.data;
+  useLayoutEffect(() => {
+    const ctx = ref.current?.getContext("2d");
+    if (!ctx) return;
+    const table = inks(captainAvatarColor(color));
+    const image = ctx.createImageData(SIZE, SIZE);
+    const data = image.data;
+    const paint = (frame: number) => {
+      const pixels = captainAvatarFrame(seed, frame);
       for (let i = 0; i < pixels.length; i++) {
-        const ink = captainAvatarInk(palette, i % SIZE, Math.floor(i / SIZE), pixels[i]);
-        if (!ink) continue;
-        const offset = i * 4;
-        data[offset] = ink[0];
-        data[offset + 1] = ink[1];
-        data[offset + 2] = ink[2];
-        data[offset + 3] = ink[3];
+        const from = (pixels[i]! * SIZE * SIZE + i) * 4;
+        const to = i * 4;
+        data[to] = table[from]!;
+        data[to + 1] = table[from + 1]!;
+        data[to + 2] = table[from + 2]!;
+        data[to + 3] = table[from + 3]!;
       }
       ctx.putImageData(image, 0, 0);
     };
-    paint();
-    const reduce = still || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduce) return;
-    timer = window.setInterval(() => {
-      frame = (frame + 1) % frames.length;
-      paint();
-    }, 90);
-    return () => window.clearInterval(timer);
-  }, [still, frames, palette]);
+    if (still || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      paint(0);
+      return;
+    }
+    paint(currentFrame());
+    return play(paint);
+  }, [still, seed, color]);
   return <canvas ref={ref} width={SIZE} height={SIZE} aria-hidden className={className} />;
 }

@@ -314,7 +314,7 @@ pub fn teammate_tool_allowed(role: &str, name: &str) -> bool {
     if role == "scout" || role == "reviewer" {
         return !matches!(
             name,
-            "write_file" | "edit_file" | "run_command" | "git_commit"
+            "write_file" | "edit_file" | "run_command" | "git_commit" | "request_credential" | "run_interactive"
         );
     }
     false

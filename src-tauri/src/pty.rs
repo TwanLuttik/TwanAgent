@@ -215,6 +215,123 @@ fn spawn_command_pty(
     Ok(id)
 }
 
+pub(crate) enum PtyEnd {
+    Exited(u32),
+    Stopped,
+    TimedOut,
+}
+
+/// Run one command in a terminal and wait for it. `started` gets the id that
+/// `write_pty` and `resize_pty` take. `stop` is polled while it runs.
+pub(crate) fn run_in_pty(
+    workspace: &Path,
+    command: &str,
+    env: &[(String, String)],
+    (cols, rows): (u16, u16),
+    limit: Duration,
+    started: impl FnOnce(&str),
+    on_data: impl Fn(&str) + Send + 'static,
+    stop: impl Fn() -> bool,
+) -> Result<PtyEnd> {
+    let mut cmd = CommandBuilder::new("/bin/sh");
+    cmd.args(["-c", command]);
+    let mut probe = std::process::Command::new("sh");
+    crate::env_path::apply_shell_env(&mut probe);
+    twanagent_service::tool_paths::apply_scratch_env(&mut probe);
+    for (key, value) in probe.get_envs() {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        }
+    }
+    apply_pty_env(&mut cmd, workspace);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let fail = |e: String| Error::Other(format!("could not start the terminal: {e}"));
+    let size = PtySize { rows: rows.clamp(4, 200), cols: cols.clamp(20, 400), pixel_width: 0, pixel_height: 0 };
+    let pair = native_pty_system().openpty(size).map_err(|e| fail(e.to_string()))?;
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| fail(e.to_string()))?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().map_err(|e| fail(e.to_string()))?;
+    let writer = pair.master.take_writer().map_err(|e| fail(e.to_string()))?;
+    let id = Uuid::new_v4().to_string();
+    let pid = child.process_id().unwrap_or(0);
+    remember_shell(&id, pid);
+    let session = Arc::new(PtySession {
+        writer: Mutex::new(writer),
+        master: Mutex::new(pair.master),
+        killer: Mutex::new(child.clone_killer()),
+    });
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), session);
+    started(&id);
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut carry: Vec<u8> = Vec::new();
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            carry.extend_from_slice(&buf[..n]);
+            let whole = whole_utf8(&carry);
+            on_data(&String::from_utf8_lossy(&carry[..whole]));
+            carry.drain(..whole);
+        }
+        if !carry.is_empty() {
+            on_data(&String::from_utf8_lossy(&carry));
+        }
+        let _ = done_tx.send(());
+    });
+    let begun = std::time::Instant::now();
+    let end = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break PtyEnd::Exited(status.exit_code()),
+            Ok(None) => {}
+            Err(_) => break PtyEnd::Exited(1),
+        }
+        let end = if stop() {
+            Some(PtyEnd::Stopped)
+        } else if begun.elapsed() > limit {
+            Some(PtyEnd::TimedOut)
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            if pid != 0 {
+                crate::workspace::cmd::kill_pid_tree(pid);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            break end;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    // A leftover child can hold the terminal open.
+    let _ = done_rx.recv_timeout(Duration::from_millis(500));
+    forget_shell(&id);
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    Ok(end)
+}
+
+/// Length of `bytes` without a character cut off at the end.
+fn whole_utf8(bytes: &[u8]) -> usize {
+    let from = bytes.len().saturating_sub(3);
+    for at in (from..bytes.len()).rev() {
+        let b = bytes[at];
+        if b & 0xC0 == 0x80 {
+            continue;
+        }
+        let need = match b {
+            0xF0.. => 4,
+            0xE0.. => 3,
+            0xC0.. => 2,
+            _ => 1,
+        };
+        return if bytes.len() - at < need { at } else { bytes.len() };
+    }
+    bytes.len()
+}
+
 fn session(id: &str) -> Result<Arc<PtySession>> {
     sessions()
         .lock()
@@ -411,6 +528,31 @@ mod tests {
         assert!(err.to_string().contains("closed"));
         let err = resize_pty("missing", 80, 24).unwrap_err();
         assert!(err.to_string().contains("closed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_in_a_terminal_takes_input_and_reports_its_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink = seen.clone();
+        let end = run_in_pty(
+            dir.path(),
+            "read line; echo got:$line:$PROBE; exit 3",
+            &[("PROBE".into(), "env".into())],
+            (80, 24),
+            Duration::from_secs(20),
+            |id| write_pty(id, "hi\n").unwrap(),
+            move |data| sink.lock().unwrap().push_str(data),
+            || false,
+        )
+        .unwrap();
+        assert!(matches!(end, PtyEnd::Exited(3)));
+        assert!(seen.lock().unwrap().contains("got:hi:env"));
+        let end = run_in_pty(dir.path(), "sleep 30", &[], (80, 24), Duration::from_secs(20), |_| {}, |_| {}, || true).unwrap();
+        assert!(matches!(end, PtyEnd::Stopped));
+        assert_eq!(whole_utf8(&"aé".as_bytes()[..2]), 1);
+        assert_eq!(whole_utf8("aé".as_bytes()), 3);
     }
 
     #[test]

@@ -19,13 +19,19 @@ import {
   useDialogPresence,
   type ScreenDialogMotion,
 } from "../../components/ui";
-import type { CaptainAvatarType } from "../../lib/captain-avatar";
+import { newCaptainSeed, type CaptainAvatarType } from "../../lib/captain-avatar";
 import { CAPTAIN_TEMPLATES, commandLines, emptySettings, readSettings, settingsPatch, triggerLabel, type CaptainSettings } from "../../lib/captain-settings";
+import { captainModelOf, captainModelOptions, captainModels, loadCaptainDefaultModel, pickCaptainModel, saveCaptainDefaultModel } from "../../lib/captain-model";
+import { isSameProject } from "../../lib/all-projects";
+import { loadModel } from "../../lib/prefs";
+import { useServerProviders, useStoredCaptainModel } from "../../hooks/useCaptainModelChoice";
+import { orderModels } from "../../components/composer/ModelSelect";
+import { useCaptains } from "../../components/CaptainWatcher";
 import { folderName } from "../../lib/core";
 import { worktreeListsFor } from "../../lib/worktree";
 import { captainSettingsTarget, createCaptainOpen, createCaptainProject, defaultCaptainProject, isCaptainProject, setCaptainDeleteTarget, setCreateCaptainOpen, subscribeCreateCaptain, type CaptainSettingsTarget } from "../../lib/create-captain";
 import { FlatChromeProvider } from "../settings/SettingsChrome";
-import { AvatarPicker, RulesPage, type CaptainLook, BehaviorPage, ProfilePage, ToolsPage, type RuleLists } from "./CaptainSettingsPages";
+import { AvatarPicker, RulesPage, type CaptainLook, BehaviorPage, ModelGroup, ProfilePage, ToolsPage, type RuleLists } from "./CaptainSettingsPages";
 import { useMain } from "./context";
 
 type Tab = "general" | "behavior" | "tools" | "rules" | "routines" | "memory";
@@ -61,7 +67,7 @@ export function CreateCaptainDialog() {
 }
 
 function useCaptainForm(editing: CaptainSettingsTarget | null) {
-  const { allProjectGroups, createCaptain, updateCaptain, models, workspace } = useMain();
+  const { allProjectGroups, createCaptain, updateCaptain, models: offered, workspace, conversations, activeId, model: chipModel, remoteWorkspace } = useMain();
   const projects = allProjectGroups.filter((row) => row.path && row.name && !row.missing && isCaptainProject(row.path));
   const [name, setName] = useState(editing?.name ?? "");
   const [project, setProject] = useState(() =>
@@ -70,7 +76,7 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
   );
   const [avatar, setAvatar] = useState<CaptainAvatarType>(editing?.avatar ?? "wave");
   const [color, setColor] = useState(editing?.color ?? "blue");
-  const [seed, setSeed] = useState(editing ? editing.seed : 1);
+  const [seed, setSeed] = useState(() => (editing ? editing.seed : newCaptainSeed()));
   const [busy, setBusy] = useState(false);
   const [settings, setSettings] = useState<CaptainSettings>(emptySettings);
   const [base, setBase] = useState<CaptainSettings | null>(null);
@@ -87,9 +93,35 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     rules: { ...settings.rules, allow_commands: commandLines(lists.allow), ask_commands: commandLines(lists.ask) },
   };
   const patch = base ? settingsPatch({ ...base, job: base.job.trim() }, edited) : {};
+
+  const models = orderModels(offered ?? []);
+  const here = Boolean(project) && isSameProject(project, workspace || "");
+  const record = useCaptains().captains.find((row) => row.id === editing?.id);
+  const remote = Boolean(known?.remote || known?.server || (here && remoteWorkspace) || (project === editing?.project && record?.remote));
+  const usable = captainModels(models, useServerProviders(project, remote, here ? remoteWorkspace?.providers : null));
+  const [sharedBase, setSharedBase] = useState(loadCaptainDefaultModel);
+  const [shared, setShared] = useState(sharedBase);
+  const [picked, setPicked] = useState("");
+  const lastUsed = pickCaptainModel(models, loadModel(), chipModel);
+  const home = editing?.project ?? "";
+  const siblings: { id: string; model?: string | null }[] = !home
+    ? []
+    : isSameProject(home, workspace || "")
+      ? conversations
+      : (allProjectGroups.find((row) => isSameProject(row.path, home))?.conversations ?? []);
+  const listed = siblings.find((row) => row.id === editing?.id)?.model?.trim() ?? "";
+  const stored = useStoredCaptainModel(editing?.project ? editing.id : "", editing?.project ?? "", listed);
+  const start = pickCaptainModel(usable, shared, loadModel(), chipModel);
+  const current = !editing?.project ? start : stored === null ? "" : captainModelOf(record, stored) || (activeId === editing.id && chipModel) || start;
+  // A pick made before switching to a server that can't run it gives way.
+  const model = picked && (editing?.project || usable.some((row) => row.id === picked)) ? picked : current;
+  const modelChanged = Boolean(editing?.project && picked && picked !== current);
+
   const dirty = Boolean(
     editing &&
-      (name.trim() !== editing.name.trim() ||
+      (modelChanged ||
+        shared !== sharedBase ||
+        name.trim() !== editing.name.trim() ||
         project !== editing.project ||
         avatar !== editing.avatar ||
         color !== editing.color ||
@@ -109,6 +141,8 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     setAvatar(editing.avatar);
     setColor(editing.color);
     setSeed(editing.seed);
+    setPicked("");
+    setShared(sharedBase);
     if (base) load(base);
   }
 
@@ -119,16 +153,21 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     try {
       const look = { name: title, project, avatar, color, seed };
       const saved = editing
-        ? await updateCaptain({ id: editing.id, ...look, from: editing.project, settings: base ? patch : undefined })
-        : await createCaptain({ ...look, settings: settingsPatch(emptySettings(), edited), routine });
-      if (saved) close();
+        ? await updateCaptain({ id: editing.id, ...look, from: editing.project, settings: base ? patch : undefined, model: modelChanged ? picked : undefined })
+        : await createCaptain({ ...look, settings: settingsPatch(emptySettings(), edited), model, routine });
+      if (!saved) return;
+      if (shared !== sharedBase) {
+        saveCaptainDefaultModel(shared);
+        setSharedBase(shared);
+      }
+      close();
     } finally {
       setBusy(false);
     }
   }
 
   return {
-    name, setName, project, setProject, avatar, setAvatar, color, seed,
+    name, setName, project, setProject, color, seed,
     look: { avatar, color, seed },
     setLook: (look: CaptainLook) => {
       setAvatar(look.avatar);
@@ -140,7 +179,14 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     loaded: Boolean(base),
     load, discard, save, lists, setLists, dirty,
     ready: name.trim().length > 0 && isCaptainProject(project) && !busy,
-    projectOptions, models: models ?? [],
+    projectOptions,
+    model,
+    setModel: setPicked,
+    modelOptions: captainModelOptions(usable, model),
+    shared,
+    setShared,
+    sharedOptions: captainModelOptions(models, shared),
+    lastUsed: models.find((row) => row.id === lastUsed)?.name ?? lastUsed,
     projectName: known?.name ?? (project ? folderName(project) : ""),
   };
 }
@@ -172,7 +218,7 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
     >
       <div className="flex w-48 shrink-0 flex-col bg-ink/[0.025]">
         <div className="flex shrink-0 items-center gap-2.5 px-5 pt-5 pb-3">
-          <CaptainAvatar type={form.avatar} color={form.color} seed={form.seed} className="size-9 shrink-0 rounded-full [image-rendering:pixelated]" />
+          <CaptainAvatar color={form.color} seed={form.seed} className="size-9 shrink-0 [image-rendering:pixelated]" />
           <div className="min-w-0">
             <p className="m-0 truncate text-[13px] font-semibold text-ink">{form.name.trim() || editing.name}</p>
             <p className="m-0 truncate text-[12px] text-muted">{form.projectName || "No project"}</p>
@@ -214,11 +260,22 @@ function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTa
                 onProject={form.setProject}
                 look={form.look}
                 onLook={form.setLook}
+                model={
+                  <ModelGroup
+                    model={form.model}
+                    options={form.modelOptions}
+                    onModel={form.setModel}
+                    shared={form.shared}
+                    sharedOptions={form.sharedOptions}
+                    lastUsed={form.lastUsed}
+                    onShared={form.setShared}
+                  />
+                }
               />
             ) : !detail || !form.loaded ? (
               pending
             ) : tab === "behavior" ? (
-              <BehaviorPage settings={form.settings} models={form.models} onChange={form.update} />
+              <BehaviorPage settings={form.settings} onChange={form.update} />
             ) : tab === "tools" ? (
               <ToolsPage home={editing.project} settings={form.settings} onChange={form.update} />
             ) : tab === "rules" ? (
@@ -262,9 +319,6 @@ function CaptainFormDialog({ editing, motion }: { editing: CaptainSettingsTarget
   function pickTemplate(id: string) {
     const next = CAPTAIN_TEMPLATES.find((row) => row.id === id);
     if (!form.name.trim() || form.name === template?.name) form.setName(next?.name ?? "");
-    if (next) {
-      form.setAvatar(next.avatar);
-    }
     form.update({ job: next?.job ?? "" });
     setTemplateId(id);
     setWithRoutine(true);
@@ -311,6 +365,11 @@ function CaptainFormDialog({ editing, motion }: { editing: CaptainSettingsTarget
               options={form.projectOptions}
             />
           </Field>
+          {!editing && form.modelOptions.length ? (
+            <Field label="Model" hint="Used for messages and routines. Set the default for new captains in any captain's settings.">
+              <OptionSelect label="Model" value={form.model} onValueChange={form.setModel} options={form.modelOptions} />
+            </Field>
+          ) : null}
           {!editing ? (
             <Field label="Job" hint="Standing instructions this captain follows in every conversation.">
               <Textarea rows={4} maxLength={6000} value={form.settings.job} placeholder="What is this captain responsible for?" onChange={(event) => form.update({ job: event.target.value })} />

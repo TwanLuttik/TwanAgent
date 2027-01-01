@@ -78,6 +78,13 @@ const ICONS: Record<string, ReactNode> = {
       <path d="m9 11.9 2.1 2.1 4-4.2" {...stroke} />
     </>
   ),
+  "settings.credentials": (
+    <>
+      <circle cx="8.2" cy="15.8" r="4.4" {...stroke} />
+      <path d="m11.4 12.6 8.4-8.4M16.6 7.4l2.8 2.8M14 10l2 2" {...stroke} />
+      <circle cx="7.4" cy="16.6" r="1.1" fill="currentColor" />
+    </>
+  ),
   "settings.mcp": (
     <>
       <path d="M9 3.6v4M15 3.6v4" {...stroke} />

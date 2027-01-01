@@ -5,6 +5,7 @@ import { triggerLabel } from "../../lib/captain-settings";
 import { deleteCaptainMemory, deleteCaptainRoutine, runCaptainRoutine, saveCaptainMemory, saveCaptainRoutine } from "../../lib/captain-store";
 import type { FeedAsk, FeedEvent, FeedSteps } from "../../lib/captain-timeline";
 import { cn } from "../../lib/cn";
+import { shotInfoFor } from "../../lib/page-shot";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { PromptImages } from "../PromptImages";
 import { Symbol } from "../Symbol";
@@ -134,6 +135,7 @@ export function StepsBody({ id, steps }: { id: string; steps: FeedSteps }) {
 
 export function StepsRow({ id, steps }: { id: string; steps: FeedSteps }) {
   const [open, setOpen] = useState(false);
+  const info = useMemo(() => shotInfoFor(steps.shots, steps.messages), [steps]);
   return (
     <div>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn("flex min-h-7 max-w-full cursor-pointer items-center gap-2 rounded-[8px] pr-2 text-left text-[12px] text-muted hover:text-ink", controlTransition, focusRing)}>
@@ -144,7 +146,7 @@ export function StepsRow({ id, steps }: { id: string; steps: FeedSteps }) {
       </button>
       {open ? <StepsBody id={id} steps={steps} /> : steps.shots.length ? (
         <div className="mt-1.5 pl-8">
-          <PromptImages images={steps.shots} frame="page" />
+          <PromptImages images={steps.shots} info={info} frame="page" />
         </div>
       ) : null}
     </div>

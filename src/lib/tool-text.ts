@@ -1,3 +1,4 @@
+import { credentialName } from "./credentials.ts";
 import { fileEdits } from "./file-edits.ts";
 import { fileBaseName } from "./file-icon.ts";
 import { normalizeGitPath } from "./git-changes.ts";
@@ -169,7 +170,11 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
     const host = pageHost(String(args.url ?? ""));
     return host ? `Web ${host}` : "Web page";
   }
-  if (name === "run_command") {
+  if (name === "request_credential") {
+    const wanted = credentialName(String(args.name ?? ""));
+    return wanted ? `Credential ${wanted}` : "Credential";
+  }
+  if (name === "run_command" || name === "run_interactive") {
     const description = String(args.description ?? "")
       .trim()
       .replace(/\s+/g, " ")
@@ -300,7 +305,8 @@ export type ToolFileChange = {
 /** Slim one-line detail shown when a tool row is expanded. */
 export function toolDetail(call: ChatToolCall): string {
   const args = parseToolArgs(call.arguments);
-  if (call.name === "run_command") {
+  if (call.name === "request_credential") return String(args.reason ?? "").trim();
+  if (call.name === "run_command" || call.name === "run_interactive") {
     return String(args.command ?? "").trim().replace(/\s+/g, " ");
   }
   if (call.name === "web_search") {

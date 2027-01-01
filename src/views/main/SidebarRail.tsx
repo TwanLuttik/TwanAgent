@@ -221,7 +221,7 @@ export function SidebarRail({
                 onMouseEnter={dismiss}
                 className="relative flex size-8 cursor-pointer rounded-full"
               >
-                <CaptainAvatar type={captain.avatar} color={captain.color} seed={captain.seed} still={!current && !captain.badge} className="size-8 rounded-full [image-rendering:pixelated]" />
+                <CaptainAvatar color={captain.color} seed={captain.seed} still={!current && !captain.badge} className="size-8 [image-rendering:pixelated]" />
                 {captain.badge ? (
                   <span aria-hidden className={`absolute -top-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-sidebar ${captain.badge === "needs you" ? "bg-warn" : captain.badge === "unread" ? "bg-accent" : "animate-pulse bg-ok"}`} />
                 ) : null}

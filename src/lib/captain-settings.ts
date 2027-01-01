@@ -1,4 +1,3 @@
-import type { CaptainAvatarType } from "./captain-avatar.ts";
 
 /** Mirrors the control API in `captain_runtime.rs`. Empty rule values follow the chat. */
 export type RuleValue = "" | "allow" | "ask" | "deny";
@@ -36,7 +35,15 @@ export type StoredCaptain = {
   seen: number;
   /** Newer abilities of the machine running this captain. Older servers send none. */
   features?: string[];
+  /** Model of its latest turn. Kept outside `settings`, which only holds what the user edits. */
+  last_model?: string;
 };
+
+/** A captain as the control API sends it. */
+export function readCaptain(row: StoredCaptain): StoredCaptain {
+  const last = (row.settings as { last_model?: string } | undefined)?.last_model ?? row.last_model ?? "";
+  return { ...row, settings: readSettings(row.settings), last_model: last };
+}
 
 export type CaptainMemory = { id: string; text: string; updated_at: number };
 
@@ -102,7 +109,7 @@ export type CaptainDetail = {
 };
 
 /** Whether the machine running this captain supports a newer ability. */
-export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up"): boolean {
+export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry"): boolean {
   return Boolean(row?.features?.includes(feature));
 }
 
@@ -110,6 +117,8 @@ export const EMPTY_OVERVIEW: CaptainOverview = { loaded: false, captains: [], ap
 
 export type CaptainSetup = {
   settings?: CaptainSettingsPatch;
+  /** Model for this captain's messages and background work. */
+  model?: string;
   routine?: NewRoutine | null;
 };
 
@@ -285,7 +294,6 @@ export type CaptainTemplate = {
   id: string;
   label: string;
   name: string;
-  avatar: CaptainAvatarType;
   job: string;
   routine: NewRoutine | null;
 };
@@ -295,7 +303,6 @@ export const CAPTAIN_TEMPLATES: CaptainTemplate[] = [
     id: "lead",
     label: "Feature lead",
     name: "Ada",
-    avatar: "wave",
     job: "You own features from idea to working code. Scout the relevant area first, then have a builder implement it, then have a reviewer check it. Send review findings back to a builder before reporting done.",
     routine: null,
   },
@@ -303,7 +310,6 @@ export const CAPTAIN_TEMPLATES: CaptainTemplate[] = [
     id: "ci",
     label: "CI medic",
     name: "Linus",
-    avatar: "spark",
     job: "You keep this project's CI healthy. When a run fails, find the cause, say whether it is flaky or a real break, and propose the smallest fix. Don't change code unless I ask.",
     routine: {
       title: "Triage failed CI",
@@ -316,7 +322,6 @@ export const CAPTAIN_TEMPLATES: CaptainTemplate[] = [
     id: "review",
     label: "PR reviewer",
     name: "Grace",
-    avatar: "rings",
     job: "You give a first review of new pull requests. Focus on bugs, missing tests, and risky changes. Report to me here. Never comment on or change the pull request yourself.",
     routine: {
       title: "Review new pull requests",
@@ -329,7 +334,6 @@ export const CAPTAIN_TEMPLATES: CaptainTemplate[] = [
     id: "brief",
     label: "Daily briefing",
     name: "Iris",
-    avatar: "crest",
     job: "You keep me up to date on this project. Summarize what changed and point out anything that needs my attention. Stay read-only.",
     routine: {
       title: "Morning briefing",

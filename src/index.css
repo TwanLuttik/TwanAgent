@@ -146,6 +146,18 @@ body {
   background: var(--color-sidebar);
 }
 
+/* The arc travels around a still ring. Rotating the box wobbles at half pixels. */
+.ui-spinner-arc {
+  animation: ui-spinner 0.9s linear infinite;
+}
+@keyframes ui-spinner {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -100; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-spinner-arc { animation-duration: 3s; }
+}
+
 /* Captain conversation. Soft fills without borders. The feed sits on the window
    background, so the fills are tints rather than solid surfaces. */
 .channel-mark + * {
@@ -291,6 +303,14 @@ html[data-theme-mode="light"] .channel-panel {
 .channel-panel :not(pre) > code {
   background: var(--color-wash-strong);
 }
+.channel-panel[data-compact] {
+  border-radius: calc(12px * var(--ui-radius));
+}
+.channel-panel[data-compact] :not(pre) > code {
+  padding: 0 4px;
+  font-size: 0.9em;
+}
+.channel-panel[data-compact] .channel-pill { min-height: 24px; padding: 2px 11px; }
 .channel-starter { border-radius: calc(12px * var(--ui-radius)); }
 .channel-starter:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-ink) 10%, transparent);
@@ -393,10 +413,98 @@ html[data-theme-mode="light"] .channel-header:hover {
 .member-text .overflow-x-auto {
   border-color: color-mix(in srgb, var(--color-ink) 12%, transparent);
 }
+/* News from a captain off screen. The feed's shapes on a floating surface. */
+.captain-notice {
+  --notice-face: color-mix(in srgb, var(--color-ink) 8%, var(--color-canvas));
+  --notice-edge: color-mix(in srgb, var(--color-ink) 11%, transparent);
+  --notice-shadow: 0 18px 40px -14px rgb(0 0 0 / 0.7), 0 4px 12px -6px rgb(0 0 0 / 0.5);
+  --notice-glow: 20%;
+  border-radius: calc(18px * var(--ui-radius));
+  background:
+    radial-gradient(120% 110% at 0% 0%, color-mix(in srgb, var(--notice-tone) var(--notice-glow), transparent), transparent 62%),
+    color-mix(in srgb, var(--notice-face) 90%, transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--notice-edge),
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    var(--notice-shadow);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+  user-select: none;
+  -webkit-user-select: none;
+  transition: box-shadow 200ms ease, background-color 200ms ease;
+}
+.captain-notice:not([data-kind="update"]) {
+  --notice-edge: color-mix(in srgb, var(--notice-tone) 32%, transparent);
+  --notice-glow: 15%;
+}
+.captain-notice:hover {
+  --notice-face: color-mix(in srgb, var(--color-ink) 10.5%, var(--color-canvas));
+  --notice-edge: color-mix(in srgb, var(--notice-tone) 45%, transparent);
+}
+.captain-notice:has(.captain-notice-open:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent);
+  outline-offset: 2px;
+}
+html[data-theme-mode="light"] .captain-notice {
+  --notice-face: var(--color-panel);
+  --notice-shadow: 0 16px 36px -14px rgb(0 0 0 / 0.25), 0 3px 10px -4px rgb(0 0 0 / 0.1);
+}
+html[data-theme-mode="light"] .captain-notice[data-kind="update"] { --notice-glow: 14%; }
+.captain-notice-face {
+  filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--notice-fill) 45%, transparent));
+}
+.captain-notice-badge {
+  background: var(--notice-fill);
+  color: #fff;
+  box-shadow: 0 0 0 2px var(--notice-face);
+  animation: captain-notice-badge 420ms 160ms cubic-bezier(0.34, 1.6, 0.64, 1) backwards;
+}
+.captain-notice:is([data-kind="question"], [data-kind="approval"]) .captain-notice-badge {
+  background: var(--color-warn);
+  color: #1c1300;
+}
+.captain-notice[data-kind="error"] .captain-notice-badge { background: var(--color-err); }
+@keyframes captain-notice-badge {
+  from { opacity: 0; transform: scale(0.3); }
+  to { opacity: 1; transform: none; }
+}
+.captain-notice-label {
+  color: color-mix(in srgb, var(--notice-tone) 65%, var(--color-ink));
+}
+html[data-theme-mode="light"] .captain-notice-label {
+  color: color-mix(in srgb, var(--notice-tone) 60%, #000);
+}
+.captain-notice-body {
+  color: color-mix(in srgb, var(--color-ink) 78%, transparent);
+}
+.captain-notice[data-kind="question"] .captain-notice-body { color: var(--color-ink); }
+.captain-notice-code {
+  border-radius: calc(9px * var(--ui-radius));
+  background: var(--bubble-well);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 7%, transparent);
+}
+.captain-notice .channel-pill { min-height: 26px; padding: 3px 12px; }
+.captain-notice-timer {
+  transform-origin: left;
+  background: linear-gradient(90deg, var(--notice-tone), var(--notice-tone-end));
+  opacity: 0.55;
+  animation: captain-notice-timer var(--notice-life) linear forwards;
+  transition: opacity 200ms ease;
+}
+.captain-notice[data-paused] .captain-notice-timer {
+  animation-play-state: paused;
+  opacity: 0.25;
+}
+@keyframes captain-notice-timer {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
 @media (prefers-reduced-motion: reduce) {
   .channel-enter,
   .channel-pop,
+  .captain-notice-badge,
   .member-enter { animation: none; }
+  .captain-notice-timer { display: none; }
   .channel-working {
     animation: none;
     background: none;
@@ -994,12 +1102,9 @@ html[data-theme-mode="light"] .chrome-tab-on:not(.chrome-tab-grouped) > .chrome-
 }
 
 .chrome-tab-spinner {
-  width: 13px;
-  height: 13px;
-  margin: 0.5px;
-  border: 1.5px solid color-mix(in srgb, var(--color-accent) 25%, transparent);
-  border-top-color: var(--color-accent);
-  border-radius: 999px;
+  width: 14px;
+  height: 14px;
+  color: var(--color-accent);
 }
 
 .chrome-tab-label {

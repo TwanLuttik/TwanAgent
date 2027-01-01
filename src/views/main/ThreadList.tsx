@@ -220,7 +220,7 @@ const ThreadRow = memo(function ThreadRow({ thread, openPath, running, unseen, c
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
           {thread.kind === "captain" ? (
-            <CaptainAvatar still className="size-5 shrink-0 rounded-full [image-rendering:pixelated]" />
+            <CaptainAvatar still className="size-5 shrink-0 [image-rendering:pixelated]" />
           ) : (
             <ChatLogo model={thread.model} modelsUsed={thread.modelsUsed} />
           )}

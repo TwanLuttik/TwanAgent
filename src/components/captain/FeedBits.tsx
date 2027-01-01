@@ -65,9 +65,10 @@ export function FeedBlock({ id, delay, children, className, label }: { id?: stri
   );
 }
 
-export function Panel({ children, className, tone }: { children: ReactNode; className?: string; tone?: "warn" | "err" }) {
+/** `compact` is the smaller card for team work and plans. */
+export function Panel({ children, className, tone, compact = false }: { children: ReactNode; className?: string; tone?: "warn" | "err"; compact?: boolean }) {
   return (
-    <div data-tone={tone} className={cn("channel-panel min-w-0", FEED_TEXT, className)}>
+    <div data-tone={tone} data-compact={compact ? "" : undefined} className={cn("channel-panel min-w-0", compact ? "text-[12.5px] leading-[1.5]" : FEED_TEXT, className)}>
       {children}
     </div>
   );

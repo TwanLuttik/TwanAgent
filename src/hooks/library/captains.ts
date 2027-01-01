@@ -4,12 +4,23 @@ import { rememberTabTitle } from "../../lib/worktree";
 import { captainHome, isGlobalCaptainHome, type CaptainProfile } from "../../lib/captain-profile";
 import { isCaptainProject } from "../../lib/create-captain";
 import { captainWorking, type CaptainSetup } from "../../lib/captain-settings";
-import { captainError, captainOverview, captainRecord, relocateCaptain, saveCaptain, saveCaptainRoutine } from "../../lib/captain-store";
+import { captainError, captainOverview, captainRecord, relocateCaptain, saveCaptain, saveCaptainRoutine, setCaptainModel } from "../../lib/captain-store";
+import { captainModelChoice, captainModelOf, captainModels, loadCaptainDefaultModel, pickCaptainModel, type CaptainModelChoice } from "../../lib/captain-model";
+import { loadContextWindow, loadEffort, loadModel } from "../../lib/prefs";
 import { newConversationId } from "../../lib/turn-prompt";
 import { chatHasRunningTurn } from "../../lib/turn";
 import * as api from "../../lib/tauri";
 import type { ConversationSummary } from "../../lib/tauri";
 import type { LibraryScope } from "./scope";
+
+/** Captains this session already looked at for a missing model. */
+const settled = new Set<string>();
+
+const rowModel = (choice: CaptainModelChoice) => ({
+  model: choice.model,
+  effort: choice.effort || null,
+  context_window: choice.context_window,
+});
 
 export function bindCaptains(scope: LibraryScope) {
   const {
@@ -25,6 +36,66 @@ export function bindCaptains(scope: LibraryScope) {
     openTabsRef,
   } = scope;
 
+  const groupOf = (home: string) => allProjectGroups.find((group) => isSameProject(group.path, home));
+  const onServer = (home: string) => {
+    const group = groupOf(home);
+    return Boolean(group?.remote || group?.server) || (isSameProject(home, workspaceRef.current) && scope.hostedChatsRef.current);
+  };
+
+  /** The model a captain without one gets. */
+  async function startingModel(home: string, asked = ""): Promise<CaptainModelChoice | null> {
+    const providers = onServer(home) ? ((await api.workspaceRemote(home).catch(() => null))?.providers ?? null) : null;
+    const offered = captainModels(scope.models, providers);
+    const model = pickCaptainModel(offered, asked, loadCaptainDefaultModel(), loadModel(), scope.modelRef.current);
+    if (!model) return null;
+    return captainModelChoice(model, scope.models, {
+      effort: loadEffort() || scope.effort || scope.defaultEffort,
+      context_window: loadContextWindow() || scope.contextWindow,
+    });
+  }
+
+  /** Show a stored model in the lists and, when that captain is open, in the composer. */
+  function showModel(id: string, choice: CaptainModelChoice) {
+    const patch = rowModel(choice);
+    setAllProjectGroups((prev) => renameConversationInGroups(prev, id, patch).groups);
+    const row = conversationsRef.current.find((item) => item.id === id);
+    if (row) {
+      conversationsRef.current = conversationsRef.current.map((item) => (item.id === id ? { ...item, ...patch } : item));
+      setConversations((rows) => rows.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    }
+    if (activeIdRef.current === id) {
+      scope.showChatSettings({ ...patch, permission: row?.permission || scope.permission }, id);
+    }
+  }
+
+  /**
+   * Captains made before models were remembered get one now, and a model fixed in
+   * older settings moves onto the conversation so the composer shows it.
+   */
+  async function settleCaptainModels() {
+    if (!scope.models.length) return;
+    // An early, partial model list must not settle captains on the wrong one.
+    const wanted = loadCaptainDefaultModel() || loadModel();
+    if (wanted && !scope.models.some((row) => row.id === wanted)) return;
+    for (const captain of captainOverview().captains) {
+      const { id, home } = captain;
+      if (settled.has(id) || !isCaptainProject(home) || captain.busy) continue;
+      const row = scope.rowForOpenedChat(id, home);
+      if (!row) continue;
+      settled.add(id);
+      const fixed = captain.settings.model.trim();
+      if (!fixed && captainModelOf(captain, row.model)) continue;
+      try {
+        const choice = fixed ? captainModelChoice(fixed, scope.models, row) : await startingModel(home);
+        if (!choice) continue;
+        const now = await setCaptainModel(id, home, choice, !fixed);
+        if (now.model && now.model !== row.model) showModel(id, now);
+      } catch {
+        // The next launch tries again.
+      }
+    }
+  }
+
   async function createCaptain(input: Pick<CaptainProfile, "name" | "project" | "avatar" | "color" | "seed"> & CaptainSetup) {
     const title = input.name.trim();
     if (!title) return false;
@@ -36,12 +107,15 @@ export function bindCaptains(scope: LibraryScope) {
     const home = project;
     const id = newConversationId();
     const now = nowIso();
+    settled.add(id);
+    const choice = await startingModel(home, input.model);
     const created: ConversationSummary = {
       id,
       title,
       created_at: now,
       updated_at: now,
       kind: "captain",
+      ...(choice ? rowModel(choice) : {}),
     };
     let saved = created;
     try {
@@ -56,6 +130,12 @@ export function bindCaptains(scope: LibraryScope) {
         { id, name: title, project, avatar: input.avatar, color: input.color, seed: input.seed },
         { settings: input.settings },
       );
+      // A server makes its own conversation when the profile arrives.
+      if (choice) {
+        await setCaptainModel(id, home, choice).catch((e) => {
+          setFlash({ kind: "err", text: `The captain's model was not saved: ${captainError(e)}` });
+        });
+      }
       if (input.routine) await saveCaptainRoutine(id, { ...input.routine, enabled: true }, home);
     } catch (e) {
       // The conversation exists. Creating again would make a second captain.
@@ -74,6 +154,7 @@ export function bindCaptains(scope: LibraryScope) {
     conversationsRef.current = next;
     setConversations(next);
     await opening;
+    if (choice && activeIdRef.current === id) showModel(id, choice);
     return true;
   }
 
@@ -106,6 +187,7 @@ export function bindCaptains(scope: LibraryScope) {
     let savedTitle = title;
     let savedUpdated = "";
     let savedCreated = "";
+    const before = scope.rowForOpenedChat(id, fromHome) ?? groupOf(fromHome)?.conversations.find((row) => row.id === id);
     if (moved) {
       try {
         const carried = await relocateCaptain(profile, fromHome);
@@ -150,6 +232,20 @@ export function bindCaptains(scope: LibraryScope) {
       // After a move the conversation is already elsewhere, so the lists still have to follow.
       if (!moved) return false;
     }
+    let chosen: CaptainModelChoice | null = null;
+    try {
+      if (input.model) {
+        const from = { effort: before?.effort || loadEffort() || scope.defaultEffort, context_window: before?.context_window };
+        chosen = await setCaptainModel(id, nextHome, captainModelChoice(input.model, scope.models, from));
+      } else if (moved && !captainModelOf(captainRecord(id), before?.model)) {
+        const start = await startingModel(nextHome);
+        if (start) chosen = await setCaptainModel(id, nextHome, start, true);
+      }
+    } catch (e) {
+      setFlash({ kind: "err", text: `The captain's model was not saved: ${captainError(e)}` });
+      if (!moved) return false;
+    }
+    const modelPatch = chosen?.model ? rowModel(chosen) : {};
     rememberTabTitle(id, savedTitle);
     const summary: ConversationSummary = {
       id,
@@ -157,6 +253,8 @@ export function bindCaptains(scope: LibraryScope) {
       created_at: savedCreated,
       updated_at: savedUpdated,
       kind: "captain",
+      ...(moved && before ? { model: before.model, effort: before.effort, context_window: before.context_window, permission: before.permission } : {}),
+      ...modelPatch,
     };
     setAllProjectGroups((prev) => {
       let groups = prev;
@@ -164,12 +262,12 @@ export function bindCaptains(scope: LibraryScope) {
         const group = groups.find((row) => isSameProject(row.path, fromHome));
         if (group) {
           const kept = group.conversations
-            .map((row) => (row.id === id ? { ...row, title: savedTitle, kind: "captain" } : row))
+            .map((row) => (row.id === id ? { ...row, ...modelPatch, title: savedTitle, kind: "captain" } : row))
             .filter((row) => !moved || row.id !== id);
           groups = patchProjectConversations(groups, fromHome, kept);
         }
       }
-      if (!moved) return renameConversationInGroups(groups, id, { title: savedTitle, kind: "captain" }).groups;
+      if (!moved) return renameConversationInGroups(groups, id, { ...modelPatch, title: savedTitle, kind: "captain" }).groups;
       return prependChatInGroups(groups, nextHome, summary);
     });
     setConversations((rows) => {
@@ -178,14 +276,17 @@ export function bindCaptains(scope: LibraryScope) {
       let next = rows;
       if (inFrom && moved) next = next.filter((row) => row.id !== id);
       else if (rows.some((row) => row.id === id)) {
-        next = next.map((row) => (row.id === id ? { ...row, title: savedTitle, kind: "captain" } : row));
+        next = next.map((row) => (row.id === id ? { ...row, ...modelPatch, title: savedTitle, kind: "captain" } : row));
       }
       if (inNext && moved) next = prependProjectChat(next, summary);
       if (next === rows) return rows;
       conversationsRef.current = next;
       return next;
     });
-    if (!moved) return true;
+    if (!moved) {
+      if (chosen?.model) showModel(id, chosen);
+      return true;
+    }
     rememberTabHome(id, nextHome, true);
     if (activeIdRef.current !== id) return true;
     // Opening switches the workspace and puts that project's old list back.
@@ -200,11 +301,13 @@ export function bindCaptains(scope: LibraryScope) {
       return next;
     });
     await opening;
+    if (chosen?.model) showModel(id, chosen);
     return true;
   }
 
   return {
     createCaptain,
     updateCaptain,
+    settleCaptainModels,
   };
 }

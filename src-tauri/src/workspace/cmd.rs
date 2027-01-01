@@ -333,7 +333,7 @@ fn kill_process_group(pid: u32) {
     kill_pid_tree(pid);
 }
 
-fn kill_pid_tree(pid: u32) {
+pub(crate) fn kill_pid_tree(pid: u32) {
     #[cfg(unix)]
     {
         // The launcher's session leader has already exited. Its child, the command, is left behind.
@@ -437,7 +437,7 @@ fn read_available(
     buf.len().saturating_sub(before)
 }
 
-fn emit_fresh(buf: &[u8], added: usize, on_chunk: &mut impl FnMut(&str)) {
+fn emit_fresh(buf: &[u8], added: usize, hide: &mut Hide, on_chunk: &mut impl FnMut(&str)) {
     if added == 0 {
         return;
     }
@@ -447,8 +447,27 @@ fn emit_fresh(buf: &[u8], added: usize, on_chunk: &mut impl FnMut(&str)) {
         return;
     }
     let text = String::from_utf8_lossy(&buf[start..]);
+    let text = hide.stream.push(&hide.redactor, &text);
     if !text.is_empty() {
         on_chunk(&text);
+    }
+}
+
+/// Keeps credential values out of one live stream.
+struct Hide {
+    redactor: crate::credentials::Redactor,
+    stream: crate::credentials::StreamRedactor,
+}
+
+impl Hide {
+    fn new() -> Self {
+        Self { redactor: crate::credentials::seen_redactor(), stream: Default::default() }
+    }
+    fn finish(&mut self, on_chunk: &mut impl FnMut(&str)) {
+        let rest = self.stream.finish(&self.redactor);
+        if !rest.is_empty() {
+            on_chunk(&rest);
+        }
     }
 }
 
@@ -698,6 +717,30 @@ pub fn run_command_traced(
     )
 }
 
+thread_local! {
+    /// Environment for the command this thread is starting.
+    static EXTRA_ENV: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `run_command_traced` with extra environment variables for this one command.
+pub(crate) fn run_command_with_env(
+    workspace: &Path,
+    command: &str,
+    id: &str,
+    env: &[(String, String)],
+    on_chunk: impl FnMut(&str),
+) -> Result<(String, String)> {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            EXTRA_ENV.with(|slot| slot.borrow_mut().clear());
+        }
+    }
+    EXTRA_ENV.with(|slot| *slot.borrow_mut() = env.to_vec());
+    let _clear = Clear;
+    run_command_traced(workspace, command, id, on_chunk)
+}
+
 fn run_command_with_timeout(
     workspace: &Path,
     command: &str,
@@ -767,6 +810,9 @@ fn run_command_traced_with_timeout(
     }
     apply_shell_env(&mut cmd);
     twanagent_service::tool_paths::apply_scratch_env(&mut cmd);
+    EXTRA_ENV.with(|slot| {
+        cmd.envs(slot.borrow().iter().map(|(k, v)| (k, v)));
+    });
     let mut child = cmd
         .current_dir(&root)
         .stdout(Stdio::piped())
@@ -789,6 +835,7 @@ fn run_command_traced_with_timeout(
     }
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
+    let (mut hide_out, mut hide_err) = (Hide::new(), Hide::new());
     remember_running(id, child.id(), port_label(trimmed));
     let started = std::time::Instant::now();
     let limit = if detaches {
@@ -799,23 +846,23 @@ fn run_command_traced_with_timeout(
     let mut outcome = loop {
         let out_added = read_available(&mut stdout, &mut out_buf);
         let err_added = read_available(&mut stderr, &mut err_buf);
-        emit_fresh(&out_buf, out_added, &mut on_chunk);
-        emit_fresh(&err_buf, err_added, &mut on_chunk);
+        emit_fresh(&out_buf, out_added, &mut hide_out, &mut on_chunk);
+        emit_fresh(&err_buf, err_added, &mut hide_err, &mut on_chunk);
         match child.try_wait() {
             Ok(Some(_)) if command_was_stopped(id) => {
                 forget_command(id);
                 let out_added = read_available(&mut stdout, &mut out_buf);
                 kill_launched_job(detaches, &out_buf);
                 let err_added = read_available(&mut stderr, &mut err_buf);
-                emit_fresh(&out_buf, out_added, &mut on_chunk);
-                emit_fresh(&err_buf, err_added, &mut on_chunk);
+                emit_fresh(&out_buf, out_added, &mut hide_out, &mut on_chunk);
+                emit_fresh(&err_buf, err_added, &mut hide_err, &mut on_chunk);
                 break CommandWait::Stopped;
             }
             Ok(Some(status)) => {
                 let out_added = read_available(&mut stdout, &mut out_buf);
                 let err_added = read_available(&mut stderr, &mut err_buf);
-                emit_fresh(&out_buf, out_added, &mut on_chunk);
-                emit_fresh(&err_buf, err_added, &mut on_chunk);
+                emit_fresh(&out_buf, out_added, &mut hide_out, &mut on_chunk);
+                emit_fresh(&err_buf, err_added, &mut hide_err, &mut on_chunk);
                 // `cmd &` makes the shell exit immediately and leave the job running.
                 if detaches && status.success() {
                     break CommandWait::Detached;
@@ -840,8 +887,8 @@ fn run_command_traced_with_timeout(
                 forget_command(id);
                 let out_added = read_available(&mut stdout, &mut out_buf);
                 let err_added = read_available(&mut stderr, &mut err_buf);
-                emit_fresh(&out_buf, out_added, &mut on_chunk);
-                emit_fresh(&err_buf, err_added, &mut on_chunk);
+                emit_fresh(&out_buf, out_added, &mut hide_out, &mut on_chunk);
+                emit_fresh(&err_buf, err_added, &mut hide_err, &mut on_chunk);
                 break CommandWait::TimedOut;
             }
             Ok(None) if command_was_stopped(id) => {
@@ -850,8 +897,8 @@ fn run_command_traced_with_timeout(
                 let out_added = read_available(&mut stdout, &mut out_buf);
                 kill_launched_job(detaches, &out_buf);
                 let err_added = read_available(&mut stderr, &mut err_buf);
-                emit_fresh(&out_buf, out_added, &mut on_chunk);
-                emit_fresh(&err_buf, err_added, &mut on_chunk);
+                emit_fresh(&out_buf, out_added, &mut hide_out, &mut on_chunk);
+                emit_fresh(&err_buf, err_added, &mut hide_err, &mut on_chunk);
                 break CommandWait::Stopped;
             }
             Ok(None) => thread::sleep(Duration::from_millis(40)),
@@ -861,6 +908,8 @@ fn run_command_traced_with_timeout(
             }
         }
     };
+    hide_out.finish(&mut on_chunk);
+    hide_err.finish(&mut on_chunk);
     if matches!(outcome, CommandWait::Detached) {
         if command_was_stopped(id) {
             kill_launched_job(true, &out_buf);
@@ -879,6 +928,10 @@ fn run_command_traced_with_timeout(
         CommandWait::Detached if detached_pid(&out_buf).is_some() => "background".into(),
         CommandWait::Detached => "exit:0".into(),
     };
+    // Before the cap, which could otherwise leave half a value behind.
+    let redactor = crate::credentials::seen_redactor();
+    redactor.apply_bytes(&mut out_buf);
+    redactor.apply_bytes(&mut err_buf);
     Ok((format_command_output(&out_buf, &err_buf, outcome), ended))
 }
 
@@ -972,6 +1025,24 @@ mod tests {
 
     fn temp_ws() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_credential_reaches_one_command_and_stays_out_of_its_output() {
+        let dir = temp_ws();
+        crate::credentials::hold_once("cmd-env", "CMD_ENV_PROBE", "probe-secret-4411").unwrap();
+        let value = crate::credentials::take_once("cmd-env", "CMD_ENV_PROBE").unwrap();
+        let env = [("CMD_ENV_PROBE".to_string(), value)];
+        let mut live = String::new();
+        let script = "echo len=${#CMD_ENV_PROBE}; printf 'probe-'; sleep 0.2; echo 'secret-4411'; echo \"$CMD_ENV_PROBE\" >&2";
+        let (out, _) = run_command_with_env(dir.path(), script, "cmd-env-1", &env, |chunk| live.push_str(chunk)).unwrap();
+        for text in [&out, &live] {
+            assert!(text.contains("len=17"), "{text}");
+            assert!(text.contains("[CMD_ENV_PROBE hidden]") && !text.contains("4411"), "{text}");
+        }
+        let (after, _) = run_command_traced(dir.path(), "echo len=${#CMD_ENV_PROBE}", "cmd-env-2", |_| {}).unwrap();
+        assert!(after.contains("len=0"), "{after}");
     }
 
     #[cfg(windows)]

@@ -22,14 +22,14 @@ export const STATUS_DOT: Record<TeamMemberStatus, string> = {
   waiting: "bg-muted/40",
 };
 
-export function MemberMark({ member, large = false, status }: { member: Pick<TeamMember, "role" | "roleLabel">; large?: boolean; status?: TeamMemberStatus }) {
+export function MemberMark({ member, large = false, small = false, status }: { member: Pick<TeamMember, "role" | "roleLabel">; large?: boolean; small?: boolean; status?: TeamMemberStatus }) {
   const face = memberFace(member.role || member.roleLabel);
   return (
     <span aria-hidden className="relative flex shrink-0">
       <span
         className={cn(
           "flex items-center justify-center leading-none font-semibold",
-          large ? "size-9 rounded-[10px] text-[15px]" : "size-6 rounded-[6px] text-[12px]",
+          large ? "size-9 rounded-[10px] text-[15px]" : small ? "size-5 rounded-[5px] text-[11px]" : "size-6 rounded-[6px] text-[12px]",
           face.className,
         )}
       >

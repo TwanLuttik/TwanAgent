@@ -32,6 +32,7 @@ import { isMacOS } from "./WindowButtons";
 import { todosAreOpen, type AgentTodo } from "../lib/todo";
 import type { Model } from "../lib/tauri";
 import { CommandDock } from "./CommandRunPill";
+import { CredentialDock } from "./credentials/CredentialDock";
 import { ContextUsageChip, ContextUsageReadout } from "./ContextUsageChip";
 import { PromptImages } from "./PromptImages";
 import { Symbol } from "./Symbol";
@@ -577,6 +578,7 @@ export function Composer({
   return (
     <form ref={box} onSubmit={submit} className="relative w-full">
       <CommandDock chatId={commandChatId ?? ""} />
+      <CredentialDock chatId={commandChatId ?? ""} />
       {shot ? (
         <AnnotateOverlay
           src={shot.src}

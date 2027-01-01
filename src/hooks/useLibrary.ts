@@ -13,6 +13,7 @@ import { refuseLeavingOverlay } from "../lib/overlay";
 import { noteScreenTranscript } from "../lib/transcript-open";
 import { acceptCreatedChat } from "../lib/worktree";
 import { bindCaptains } from "./library/captains";
+import { useCaptainModels } from "./useCaptainModels";
 import { bindChatSettings } from "./library/chat-settings";
 import { bindHosted } from "./library/hosted";
 import { bindOpenChat, type NewChatKind } from "./library/open-chat";
@@ -90,6 +91,7 @@ export function useLibrary(deps: LibraryDeps) {
   const hosted = bindHosted(scope);
   const persisted = bindPersist(scope);
   const captains = bindCaptains(scope);
+  useCaptainModels(captains.settleCaptainModels, deps.models.length, deps.allProjectGroups, deps.conversations.length);
 
   useEffect(() => () => stopAllHostedRef.current(), []);
   useEffect(() => {

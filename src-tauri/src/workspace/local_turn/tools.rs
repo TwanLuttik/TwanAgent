@@ -34,9 +34,33 @@ pub(super) fn run_shell(
     permission: &str,
     live: &LiveTurn,
 ) -> Result<String> {
+    run_shell_env(app, conversation_id, workspace, command, description, permission, live, &[])
+}
+
+/// Refuses a command that would edit workspace files.
+pub(super) fn refuse_shell_edit(workspace: &Path, command: &str) -> Result<()> {
+    let layout = super::super::group::layout(workspace);
+    let mut roots = vec![workspace];
+    if let Some(layout) = &layout {
+        roots.extend(layout.members.iter().map(|member| member.path.as_path()));
+    }
+    twanagent_service::refuse_shell_file_edit_for(&roots, command).map_err(|err| Error::Other(err.to_string()))
+}
+
+/// `run_shell` with extra environment variables for this command only.
+pub(super) fn run_shell_env(
+    app: &AppHandle,
+    conversation_id: &str,
+    workspace: &Path,
+    command: &str,
+    description: &str,
+    permission: &str,
+    live: &LiveTurn,
+    env: &[(String, String)],
+) -> Result<String> {
     // The guard and the spawned shell both read this chat's scratch folder.
     twanagent_service::tool_paths::with_scratch(conversation_id, || {
-        run_shell_here(app, conversation_id, workspace, command, description, permission, live)
+        run_shell_here(app, conversation_id, workspace, command, description, permission, live, env)
     })
 }
 
@@ -48,6 +72,7 @@ fn run_shell_here(
     description: &str,
     permission: &str,
     live: &LiveTurn,
+    env: &[(String, String)],
 ) -> Result<String> {
     let allowed = match permission {
         "approve-all" => true,
@@ -57,14 +82,7 @@ fn run_shell_here(
     if !allowed {
         return Ok("User skipped this command.".into());
     }
-    let layout = super::super::group::layout(workspace);
-    let mut roots = vec![workspace];
-    if let Some(layout) = &layout {
-        roots.extend(layout.members.iter().map(|member| member.path.as_path()));
-    }
-    if let Err(err) = twanagent_service::refuse_shell_file_edit_for(&roots, command) {
-        return Err(Error::Other(err.to_string()));
-    }
+    refuse_shell_edit(workspace, command)?;
     if stopped_flag(&live.cancel) {
         return Ok("Skipped: stopped.".into());
     }
@@ -87,7 +105,7 @@ fn run_shell_here(
     let id = conversation_id.to_string();
     let chunk_id = command_id.clone();
     let traced =
-        super::super::cmd::run_command_traced(workspace, command, &command_id, move |chunk| {
+        super::super::cmd::run_command_with_env(workspace, command, &command_id, env, move |chunk| {
             emit_command(&app_chunks, &id, "command", &chunk_id, chunk, "");
         });
     if let Ok(mut commands) = live.commands.lock() {

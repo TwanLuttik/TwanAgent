@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import { Bar, BarChart } from "recharts";
 import { ActivityStatus } from "../components/ChatTranscript";
 import { AnchoredMenu, MenuItem, MenuSeparator } from "../components/ContextMenu";
+import { CaptainNoticeSamples } from "../components/captain/CaptainNotice";
 import { GridLoader } from "../components/GridLoader";
+import { Spinner } from "../components/ui/spinner";
 import { Symbol } from "../components/Symbol";
 import { Composer } from "../components/Composer";
 import { DictationPreview } from "../components/composer/DictationBar";
@@ -300,7 +302,9 @@ export function UiKitScreen({ onClose }: { onClose: () => void }) {
                 <div className="flex items-center gap-4 text-muted">
                   <GridLoader label="Loading" />
                   <GridLoader size={16} label="Loading larger" />
+                  <Spinner label="Loading" className="size-4 text-accent" />
                 </div>
+                <CaptainNoticeSamples />
                 <ChartContainer config={CHART} className="aspect-auto h-40 w-full">
                   <BarChart data={CHART_ROWS}>
                     <Bar dataKey="runs" fill="var(--color-runs)" radius={4} />

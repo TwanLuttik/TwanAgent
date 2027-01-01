@@ -10,6 +10,7 @@ import {
   EMPTY_OVERVIEW,
   movedCaptains,
   localOffset as clockOffset,
+  readCaptain,
   readSettings,
   type CaptainActivity,
   type CaptainApproval,
@@ -20,6 +21,7 @@ import {
   type CaptainRoutine,
   type CaptainSettingsPatch,
 } from "./captain-settings.ts";
+import type { CaptainModelChoice } from "./captain-model.ts";
 import { captainControl, onCaptainsChanged } from "./tauri";
 
 let overview: CaptainOverview = EMPTY_OVERVIEW;
@@ -146,8 +148,7 @@ async function readOnce(): Promise<void> {
     publish({
       loaded: true,
       captains: (reply.captains ?? []).map((row) => ({
-        ...row,
-        settings: readSettings(row.settings),
+        ...readCaptain(row),
         features: row.remote ? (row.features ?? []) : (reply.features ?? []),
       })),
       approvals: reply.approvals ?? [],
@@ -295,7 +296,7 @@ export async function loadCaptainDetail(id: string, home: string, name = ""): Pr
   const reply = await call<CaptainDetail>(homeOf(id, home), { op: "get", id, name, offset: clockOffset() });
   if (!known) void refreshCaptains();
   return {
-    captain: { ...reply.captain, settings: readSettings(reply.captain.settings) },
+    captain: readCaptain(reply.captain),
     memories: reply.memories ?? [],
     routines: reply.routines ?? [],
   };
@@ -335,6 +336,22 @@ export const deleteCaptainRoutine = (id: string, routineId: string) =>
 export const runCaptainRoutine = (id: string, routineId: string) => act(id, { op: "routine_run", routine_id: routineId });
 export const stopCaptain = (id: string, memberId = "", home = "") =>
   act(id, { op: "stop", member_id: memberId }, home);
+
+/** Runs the failed automatic turn again. `prompt` is the one on screen. */
+export const retryCaptain = (id: string, prompt: string, home = "") => act(id, { op: "retry", prompt }, home);
+
+/** Sets the model on a captain's conversation. `ifMissing` keeps one it already has. */
+export function setCaptainModel(id: string, home: string, choice: CaptainModelChoice, ifMissing = false): Promise<CaptainModelChoice> {
+  return write(async () => {
+    const reply = await call<CaptainModelChoice>(homeOf(id, home), { op: "model_set", id, ...choice, if_missing: ifMissing });
+    const row = captainRecord(id);
+    if (row && !ifMissing) {
+      const next = { ...row, settings: { ...row.settings, model: "" }, last_model: reply.model };
+      publish({ ...overview, captains: overview.captains.map((item) => (item.id === id ? next : item)) });
+    }
+    return { model: reply.model, effort: reply.effort ?? "", context_window: reply.context_window ?? null };
+  });
+}
 
 /** Steers a working member, or continues a finished one. */
 export const messageCaptainMember = (id: string, memberId: string, text: string, home = "") =>

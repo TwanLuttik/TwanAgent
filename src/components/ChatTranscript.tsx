@@ -6,6 +6,8 @@ import { letteredChoice, type LetteredChoice } from "../lib/lettered-choice";
 import { ChatMarkdown, PlainLinks } from "./ChatMarkdown";
 import { OptionSelector } from "./OptionSelector";
 import { FilePathTip, PromptImages } from "./PromptImages";
+import { shotsHeight } from "../lib/page-shot";
+import { loadScreenshotSize } from "../lib/prefs";
 import { Symbol } from "./Symbol";
 import { Button, IconButton } from "./ui/button";
 import { bubbleClass } from "./ui/styles";
@@ -207,7 +209,7 @@ function UserBubble({
     <div className={`${bubbleClass} ml-auto w-max max-w-[min(100%,36rem)] min-w-0 px-3 py-2.5 text-left`}>
       {images?.length ? (
         <div className={text ? "mb-2" : undefined}>
-          <PromptImages images={images} />
+          <PromptImages images={images} frame="attached" />
         </div>
       ) : null}
       {shown ? (
@@ -954,8 +956,15 @@ function TranscriptTurn({
         }
         if (item.kind === "tools") {
           const live = liveIndex === index;
+          const shots = item.shots?.length ? item.shots : null;
           return (
-            <div key={rowKey} className={live ? undefined : `[content-visibility:auto] [contain-intrinsic-size:${item.shots?.length ? "auto_240px" : "auto_64px"}]`}>
+            // Shots in the open turn stay laid out. Toggling containment as
+            // each step starts and ends would make them jump.
+            <div
+              key={rowKey}
+              className={live || (shots && liveFallback) ? undefined : "[content-visibility:auto] [contain-intrinsic-size:auto_64px]"}
+              style={shots && !liveFallback ? { containIntrinsicSize: `auto ${shotsHeight(shots, loadScreenshotSize()) + 48}px` } : undefined}
+            >
               <TrailRow
                 item={item}
                 subagents={subagents}
@@ -967,9 +976,9 @@ function TranscriptTurn({
                 runs={subagentRuns}
                 onOpen={onOpenConversation}
               />
-              {item.shots?.length ? (
-                <div className="mt-2 mb-1">
-                  <PromptImages images={item.shots} frame="page" />
+              {shots ? (
+                <div className="mt-2 mb-4">
+                  <PromptImages images={shots} info={item.shotInfo} frame="page" />
                 </div>
               ) : null}
               {!live && (typeof item.durationMs === "number" || item.finishedAt) ? (

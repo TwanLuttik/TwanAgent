@@ -714,7 +714,7 @@ pub(super) fn run_tool(
         };
     }
     RanTool {
-        text: run_tool_text(
+        text: crate::credentials::redact_seen(run_tool_text(
             app,
             conversation_id,
             capability_id,
@@ -730,7 +730,7 @@ pub(super) fn run_tool(
             effort,
             context_window,
             live,
-        ),
+        )),
         images: Vec::new(),
     }
 }

@@ -17,6 +17,8 @@ const CAPTAIN_TOOLS = new Set([
   "glob",
   "web_search",
   "run_command",
+  "run_interactive",
+  "request_credential",
   "assign",
   "ask_user",
   "stop_member",
@@ -58,6 +60,8 @@ const OWN_ACTIVITY: Record<string, string> = {
   set_plan: "is updating the plan",
   show_card: "is putting results together",
   suggest_replies: "is typing",
+  "Waiting for a credential": "needs a credential",
+  "Waiting for you in the terminal": "needs you in the terminal",
 };
 
 /** Tools a captain must never run, even if a later catalog adds aliases. */
@@ -169,6 +173,9 @@ export function isAutoAuthor(author: string): boolean {
   return author === "wake" || author === "routine" || author === "handoff";
 }
 
+/** Opens an automatic turn the user asked to run again. Mirrors `captain_runtime/retry.rs`. */
+export const RETRY_HEAD = "[Retry requested by the user.";
+
 /** Automatic prompts open with a bracketed instruction for the model. */
 export function autoBody(text: string): string {
   if (!text.startsWith("[")) return text;
@@ -193,6 +200,10 @@ export function quietTurn(messages: readonly ChatMessage[], index: number): bool
 function autoItems(message: ChatMessage, author: string, text: string): ChannelItem[] {
   const name = String(message.author_name ?? "").trim();
   const body = autoBody(text);
+  if (text.startsWith(RETRY_HEAD)) {
+    const what = author === "handoff" ? `handoff${name ? ` from ${name}` : ""}` : author === "routine" ? name || "routine" : "follow-up";
+    return [{ kind: "note", name, text: `Retrying ${what}` }];
+  }
   if (author === "routine") {
     const what = body.startsWith("Follow-up ") ? "Follow-up" : "Routine";
     return [{ kind: "note", name, text: name ? `${what}: ${name}` : what }];

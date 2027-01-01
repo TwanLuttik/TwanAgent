@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMemberRuns } from "../../hooks/useCaptainMember";
 import { teammateRole } from "../../lib/captain";
 import { briefMarkdown, formatSpan, memberActivity, memberWork, plainPreview, QUEUED_STATUS, reportLead, RESUME_TEXT, RETRY_TEXT, type MemberNote, type MemberReport, type RunSummary } from "../../lib/captain-member";
@@ -6,6 +6,8 @@ import { answerCaptainApproval, stopCaptain } from "../../lib/captain-store";
 import { summaryFor, type MemberRun } from "../../lib/captain-timeline";
 import { TURN_FAILURE_PREFIX } from "../../lib/chat-types";
 import { cn } from "../../lib/cn";
+import { shotInfoFor } from "../../lib/page-shot";
+import { tip } from "../../lib/tooltip";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { GridLoader } from "../GridLoader";
 import { PromptImages } from "../PromptImages";
@@ -14,12 +16,15 @@ import { RunningElapsed } from "../RunningElapsed";
 import { Symbol } from "../Symbol";
 import { LineChangeCounts } from "../ToolBody";
 import { controlTransition, focusRing } from "../ui/styles";
-import { Chevron, FeedError, Panel, Pill, Quiet, useFeed, useFeedAction, useLatch, type FeedContext } from "./FeedBits";
+import { Chevron, FeedError, Panel, Pill, useFeed, useFeedAction, useLatch, type FeedContext } from "./FeedBits";
 import { ChangedFile, StepList } from "./MemberActivity";
 import { MemberIcon, MemberMark } from "./MemberBits";
 import { DataCard, PlanBar, PlanSteps } from "./ResultCards";
 
-const TEXT = "member-text text-[13px] leading-[1.55] text-ink/85";
+const TEXT = "member-text text-[12.5px] leading-[1.5] text-ink/85";
+/** Ends where the captain's bubbles end, until the feed gets narrow. */
+const WIDTH = "@container/card max-w-[min(36rem,max(calc(100%-7.5rem),min(100%,26rem)))]";
+const DRAWER = "channel-enter overflow-auto rounded-[8px]";
 /** A member just assigned may not be listed as live yet. */
 const GRACE_MS = 20_000;
 
@@ -69,7 +74,7 @@ export function TeamCard({ runs }: { runs: MemberRun[] }) {
   if (runs.length === 1) {
     const state = stateOf(runs[0], feed, runs[0].report, mountedAt);
     return (
-      <Panel tone={state === "waiting" ? "warn" : undefined}>
+      <Panel compact className={WIDTH} tone={state === "waiting" ? "warn" : undefined}>
         <Run run={runs[0]} grouped={false} mountedAt={mountedAt} />
       </Panel>
     );
@@ -81,14 +86,16 @@ export function TeamCard({ runs }: { runs: MemberRun[] }) {
   const waiting = states.filter((state) => state === "waiting").length;
   const facts = [working ? `${working} working` : "", queued ? `${queued} queued` : "", waiting ? `${waiting} waiting on you` : ""].filter(Boolean).join(" · ");
   return (
-    <Panel tone={waiting ? "warn" : undefined}>
-      <div className="flex min-h-9 items-center gap-2 border-b border-ink/[0.07] px-3.5 py-1.5 text-[12px] text-muted">
-        <Symbol name="person.2" className="size-3.5 shrink-0" />
+    <Panel compact className={WIDTH} tone={waiting ? "warn" : undefined}>
+      <div className="flex min-h-8 items-center gap-2 border-b border-ink/[0.07] px-3 text-[11.5px] text-muted">
+        <span className="flex w-5 shrink-0 justify-center">
+          <Symbol name="person.2" className="size-3.5" />
+        </span>
         <span className="font-medium text-ink/85">{runs.length} members</span>
         <span className="min-w-0 flex-1 truncate">{facts}</span>
-        <span className="flex w-16 gap-0.5" aria-hidden>
+        <span className="flex w-12 gap-0.5" aria-hidden>
           {states.map((state, i) => (
-            <span key={i} className={cn("h-1 flex-1 rounded-full", state === "done" ? "bg-ok" : state === "failed" ? "bg-err" : state === "waiting" ? "bg-warn" : state === "working" ? "bg-accent" : active(state) ? "bg-ink/10" : "bg-ink/30")} />
+            <span key={i} className={cn("h-[3px] flex-1 rounded-full", state === "done" ? "bg-ok" : state === "failed" ? "bg-err" : state === "waiting" ? "bg-warn" : state === "working" ? "bg-accent" : active(state) ? "bg-ink/10" : "bg-ink/30")} />
           ))}
         </span>
         <span className="shrink-0 tabular-nums">
@@ -186,31 +193,39 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
   const plan = summary?.plan ?? null;
   const current = plan?.steps.find((step) => step.status === "active");
 
+  const reporting = !(on || !report || bare);
+  const tag = byUser ? "Continued by you" : run.resumed ? "Continued" : role.id && role.label !== run.name ? role.label : "";
+  // A lone card keeps its status beside the title when there is room. Rows in a group put it underneath.
+  const beside = !grouped && on && !run.resumed;
+  const status =
+    state === "working" || state === "queued" ? (
+      <span className={cn("grid grid-cols-[minmax(0,1fr)] overflow-hidden text-[12px] leading-[17px] text-muted", beside && "min-w-0 @md/card:flex-1")} aria-live="polite">
+        <RiseSwap value={activity} title={activity} className="col-start-1 row-start-1 truncate" render={state === "working" ? workingLabel : undefined} />
+      </span>
+    ) : state === "waiting" ? (
+      <span className={cn("block truncate text-[12px] leading-[17px] font-medium text-warn", beside && "shrink-0")}>Needs your approval</span>
+    ) : !body ? (
+      <span className="block truncate text-[12px] leading-[17px] text-muted">{bare || !full ? (outcome?.label ?? "") : plainPreview(lead, 200)}</span>
+    ) : null;
+
   const title = (
     <>
-      <MemberMark member={{ role: role.id, roleLabel: role.id ? role.label : run.name }} />
+      <MemberMark small member={{ role: role.id, roleLabel: role.id ? role.label : run.name }} />
       <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-[13px] leading-5 font-medium text-ink">{run.name}</span>
-          <span className="shrink-0 text-[12px] text-muted">{byUser ? "Continued by you" : run.resumed ? "Continued" : role.id && role.label !== run.name ? role.label : ""}</span>
+        <span className={cn("flex min-w-0", beside ? "flex-col @md/card:flex-row @md/card:items-center @md/card:gap-2" : "items-baseline gap-2")}>
+          <span className={cn("truncate text-[12.5px] leading-5 font-medium text-ink", beside && "@md/card:max-w-[60%]")}>{run.name}</span>
+          {tag && !beside ? <span className="shrink-0 text-[11.5px] text-muted">{tag}</span> : null}
+          {beside ? status : null}
         </span>
-        {state === "working" || state === "queued" ? (
-          <span className="grid overflow-hidden text-[12px] leading-[18px] text-muted" aria-live="polite">
-            <RiseSwap value={activity} title={activity} className="col-start-1 row-start-1 truncate" render={state === "working" ? workingLabel : undefined} />
-          </span>
-        ) : state === "waiting" ? (
-          <span className="block truncate text-[12px] leading-[18px] font-medium text-warn">Needs your approval</span>
-        ) : !body ? (
-          <span className="block truncate text-[12px] leading-[18px] text-muted">{bare || !full ? (outcome?.label ?? "") : plainPreview(lead, 200)}</span>
-        ) : null}
+        {beside ? null : status}
       </span>
     </>
   );
-  const head = cn("flex min-w-0 flex-1 items-center gap-2.5 rounded-[8px] text-left", focusRing);
+  const head = cn("flex min-w-0 flex-1 items-center gap-2 rounded-[6px] text-left", focusRing);
 
   return (
-    <div ref={ref} role="group" aria-label={run.name} className="group/run px-3.5 py-2.5">
-      <div className="flex min-h-8 items-center gap-2">
+    <div ref={ref} role="group" aria-label={run.name} className={cn("group/run px-3", grouped ? "py-1.5" : "py-2")}>
+      <div className="flex min-h-6 items-center gap-2">
         {grouped ? (
           <button type="button" aria-expanded={body} onClick={() => setUnfolded(!body)} className={cn(head, "cursor-pointer")}>
             {title}
@@ -225,21 +240,21 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
         {!body && summary ? <Glance summary={summary} /> : null}
         {on ? (
           <>
-            {live && state !== "queued" ? <RunningElapsed startedAt={live.started_at} className="shrink-0 text-[12px] text-muted tabular-nums" /> : null}
-            {state === "working" ? <GridLoader size={12} label="Working" /> : null}
+            {live && state !== "queued" ? <RunningElapsed startedAt={live.started_at} className="shrink-0 text-[11.5px] text-muted tabular-nums" /> : null}
+            {state === "working" ? <GridLoader size={11} label="Working" /> : null}
           </>
         ) : outcome ? (
-          <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-muted tabular-nums" title={outcome.label}>
+          <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted tabular-nums" title={outcome.label}>
             {span >= 1000 ? <span className={grouped ? "@max-md:hidden" : ""}>{formatSpan(span)}</span> : null}
             {state !== "done" ? <span className={state === "failed" ? "text-err" : ""}>{outcome.label}</span> : <span className="sr-only">Done</span>}
-            <Symbol name={outcome.icon} className={cn("size-3.5", outcome.tone)} />
+            <Symbol name={outcome.icon} className={cn("size-[13px]", outcome.tone)} />
           </span>
         ) : null}
-        <span className="-mr-1.5 flex shrink-0 items-center">
+        <span className="-my-0.5 -mr-1.5 -ml-1 flex shrink-0 items-center empty:hidden">
           {canWrite && on ? <MemberIcon icon="bubble.left" label={`Message ${run.name}`} side="top" pressed={writing} onClick={() => setWriting(!writing)} /> : null}
           {live ? <StopControl name={run.name} onStop={() => act(() => stopCaptain(feed.chatId, run.id, feed.home))} /> : null}
           {grouped ? (
-            <button type="button" tabIndex={-1} aria-hidden onClick={() => setUnfolded(!body)} className="flex size-7 cursor-pointer items-center justify-center text-muted hover:text-ink">
+            <button type="button" tabIndex={-1} aria-hidden onClick={() => setUnfolded(!body)} className="flex size-6 cursor-pointer items-center justify-center text-muted hover:text-ink">
               <Chevron open={body} />
             </button>
           ) : run.id ? (
@@ -253,28 +268,29 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
       ))}
 
       {!body && plan && on ? (
-        <div className="mt-2 flex items-center gap-2.5 pl-[34px] text-[11px] text-muted" title={current?.text ?? plan.title}>
-          <div className="min-w-0 flex-1">
-            <PlanBar plan={plan} />
-          </div>
-          <span className="max-w-[50%] truncate">{current?.text}</span>
+        <div className="mt-0.5 mb-0.5 flex items-center gap-2 pl-7 text-[11px] text-muted" title={current?.text ?? plan.title}>
+          <PlanBar plan={plan} mini />
           <span className="tabular-nums">
             {plan.done}/{plan.steps.length}
           </span>
+          <span className="min-w-0 truncate">{current?.text}</span>
         </div>
       ) : null}
 
       {body ? (
-        <div className={cn("flex flex-col gap-2.5", grouped ? "mt-2" : "mt-2 pl-[34px] @max-md:pl-0")}>
-          {on || !report || bare ? (
+        <div className={cn("mt-1 flex flex-col gap-1.5", grouped && "pb-0.5")}>
+          {!reporting ? (
             task ? (
               drawer === "task" ? (
                 <div>
-                  <ChatMarkdown text={briefMarkdown(task)} className="member-text text-[13px] leading-[1.55] text-ink/75" />
-                  <Quiet onClick={() => setDrawer("")} className="mt-1 -ml-1.5">Show less</Quiet>
+                  <ChatMarkdown text={briefMarkdown(task)} className="member-text text-[12.5px] leading-[1.5] text-ink/75" />
+                  <Chip expanded onClick={() => setDrawer("")} className="mt-0.5 -ml-1.5">
+                    <Chevron open />
+                    Show less
+                  </Chip>
                 </div>
               ) : (
-                <button type="button" onClick={() => setDrawer("task")} className={cn("cursor-pointer rounded-[6px] text-left text-[13px] leading-[1.5] text-muted hover:text-ink/80", focusRing)}>
+                <button type="button" onClick={() => setDrawer("task")} className={cn("cursor-pointer rounded-[6px] text-left text-[12.5px] leading-[1.45] text-muted hover:text-ink/80", focusRing)}>
                   <span className="line-clamp-2 [overflow-wrap:anywhere]">{plainPreview(task, 320)}</span>
                 </button>
               )
@@ -287,12 +303,6 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
               ) : (
                 <ChatMarkdown text={showAll ? full : lead} className={TEXT} />
               )}
-              {more ? (
-                <Quiet expanded={showAll} onClick={() => setExpanded(!showAll)} className="mt-1 -ml-1.5">
-                  <Chevron open={showAll} />
-                  {showAll ? "Show less" : "Full report"}
-                </Quiet>
-              ) : null}
             </div>
           )}
 
@@ -308,20 +318,19 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
           ) : null}
 
           {plan && on ? (
-            <div className="rounded-[10px] bg-ink/[0.04] px-3 py-2">
-              <button type="button" aria-expanded={drawer === "plan"} onClick={() => toggle("plan")} className={cn("block w-full cursor-pointer rounded-[4px] text-left", focusRing)}>
-                <span className="mb-1.5 flex items-center gap-2 text-[12px]">
-                  <span className="min-w-0 flex-1 truncate text-ink/85">{drawer === "plan" || !current ? plan.title : current.text}</span>
-                  <span className="text-muted tabular-nums">
-                    {plan.done}/{plan.steps.length}
-                  </span>
-                  <Chevron open={drawer === "plan"} className="text-muted" />
+            <div className="rounded-[8px] bg-ink/[0.04] px-2">
+              <button type="button" aria-expanded={drawer === "plan"} onClick={() => toggle("plan")} className={cn("flex h-7 w-full cursor-pointer items-center gap-2 rounded-[4px] text-left text-[12px]", focusRing)}>
+                <Symbol name="checklist" className="size-3.5 shrink-0 text-muted" />
+                <span className="min-w-0 flex-1 truncate text-ink/85">{drawer === "plan" || !current ? plan.title : current.text}</span>
+                <PlanBar plan={plan} mini />
+                <span className="text-[11.5px] text-muted tabular-nums">
+                  {plan.done}/{plan.steps.length}
                 </span>
-                <PlanBar plan={plan} />
+                <Chevron open={drawer === "plan"} className="text-muted" />
               </button>
               {drawer === "plan" ? (
-                <div className="mt-1.5">
-                  <PlanSteps plan={plan} moving />
+                <div className="pb-1.5">
+                  <PlanSteps plan={plan} moving compact />
                 </div>
               ) : null}
             </div>
@@ -331,33 +340,32 @@ function Run({ run, grouped, mountedAt }: { run: MemberRun; grouped: boolean; mo
             <DataCard key={id} id={`${run.id}:${id}`} card={card} from={run.name} nested />
           ))}
 
-          <Results summary={summary} run={run} drawer={drawer} toggle={toggle} working={on} task={report && !bare ? task : ""}>
+          <Results
+            summary={summary}
+            run={run}
+            drawer={drawer}
+            toggle={toggle}
+            working={on}
+            task={report && !bare ? task : ""}
+            lead={
+              reporting && more ? (
+                <Chip expanded={showAll} onClick={() => setExpanded(!showAll)}>
+                  <Chevron open={showAll} className="mx-px" />
+                  {showAll ? "Show less" : "Full report"}
+                </Chip>
+              ) : null
+            }
+          >
           {!on && (canWrite || canReply || (grouped && run.id)) && !writing ? (
-            <span className="-mr-1.5 ml-auto flex items-center">
+            <span className="ml-auto flex min-w-0 items-center">
               {canWrite && state !== "done" ? (
-                <Quiet disabled={busy} onClick={() => void write(state === "failed" ? RETRY_TEXT : RESUME_TEXT)}>
-                  <Symbol name={state === "failed" ? "arrow.clockwise" : "play"} className="size-3" />
+                <Chip icon={state === "failed" ? "arrow.clockwise" : "play"} tone="strong" disabled={busy} onClick={() => void write(state === "failed" ? RETRY_TEXT : RESUME_TEXT)}>
                   {state === "failed" ? "Retry" : "Resume"}
-                </Quiet>
+                </Chip>
               ) : null}
-              {canWrite ? (
-                <Quiet onClick={() => setWriting(true)}>
-                  <Symbol name="bubble.left" className="size-3" />
-                  Follow up
-                </Quiet>
-              ) : null}
-              {canReply ? (
-                <Quiet onClick={() => feed.reply?.({ who: run.name, text: plainPreview(full, 240) })}>
-                  <Symbol name="arrow.turn.down.right" className="size-3 -scale-x-100" />
-                  {canWrite ? `Ask ${feed.captain}` : "Reply"}
-                </Quiet>
-              ) : null}
-              {grouped && run.id ? (
-                <Quiet onClick={() => feed.openMember(run.id)}>
-                  <Symbol name="sidebar.right" className="size-3" />
-                  Details
-                </Quiet>
-              ) : null}
+              {canWrite ? <Action icon="bubble.left" label="Follow up" onClick={() => setWriting(true)} /> : null}
+              {canReply ? <Action icon="arrow.turn.down.right" flip label={canWrite ? `Ask ${feed.captain}` : "Reply"} onClick={() => feed.reply?.({ who: run.name, text: plainPreview(full, 240) })} /> : null}
+              {grouped && run.id ? <Action icon="sidebar.right" label="Details" bare onClick={() => feed.openMember(run.id)} /> : null}
             </span>
           ) : null}
           </Results>
@@ -374,7 +382,7 @@ function Glance({ summary }: { summary: RunSummary }) {
   const check = summary.checks.find((row) => !row.ok) ?? summary.checks[summary.checks.length - 1];
   const findings = summary.cards.reduce((n, { card }) => n + (card.kind === "findings" ? card.findings.length : 0), 0);
   return (
-    <span className="flex shrink-0 items-center gap-2 text-[12px] text-muted @max-md:hidden">
+    <span className="flex shrink-0 items-center gap-2 text-[11.5px] text-muted @max-md:hidden">
       {findings ? <span>{findings} {findings === 1 ? "finding" : "findings"}</span> : null}
       {summary.changed.length ? <LineChangeCounts additions={summary.additions} deletions={summary.deletions} /> : null}
       {check ? <span className={check.ok ? "text-ok" : "text-err"}>{check.label}</span> : null}
@@ -382,37 +390,58 @@ function Glance({ summary }: { summary: RunSummary }) {
   );
 }
 
-function Chip({ icon, children, open, onClick, tone }: { icon?: string; children: ReactNode; open?: boolean; onClick?: () => void; tone?: "ok" | "err" }) {
-  const look = cn(
-    "inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[12px] tabular-nums",
-    tone === "ok" ? "bg-ok/12 text-ok" : tone === "err" ? "bg-err/12 text-err" : open ? "bg-ink/[0.13] text-ink" : "bg-ink/[0.06] text-ink/75",
-  );
-  const inner = (
-    <>
+const CHIP = cn("inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] px-1.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums disabled:cursor-default disabled:opacity-50", controlTransition, focusRing);
+
+const CHIP_TONE = {
+  plain: ["text-muted hover:bg-wash hover:text-ink", "bg-ink/[0.1] text-ink"],
+  strong: ["text-ink/85 hover:bg-wash hover:text-ink", "bg-ink/[0.1] text-ink"],
+  ok: ["text-ok hover:bg-ok/10", "bg-ok/15 text-ok"],
+  err: ["text-err hover:bg-err/10", "bg-err/15 text-err"],
+};
+
+/** A quiet control under a card. `open` marks the drawer it shows. */
+function Chip({ icon, children, open, expanded, onClick, tone = "plain", disabled, className }: { icon?: string; children: ReactNode; open?: boolean; expanded?: boolean; onClick: () => void; tone?: keyof typeof CHIP_TONE; disabled?: boolean; className?: string }) {
+  return (
+    <button type="button" aria-expanded={open ?? expanded} disabled={disabled} onClick={onClick} className={cn(CHIP, CHIP_TONE[tone][open ? 1 : 0], className)}>
       {icon ? <Symbol name={icon} className="size-3 shrink-0" /> : null}
       {children}
-    </>
-  );
-  return onClick ? (
-    <button type="button" aria-expanded={open} onClick={onClick} className={cn(look, "cursor-pointer hover:brightness-110", open && tone && "ring-1 ring-current/40", !tone && "hover:bg-ink/[0.11]", controlTransition, focusRing)}>
-      {inner}
     </button>
-  ) : (
-    <span className={look}>{inner}</span>
   );
 }
 
-function Results({ summary, run, drawer, toggle, working, task, children }: { summary: RunSummary | null; run: MemberRun; drawer: Drawer; toggle: (next: Drawer) => void; working: boolean; task: string; children?: ReactNode }) {
+/** True when the row under a card has no room for every action's words. */
+const Crowded = createContext(false);
+
+/** An action that shows only its icon when the row is crowded. */
+function Action({ icon, label, onClick, flip = false, bare = false }: { icon: string; label: string; onClick: () => void; flip?: boolean; bare?: boolean }) {
+  const crowded = useContext(Crowded);
+  const iconOnly = bare || crowded;
+  return (
+    <button type="button" aria-label={label} onClick={onClick} {...tip(iconOnly ? label : undefined, { side: "top" })} className={cn(CHIP, CHIP_TONE.plain[0])}>
+      <Symbol name={icon} className={cn("size-3 shrink-0", flip && "-scale-x-100")} />
+      {iconOnly ? null : <span className="max-w-32 truncate">{label}</span>}
+    </button>
+  );
+}
+
+function Results({ summary, run, drawer, toggle, working, task, lead, children }: { summary: RunSummary | null; run: MemberRun; drawer: Drawer; toggle: (next: Drawer) => void; working: boolean; task: string; lead?: ReactNode; children?: ReactNode }) {
   const { openFile } = useFeed();
   const check = summary?.checks.find((row) => drawer === `check:${row.kind}`);
   const steps = useMemo(() => (drawer === "steps" && summary ? memberWork(summary.messages).steps.filter((step, i) => !(i === 0 && step.kind === "steer")) : []), [drawer, summary]);
   const files = summary?.changed.length ?? 0;
+  const shots = useMemo(() => {
+    const images = summary?.shots.slice(-3) ?? [];
+    return { images, info: shotInfoFor(images, summary?.messages ?? []) };
+  }, [summary]);
   const any = summary && (files || summary.checks.length || summary.toolCount || summary.shots.length);
-  if (!any && !task && !children) return null;
+  if (!any && !task && !lead && !children) return null;
+  // Roughly how many controls share the row. A file count is about twice as wide.
+  const load = (lead ? 1 : 0) + (files ? 2 : 0) + (summary?.checks.length ?? 0) * 1.5 + (summary?.toolCount ? 1 : 0) + (task ? 1 : 0);
   return (
-    <div className="flex flex-col gap-2">
-      {summary?.shots.length ? <PromptImages images={summary.shots.slice(-3)} frame="page" /> : null}
-      <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-col gap-1.5">
+      {shots.images.length ? <PromptImages images={shots.images} info={shots.info} frame="page" /> : null}
+      <div className="-mx-1.5 -mb-0.5 flex flex-wrap items-center gap-x-0.5 empty:hidden">
+        {lead}
         {summary && files ? (
           <Chip icon="pencil" open={drawer === "files"} onClick={() => toggle("files")}>
             {files} {files === 1 ? "file" : "files"}
@@ -434,29 +463,29 @@ function Results({ summary, run, drawer, toggle, working, task, children }: { su
             Task
           </Chip>
         ) : null}
-        {children}
+        <Crowded value={load > 4}>{children}</Crowded>
       </div>
       {drawer === "task" && task ? (
-        <div className="channel-enter max-h-72 overflow-auto rounded-[10px] bg-ink/[0.04] px-3 py-2.5">
+        <div className={cn(DRAWER, "max-h-72 bg-ink/[0.04] px-2.5 py-2")}>
           <ChatMarkdown text={briefMarkdown(task)} className="member-text text-[12px] leading-[1.55] text-ink/75" />
         </div>
       ) : null}
       {drawer === "files" && summary && files ? (
-        <ul className="channel-enter m-0 flex max-h-96 list-none flex-col overflow-auto rounded-[10px] bg-ink/[0.04] p-1">
+        <ul className={cn(DRAWER, "m-0 flex max-h-96 list-none flex-col bg-ink/[0.04] p-1")}>
           {summary.changed.map((file) => (
             <ChangedFile key={file.path} file={file} onOpen={openFile} />
           ))}
         </ul>
       ) : null}
       {check ? (
-        <pre className="channel-enter m-0 max-h-72 overflow-auto rounded-[10px] bg-(--bubble-well) px-3 py-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]">
+        <pre className={cn(DRAWER, "m-0 max-h-72 bg-(--bubble-well) px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]")}>
           <span className="text-muted">$ {check.command}</span>
           {"\n\n"}
           {check.output || "(no output)"}
         </pre>
       ) : null}
       {drawer === "steps" && steps.length ? (
-        <div className="channel-enter max-h-96 overflow-auto rounded-[10px] bg-ink/[0.04] px-3 py-2.5">
+        <div className={cn(DRAWER, "max-h-96 bg-ink/[0.04] px-2.5 py-2")}>
           <StepList id={`${run.id}:card`} steps={steps} working={working} />
         </div>
       ) : null}
@@ -467,7 +496,7 @@ function Results({ summary, run, drawer, toggle, working, task, children }: { su
 function NoteLine({ note, pending = false }: { note: MemberNote; pending?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
-    <button type="button" onClick={() => setOpen(!open)} className={cn("mb-0.5 flex w-full cursor-pointer items-start gap-2 rounded-[6px] border-l-2 pl-2.5 text-left text-[12px] leading-[18px]", note.from ? "border-ink/15" : "border-accent/60", focusRing)}>
+    <button type="button" onClick={() => setOpen(!open)} className={cn("mb-0.5 flex w-full cursor-pointer items-start gap-2 rounded-[4px] border-l-2 pl-2 text-left text-[12px] leading-[17px]", note.from ? "border-ink/15" : "border-accent/60", focusRing)}>
       <span className={cn("min-w-0 text-muted [overflow-wrap:anywhere]", open ? "whitespace-pre-wrap" : "line-clamp-2")}>
         <span className="mr-1.5 font-medium text-ink/80">{note.from || "You"}</span>
         {open ? note.text : plainPreview(note.text, 240)}
@@ -480,13 +509,15 @@ function NoteLine({ note, pending = false }: { note: MemberNote; pending?: boole
 function Approval({ wait }: { wait: Wait }) {
   const { busy, error, run } = useFeedAction();
   return (
-    <div className="mt-2.5 rounded-[12px] bg-warn/[0.08] p-2.5">
-      <pre className="m-0 mb-2.5 max-h-40 overflow-auto rounded-[8px] bg-(--bubble-well) px-2.5 py-2 font-mono text-[12px] leading-relaxed break-all whitespace-pre-wrap text-ink/85">{wait.what}</pre>
-      <div className="flex gap-1.5">
-        <Pill solid disabled={busy} onClick={() => void run(() => wait.answer(true))}>Approve</Pill>
-        <Pill disabled={busy} onClick={() => void run(() => wait.answer(false))}>Skip</Pill>
+    <div className="my-1.5 rounded-[8px] bg-warn/[0.08] p-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <pre className="m-0 max-h-40 min-w-0 flex-1 basis-56 overflow-auto rounded-[6px] bg-(--bubble-well) px-2 py-1 font-mono text-[11.5px] leading-relaxed break-all whitespace-pre-wrap text-ink/85">{wait.what}</pre>
+        <div className="ml-auto flex shrink-0 gap-1">
+          <Pill solid disabled={busy} onClick={() => void run(() => wait.answer(true))}>Approve</Pill>
+          <Pill disabled={busy} onClick={() => void run(() => wait.answer(false))}>Skip</Pill>
+        </div>
       </div>
-      <FeedError text={error} className="mt-2" />
+      <FeedError text={error} className="mt-1.5 px-1" />
     </div>
   );
 }
@@ -514,7 +545,7 @@ function StopControl({ name, onStop }: { name: string; onStop: () => Promise<boo
         latch();
         void onStop();
       }}
-      className={cn("mx-1 h-6 cursor-pointer rounded-[7px] bg-err px-2 text-[12px] font-medium text-white", focusRing)}
+      className={cn("mx-1 h-[22px] cursor-pointer rounded-[6px] bg-err px-2 text-[11.5px] font-medium text-white", focusRing)}
     >
       Stop
     </button>
@@ -526,7 +557,7 @@ function Composer({ name, working, busy, onSend, onClose }: { name: string; work
   const ready = Boolean(value.trim()) && !busy;
   const send = () => ready && void onSend(value.trim());
   return (
-    <div className="channel-enter mt-2.5 flex items-end gap-1.5 rounded-[12px] bg-ink/[0.06] py-1 pr-1 pl-3 focus-within:ring-2 focus-within:ring-accent/30">
+    <div className="channel-enter mt-1.5 flex items-end gap-1.5 rounded-[8px] bg-ink/[0.06] py-1 pr-1 pl-2.5 focus-within:ring-2 focus-within:ring-accent/30">
       <textarea
         autoFocus
         rows={Math.min(5, value.split("\n").length)}
@@ -544,10 +575,10 @@ function Composer({ name, working, busy, onSend, onClose }: { name: string; work
             onClose();
           }
         }}
-        className="block min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-ink outline-none placeholder:text-muted"
+        className="block min-w-0 flex-1 resize-none bg-transparent py-0.5 text-[12.5px] leading-5 text-ink outline-none placeholder:text-muted"
       />
-      <button type="button" aria-label={`Send to ${name}`} disabled={!ready} onClick={send} className={cn("flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default", ready ? "bg-ink text-canvas hover:opacity-85" : "text-muted/60", focusRing)}>
-        <Symbol name="arrow.up" className="size-3.5" />
+      <button type="button" aria-label={`Send to ${name}`} disabled={!ready} onClick={send} className={cn("flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default", ready ? "bg-ink text-canvas hover:opacity-85" : "text-muted/60", focusRing)}>
+        <Symbol name="arrow.up" className="size-3" />
       </button>
     </div>
   );

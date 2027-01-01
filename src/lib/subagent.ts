@@ -58,7 +58,7 @@ export function childCanUseTool(type: SubagentType, name: string): boolean {
   if (name === "spawn_subagent" || name === "todo_write") return false;
   if (name === "enter_plan_mode" || name === "exit_plan_mode") return false;
   if (type === "explore" || type === "plan") {
-    return name !== "write_file" && name !== "edit_file" && name !== "run_command";
+    return name !== "write_file" && name !== "edit_file" && name !== "run_command" && name !== "run_interactive" && name !== "request_credential";
   }
   return true;
 }

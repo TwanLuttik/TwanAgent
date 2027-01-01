@@ -11,8 +11,9 @@ use tauri::AppHandle;
 use twanagent_service::captain_runtime as runtime;
 
 use super::context::agent_instructions;
+use super::credentials;
 use super::drive::{self, await_round_reporting, stream_round};
-use super::tools::{self, capability_roots, turn_tools};
+use super::tools::{capability_roots, turn_tools};
 use super::{
     emit, normalize_permission, prepare_transcript, record_round_usage, save, LiveTurn,
     LocalTurnStart, ShellWait,
@@ -137,12 +138,18 @@ pub(super) fn run(
     };
     let permission = turn.permission.clone();
     let brief = captain_turn.as_ref().map(|turn| turn.brief().to_string());
-    let files = DesktopWorkspace {
-        root: workspace.to_path_buf(),
+    let asker = credentials::Asker {
         app: app.clone(),
-        conversation_id: id.to_string(),
+        data_dir: data_dir.to_path_buf(),
+        root: workspace.to_path_buf(),
+        chat: id.to_string(),
+        home: id.to_string(),
+        captain: captain_turn.is_some(),
+        who: String::new(),
+        permission: permission.clone(),
         live: live.clone(),
     };
+    let files = DesktopWorkspace { root: workspace.to_path_buf(), asker: asker.clone() };
     let app_ask = app.clone();
     let id_ask = id.to_string();
     let live_ask = live.clone();
@@ -167,6 +174,9 @@ pub(super) fn run(
               name: &str,
               arguments: &str|
               -> Option<twanagent_service::ExtraOutput> {
+            if credentials::handles(name) {
+                return Some(twanagent_service::ExtraOutput { text: credentials::call(&asker, name, arguments), images: Vec::new() });
+            }
             if !desktop_tool(name) {
                 return None;
             }
@@ -227,16 +237,20 @@ pub(super) fn run(
                 &id_model,
                 brief.as_deref(),
             );
+            add_instructions(&mut prompt_messages, &credentials::prompt_block(&data_model, &workspace_model, &id_model, &permission_model));
         }
         let tools = if summary {
             Vec::new()
         } else if brief.is_some() {
             let mut tools = turn_tools(&workspace_model, &id_model);
             tools.extend(runtime::tool_defs());
+            tools.extend(credentials::tool_defs(&permission_model));
             tools.push(super::super::tool_schema::captain_scope_marker(&id_model));
             tools
         } else {
-            turn_tools(&workspace_model, &id_model)
+            let mut tools = turn_tools(&workspace_model, &id_model);
+            tools.extend(credentials::tool_defs(&permission_model));
+            tools
         };
         let stream_id = if summary {
             format!("compact:{id_model}")
@@ -462,16 +476,27 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
     if let Ok(mut map) = super::member_turns().lock() {
         map.insert(child.id.clone(), live.clone());
     }
-    let files = DesktopWorkspace {
-        root: workspace.clone(),
+    let asker = credentials::Asker {
         app: app.clone(),
-        conversation_id: child.id.clone(),
+        data_dir: data_dir.clone(),
+        root: workspace.clone(),
+        chat: child.id.clone(),
+        home: parent_id.clone(),
+        captain: true,
+        who: child.title.clone(),
+        permission: permission.clone(),
         live: live.clone(),
     };
+    let files = DesktopWorkspace { root: workspace.clone(), asker: asker.clone() };
+    let builds = twanagent_service::captain::teammate_role(&child) == "builder";
+    let home_round = parent_id.clone();
     let (app_extra, data_extra, workspace_extra, key_extra) = (app.clone(), data_dir.clone(), workspace.clone(), workspace_key.clone());
     let (id_extra, parent_extra, model_extra, effort_extra, permission_extra) =
         (child.id.clone(), parent_id.clone(), model.clone(), effort.clone(), permission.clone());
     let extra = Arc::new(move |call_id: &str, name: &str, arguments: &str| {
+        if credentials::handles(name) {
+            return Some(twanagent_service::ExtraOutput { text: credentials::call(&asker, name, arguments), images: Vec::new() });
+        }
         if !desktop_tool(name) {
             return None;
         }
@@ -529,6 +554,10 @@ fn run_member(member: Member, child: twanagent_service::Conversation, cancel: Ar
             install_instructions(&mut prompt_messages, &workspace, "", &permission, &model, false, &round_child, Some(brief));
             tools = turn_tools(&workspace, &round_child);
             tools.extend(runtime::member_tool_defs());
+            if builds {
+                add_instructions(&mut prompt_messages, &credentials::prompt_block(&data_dir, &workspace, &home_round, &permission));
+                tools.extend(credentials::tool_defs(&permission));
+            }
             tools.push(super::super::tool_schema::captain_scope_marker(&round_child));
         }
         let wait = stream_round(
@@ -590,9 +619,7 @@ pub(super) fn available(data_dir: &Path, workspace: &Path, key: &str) -> (Vec<St
 
 struct DesktopWorkspace {
     root: PathBuf,
-    app: AppHandle,
-    conversation_id: String,
-    live: Arc<LiveTurn>,
+    asker: credentials::Asker,
 }
 
 impl twanagent_service::tools::Workspace for DesktopWorkspace {
@@ -620,21 +647,19 @@ impl twanagent_service::tools::Workspace for DesktopWorkspace {
     fn glob(&self, pattern: &str, path: &str) -> twanagent_service::Result<String> {
         local_files(&self.root).glob(pattern, path)
     }
+    fn redact(&self, text: String) -> String {
+        crate::credentials::redact_seen(text)
+    }
     fn run(&self, command: &str) -> twanagent_service::Result<String> {
         self.run_described(command, "")
     }
     fn run_described(&self, command: &str, description: &str) -> twanagent_service::Result<String> {
+        self.run_call(command, description, &Value::Null)
+    }
+    fn run_call(&self, command: &str, description: &str, args: &Value) -> twanagent_service::Result<String> {
         // Approval already happened. Running here keeps the command card and Stop.
-        tools::run_shell(
-            &self.app,
-            &self.conversation_id,
-            &self.root,
-            command,
-            description,
-            "approve-all",
-            &self.live,
-        )
-        .map_err(|err| twanagent_service::Error::Other(err.to_string()))
+        credentials::run(&self.asker, command, description, args)
+            .map_err(|err| twanagent_service::Error::Other(err.to_string()))
     }
 }
 
@@ -758,6 +783,16 @@ fn install_instructions(
         }
     }
     messages.insert(0, json!({ "role": "system", "content": instructions }));
+}
+
+fn add_instructions(messages: &mut [Value], text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(first) = messages.first_mut().filter(|m| m["role"] == "system") {
+        let now = first["content"].as_str().unwrap_or("");
+        first["content"] = Value::String(format!("{now}\n\n{text}"));
+    }
 }
 
 fn service_round(round: drive::Round) -> twanagent_service::Round {

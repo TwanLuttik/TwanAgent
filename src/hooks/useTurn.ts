@@ -13,7 +13,8 @@ let placingNewChat = false;
 import { expectSidebarChat, finishedSidebarTime, isSameProject, nextTopSort } from "../lib/all-projects";
 import { resumeLocalTurn } from "../lib/agent";
 import { isGlobalCaptainHome, loadCaptainProfiles } from "../lib/captain-profile";
-import { captainRecord, refreshCaptains } from "../lib/captain-store";
+import { captainRecord, refreshCaptains, setCaptainModel } from "../lib/captain-store";
+import type { CaptainModelChoice } from "../lib/captain-model";
 import { finishedCaptainTranscript, isHostedCaptain } from "../lib/hosted-captain";
 import { setCaptainSettingsOpen } from "../lib/create-captain";
 import { dismissFinishedCommandRuns, isCommandStreamEvent, stopForegroundCommandRuns } from "../lib/command-run";
@@ -722,7 +723,15 @@ function pickModel(id: string, chatId = activeIdRef.current) {
       },
       previous !== nextId ? previous : "",
     );
+    keepCaptainModel(chatId, { model: nextId, effort: resolved.effort, context_window: resolved.contextWindow || null });
   }
+}
+
+/** A captain's background work follows what its composer shows. */
+function keepCaptainModel(chatId: string, choice: CaptainModelChoice) {
+  const captain = captainRecord(chatId);
+  if (!captain || !choice.model || isGlobalCaptainHome(captain.home)) return;
+  void setCaptainModel(chatId, captain.home, choice).catch(() => undefined);
 }
 
 function pickEffort(id: string, chatId = activeIdRef.current) {
@@ -735,6 +744,8 @@ function pickEffort(id: string, chatId = activeIdRef.current) {
   }
   if (!chatId || !workspace) return;
   rememberChatSettings(chatId, { effort: next });
+  const row = conversationsRef.current.find((item) => item.id === chatId);
+  if (row?.model && !captainRecord(chatId)?.settings.model) keepCaptainModel(chatId, { model: row.model, effort: next, context_window: row.context_window || null });
 }
 
 function pickContextWindow(tokens: number, chatId = activeIdRef.current) {

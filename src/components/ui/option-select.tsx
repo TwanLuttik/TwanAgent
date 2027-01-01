@@ -72,12 +72,13 @@ export function OptionSelect({
     function onLayout() {
       place();
     }
-    document.addEventListener("mousedown", onDoc);
+    // Capture, because a dialog panel stops mousedown from bubbling.
+    document.addEventListener("mousedown", onDoc, true);
     document.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onLayout);
     window.addEventListener("scroll", onLayout, true);
     return () => {
-      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("mousedown", onDoc, true);
       document.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onLayout);
       window.removeEventListener("scroll", onLayout, true);

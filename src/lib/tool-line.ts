@@ -13,6 +13,7 @@ const COUNT_CLAUSE: Record<string, readonly [one: string, many: string]> = {
   Search: ["searched code 1 time", "searched code % times"],
   Find: ["found 1 pattern", "found % patterns"],
   $: ["ran 1 command", "ran % commands"],
+  Screenshot: ["took 1 screenshot", "took % screenshots"],
 };
 
 function namedClause(type: string, count: number): string | null {
@@ -91,6 +92,7 @@ const COUNT_ORDER = [
   "$",
   "List",
   "Web",
+  "Screenshot",
   "Diff",
   "Git status",
   "Commit",
@@ -129,6 +131,13 @@ function formatCountDetails(parts: string[]): string {
   return `${parts[0]}, ${parts[1]} +${parts.length - 2}`;
 }
 
+/** `Web search: …` is a search. Any other `Web …` label is a page screenshot. */
+function countType(label: string): string {
+  const kind = toolTrailKind(label);
+  if (kind === "Web" && !label.trim().startsWith("Web search")) return "Screenshot";
+  return kind === "Editing" ? "Edit" : kind;
+}
+
 /** One row per tool kind, for the hover breakdown. Subagents stay on their own cards. */
 export function finishedToolCounts(labels: readonly string[]): FinishedToolCount[] {
   const counts = new Map<string, number>();
@@ -136,9 +145,8 @@ export function finishedToolCounts(labels: readonly string[]): FinishedToolCount
   const seen: string[] = [];
   for (const label of labels) {
     if (isSubagentLabel(label)) continue;
-    const kind = toolTrailKind(label);
-    if (!kind || kind === "Subagent") continue;
-    const type = kind === "Editing" ? "Edit" : kind;
+    const type = countType(label);
+    if (!type || type === "Subagent") continue;
     if (!counts.has(type)) seen.push(type);
     counts.set(type, (counts.get(type) ?? 0) + 1);
     const detail = cleanCountDetail(type, toolTrailParts(label).detail);
@@ -157,7 +165,7 @@ export function finishedToolCounts(labels: readonly string[]): FinishedToolCount
       type,
       title: COUNT_TITLE[type] ?? type,
       count: counts.get(type) ?? 0,
-      icon: toolTrailTypeIcon(type),
+      icon: type === "Screenshot" ? "camera" : toolTrailTypeIcon(type),
       detail: formatCountDetails(details.get(type) ?? []),
     }));
 }
@@ -170,7 +178,7 @@ export function finishedCountLine(row: Pick<FinishedToolCount, "type" | "title" 
 }
 
 /** File changes first, then the work that led there. Find is the same chip as search. */
-const CHIP_ORDER = ["Write", "Edit", "Read", "$", "Search", "Web"];
+const CHIP_ORDER = ["Write", "Edit", "Read", "$", "Search", "Web", "Screenshot"];
 
 export type SummaryChip = {
   key: string;
@@ -197,6 +205,8 @@ export function finishedChipLabel(row: Pick<FinishedToolCount, "type" | "title" 
       return n === 1 ? "1 command" : `${n} commands`;
     case "Web":
       return n === 1 ? "Web search" : `${n} web searches`;
+    case "Screenshot":
+      return n === 1 ? "1 screenshot" : `${n} screenshots`;
     default:
       return n === 1 ? row.title : `${row.title} ${n}`;
   }
@@ -238,8 +248,7 @@ export function summaryChips(counts: readonly FinishedToolCount[]): SummaryChip[
 
 /** Summary chips light the rows they count. Search also covers Find, since they share a chip. */
 export function toolMatchesChip(label: string, chips: readonly string[]): boolean {
-  const kind = toolTrailKind(label);
-  const type = kind === "Editing" ? "Edit" : kind;
+  const type = countType(label);
   if (!type || type === "Subagent") return false;
   return chips.some((chip) => (chip === "Search" ? type === "Search" || type === "Find" : type === chip));
 }

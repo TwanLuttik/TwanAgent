@@ -1,49 +1,55 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CAPTAIN_AVATAR_FRAMES, CAPTAIN_AVATAR_SIZE, captainAvatar, captainAvatarColor, captainAvatarFrames, captainAvatarInk } from "../captain-avatar.ts";
+import { CAPTAIN_AVATAR_FRAMES, CAPTAIN_AVATAR_SIZE, captainAvatarColor, captainAvatarFrame, captainAvatarInk, newCaptainSeed } from "../captain-avatar.ts";
+
+const size = CAPTAIN_AVATAR_SIZE;
 
 describe("captain avatar", () => {
-  it("is a prebuilt loop of dithered circles", () => {
-    assert.equal(captainAvatar.length, CAPTAIN_AVATAR_FRAMES);
-    const size = CAPTAIN_AVATAR_SIZE;
-    const first = captainAvatar[0];
-    assert.equal(first.length, size * size);
-    assert.equal(first[0], 0);
-    assert.equal(first[size * size - 1], 0);
-    const mid = Math.floor(size / 2);
-    assert.notEqual(first[mid * size + mid], 0);
-    let same = true;
-    const later = captainAvatar[4];
-    for (let i = 0; i < first.length; i++) {
-      if (first[i] !== later[i]) same = false;
+  it("draws the same sphere for every seed, always glistening", () => {
+    const outline = (frame: Uint8Array) => Array.from(frame, (level) => (level ? 1 : 0));
+    const shape = outline(captainAvatarFrame(0));
+    for (let seed = 0; seed < 20; seed++) {
+      const frame = captainAvatarFrame(seed);
+      assert.equal(frame.length, size * size);
+      assert.equal(frame[0], 0);
+      assert.equal(frame[size * size - 1], 0);
+      const mid = size / 2;
+      assert.notEqual(frame[mid * size + mid], 0);
+      assert.ok(frame.every((level) => level <= 5));
+      assert.deepEqual(outline(frame), shape);
+      for (let at = 0; at < CAPTAIN_AVATAR_FRAMES; at += 15) {
+        assert.ok(captainAvatarFrame(seed, at).filter((level) => level === 5).length > 8, `seed ${seed} glistens at ${at}`);
+      }
     }
-    assert.equal(same, false);
   });
 
-  it("gives each type its own picture, and a new seed a new variation", () => {
-    const wave = captainAvatarFrames("wave", 1);
-    const rings = captainAvatarFrames("rings", 1);
-    const again = captainAvatarFrames("wave", 4);
-    assert.equal(differs(wave[0], rings[0]), true);
-    assert.equal(differs(wave[0], again[0]), true);
-    assert.equal(captainAvatarFrames("crest", 2), captainAvatarFrames("crest", 2));
+  it("moves and loops without a jump", () => {
+    const first = captainAvatarFrame(3, 0);
+    assert.ok(changed(first, captainAvatarFrame(3, 20)) > 0);
+    assert.equal(captainAvatarFrame(3, CAPTAIN_AVATAR_FRAMES), first);
+    const seam = changed(captainAvatarFrame(3, CAPTAIN_AVATAR_FRAMES - 1), first);
+    assert.ok(seam < changed(first, captainAvatarFrame(3, 20)), `seam changed ${seam} pixels`);
   });
 
-  it("keeps a solid color flat and fades a gradient across the circle", () => {
+  it("gives a new seed a new glisten", () => {
+    assert.ok(changed(captainAvatarFrame(1), captainAvatarFrame(4)) > 0);
+    assert.equal(captainAvatarFrame(2), captainAvatarFrame(2));
+    assert.equal(captainAvatarFrame(Number.NaN), captainAvatarFrame(0));
+    assert.ok(Number.isInteger(newCaptainSeed()));
+  });
+
+  it("keeps a solid color flat and fades a gradient across the mark", () => {
     const blue = captainAvatarColor("blue");
     const dusk = captainAvatarColor("dusk");
-    const left = captainAvatarInk(blue, 1, 8, 1);
-    const right = captainAvatarInk(blue, 16, 8, 1);
-    assert.deepEqual(left, right);
-    const duskLeft = captainAvatarInk(dusk, 1, 2, 1);
-    const duskRight = captainAvatarInk(dusk, 16, 16, 1);
-    assert.notDeepEqual(duskLeft, duskRight);
+    assert.deepEqual(captainAvatarInk(blue, 1, 8, 1), captainAvatarInk(blue, 16, 8, 1));
+    assert.notDeepEqual(captainAvatarInk(dusk, 1, 2, 1), captainAvatarInk(dusk, 16, 16, 1));
+    assert.equal(captainAvatarInk(blue, 1, 1, 0), null);
     assert.equal(captainAvatarColor("nope").id, "blue");
   });
 });
 
-function differs(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.length !== right.length) return true;
-  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return true;
-  return false;
+function changed(left: Uint8Array, right: Uint8Array): number {
+  let count = 0;
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) count++;
+  return count;
 }

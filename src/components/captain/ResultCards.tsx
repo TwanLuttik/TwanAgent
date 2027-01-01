@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { chartValue, findingsRequest, splitPathLine, type ChartPoint, type Finding, type Plan, type ResultCard, type Severity, type Stat } from "../../lib/captain-cards";
+import { chartValue, findingsRequest, splitPathLine, type ChartPoint, type Finding, type Plan, type PlanStep, type ResultCard, type Severity, type Stat } from "../../lib/captain-cards";
 import { projectPath } from "../../lib/captain-member";
 import { cn } from "../../lib/cn";
 import { fileBaseName } from "../../lib/file-icon";
@@ -10,7 +10,53 @@ import { Symbol } from "../Symbol";
 import { controlTransition, focusRing } from "../ui/styles";
 import { Chevron, FileChip, Panel, PanelHead, Pill, Quiet, Tick, useFeed, useSent } from "./FeedBits";
 
-export function PlanSteps({ plan, moving, onMember }: { plan: Plan; moving: boolean; onMember?: (name: string) => (() => void) | undefined }) {
+const STEP_COLOR: Record<PlanStep["status"], string> = { done: "bg-ok", active: "bg-accent", skipped: "bg-ink/25", todo: "bg-ink/10" };
+const STEP_SAID: Record<PlanStep["status"], string> = { done: "done:", active: "In progress:", skipped: "skipped:", todo: "To do:" };
+
+type MemberLink = (name: string) => (() => void) | undefined;
+
+/** Small steps joined by a line, for cards in the feed. */
+function CompactSteps({ plan, moving, onMember }: { plan: Plan; moving: boolean; onMember?: MemberLink }) {
+  return (
+    <ol className="m-0 flex list-none flex-col p-0">
+      {plan.steps.map((step, i) => {
+        const open = step.member ? onMember?.(step.member) : undefined;
+        return (
+          <li key={i} className="relative flex items-start gap-2 py-[3px] text-[12px] leading-[18px]">
+            {i < plan.steps.length - 1 ? <span aria-hidden className="absolute top-5 -bottom-1 left-[6.5px] w-px bg-ink/[0.12]" /> : null}
+            <span className="flex h-[18px] w-3.5 shrink-0 items-center justify-center">
+              {step.status === "done" ? (
+                <Symbol name="checkmark.circle.fill" className="size-3 text-ok/70" />
+              ) : step.status === "active" ? (
+                moving ? <GridLoader size={10} label="In progress" /> : <span className="size-2 rounded-full bg-accent ring-2 ring-accent/20" />
+              ) : step.status === "skipped" ? (
+                <span className="h-[1.5px] w-2 rounded-full bg-ink/25" />
+              ) : (
+                <span className="size-2.5 rounded-full shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--color-ink)_25%,transparent)]" />
+              )}
+            </span>
+            <span className="sr-only">{STEP_SAID[step.status]}</span>
+            <span className={cn("min-w-0 flex-1 [overflow-wrap:anywhere]", step.status === "active" ? "font-medium text-ink" : step.status === "todo" ? "text-ink/70" : "text-muted", step.status === "skipped" && "line-through")}>
+              {step.text}
+            </span>
+            {step.member ? (
+              open ? (
+                <button type="button" title={`Open ${step.member}`} onClick={open} className={cn("ml-2 max-w-[40%] shrink-0 cursor-pointer truncate rounded-[5px] bg-ink/[0.06] px-1.5 text-[11px] leading-[18px] text-ink/70 hover:bg-ink/[0.12] hover:text-ink", controlTransition, focusRing)}>
+                  {step.member}
+                </button>
+              ) : (
+                <span className="ml-2 max-w-[40%] shrink-0 truncate text-[11px] text-muted">{step.member}</span>
+              )
+            ) : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export function PlanSteps({ plan, moving, onMember, compact = false }: { plan: Plan; moving: boolean; onMember?: MemberLink; compact?: boolean }) {
+  if (compact) return <CompactSteps plan={plan} moving={moving} onMember={onMember} />;
   return (
     <ol className="m-0 flex list-none flex-col gap-0.5 p-0">
       {plan.steps.map((step, i) => {
@@ -48,13 +94,16 @@ export function PlanSteps({ plan, moving, onMember }: { plan: Plan; moving: bool
   );
 }
 
-export function PlanBar({ plan }: { plan: Plan }) {
+/** `mini` is a short bar that sits beside a title. */
+export function PlanBar({ plan, mini = false }: { plan: Plan; mini?: boolean }) {
+  // Too many gaps would leave no bar.
+  const joined = mini && plan.steps.length > 8;
   return (
-    <div className="flex h-1 gap-0.5" role="progressbar" aria-label={plan.title} aria-valuemin={0} aria-valuemax={plan.steps.length} aria-valuenow={plan.done}>
+    <span className={cn("flex", mini ? "h-[3px] w-12 shrink-0" : "h-1", joined ? "overflow-hidden rounded-full" : "gap-0.5")} role="progressbar" aria-label={plan.title} aria-valuemin={0} aria-valuemax={plan.steps.length} aria-valuenow={plan.done}>
       {plan.steps.map((step, i) => (
-        <span key={i} className={cn("flex-1 rounded-full transition-colors duration-300", step.status === "done" ? "bg-ok" : step.status === "active" ? "bg-accent" : step.status === "skipped" ? "bg-ink/25" : "bg-ink/10")} />
+        <span key={i} className={cn("flex-1 transition-colors duration-300", !joined && "rounded-full", STEP_COLOR[step.status])} />
       ))}
-    </div>
+    </span>
   );
 }
 
@@ -64,21 +113,20 @@ export function PlanCard({ plan }: { plan: Plan }) {
   const open = toggled ?? !plan.finished;
   const moving = feed.busy || feed.live.length > 0;
   return (
-    <Panel>
-      <button type="button" aria-expanded={open} onClick={() => setToggled(!open)} className={cn("block w-full cursor-pointer rounded-[16px] text-left", focusRing)}>
-        <PanelHead icon={<Symbol name={plan.finished ? "checkmark.circle.fill" : "checklist"} className={cn("size-3.5 shrink-0", plan.finished ? "text-ok" : "text-muted")} />} title={plan.title}>
-          <span className="text-[12px] text-muted tabular-nums">
-            {plan.done} of {plan.steps.length}
-          </span>
-          <Chevron open={open} className="text-muted" />
-        </PanelHead>
+    <Panel compact className={cn("w-fit max-w-[min(100%,26rem)]", open && "min-w-[min(100%,20rem)]")}>
+      <button type="button" aria-expanded={open} onClick={() => setToggled(!open)} className={cn("group/plan flex h-8 w-full cursor-pointer items-center gap-2 rounded-[12px] px-2.5 text-left", focusRing)}>
+        <Symbol name={plan.finished ? "checkmark.circle.fill" : "checklist"} className={cn("size-3.5 shrink-0", plan.finished ? "text-ok" : "text-muted")} />
+        <span className="min-w-0 flex-1 truncate pr-2 font-medium text-ink">{plan.title}</span>
+        {plan.finished ? null : <PlanBar plan={plan} mini />}
+        <span className="shrink-0 text-[11.5px] text-muted tabular-nums">
+          {plan.done}/{plan.steps.length}
+        </span>
+        <Chevron open={open} className="text-muted group-hover/plan:text-ink" />
       </button>
       {open ? (
-        <div className="px-3.5 pb-2.5">
-          <div className="mb-2">
-            <PlanBar plan={plan} />
-          </div>
+        <div className="px-2.5 pb-2">
           <PlanSteps
+            compact
             plan={plan}
             moving={moving}
             onMember={(name) => {

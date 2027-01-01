@@ -293,6 +293,8 @@ const TOOL_NAMES: Record<string, string> = {
   read_chat: "Other chats read",
   create_chat: "Chats started",
   send_prompt: "Prompts sent to other chats",
+  request_credential: "Credential requests",
+  run_interactive: "Interactive commands",
 };
 
 function splitPath(path: string): { name: string; dir: string } {

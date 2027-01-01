@@ -7,6 +7,7 @@ import {
   parseAssignArgs,
   pendingAsk,
   quietTurn,
+  RETRY_HEAD,
   type ChannelItem,
 } from "./captain.ts";
 import {
@@ -129,7 +130,8 @@ const STEP_WORDS: [string[], string, string][] = [
   [["read_file", "list_dir"], "looked at 1 file", "looked at # files"],
   [["grep", "glob"], "ran 1 search", "ran # searches"],
   [["web_search"], "searched the web", "searched the web # times"],
-  [["run_command"], "ran 1 command", "ran # commands"],
+  [["run_command", "run_interactive"], "ran 1 command", "ran # commands"],
+  [["request_credential"], "asked for a credential", "asked for # credentials"],
   [["git_status", "git_diff", "git_log"], "checked git", "checked git"],
   [["list_chats", "read_chat"], "checked other chats", "checked other chats"],
   [["browser_screenshot"], "opened a page", "opened # pages"],
@@ -548,6 +550,7 @@ export function buildFeed(messages: readonly ChatMessage[]): Feed {
 
 /** What a routine was asked to do. */
 function routinePrompt(message: ChatMessage): string {
+  if (author(message) !== "routine" && text(message.content).startsWith(RETRY_HEAD)) return "";
   return autoBody(text(message.content)).replace(/^(Routine|Follow-up) "[^"]*": /, "").split("\n\nWhat triggered it")[0].trim();
 }
 

@@ -104,6 +104,12 @@ export function runtimeStatus(call: ChatToolCall): string {
       label = `Opening ${host || "a page"}`;
       break;
     }
+    case "request_credential":
+      label = "Waiting for a credential";
+      break;
+    case "run_interactive":
+      label = "Waiting for you in the terminal";
+      break;
     case "load_skill":
       label = `Loading ${text(args.name) || "a skill"}`;
       break;
@@ -179,7 +185,7 @@ export function outputTail(output: string): string {
   return cut ? `…\n${out}` : out;
 }
 
-const SHOWS_OUTPUT = new Set(["run_command", "git_status", "git_diff", "git_log", "git_commit"]);
+const SHOWS_OUTPUT = new Set(["run_command", "run_interactive", "git_status", "git_diff", "git_log", "git_commit"]);
 const GROUPED = new Set(["read_file", "list_dir", "grep", "glob"]);
 
 function withOutput(trail: Trail, calls: Map<string, ChatToolCall>, results: Map<string, string>): Trail {
@@ -197,8 +203,9 @@ function withOutput(trail: Trail, calls: Map<string, ChatToolCall>, results: Map
     }
     if (GROUPED.has(call.name)) return;
     if (!failed && !SHOWS_OUTPUT.has(call.name) && !call.name.startsWith("mcp__")) return;
-    const head = call.name === "run_command" ? text(parseToolArgs(call.arguments).command) : commands[i];
-    const body = outputTail(result) || (call.name === "run_command" ? "(no output)" : "");
+    const shell = call.name === "run_command" || call.name === "run_interactive";
+    const head = shell ? text(parseToolArgs(call.arguments).command) : commands[i];
+    const body = outputTail(result) || (shell ? "(no output)" : "");
     commands[i] = [head, body].filter(Boolean).join("\n\n");
   });
   return { ...trail, commands, details };
@@ -215,6 +222,13 @@ function joinTrails(a: Trail | null, b: Trail): Trail {
     commands: [...a.commands, ...b.commands],
     callIds: [...a.callIds, ...b.callIds],
     ...(shots.length ? { shots } : {}),
+    ...(a.shotInfo || b.shotInfo
+      ? {
+          shotInfo: [a, b].flatMap((trail) =>
+            (trail.shots ?? []).map((_, i) => trail.shotInfo?.[i] ?? { url: "", warning: "", notes: [] }),
+          ),
+        }
+      : {}),
   };
 }
 

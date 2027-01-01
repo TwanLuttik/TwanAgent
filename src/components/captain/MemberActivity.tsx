@@ -101,7 +101,7 @@ const Step = memo(function Step({
       ) : null}
       {trail?.shots?.length ? (
         <div className="mt-2">
-          <PromptImages images={trail.shots} frame="page" />
+          <PromptImages images={trail.shots} info={trail.shotInfo} frame="page" />
         </div>
       ) : null}
     </div>

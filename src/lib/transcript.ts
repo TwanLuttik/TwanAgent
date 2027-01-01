@@ -2,6 +2,7 @@ import { isCompactionEvent } from "./compact.ts";
 import { fileBaseName } from "./file-icon.ts";
 import { TURN_FAILURE_PREFIX, type ChatImage, type ChatMessage } from "./chat-types.ts";
 import { normalizeGitPath } from "./git-changes.ts";
+import { parseShotResult, type ShotInfo } from "./page-shot.ts";
 import {
   liveToolChange,
   liveToolDetail,
@@ -36,6 +37,8 @@ export type TranscriptItem =
       opens?: string[];
       /** Screenshots from `browser_screenshot`, shown under this tool batch. */
       shots?: ChatImage[];
+      /** Address and problems of each shot, aligned with `shots`. */
+      shotInfo?: ShotInfo[];
       /** Set when this tool batch is the end of the turn, so the finish line can follow it. */
       durationMs?: number;
       finishedAt?: string;
@@ -433,8 +436,11 @@ function fillBrowserShot(items: TranscriptItem[], toolMessage: ChatMessage): voi
     const item = items[i];
     if (!item || item.kind === "user") return;
     if (item.kind !== "tools") continue;
-    if (id && !item.callIds.includes(id)) continue;
+    const index = id ? item.callIds.indexOf(id) : -1;
+    if (id && index < 0) continue;
+    const info = parseShotResult(String(toolMessage.content ?? ""), item.commands[index] ?? "");
     item.shots = [...(item.shots ?? []), ...shots];
+    item.shotInfo = [...(item.shotInfo ?? []), ...shots.map(() => info)];
     return;
   }
 }
@@ -749,6 +755,8 @@ function pushLiveTools(out: TranscriptItem[], pending: LiveToolInput[]): void {
       callIds: [...tail.callIds, ...callIds],
       files: mergeToolFileChanges([...tail.files, ...files]),
       ...(tail.opens?.length ? { opens: [...tail.opens, ...labels.map(() => "")] } : {}),
+      ...(tail.shots?.length ? { shots: tail.shots } : {}),
+      ...(tail.shotInfo?.length ? { shotInfo: tail.shotInfo } : {}),
     };
     return;
   }

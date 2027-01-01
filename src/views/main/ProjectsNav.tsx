@@ -1,5 +1,6 @@
 import { ThreadListSkeleton } from "../../components/Skeleton";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCredentialPrompts } from "../../hooks/useCredentials";
 import { createPortal } from "react-dom";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { SidebarRail } from "./SidebarRail";
@@ -563,6 +564,7 @@ export function ProjectsNav({
   const { captains, chats: chatThreads } = splitCaptainRows(threads);
   const captainProfiles = useSyncExternalStore(subscribeCaptainProfiles, loadCaptainProfiles, loadCaptainProfiles);
   const captainBoard = useSyncExternalStore(subscribeCaptains, captainOverview, captainOverview);
+  const credentialPrompts = useCredentialPrompts();
   const captainMarks = captainIcons(captains, captainProfiles).filter((captain) =>
     chatInProjectScope(captain, projectScope),
   );
@@ -731,7 +733,7 @@ export function ProjectsNav({
               worktrees={worktreesByRepo}
               favorites={favoritePaths}
               captains={rail.captains.map((captain) => {
-                let badge = captainBadge(captainBoard, captain.id);
+                let badge = credentialPrompts.some((row) => row.chat === captain.id) ? "needs you" : captainBadge(captainBoard, captain.id);
                 if (badge !== "needs you" && runningTurns[captain.id]) badge = "working";
                 if (captain.id === activeId && badge === "unread") badge = "";
                 return { ...captain, badge };
@@ -776,7 +778,7 @@ export function ProjectsNav({
         <div className="relative z-20 grid grid-cols-3 gap-1 px-2 pt-1 pb-1">
           {captainMarks.map((captain) => {
             const current = captain.id === activeId;
-            let badge = captainBadge(captainBoard, captain.id);
+            let badge = credentialPrompts.some((row) => row.chat === captain.id) ? "needs you" : captainBadge(captainBoard, captain.id);
             if (badge !== "needs you" && runningTurns[captain.id]) badge = "working";
             if (current && badge === "unread") badge = "";
             const label = badge ? `${captain.name} · ${badge}` : captain.name;
@@ -798,10 +800,9 @@ export function ProjectsNav({
               >
                 <span className="relative flex">
                   <CaptainAvatar
-                    type={captain.avatar}
                     color={captain.color}
                     seed={captain.seed}
-                    className="size-8 rounded-full [image-rendering:pixelated]"
+                    className="size-8 [image-rendering:pixelated]"
                   />
                   {badge ? (
                     <span

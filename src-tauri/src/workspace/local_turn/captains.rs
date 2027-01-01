@@ -687,6 +687,49 @@ fn carry(state: &AppState, id: &str, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
+/// Set the model on a captain's conversation, here or on its server.
+fn choose_model(state: &AppState, home: &str, req: &Value) -> Result<Value> {
+    let dir = state.data_dir.as_path();
+    let id = text(req, "id");
+    let choice = runtime::ModelChoice::read(req)?;
+    let Some(remote) = remote_for(state, home)? else {
+        let _ = super::super::conv::import_conversations_json(dir, home);
+        let store = super::super::conv::conv_store_dir(dir, home);
+        let reply = runtime::choose_model(dir, &store, id, req)?;
+        let _ = super::super::conv::index_saved_conversation(dir, home, id);
+        return Ok(reply);
+    };
+    crate::model_providers::custom::check_server_route(&choice.model)?;
+    introduce_before_turn(state, home, id);
+    let reply = match remote.call(req, 30) {
+        Ok(reply) => reply,
+        Err(err) if err.to_string().contains("unknown captain action") => {
+            // An older server takes the whole conversation.
+            let mut row = remote.conversation(id)?.ok_or_else(|| Error::NotFound("conversation not found".into()))?;
+            let detail = remote.call(&json!({ "op": "get", "id": id }), 30)?;
+            let owner: Captain = serde_json::from_value(detail["captain"].clone())?;
+            let now = runtime::current_model(&owner, &row);
+            if req["if_missing"].as_bool() == Some(true) && !now.model.is_empty() {
+                now.reply()
+            } else {
+                choice.put(&mut row);
+                remote.put(&row)?;
+                if !owner.settings.model.is_empty() {
+                    remote.call(&json!({ "op": "save", "id": id, "settings": { "model": "" } }), 30)?;
+                }
+                choice.reply()
+            }
+        }
+        Err(err) => return Err(err),
+    };
+    if let (Some(mut row), Ok(now)) = (cached(dir, home, id), runtime::ModelChoice::read(&reply)) {
+        now.put(&mut row);
+        mark_captain(dir, &mut row);
+        cache(dir, home, &row);
+    }
+    Ok(reply)
+}
+
 fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
     let dir = &state.data_dir;
     let id = text(req, "id");
@@ -696,6 +739,7 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
         "relocate" => relocate(state, home, req),
         "remove" => remove_remote(state, home, id),
         "transcript" => remote_transcript(state, home, id, req),
+        "model_set" => choose_model(state, home, req),
         "import" => {
             let mut req = req.clone();
             for row in req["captains"].as_array_mut().into_iter().flatten() {

@@ -139,7 +139,7 @@ fn page_label(id: &str) -> Result<String> {
     Ok(format!("page-{id}"))
 }
 
-fn loopback(host: &str) -> bool {
+pub(crate) fn loopback(host: &str) -> bool {
     let host = host.trim_end_matches('.').trim_matches(['[', ']']);
     if host == "localhost" {
         return true;
@@ -175,7 +175,7 @@ pub(crate) fn allowed_page(url: &Url) -> bool {
 
 /// Frames a page builds itself. WebKit asks about those too, and refusing
 /// them breaks embeds, sign-in widgets, and previews.
-fn allowed_navigation(url: &Url) -> bool {
+pub(crate) fn allowed_navigation(url: &Url) -> bool {
     match url.scheme() {
         "about" => matches!(url.path(), "blank" | "srcdoc"),
         "blob" => url.path().parse::<Url>().is_ok_and(|inner| allowed_page(&inner)),
@@ -422,6 +422,11 @@ fn open_page(app: &AppHandle, id: &str, raw: &str, options: BrowserOpenOptions) 
 /// Cookies and storage of browsed sites, apart from the app's own. macOS 14 and later.
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_STORE: [u8; 16] = *b"twanagent-browse";
+
+#[cfg(target_os = "macos")]
+pub(crate) fn user_agent() -> String {
+    mac::user_agent()
+}
 
 fn place_page(
     app: &AppHandle,

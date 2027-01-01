@@ -541,7 +541,7 @@ const ConversationCard = memo(function ConversationCard({
         className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 pr-2 pl-2 text-left text-ink outline-none disabled:cursor-default"
       >
         {row.kind === "captain" ? (
-          <CaptainAvatar still className="size-5 shrink-0 rounded-full [image-rendering:pixelated]" />
+          <CaptainAvatar still className="size-5 shrink-0 [image-rendering:pixelated]" />
         ) : (
           <ChatLogo model={row.model} modelsUsed={row.models_used} />
         )}

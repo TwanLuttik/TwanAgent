@@ -1,6 +1,7 @@
 import type { CSSProperties, HTMLAttributes, MouseEvent, ReactNode, Ref } from "react";
 import { useTabStrip } from "../hooks/useTabStrip";
 import { Symbol } from "./Symbol";
+import { Spinner } from "./ui/spinner";
 
 /** Middle-click closes a tab the same way the close button does. */
 function middleClickClose(onClose: (() => void) | undefined) {
@@ -113,7 +114,7 @@ export function ChromeTab({
       <span className="chrome-tab-face" aria-hidden />
       <span className="chrome-tab-inner">
         <span className="chrome-tab-icon">
-          {running ? <span className="chrome-tab-spinner animate-spin" aria-label="Running" /> : icon}
+          {running ? <Spinner className="chrome-tab-spinner" label="Running" /> : icon}
         </span>
         <span className="chrome-tab-label">{label}</span>
         {accessory}

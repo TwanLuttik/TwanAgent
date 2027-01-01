@@ -1,67 +1,23 @@
 //! Screenshots of a page the agent opened.
 //!
-//! A separate Browser window is sized to the requested viewport and snapped
-//! with WKWebView. That window is never seen: it sits outside every display
-//! and is fully transparent. The in-app page stays where the user left it,
-//! and the picture is what the chat shows.
+//! A plain WKWebView, without the app's own bridge, is sized to the requested
+//! viewport and snapped. Its window is never seen: it sits outside every
+//! display and is fully transparent. The in-app page stays where the user left
+//! it, and the picture is what the chat shows.
 
 use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::error::{Error, Result};
 
-#[cfg(target_os = "macos")]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(target_os = "macos")]
-use std::sync::mpsc::{self, Receiver, Sender};
-#[cfg(target_os = "macos")]
-use std::sync::Mutex;
-#[cfg(target_os = "macos")]
-use std::time::Duration;
+#[cfg(any(test, target_os = "macos"))]
+use crate::browser::{allowed_page, loopback, page_url};
+#[cfg(any(test, target_os = "macos"))]
+use tauri::Url;
 
 #[cfg(target_os = "macos")]
-use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-
-#[cfg(target_os = "macos")]
-use crate::browser::{allowed_page, page_url};
-#[cfg(target_os = "macos")]
-use crate::image::{prepare_image, PreparedImage};
-
-#[cfg(target_os = "macos")]
-const WINDOW: &str = "agent-browser";
-#[cfg(target_os = "macos")]
-const LOAD_WAIT: Duration = Duration::from_secs(20);
-/// Kept off the desktop, so the window cannot catch clicks or file drops.
-#[cfg(target_os = "macos")]
-const OFFSCREEN: (f64, f64) = (-10_000.0, -10_000.0);
-/// `_WKMediaAudioMuted` in WebKit's private `_WKMediaMutedState`.
-#[cfg(target_os = "macos")]
-const AUDIO_MUTED: usize = 1;
-
-#[cfg(target_os = "macos")]
-struct LoadWait {
-    id: u64,
-    label: String,
-    tx: Sender<String>,
-}
-
-#[cfg(target_os = "macos")]
-fn load_waiters() -> &'static Mutex<Vec<LoadWait>> {
-    static WAITERS: Mutex<Vec<LoadWait>> = Mutex::new(Vec::new());
-    &WAITERS
-}
-
-#[cfg(target_os = "macos")]
-fn next_wait_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-#[cfg(target_os = "macos")]
-fn capture_lock() -> &'static Mutex<()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    &LOCK
-}
+#[path = "browser_shot_mac.rs"]
+mod mac;
 
 pub(crate) struct BrowserShot {
     pub text: String,
@@ -93,70 +49,201 @@ fn number_arg(args: &Value, key: &str) -> Option<f64> {
         .or_else(|| value.as_i64().map(|n| n as f64))
 }
 
-#[cfg(target_os = "macos")]
-fn host_of(url: &str) -> String {
-    Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(str::to_string))
-        .filter(|host| !host.is_empty())
-        .unwrap_or_else(|| "page".into())
-}
-
-#[cfg(target_os = "macos")]
-fn same_page(left: &str, right: &str) -> bool {
-    left.trim_end_matches('/') == right.trim_end_matches('/')
-}
-
-#[cfg(target_os = "macos")]
-fn notify_load(label: &str, url: &str) {
-    let Ok(mut waiters) = load_waiters().lock() else {
-        return;
-    };
-    let pending = std::mem::take(&mut *waiters);
-    let mut keep = Vec::new();
-    for wait in pending {
-        if wait.label == label {
-            let _ = wait.tx.send(url.to_string());
-        } else {
-            keep.push(wait);
+/// The link to open. Spaces after the host are encoded, and a refusal says why.
+#[cfg(any(test, target_os = "macos"))]
+fn shot_url(raw: &str) -> Result<Url> {
+    let raw = raw.trim();
+    let mut link = raw.to_string();
+    if let Some(scheme) = raw.find("://") {
+        let start = scheme + 3;
+        if let Some(end) = raw[start..].find(['/', '?', '#']) {
+            let (host, rest) = raw.split_at(start + end);
+            link = format!("{host}{}", rest.replace(' ', "%20"));
         }
     }
-    *waiters = keep;
+    let refused = || Error::Other("that link cannot be opened".into());
+    match page_url(&link) {
+        Ok(url) => url.parse().map_err(|_| refused()),
+        Err(err) => {
+            let Ok(url) = link.parse::<Url>() else {
+                return Err(err);
+            };
+            if !matches!(url.scheme(), "http" | "https") || allowed_page(&url) {
+                return Err(err);
+            }
+            let host = url.host_str().unwrap_or("");
+            if loopback(host) {
+                Err(Error::Other(format!(
+                    "port {} on this machine is reserved for TwanAgent itself. Serve the page on another port.",
+                    url.port_or_known_default().unwrap_or(0)
+                )))
+            } else {
+                Err(Error::Other(format!(
+                    "{host} cannot be opened. Use localhost or 127.0.0.1 instead."
+                )))
+            }
+        }
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn is_local(url: &Url) -> bool {
+    url.host_str().is_some_and(loopback)
+}
+
+/// Whether the page ended up somewhere other than asked. A trailing slash,
+/// `www.`, or a move to https is the same place.
+#[cfg(any(test, target_os = "macos"))]
+fn moved(asked: &Url, landed: &str) -> bool {
+    let Ok(landed) = landed.parse::<Url>() else {
+        return false;
+    };
+    let place = |url: &Url| {
+        let host = url.host_str().unwrap_or("");
+        let port = match url.port() {
+            Some(port) if port != 80 && port != 443 => format!(":{port}"),
+            _ => String::new(),
+        };
+        format!(
+            "{}{port}{}?{}",
+            host.trim_start_matches("www."),
+            url.path().trim_end_matches('/'),
+            url.query().unwrap_or("")
+        )
+    };
+    place(asked) != place(&landed)
+}
+
+/// What the watcher in `browser_shot.js` saw.
+#[cfg(any(test, target_os = "macos"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct PageState {
+    url: String,
+    #[serde(rename = "type")]
+    kind: String,
+    ready: String,
+    hidden: bool,
+    busy: String,
+    content: bool,
+    errors: Vec<String>,
+    logged: Vec<String>,
+    missing: Vec<String>,
 }
 
 #[cfg(target_os = "macos")]
-fn listen_load(label: &str) -> (u64, Receiver<String>) {
-    let (tx, rx) = mpsc::channel();
-    let id = next_wait_id();
-    if let Ok(mut waiters) = load_waiters().lock() {
-        waiters.push(LoadWait {
-            id,
-            label: label.to_string(),
-            tx,
+impl PageState {
+    fn is_html(&self) -> bool {
+        self.kind.is_empty() || self.kind.contains("html")
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Clone, Debug, Default)]
+struct Outcome {
+    status: u16,
+    blank: bool,
+    unfinished: bool,
+    page: PageState,
+}
+
+/// The line the model reads, then anything that went wrong on the way.
+/// `src/lib/page-shot.ts` reads these lines back for the caption.
+#[cfg(any(test, target_os = "macos"))]
+fn shot_text(asked: &str, url: &Url, width: u32, height: u32, outcome: &Outcome) -> String {
+    let mut lines = vec![format!("Captured {asked} ({width}×{height}).")];
+    let page = &outcome.page;
+    if moved(url, &page.url) {
+        lines.push(format!("Redirected to {}", clip(&page.url, 500)));
+    }
+    if outcome.status >= 400 {
+        lines.push(format!("The server answered HTTP {}.", outcome.status));
+    }
+    if outcome.unfinished {
+        lines.push("The page was still loading when this was captured.".into());
+    }
+    if outcome.blank {
+        lines.push(if page.content {
+            "The screenshot is blank: the page has content, but none of it is visible.".into()
+        } else {
+            "The screenshot is blank: the page rendered nothing.".into()
         });
     }
-    (id, rx)
+    // Public sites log errors all the time. They matter there only when nothing showed.
+    let local = is_local(url);
+    let mut problems: Vec<&String> = Vec::new();
+    if local || outcome.blank {
+        problems.extend(&page.errors);
+    }
+    if outcome.blank || (local && problems.is_empty()) {
+        problems.extend(&page.logged);
+    }
+    if local || outcome.blank {
+        problems.extend(&page.missing);
+    }
+    if !problems.is_empty() {
+        lines.push("Page errors:".into());
+        lines.extend(
+            problems
+                .into_iter()
+                .take(6)
+                .map(|line| format!("- {}", clip(line, 300))),
+        );
+    }
+    lines.join("\n")
 }
 
-#[cfg(target_os = "macos")]
-fn cancel_load(id: u64) {
-    if let Ok(mut waiters) = load_waiters().lock() {
-        waiters.retain(|wait| wait.id != id);
+#[cfg(any(test, target_os = "macos"))]
+fn clip(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(max).collect();
+    cut.push('…');
+    cut
+}
+
+/// Why a load failed, in words that say what to check.
+#[cfg(any(test, target_os = "macos"))]
+fn load_failure(url: &Url, code: isize, fallback: &str) -> String {
+    let host = url.host_str().unwrap_or("the server");
+    let place = format!("{host}:{}", url.port_or_known_default().unwrap_or(0));
+    match code {
+        -1004 | -1005 if is_local(url) => format!(
+            "nothing answered on {place}. Check that the server is running and listening on that address."
+        ),
+        -1004 => format!("{place} refused the connection."),
+        -1005 => format!("{place} closed the connection."),
+        -1003 => format!("the host {host} was not found."),
+        -1001 => format!("{place} took too long to answer."),
+        -1009 => "this Mac is offline.".into(),
+        -1007 => "the page redirected too many times.".into(),
+        -1022 => "macOS blocks plain http to this host. Try https.".into(),
+        // WebKit's "frame load interrupted" and "plug-in handled load".
+        102 | 204 => "the server sent nothing to show (an empty response or a download).".into(),
+        -1206..=-1200 => format!("the certificate of {host} is not trusted."),
+        _ => format!("the page could not be opened: {fallback}"),
     }
 }
 
-#[cfg(target_os = "macos")]
-fn on_main<T: Send + 'static>(
-    app: &AppHandle,
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(work());
-    })
-    .map_err(|err| Error::Other(err.to_string()))?;
-    rx.recv_timeout(Duration::from_secs(15))
-        .map_err(|_| Error::Other("the browser did not respond".into()))?
+/// True when every pixel is about the same color.
+#[cfg(any(test, target_os = "macos"))]
+fn uniform(pixels: &[u8], width: usize, height: usize, stride: usize, step: usize) -> bool {
+    if width == 0 || height == 0 || step < 3 || pixels.len() < stride * height {
+        return false;
+    }
+    let first = [pixels[0], pixels[1], pixels[2]];
+    for y in 0..height {
+        let row = &pixels[y * stride..y * stride + width * step];
+        for px in row.chunks_exact(step) {
+            if (0..3).any(|c| px[c].abs_diff(first[c]) > 6) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Open `url` in the agent browser and return one PNG, plus the line the model reads.
@@ -166,29 +253,33 @@ pub(crate) fn capture(
     conversation_id: &str,
     arguments: &str,
 ) -> Result<BrowserShot> {
+    // WebKit work goes to the main queue directly.
+    let _ = app;
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, data_dir, conversation_id, arguments);
+        let _ = (data_dir, conversation_id, arguments);
         return Err(Error::Other(
             "Browser screenshots are only available on macOS.".into(),
         ));
     }
     #[cfg(target_os = "macos")]
     {
-        let _guard = capture_lock()
-            .lock()
-            .map_err(|_| Error::Other("the browser is busy".into()))?;
-        capture_mac(app, data_dir, conversation_id, arguments)
+        capture_mac(data_dir, conversation_id, arguments)
     }
 }
 
 #[cfg(target_os = "macos")]
 fn capture_mac(
-    app: &AppHandle,
     data_dir: &std::path::Path,
     conversation_id: &str,
     arguments: &str,
 ) -> Result<BrowserShot> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// One capture at a time. Holds the last page each chat opened.
+    static LAST: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
     let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let raw = args
         .get("url")
@@ -197,192 +288,46 @@ fn capture_mac(
         .trim()
         .to_string();
     let (width, height) = viewport(number_arg(&args, "width"), number_arg(&args, "height"));
-    let pause = settle_ms(args.get("settle_ms").and_then(Value::as_u64));
-    let app = app.clone();
-    let captured = load_and_snapshot(&app, &raw, width, height, pause);
-    // Ordering the window out pauses the page until the next capture.
-    if let Some(window) = app.get_webview_window(WINDOW) {
-        let _ = window.hide();
-    }
-    let (loaded_url, png) = captured?;
+    let pause = settle_ms(number_arg(&args, "settle_ms").map(|ms| ms.max(0.0) as u64));
     let chat = conversation_id.trim();
-    let shown = if raw.is_empty() { loaded_url } else { raw };
-    let stored = prepare_image(
-        data_dir,
-        &png,
-        &format!("{}.png", host_of(&shown)),
-        if chat.is_empty() { None } else { Some(chat) },
-    )?;
-    Ok(shot_message(&shown, &stored))
-}
 
-#[cfg(target_os = "macos")]
-fn load_and_snapshot(
-    app: &AppHandle,
-    raw: &str,
-    width: f64,
-    height: f64,
-    pause: u64,
-) -> Result<(String, Vec<u8>)> {
-    let (wait_id, loaded) = listen_load(WINDOW);
-    let opened = on_main(app, {
-        let app = app.clone();
-        let raw = raw.to_string();
-        move || open_agent_window(&app, &raw, width, height)
-    });
-    if let Err(err) = opened {
-        cancel_load(wait_id);
-        return Err(err);
-    }
-    let loaded_url = match loaded.recv_timeout(LOAD_WAIT) {
-        Ok(url) => url,
-        Err(_) => {
-            cancel_load(wait_id);
-            return Err(Error::Other("the page did not finish loading".into()));
-        }
-    };
-    if pause > 0 {
-        std::thread::sleep(Duration::from_millis(pause));
-    }
-    let png = snapshot_png(app)?;
-    Ok((loaded_url, png))
-}
-
-#[cfg(target_os = "macos")]
-fn open_agent_window(app: &AppHandle, raw: &str, width: f64, height: f64) -> Result<()> {
-    let existing = app.get_webview_window(WINDOW);
-    let target = if raw.is_empty() {
-        existing
-            .as_ref()
-            .and_then(|window| window.url().ok())
-            .map(|url| url.to_string())
-            .filter(|url| page_url(url).is_ok())
+    let mut guard = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let last = guard.get_or_insert_with(HashMap::new);
+    let asked = if raw.is_empty() {
+        last.get(chat)
+            .cloned()
             .ok_or_else(|| Error::Other("Pass a url to open.".into()))?
     } else {
-        page_url(raw)?
+        raw
     };
-    let parsed: Url = target
-        .parse()
-        .map_err(|_| Error::Other("that link cannot be opened".into()))?;
-    if let Some(window) = existing {
-        wake(&window, width, height)?;
-        let current = window
-            .url()
-            .ok()
-            .map(|url| url.to_string())
-            .unwrap_or_default();
-        if same_page(&current, &target) {
-            window
-                .reload()
-                .map_err(|err| Error::Other(err.to_string()))?;
-        } else {
-            window
-                .navigate(parsed)
-                .map_err(|err| Error::Other(err.to_string()))?;
-        }
-        return Ok(());
+    let url = shot_url(&asked)?;
+    let (png, outcome) = mac::shoot(&url, width, height, pause)?;
+    let landed = if outcome.page.url.is_empty() {
+        url.to_string()
+    } else {
+        outcome.page.url.clone()
+    };
+    if last.len() > 200 {
+        last.clear();
     }
-    let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(parsed))
-        .title(format!("Browser — {}", host_of(&target)))
-        .inner_size(width, height)
-        // macOS moves a window with a title bar back onto the screen.
-        .decorations(false)
-        .resizable(false)
-        .visible(false)
-        .focused(false)
-        .focusable(false)
-        .skip_taskbar(true)
-        .shadow(false)
-        .data_store_identifier(crate::browser::DATA_STORE)
-        .on_navigation(|url| allowed_page(url))
-        .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny)
-        .on_page_load(|window, payload| {
-            if payload.event() != tauri::webview::PageLoadEvent::Finished {
-                return;
-            }
-            let url = payload.url();
-            if !allowed_page(url) {
-                return;
-            }
-            notify_load(window.label(), url.as_str());
-        })
-        .build()
-        .map_err(|err| Error::Other(err.to_string()))?;
-    // Still in the same main-thread turn, before the page can run.
-    wake(&window, width, height)
-}
+    last.insert(chat.to_string(), landed);
+    drop(guard);
 
-/// Let WebKit render the page as if it were on screen, without showing it.
-///
-/// WebKit pauses `requestAnimationFrame` and transitions in a window that is
-/// ordered out or covered. The window is ordered in, and occlusion detection
-/// is turned off so being out of sight does not count as covered.
-#[cfg(target_os = "macos")]
-fn wake(window: &WebviewWindow, width: f64, height: f64) -> Result<()> {
-    use objc2::runtime::NSObjectProtocol;
-    use objc2::{msg_send, sel};
-    use objc2_app_kit::{NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
-    use objc2_web_kit::WKWebView;
-
-    window
-        .with_webview(move |platform| unsafe {
-            let Some(window) = platform.ns_window().cast::<NSWindow>().as_ref() else {
-                return;
-            };
-            let Some(view) = platform.inner().cast::<WKWebView>().as_ref() else {
-                return;
-            };
-            // Transparent and click-through in case macOS pulls it on screen.
-            window.setAlphaValue(0.0);
-            window.setIgnoresMouseEvents(true);
-            window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-            window.setExcludedFromWindowsMenu(true);
-            window.setCollectionBehavior(
-                NSWindowCollectionBehavior::CanJoinAllSpaces
-                    | NSWindowCollectionBehavior::Transient
-                    | NSWindowCollectionBehavior::IgnoresCycle
-                    | NSWindowCollectionBehavior::FullScreenAuxiliary,
-            );
-            window.setFrame_display(
-                NSRect::new(
-                    NSPoint::new(OFFSCREEN.0, OFFSCREEN.1),
-                    NSSize::new(width, height),
-                ),
-                false,
-            );
-            // Private WebKit calls. Without them the page still loads and is
-            // captured, only with animations paused.
-            if view.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
-                let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: false];
-                // A page that counts as visible may autoplay sound.
-                if view.respondsToSelector(sel!(_setPageMuted:)) {
-                    let _: () = msg_send![view, _setPageMuted: AUDIO_MUTED];
-                }
-            }
-            window.orderBack(None);
-        })
-        .map_err(|err| Error::Other(err.to_string()))
-}
-
-#[cfg(target_os = "macos")]
-fn shot_message(url: &str, image: &PreparedImage) -> BrowserShot {
-    let text = format!("Captured {url} ({}×{}).", image.width, image.height);
+    let image = crate::image::prepare_image(
+        data_dir,
+        &png,
+        &format!("{}.png", url.host_str().unwrap_or("page")),
+        if chat.is_empty() { None } else { Some(chat) },
+    )?;
+    let text = crate::credentials::redact_seen(shot_text(
+        &asked,
+        &url,
+        image.width,
+        image.height,
+        &outcome,
+    ));
     let images = vec![serde_json::to_value(image).unwrap_or(Value::Null)];
-    BrowserShot { text, images }
-}
-
-#[cfg(target_os = "macos")]
-fn snapshot_png(app: &AppHandle) -> Result<Vec<u8>> {
-    let window = app
-        .get_webview_window(WINDOW)
-        .ok_or_else(|| Error::Other("the browser window is not open".into()))?;
-    let (tx, rx) = mpsc::channel();
-    window
-        .with_webview(move |platform| unsafe { start_snapshot(platform, tx, false) })
-        .map_err(|err| Error::Other(err.to_string()))?;
-    rx.recv_timeout(Duration::from_secs(10))
-        .map_err(|_| Error::Other("the screenshot timed out".into()))?
+    Ok(BrowserShot { text, images })
 }
 
 /// A picture of an open page. `preview` is a quick JPEG that stands in for the
@@ -390,9 +335,16 @@ fn snapshot_png(app: &AppHandle) -> Result<Vec<u8>> {
 #[cfg(target_os = "macos")]
 pub(crate) fn page_snapshot(webview: &tauri::Webview, preview: bool) -> Result<String> {
     use base64::Engine;
-    let (tx, rx) = mpsc::channel();
+    use std::time::Duration;
+    let (tx, rx) = std::sync::mpsc::channel();
     webview
-        .with_webview(move |platform| unsafe { start_snapshot(platform, tx, preview) })
+        .with_webview(move |platform| unsafe {
+            let view: &objc2_web_kit::WKWebView = &*platform.inner().cast();
+            start_snapshot(view, !preview, move |image, error| {
+                let _ =
+                    tx.send(encode_snapshot(image, error, preview, false).map(|(bytes, _)| bytes));
+            });
+        })
         .map_err(|err| Error::Other(err.to_string()))?;
     let wait = Duration::from_millis(if preview { 600 } else { 10_000 });
     let bytes = rx
@@ -407,37 +359,34 @@ pub(crate) fn page_snapshot(webview: &tauri::Webview, preview: bool) -> Result<S
 
 #[cfg(target_os = "macos")]
 unsafe fn start_snapshot(
-    platform: tauri::webview::PlatformWebview,
-    tx: Sender<Result<Vec<u8>>>,
-    preview: bool,
+    view: &objc2_web_kit::WKWebView,
+    fresh: bool,
+    done: impl Fn(*mut objc2_app_kit::NSImage, *mut objc2_foundation::NSError) + 'static,
 ) {
     use objc2::MainThreadMarker;
     use objc2_foundation::NSError;
-    use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
+    use objc2_web_kit::WKSnapshotConfiguration;
 
     let Some(mtm) = MainThreadMarker::new() else {
-        let _ = tx.send(Err(Error::Other(
-            "the screenshot has to run on the main thread".into(),
-        )));
+        done(std::ptr::null_mut(), std::ptr::null_mut());
         return;
     };
-    let view: &WKWebView = &*platform.inner().cast();
     let config = WKSnapshotConfiguration::new(mtm);
-    config.setAfterScreenUpdates(!preview);
+    config.setAfterScreenUpdates(fresh);
     let handler = block2::RcBlock::new(
-        move |image: *mut objc2_app_kit::NSImage, error: *mut NSError| {
-            let _ = tx.send(png_from_snapshot(image, error, preview));
-        },
+        move |image: *mut objc2_app_kit::NSImage, error: *mut NSError| done(image, error),
     );
     view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &handler);
 }
 
+/// Encoded bytes, and with `inspect` whether the picture is one flat color.
 #[cfg(target_os = "macos")]
-fn png_from_snapshot(
+fn encode_snapshot(
     image: *mut objc2_app_kit::NSImage,
     error: *mut objc2_foundation::NSError,
     preview: bool,
-) -> Result<Vec<u8>> {
+    inspect: bool,
+) -> Result<(Vec<u8>, bool)> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{
@@ -460,26 +409,44 @@ fn png_from_snapshot(
     let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff) else {
         return Err(Error::Other("the page could not be captured".into()));
     };
+    let mut blank = false;
+    if inspect && rep.bitsPerSample() == 8 && !rep.isPlanar() && !rep.bitmapData().is_null() {
+        let (width, height) = (
+            rep.pixelsWide().max(0) as usize,
+            rep.pixelsHigh().max(0) as usize,
+        );
+        let (stride, step) = (
+            rep.bytesPerRow().max(0) as usize,
+            (rep.bitsPerPixel() / 8).max(0) as usize,
+        );
+        if stride >= width * step {
+            let pixels = unsafe { std::slice::from_raw_parts(rep.bitmapData(), stride * height) };
+            blank = uniform(pixels, width, height, stride, step);
+        }
+    }
     let props: Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> = NSDictionary::new();
     let kind = if preview {
         NSBitmapImageFileType::JPEG
     } else {
         NSBitmapImageFileType::PNG
     };
-    let Some(png) = (unsafe { rep.representationUsingType_properties(kind, &props) })
-    else {
+    let Some(png) = (unsafe { rep.representationUsingType_properties(kind, &props) }) else {
         return Err(Error::Other("the page could not be captured".into()));
     };
     let bytes = png.to_vec();
     if bytes.is_empty() {
         return Err(Error::Other("the screenshot was empty".into()));
     }
-    Ok(bytes)
+    Ok((bytes, blank))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{settle_ms, viewport};
+    use super::*;
+
+    fn url(raw: &str) -> Url {
+        shot_url(raw).unwrap()
+    }
 
     #[test]
     fn the_viewport_falls_back_and_stays_in_range() {
@@ -497,5 +464,83 @@ mod tests {
         assert_eq!(settle_ms(None), 800);
         assert_eq!(settle_ms(Some(0)), 0);
         assert_eq!(settle_ms(Some(9_000)), 5_000);
+    }
+
+    #[test]
+    fn links_take_spaces_and_refusals_explain() {
+        assert_eq!(
+            url("http://localhost:1499/a?q=one two").query(),
+            Some("q=one%20two")
+        );
+        let reserved = shot_url("http://localhost:1430/x").unwrap_err().to_string();
+        assert!(reserved.contains("another port"), "{reserved}");
+        assert!(shot_url("file:///etc/passwd").is_err());
+        assert!(shot_url("http://exa mple.com/").is_err());
+        assert!(shot_url("http://tauri.localhost/").is_err());
+    }
+
+    #[test]
+    fn a_clean_capture_is_one_line() {
+        let outcome = Outcome {
+            status: 200,
+            page: PageState {
+                url: "https://www.example.com/".into(),
+                errors: vec!["noise".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            shot_text(
+                "http://example.com",
+                &url("http://example.com"),
+                800,
+                600,
+                &outcome
+            ),
+            "Captured http://example.com (800×600)."
+        );
+    }
+
+    #[test]
+    fn problems_follow_the_first_line() {
+        let outcome = Outcome {
+            status: 500,
+            blank: true,
+            unfinished: true,
+            page: PageState {
+                url: "http://localhost:3000/login".into(),
+                errors: vec!["TypeError: boom\n  at x".into()],
+                ..Default::default()
+            },
+        };
+        let text = shot_text(
+            "http://localhost:3000/",
+            &url("http://localhost:3000/"),
+            800,
+            600,
+            &outcome,
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], "Redirected to http://localhost:3000/login");
+        assert_eq!(lines[2], "The server answered HTTP 500.");
+        assert!(lines[3].contains("still loading"));
+        assert!(lines[4].starts_with("The screenshot is blank"));
+        assert_eq!(&lines[5..], ["Page errors:", "- TypeError: boom at x"]);
+    }
+
+    #[test]
+    fn a_dead_local_server_is_named() {
+        assert!(load_failure(&url("http://127.0.0.1:5199/"), -1004, "").contains("127.0.0.1:5199"));
+        assert!(load_failure(&url("https://example.com/"), -1, "odd").ends_with("odd"));
+    }
+
+    #[test]
+    fn flat_pixels_are_blank() {
+        let mut pixels = vec![30u8; 20 * 10 * 4];
+        assert!(uniform(&pixels, 20, 10, 80, 4));
+        pixels[4 * 80 + 8 * 4] = 200;
+        assert!(!uniform(&pixels, 20, 10, 80, 4));
+        assert!(!uniform(&[], 0, 0, 0, 4));
     }
 }

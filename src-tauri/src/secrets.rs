@@ -212,6 +212,22 @@ fn replace_file(tmp: &Path, dest: &Path) -> Result<()> {
 
 pub struct SystemKeychain;
 
+/// The value of one credential the user keeps for agent commands.
+pub(crate) fn set_credential(id: &str, value: &str) -> Result<()> {
+    write_account(keychain_service(), &format!("credential:{id}"), value)
+        .map_err(|err| Error::Keychain(format!("could not save the credential: {err}")))
+}
+
+pub(crate) fn get_credential(id: &str) -> Result<Option<String>> {
+    read_account(keychain_service(), &format!("credential:{id}"))
+        .map_err(|err| Error::Keychain(format!("could not read the credential: {err}")))
+}
+
+pub(crate) fn delete_credential(id: &str) -> Result<()> {
+    remove_account(keychain_service(), &format!("credential:{id}"))
+        .map_err(|err| Error::Keychain(format!("could not delete the credential: {err}")))
+}
+
 /// Write a generic password and read it back. `keyring` can report success while the
 /// login keychain never stores the item, so the settings page keeps saying nothing is saved.
 fn write_account(service: &str, account: &str, value: &str) -> std::result::Result<(), String> {

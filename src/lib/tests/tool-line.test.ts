@@ -240,7 +240,8 @@ describe("toolMatchesChip", () => {
     assert.equal(toolMatchesChip("Search socket", ["Search"]), true);
     assert.equal(toolMatchesChip("Find 1 pattern", ["Search"]), true);
     assert.equal(toolMatchesChip("Find 1 pattern", ["Find"]), true);
-    assert.equal(toolMatchesChip("Web localhost:3000", ["Web"]), true);
+    assert.equal(toolMatchesChip("Web search: rust", ["Web"]), true);
+    assert.equal(toolMatchesChip("Web localhost:3000", ["Screenshot"]), true);
     assert.equal(toolMatchesChip("Editing page.tsx", ["Edit"]), true);
     assert.equal(toolMatchesChip("Skill using-superpowers", ["List", "Skill"]), true);
     assert.equal(toolMatchesChip("Read package.json", ["$"]), false);

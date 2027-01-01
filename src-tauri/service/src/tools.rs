@@ -142,6 +142,8 @@ pub fn tool_status(name: &str, arguments: &str) -> String {
                 format!("Loading {name}")
             }
         }
+        "request_credential" => "Waiting for a credential".into(),
+        "run_interactive" => "Waiting for you in the terminal".into(),
         other if other.starts_with("mcp__") => {
             format!(
                 "MCP {}",
@@ -210,6 +212,14 @@ pub trait Workspace: Sync {
     /// `run` with the sentence the model gave for it. Hosts that show commands use that.
     fn run_described(&self, command: &str, _description: &str) -> Result<String> {
         self.run(command)
+    }
+    /// `run_described` with every argument of the call.
+    fn run_call(&self, command: &str, description: &str, _args: &Value) -> Result<String> {
+        self.run_described(command, description)
+    }
+    /// Hides secrets in a tool result before it is stored.
+    fn redact(&self, text: String) -> String {
+        text
     }
 }
 
@@ -398,7 +408,7 @@ pub fn dispatch(
             if permission == "ask" && !host.allow_shell(&command) {
                 return Ok("User skipped this command.".into());
             }
-            let run = || workspace.run_described(&command, &text("description"));
+            let run = || workspace.run_call(&command, &text("description"), &args);
             match chat {
                 Some(id) => tool_paths::with_scratch(id, run),
                 None => run(),
