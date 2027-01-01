@@ -239,6 +239,19 @@ export function ChatStage() {
             onUnsplit={unsplitChat}
             onCloseMenu={() => setTabMenu(null)}
           />
+        {/* Mirrors the left toggle: only while closed. An open pane carries its own hide button. */}
+        {paneAvailable && !paneShown ? (
+          <button
+            type="button"
+            aria-label={captainId ? "Show team" : "Show files"}
+            {...tip(captainId ? "Show team" : "Show files", { side: "bottom" })}
+            data-tauri-drag-region="false"
+            onClick={() => slidePane(false)}
+            className="mr-2 ml-1 flex size-7 shrink-0 items-center justify-center self-center rounded-[6px] text-muted hover:bg-wash hover:text-ink"
+          >
+            <Symbol name="sidebar.right" className="size-3.5" />
+          </button>
+        ) : null}
         {isWindows() && !paneShown ? <WindowButtons /> : null}
       </div>
       <div
@@ -308,29 +321,18 @@ export function ChatStage() {
             <SplitRow ids={splitChatIds} />
           ) : (
             <div className="flex min-h-0 min-w-0 flex-1" data-drop-chat={activeId || undefined}>
-              <ChatColumn paneClosed={paneCollapsed && !paneSliding && !browserTab} />
+              <ChatColumn />
             </div>
           )}
           </div>
           )}
           {browserTab ? (
             <BrowserSplit beside={beside}>
-              <BrowserPane tab={browserTab} covered={chatHidden} beside={beside} insetEnd={paneAvailable && paneCollapsed} />
+              <BrowserPane tab={browserTab} covered={chatHidden} beside={beside} />
             </BrowserSplit>
           ) : null}
           </div>
         </div>
-        {paneAvailable && paneCollapsed ? (
-          <button
-            type="button"
-            aria-label={captainId ? "Show team" : "Show files"}
-            title={captainId ? "Show team" : "Show files"}
-            onClick={() => slidePane(false)}
-            className="absolute top-2 right-2 z-30 flex size-7 items-center justify-center rounded-[6px] text-muted hover:bg-wash hover:text-ink"
-          >
-            <Symbol name="sidebar.right" className="size-3.5" />
-          </button>
-        ) : null}
         </div>
       </div>
       </div>

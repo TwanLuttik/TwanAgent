@@ -564,50 +564,40 @@ fn extend_with_stored_prefix(stored: &[Value], client: &[Value]) -> Vec<Value> {
     client.to_vec()
 }
 
-/// Member posts land while the lead is talking. Keep those posts, then the new user line.
+/// The store owns a captain channel. Members and automatic turns write to it
+/// while the window holds its own copy, which can be older, only the last
+/// turns, or carry other stamps. The window adds just the prompt it ends on.
+/// Taking history from that copy stored member posts twice, above their turn.
 fn merge_captain_transcript(stored: &[Value], client: &[Value]) -> Vec<Value> {
     if stored.is_empty() {
         return client.to_vec();
     }
-    if client.is_empty() {
-        return stored.to_vec();
-    }
-    let common = shared_prefix_len(stored, client);
-    if common == 0 {
-        return extend_with_stored_prefix(stored, client);
-    }
-    let mut merged = stored[..common].to_vec();
-    // An automatic turn the window had not seen is kept whole.
-    let unseen_auto = stored[common..].iter().any(|row| {
-        row.get("author_kind")
-            .and_then(Value::as_str)
-            .is_some_and(twanagent_service::captain_runtime::is_auto_author)
-    });
-    if unseen_auto {
-        merged.extend_from_slice(&stored[common..]);
-        if let Some(row) = client.last() {
-            if row.get("role").and_then(Value::as_str) == Some("user")
-                && !stored[common..].iter().any(|have| same_transcript_row(have, row))
-            {
-                merged.push(row.clone());
-            }
-        }
+    let mut merged = stored.to_vec();
+    let Some(prompt) = client.last().filter(|row| is_user_row(row)) else {
         return merged;
-    }
-    for row in &stored[common..] {
-        if row.get("author_kind").and_then(Value::as_str) == Some("teammate") {
-            merged.push(row.clone());
-        }
-    }
-    for row in &client[common..] {
-        let already = merged[common..]
-            .iter()
-            .any(|have| same_transcript_row(have, row));
-        if !already {
-            merged.push(row.clone());
-        }
+    };
+    // A caller that saved the prompt itself sends that same row again.
+    let stamp = |row: &Value| row.get("finishedAt").and_then(Value::as_str).map(str::to_string);
+    let saved = waiting_prompt(stored).is_some_and(|row| {
+        message_plain(row).trim() == message_plain(prompt).trim() && stamp(row) == stamp(prompt)
+    });
+    if !saved {
+        merged.push(prompt.clone());
     }
     merged
+}
+
+fn is_user_row(row: &Value) -> bool {
+    row.get("role").and_then(Value::as_str) == Some("user")
+}
+
+/// The prompt a captain channel ends on. Members may have posted after it.
+fn waiting_prompt(messages: &[Value]) -> Option<&Value> {
+    messages
+        .iter()
+        .rev()
+        .find(|row| row.get("author_kind").and_then(Value::as_str) != Some("teammate"))
+        .filter(|row| is_user_row(row))
 }
 
 fn conversation_kind(data_dir: &Path, workspace: &str, id: &str) -> String {
@@ -673,7 +663,8 @@ fn prepare_transcript(
     client: Vec<Value>,
 ) -> (Vec<Value>, bool) {
     let stored = stored_messages(data_dir, workspace, id);
-    let transcript = if conversation_kind(data_dir, workspace, id) == "captain" {
+    let captain = conversation_kind(data_dir, workspace, id) == "captain";
+    let transcript = if captain {
         merge_captain_transcript(&stored, &client)
     } else {
         extend_with_stored_prefix(&stored, &client)
@@ -681,7 +672,10 @@ fn prepare_transcript(
     live.saved_len
         .store(dirty_index(&stored, &transcript), Ordering::Relaxed);
     let prompt = last_user_text(&transcript);
-    let already = !prompt.is_empty() && last_user_text(&stored) == prompt;
+    // Skills and MCP can take seconds to start. A member post that lands in
+    // that time must not make the turn store this prompt a second time.
+    let already = !prompt.is_empty()
+        && (last_user_text(&stored) == prompt || (captain && waiting_prompt(&transcript).is_some()));
     (transcript, already)
 }
 
@@ -1355,5 +1349,71 @@ mod tests {
         assert_eq!(kept[48]["content"], "m48");
         assert_eq!(kept.last().unwrap()["content"], "fresh");
         assert_eq!(dirty_index(&stored, &kept), stored.len());
+    }
+
+    #[test]
+    fn a_restamped_window_copy_does_not_repeat_or_move_member_posts() {
+        let loaded = |mut row: Value| {
+            for key in ["author_kind", "author_name", "author_id"] {
+                if row.get(key).is_none() {
+                    row[key] = json!("");
+                }
+            }
+            row
+        };
+        let asked = json!({"role":"user","content":"three","finishedAt":"2027-01-01T10:00:00.000Z"});
+        let call = json!({"role":"assistant","content":"","model":"m",
+            "tool_calls":[{"id":"c1","name":"assign","arguments":"{}"}]});
+        let result = json!({"role":"tool","tool_call_id":"c1","content":"Scout started."});
+        let post = json!({"role":"assistant","content":"Working.","author_kind":"teammate",
+            "author_name":"Scout","author_id":"m1","finishedAt":"2027-01-01T10:00:05Z"});
+        let stored: Vec<Value> = [
+            json!({"role":"user","content":"one"}),
+            json!({"role":"assistant","content":"two","model":"m"}),
+            asked.clone(),
+            call.clone(),
+            result.clone(),
+            post.clone(),
+            json!({"role":"assistant","content":"On it.","model":"m","finishedAt":"2027-01-01T10:00:06Z"}),
+        ]
+        .into_iter()
+        .map(loaded)
+        .collect();
+        // The window's copy of the turn it ran has no empty authors and its own stamps.
+        let mut stamped = post;
+        stamped["model"] = json!("m");
+        let next = json!({"role":"user","content":"four","finishedAt":"2027-01-01T10:01:00.000Z"});
+        let mut client = stored[..2].to_vec();
+        client.extend([
+            asked,
+            call,
+            result,
+            stamped,
+            json!({"role":"assistant","content":"On it.","model":"m","durationMs":9000,
+                "finishedAt":"2027-01-01T10:00:06.100Z"}),
+            next.clone(),
+        ]);
+        let mut want = stored.clone();
+        want.push(next);
+        let merged = merge_captain_transcript(&stored, &client);
+        assert_eq!(merged, want);
+        assert_eq!(dirty_index(&stored, &merged), stored.len());
+        // Only the last turns were on screen.
+        assert_eq!(merge_captain_transcript(&stored, &client[3..]), want);
+    }
+
+    #[test]
+    fn a_captain_prompt_is_stored_once_beside_member_posts() {
+        let post = json!({"role":"assistant","content":"Done.","author_kind":"teammate","author_id":"m1"});
+        let first = json!({"role":"user","content":"yes","finishedAt":"2027-01-01T10:00:00.000Z"});
+        let again = json!({"role":"user","content":"yes","finishedAt":"2027-01-01T10:05:00.000Z"});
+        let stored = vec![first.clone(), post.clone()];
+        assert_eq!(merge_captain_transcript(&stored, std::slice::from_ref(&first)), stored);
+        assert_eq!(merge_captain_transcript(&stored, &[]), stored);
+        assert_eq!(merge_captain_transcript(&[], std::slice::from_ref(&first)), vec![first.clone()]);
+        let merged = merge_captain_transcript(&stored, &[first.clone(), again.clone()]);
+        assert_eq!(merged, vec![first, post.clone(), again.clone()]);
+        assert_eq!(waiting_prompt(&[again.clone(), post.clone()]), Some(&again));
+        assert_eq!(waiting_prompt(&[again, json!({"role":"assistant","content":"ok"}), post]), None);
     }
 }

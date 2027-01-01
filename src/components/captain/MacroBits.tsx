@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
-import { permissionLook, stepType, templateParts, type MacroRunStatus, type MacroStepStatus } from "../../lib/captain-macros";
+import { memo, type ReactNode } from "react";
+import { permissionLook, stepType, templateParts, trackFit, trackStates, type MacroRun, type MacroRunStatus, type MacroStepStatus } from "../../lib/captain-macros";
 import type { StepState } from "../../lib/captain-progress";
 import { cn } from "../../lib/cn";
+import { tip } from "../../lib/tooltip";
 import { Symbol } from "../Symbol";
 import { controlTransition } from "../ui/styles";
 import { StepGlyph } from "./PlanCard";
@@ -113,3 +114,53 @@ export function MacroBar({ steps, label, mini = false }: { steps: readonly { sta
     </span>
   );
 }
+
+const SAID: Record<MacroStepStatus, string> = { pending: "Pending", running: "Running", done: "Done", skipped: "Skipped", failed: "Failed", stopped: "Stopped", interrupted: "Interrupted" };
+
+const MARK: Partial<Record<MacroStepStatus, string>> = { done: "checkmark", failed: "xmark", interrupted: "xmark" };
+
+function TrackNode({ state, hint }: { state: MacroStepStatus; hint?: Record<string, string | undefined> }) {
+  const mark = MARK[state];
+  return (
+    <span className="macro-node" data-state={state} {...hint}>
+      {mark ? <Symbol name={mark} className="size-full" /> : null}
+    </span>
+  );
+}
+
+type TrackProps = { steps: MacroRun["steps"]; status: MacroRunStatus; label: string };
+
+/** A node per step when they fit, otherwise a segmented bar. */
+export const MacroTrack = memo(
+  function MacroTrack({ steps, status, label }: TrackProps) {
+    const states = trackStates({ steps, status });
+    const fit = trackFit(states.length);
+    const passed = states.filter((s) => s === "done" || s === "skipped").length;
+    const hint = (i: number) => tip(steps[i].title, { detail: `Step ${i + 1} · ${SAID[states[i]] ?? states[i]}`, side: "top" });
+    return (
+      <span className="macro-track" data-fit={fit} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={states.length} aria-valuenow={passed}>
+        {fit === "never" ? null : (
+          <span className="macro-nodes">
+            {states.map((s, i) => (
+              <span key={i} className="macro-hop" data-passed={s === "done" || s === "skipped" ? "" : undefined}>
+                <TrackNode state={s} hint={hint(i)} />
+              </span>
+            ))}
+          </span>
+        )}
+        {fit === "always" ? null : (
+          <span className="macro-condensed">
+            {states.length > 1 ? <TrackNode state={passed ? "done" : "pending"} /> : null}
+            <span className="macro-segs" data-tight={states.length > 24 ? "" : undefined}>
+              {states.map((s, i) => (
+                <span key={i} className="macro-seg" data-state={s} {...hint(i)} />
+              ))}
+            </span>
+            <TrackNode state={status === "done" ? "done" : "pending"} />
+          </span>
+        )}
+      </span>
+    );
+  },
+  (a, b) => a.status === b.status && a.label === b.label && a.steps.length === b.steps.length && a.steps.every((s, i) => s.status === b.steps[i].status && s.title === b.steps[i].title),
+);

@@ -11,11 +11,13 @@ import {
   canResume,
   captainMacros,
   cleanDraft,
+  doneSoFar,
   draftProblem,
   formatTokens,
   formatTook,
   groupMacros,
   lastRun,
+  liveLine,
   macroApproval,
   macroCall,
   missingParams,
@@ -23,13 +25,17 @@ import {
   needsAction,
   readBoard,
   retypeStep,
+  runFocus,
   runHeadline,
   runProgress,
+  runView,
   startValues,
   stepAside,
   stepDetail,
   stepNotes,
   templateParts,
+  trackFit,
+  trackStates,
   varsBefore,
   withRun,
   type Macro,
@@ -129,6 +135,53 @@ describe("macro runs", () => {
     assert.equal(stepAside(step("a", "skipped", { output: "Skipped: the working tree is clean." })), "the working tree is clean.");
     assert.equal(formatTook(175_000), "2m 55s");
     assert.equal(formatTokens(3100), "3.1k tokens");
+  });
+
+  it("picks how much of a run to show", () => {
+    const seen = { toggled: null, watched: true, folded: true };
+    const old = { ...seen, watched: false };
+    assert.equal(runView(run(), old), "compact");
+    assert.equal(runView(run(), { ...seen, toggled: true }), "full");
+    assert.equal(runView(run({ status: "waiting" }), { ...seen, toggled: false }), "full");
+    assert.equal(runView(run({ status: "done" }), seen), "compact");
+    assert.equal(runView(run({ status: "done" }), old), "folded");
+    assert.equal(runView(run({ status: "done" }), { ...old, folded: false }), "full");
+    assert.equal(runView(run({ status: "done" }), { ...old, folded: false, toggled: false }), "folded");
+    assert.equal(runView(run({ status: "failed" }), { ...old, toggled: false }), "compact");
+    assert.equal(runView(run({ status: "failed", resolution: "retried" }), old), "folded");
+  });
+
+  it("focuses on the current step", () => {
+    const at = (patch: Partial<MacroStepRun>) => runFocus(run({ steps: [step("Test", "done"), step("Push", "running", { started_at: 50, ...patch })] }));
+    assert.deepEqual(at({ output: "one\ntwo\n----\n" }), { index: 1, status: "running", title: "Push", retry: "", line: "two", tone: "code", since: 50 });
+    assert.equal(at({}).line, "cmd");
+    assert.equal(at({ type: "ai" }).line, "Asking the model…");
+    assert.equal(at({ attempts: 3 }).retry, "Attempt 3");
+    const waiting = at({ attempts: 2, output: "x", error: "Exit 1.\nTrying again in 5s." });
+    assert.deepEqual([waiting.retry, waiting.line, waiting.tone], ["Retrying", "Exit 1. Trying again in 5s.", "warn"]);
+    const gap = runFocus(run({ steps: [step("Test", "done"), step("Push", "pending")] }));
+    assert.deepEqual([gap.title, gap.status, gap.since, gap.line], ["Push", "running", 0, "cmd"]);
+    assert.equal(runFocus(run({ steps: [step("Test", "done")] })).title, "Finishing up…");
+    assert.equal(liveLine("\u001b[32mok\u001b[0m 1\r2 done\r\n"), "2 done");
+    assert.equal(liveLine(""), "");
+  });
+
+  it("focuses on the outcome of an ended run", () => {
+    const done = runFocus(run({ status: "done", steps: [step("Test", "done", { output: "passed" }), step("Push", "skipped")] }));
+    assert.deepEqual([done.index, done.title, done.line], [0, "Test", "passed"]);
+    assert.equal(runFocus(run({ status: "done", steps: [step("A", "done", { type: "ai", output: "Sum\nmore" })] })).line, "Sum");
+    assert.equal(runFocus(run({ status: "done", steps: [step("A", "skipped")] })).status, "skipped");
+    const failed = runFocus(run({ status: "failed", steps: [step("A", "failed", { error: "boom" })] }));
+    assert.deepEqual([failed.status, failed.line], ["failed", "boom"]);
+    assert.equal(doneSoFar(run()), "Already done: Test.");
+    assert.equal(doneSoFar(run({ steps: [1, 2, 3, 4].map((i) => step(`${i}`, "done")) })), "4 steps were completed.");
+  });
+
+  it("lays out the progress track", () => {
+    const steps = [step("A", "done"), step("B", "pending"), step("C", "pending")];
+    assert.deepEqual(trackStates(run({ steps })), ["done", "running", "pending"]);
+    assert.deepEqual(trackStates(run({ status: "stopped", steps })), ["done", "pending", "pending"]);
+    assert.deepEqual([1, 3, 7, 10, 14, 22, 40].map(trackFit), ["never", "always", "always", "md", "lg", "xl", "never"]);
   });
 
   it("merges live updates without reviving a finished run", () => {

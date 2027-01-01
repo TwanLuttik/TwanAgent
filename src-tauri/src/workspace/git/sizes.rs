@@ -348,7 +348,10 @@ impl Stamp {
             if is_git(name) || apart.contains(name) {
                 continue;
             }
-            if let Ok(meta) = entry.metadata() {
+            // Not `entry.metadata()`: on Windows that is the copy NTFS keeps in the parent's
+            // listing, which can lag behind and catches up once the child itself is opened.
+            // The walk after this stamp opens it, so the next stamp would differ.
+            if let Ok(meta) = fs::symlink_metadata(entry.path()) {
                 self.meta(&meta);
             }
         }
@@ -1149,6 +1152,21 @@ mod tests {
 
     const T0: u64 = 1_000_000;
 
+    /// Move a folder's mtime far back, so the next change in it shows on any clock.
+    fn backdate(dir: &Path) {
+        let mut open = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS to open a folder.
+            open.access_mode(0x100).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        open.read(true);
+        let then = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        open.open(dir).unwrap().set_modified(then).unwrap();
+    }
+
     #[test]
     fn one_walk_matches_separate_walks() {
         let f = fixture();
@@ -1201,6 +1219,29 @@ mod tests {
         assert_eq!(run(&f, T0, true).1.len(), 3);
         // A clock that went backwards trusts nothing.
         assert_eq!(run(&f, T0 - 1, false).1.len(), 3);
+    }
+
+    #[test]
+    fn stamps_read_children_as_they_are_now() {
+        let f = fixture();
+        let pkg = f.root.join("node_modules/pkg");
+        put(&f.root, "node_modules/shared.js", 4);
+        let other = f.root.parent().unwrap().join("shared.js");
+        fs::hard_link(f.root.join("node_modules/shared.js"), &other).unwrap();
+        backdate(&pkg);
+        run(&f, T0, false);
+        let (_, walked) = run(&f, T0, false);
+        assert!(walked.is_empty(), "{walked:?}");
+
+        // Only the child's own mtime tells of this. The listing on NTFS may not show it.
+        put(&pkg, "more.js", 4);
+        assert_eq!(run(&f, T0, false).1, vec!["node_modules"]);
+        let (_, walked) = run(&f, T0, false);
+        assert!(walked.is_empty(), "{walked:?}");
+
+        // Grown through another name, which leaves that listing behind as well.
+        fs::write(&other, vec![b'x'; 16 * 1024]).unwrap();
+        assert_eq!(run(&f, T0, false).1, vec!["node_modules"]);
     }
 
     #[test]

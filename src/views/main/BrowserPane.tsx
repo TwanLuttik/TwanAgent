@@ -82,7 +82,7 @@ function useLocalServers(wanted: boolean): LocalServer[] {
 }
 
 /** Toolbar plus the rectangle the native page is placed over. */
-export function BrowserPane({ tab, covered, beside, insetEnd = false }: { tab: BrowserTab; covered: boolean; beside: boolean; insetEnd?: boolean }) {
+export function BrowserPane({ tab, covered, beside }: { tab: BrowserTab; covered: boolean; beside: boolean }) {
   const { activeId, draft, addPromptImages, setDraft, browserCommand } = useMainSlice(
     ["activeId", "draft"],
     ["addPromptImages", "setDraft", "browserCommand"],
@@ -229,7 +229,7 @@ export function BrowserPane({ tab, covered, beside, insetEnd = false }: { tab: B
 
   return (
     <div ref={root} data-browser-pane="" tabIndex={-1} className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-canvas outline-none">
-      <div className={cn("relative flex h-11 shrink-0 items-center gap-0.5 border-b border-line/40 px-2", insetEnd && "pr-11")}>
+      <div className="relative flex h-11 shrink-0 items-center gap-0.5 border-b border-line/40 px-2">
         <ToolButton icon="chevron.left" label="Back" keys={isMacOS() ? "⌘[" : "Alt+←"} disabled={!canGoBack(tab, status)} onClick={() => goBack(id)} />
         <ToolButton icon="chevron.right" label="Forward" keys={isMacOS() ? "⌘]" : "Alt+→"} disabled={!loaded || !status.forward} onClick={() => goForward(id)} />
         {loading ? (

@@ -347,6 +347,8 @@ export function stampTurnDuration(
     const msg = messages[i];
     if (!msg || msg.role === "user") break;
     if (msg.role !== "assistant" || msg.error) continue;
+    // A member's post after the reply is not the end of this turn.
+    if (msg.author_kind === "teammate") continue;
     const text = (msg.content ?? "").trim();
     const tools = Boolean(msg.tool_calls?.length);
     // A later plain reply is the ending. A turn that stops on tool calls still

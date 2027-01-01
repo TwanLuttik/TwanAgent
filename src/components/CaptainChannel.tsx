@@ -10,6 +10,7 @@ import { captainActivityLabel, focusCaptainPanel } from "../lib/captain.ts";
 import { captainAvatarColor, captainBubbleFill } from "../lib/captain-avatar.ts";
 import { feedSlots, feedTimeLabel, firstArrival } from "../lib/captain-feed.ts";
 import { plainPreview } from "../lib/captain-member.ts";
+import { openAskKey } from "../lib/captain-corner.ts";
 import { currentPlan, planInPlay, planView, type PlanView } from "../lib/captain-progress.ts";
 import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
 import { captainRetry, type CaptainRetry } from "../lib/captain-retry.ts";
@@ -105,7 +106,7 @@ export const CaptainHeader = memo(function CaptainHeader({
   title?: string;
   home?: string;
   running?: boolean;
-  /** No MCP or Skills pills share this row. */
+  /** No MCP or Skills entries share this row. */
   tight?: boolean;
 }) {
   const stored = useCaptainRow(chatId);
@@ -133,7 +134,7 @@ export const CaptainHeader = memo(function CaptainHeader({
       </button>
   );
   return (
-    <div className={`channel-header-row pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-center gap-1.5 pt-1.5 ${tight ? "px-6" : "px-[min(11rem,28%)]"}`}>
+    <div className={`channel-header-row pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-center gap-1.5 pt-1.5 ${tight ? "px-6" : "px-[min(6rem,15%)]"}`}>
       {stored?.child ? <ChildHeader chatId={chatId}>{name}</ChildHeader> : name}
       {stored && !stored.child ? <MacroLauncher id={chatId} home={stored.home || home} /> : null}
     </div>
@@ -248,7 +249,7 @@ export function CaptainChannel({
   const waiting = useCaptainApprovals(chatId);
 
   const built = useCaptainFeed(messages, given);
-  const macroScope = useCaptainMacroScope(chatId, where);
+  const macroScope = useShared(useCaptainMacroScope(chatId, where));
   // Only what places cards, so live output doesn't redraw the feed.
   const macroRuns = useShared(
     useMacroSelect(macroScope, (board) => board.runs).map(({ id, name, status, started_by, captain_id, started_at }): MacroAnchor => ({ id, name, status, started_by, captain_id, started_at })),
@@ -367,6 +368,7 @@ export function CaptainChannel({
   }, [items, live, busy, macroLive, waiting, shellId]);
   const planViews = useShared(plans.views, sharePlans);
   const pinned = plans.pinned ? (planViews.get(plans.pinned) ?? null) : null;
+  const askKey = useMemo(() => (built.asking ? openAskKey(built.items) : ""), [built.asking, built.items]);
 
   const answer = (row: CaptainApproval) => (approved: boolean) => {
     void answerCaptainApproval(row, approved).catch(() => undefined);
@@ -458,7 +460,7 @@ export function CaptainChannel({
           </div>
         ) : null}
       </div>
-      <ProgressWidget feedRef={feed} view={pinned} asking={built.asking} />
+      <ProgressWidget feedRef={feed} view={pinned} asking={built.asking} askKey={askKey} macros={macroScope} />
       </FeedLiveCtx.Provider>
     </FeedCtx.Provider>
   );

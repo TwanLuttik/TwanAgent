@@ -1,24 +1,99 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
+import { cn } from "../lib/cn";
 import { Symbol } from "./Symbol";
+import { controlTransition, focusRing } from "./ui/styles";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const DURATION = 0.42;
 const CARD_REM = 26;
 
-export function DockShell({
-  summary,
-  meta,
-  icon,
-  hint,
-  children,
-}: {
+type DockProps = {
   summary: string;
   meta: string;
   icon: string;
   hint: string;
   children: ReactNode;
-}) {
+};
+
+/** A card that holds several docks as compact entries and shows one panel at a time. */
+export type DockGroup = { open: string; slot: HTMLElement | null; tight: boolean; onOpen: (id: string) => void };
+export const DockGroupCtx = createContext<DockGroup | null>(null);
+
+export function DockShell(props: DockProps) {
+  const group = useContext(DockGroupCtx);
+  return group ? <GroupedDock {...props} group={group} /> : <PillDock {...props} />;
+}
+
+function GroupedDock({ summary, meta, icon, hint, children, group }: DockProps & { group: DockGroup }) {
+  const split = summary.indexOf(" · ");
+  const label = split < 0 ? summary : summary.slice(0, split);
+  const count = /^\d+\/\d+/.exec(meta)?.[0] ?? "";
+  const open = group.open === label;
+  const { onOpen } = group;
+  const entry = useRef<HTMLButtonElement>(null);
+  const held = useRef(false);
+  held.current = open;
+  useEffect(
+    () => () => {
+      if (held.current) onOpen("");
+    },
+    [onOpen],
+  );
+  useEffect(() => {
+    if (!open) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || document.querySelector('[aria-modal="true"]')) return;
+      onOpen("");
+      entry.current?.focus();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [open, onOpen]);
+  return (
+    <>
+      <button
+        ref={entry}
+        type="button"
+        onClick={() => onOpen(open ? "" : label)}
+        aria-expanded={open}
+        aria-label={`${label} ${meta}`}
+        title={group.tight ? `${label} ${meta}` : undefined}
+        className={cn(
+          "flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-[11.5px] whitespace-nowrap",
+          open ? "bg-wash-strong text-ink" : "text-ink/70 hover:bg-wash hover:text-ink",
+          controlTransition,
+          focusRing,
+        )}
+      >
+        <Symbol name={icon} className="size-3.5 shrink-0 opacity-80" />
+        {group.tight && count ? null : (
+          <span data-dock-label={count ? "" : undefined} className="font-medium">
+            {label}
+          </span>
+        )}
+        {count ? <span className="text-muted tabular-nums">{count}</span> : null}
+      </button>
+      {open && group.slot
+        ? createPortal(
+            <div role="group" aria-label={label}>
+              <div className="flex items-center justify-between border-t border-ink/8 px-4 py-2 text-[12px]">
+                <span className="font-medium text-ink">{label}</span>
+                <span className="text-[11px] text-muted">{meta}</span>
+              </div>
+              <DockScroll width={0} hint={hint}>
+                {children}
+              </DockScroll>
+            </div>,
+            group.slot,
+          )
+        : null}
+    </>
+  );
+}
+
+function PillDock({ summary, meta, icon, hint, children }: DockProps) {
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState<number | null>(null);
   const [contentWidth, setContentWidth] = useState(0);

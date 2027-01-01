@@ -481,6 +481,102 @@ export function stepAside(s: MacroStepRun): string {
   return line.slice(0, 200) || s.detail;
 }
 
+// ---------- Compact card ----------
+
+/** `folded` is one line, `compact` shows one step, `full` shows every step. */
+export type RunView = "folded" | "compact" | "full";
+
+/**
+ * How much of a run its card shows. `watched` means the card saw the run live,
+ * so it keeps its compact shape when the run ends. `folded` folds runs that
+ * were already over.
+ */
+export function runView(run: Pick<MacroRun, "status" | "resolution">, { toggled, watched, folded }: { toggled: boolean | null; watched: boolean; folded: boolean }): RunView {
+  if (run.status === "waiting") return "full";
+  if (toggled) return "full";
+  if (run.status === "running" || needsAction(run)) return "compact";
+  if (toggled === false) return watched ? "compact" : "folded";
+  return watched ? "compact" : folded ? "folded" : "full";
+}
+
+const ESCAPES = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+
+/** The newest line of output that says something. */
+export function liveLine(output: string): string {
+  const lines = output.slice(-2000).replace(ESCAPES, "").split(/[\r\n]+/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (/[\p{L}\p{N}]/u.test(line)) return line.slice(0, 200);
+  }
+  return "";
+}
+
+export type RunFocus = {
+  /** Index of the step shown, or -1. */
+  index: number;
+  status: MacroStepStatus;
+  title: string;
+  /** `Attempt 2`, `Retrying`, or empty. */
+  retry: string;
+  line: string;
+  tone: "" | "warn" | "code";
+  /** Epoch ms the step's clock runs from, or 0. */
+  since: number;
+};
+
+function waitingLine(s: MacroStepRun): Pick<RunFocus, "line" | "tone"> {
+  if (s.type === "ai") return { line: "Asking the model…", tone: "" };
+  return { line: firstLine(s.detail), tone: s.type === "shell" || s.type === "script" ? "code" : "" };
+}
+
+/** The one step a compact card shows. Between steps that is the next one. */
+export function runFocus(run: Pick<MacroRun, "status" | "steps">): RunFocus {
+  const { at } = runProgress(run);
+  const s = run.steps[at] as MacroStepRun | undefined;
+  const base = { index: s ? at : -1, status: s?.status ?? "done", title: s?.title ?? "", retry: "", line: "", tone: "" as const, since: 0 };
+  if (run.status === "running") {
+    if (!s) return { ...base, status: "running", title: "Finishing up…" };
+    if (s.status !== "running") return { ...base, status: "running", ...waitingLine(s) };
+    const retry = s.error ? "Retrying" : s.attempts > 1 ? `Attempt ${s.attempts}` : "";
+    const now = { ...base, retry, since: s.started_at };
+    if (s.error) return { ...now, line: s.error.replace(/\s+/g, " ").trim().slice(0, 300), tone: "warn" };
+    const line = liveLine(s.output);
+    return line ? { ...now, line, tone: s.type === "ai" ? "" : "code" } : { ...now, ...waitingLine(s) };
+  }
+  if (s) return { ...base, line: s.error };
+  // Over and nothing left: the last step that did something.
+  let index = run.steps.length - 1;
+  while (index >= 0 && run.steps[index].status !== "done") index--;
+  const last = run.steps[index];
+  if (!last) return { ...base, status: "skipped", title: run.steps.length ? "Every step was skipped" : "Nothing to run" };
+  const line = last.type === "ai" ? firstLine(last.output).slice(0, 200) : last.type === "commit" || last.type === "edit" ? stepAside(last) : liveLine(last.output) || last.detail;
+  return { ...base, index, status: "done", title: last.title, line };
+}
+
+/** `alreadyDone` in a few words, for long runs. */
+export function doneSoFar(run: Pick<MacroRun, "steps">): string {
+  const done = run.steps.filter((s) => s.status === "done").length;
+  return done > 3 ? `${done} steps were completed.` : alreadyDone(run);
+}
+
+/** Each step's state on the progress track. Between steps the next one is already current. */
+export function trackStates(run: Pick<MacroRun, "status" | "steps">): MacroStepStatus[] {
+  const { at } = runProgress(run);
+  return run.steps.map((s, i) => (run.status === "running" && i === at && s.status === "pending" ? "running" : s.status));
+}
+
+/**
+ * When the track draws a node per step: `always`, from a width up (`md`, `lg`,
+ * `xl`), or `never`, which condenses it into a bar.
+ */
+export function trackFit(total: number): "always" | "md" | "lg" | "xl" | "never" {
+  if (total < 2) return "never";
+  if (total <= 7) return "always";
+  if (total <= 10) return "md";
+  if (total <= 14) return "lg";
+  return total <= 24 ? "xl" : "never";
+}
+
 // ---------- Board ----------
 
 const newest = (a: MacroRun, b: MacroRun) => b.started_at - a.started_at;

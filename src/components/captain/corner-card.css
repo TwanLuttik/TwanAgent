@@ -1,0 +1,48 @@
+/* The floating card in a captain chat's top-right corner. */
+.corner-card {
+  background: color-mix(in srgb, var(--color-ink) 6%, var(--color-canvas));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent),
+    0 10px 28px -12px rgb(0 0 0 / 0.6);
+  border-radius: 12px;
+}
+html[data-theme-mode="light"] .corner-card {
+  background: var(--color-panel);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 9%, transparent),
+    0 8px 24px -12px rgb(0 0 0 / 0.25);
+}
+.corner-host {
+  --corner-max: calc(var(--corner-room, 100vw) - 24px);
+  max-width: var(--corner-max);
+}
+.corner-card[data-shape="full"] {
+  width: min(288px, var(--corner-max));
+}
+.corner-card[data-shape="panel"] {
+  width: min(26rem, var(--corner-max));
+}
+.corner-body {
+  max-height: clamp(10rem, calc(var(--corner-tall, 100vh) - 220px), 34rem);
+  min-height: 0;
+}
+.corner-body[data-float] {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(20rem, var(--corner-max));
+}
+.corner-body[hidden] {
+  display: none;
+}
+/* The feed, its composer and the captain's name move over for an open card. */
+[data-corner-shift] > .chat-scroll > :first-child,
+[data-corner-shift] > .channel-header-row {
+  width: var(--corner-width);
+  margin-left: var(--corner-left);
+  margin-right: 0;
+}
+[data-corner-shift] > [data-composer-dock] > :first-child {
+  width: var(--corner-width);
+  margin-left: var(--corner-left);
+}

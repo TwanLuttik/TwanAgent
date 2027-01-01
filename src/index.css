@@ -383,6 +383,147 @@ html[data-theme-mode="light"] {
   box-shadow: inset 2px 0 0 var(--macro-ai);
 }
 
+/* Progress of a macro run: a node per step, or a bar when they don't fit. */
+.macro-track {
+  --track-rest: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  --track-skip: color-mix(in srgb, var(--color-ink) 30%, transparent);
+  --track-done: color-mix(in srgb, var(--color-ok) 85%, transparent);
+  container-type: inline-size;
+  display: block;
+  height: 14px;
+}
+.macro-nodes,
+.macro-condensed {
+  display: flex;
+  align-items: center;
+  height: 14px;
+}
+.macro-track:is([data-fit="md"], [data-fit="lg"], [data-fit="xl"]) .macro-nodes { display: none; }
+@container (min-width: 300px) {
+  .macro-track[data-fit="md"] .macro-nodes { display: flex; }
+  .macro-track[data-fit="md"] .macro-condensed { display: none; }
+}
+@container (min-width: 420px) {
+  .macro-track[data-fit="lg"] .macro-nodes { display: flex; }
+  .macro-track[data-fit="lg"] .macro-condensed { display: none; }
+}
+@container (min-width: 520px) {
+  .macro-track[data-fit="xl"] .macro-nodes { display: flex; }
+  .macro-track[data-fit="xl"] .macro-condensed { display: none; }
+}
+.macro-track[data-fit="xl"] .macro-hop::after { margin: 0 2px; }
+.macro-track[data-fit="xl"] .macro-nodes .macro-node { width: 13px; height: 13px; }
+.macro-track[data-fit="xl"] .macro-node[data-state="pending"] { scale: 0.8; }
+.macro-hop {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  min-width: 0;
+}
+.macro-hop:last-child { flex: none; }
+.macro-hop:not(:last-child)::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  margin: 0 4px;
+  border-radius: 2px;
+  background: var(--track-rest);
+  transition: background-color 300ms ease;
+}
+.macro-hop[data-passed]::after { background: color-mix(in srgb, var(--color-ok) 55%, transparent); }
+.macro-node {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: #fff;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--color-ink) 20%, transparent);
+  transition: background-color 300ms ease, box-shadow 300ms ease;
+}
+.macro-node svg { padding: 2px; }
+.macro-node svg path { stroke-width: 3.6; }
+.macro-node[data-state="done"] { background: var(--track-done); box-shadow: none; }
+.macro-node:is([data-state="failed"], [data-state="interrupted"]) { background: var(--color-err); box-shadow: none; }
+.macro-node[data-state="skipped"] {
+  background: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  box-shadow: none;
+}
+.macro-node[data-state="skipped"]::after {
+  content: "";
+  width: 6px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-ink) 45%, transparent);
+}
+.macro-node[data-state="stopped"] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--color-ink) 45%, transparent); }
+.macro-node[data-state="stopped"]::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--color-ink) 55%, transparent);
+}
+.macro-node[data-state="running"] {
+  background: color-mix(in srgb, var(--color-accent) 22%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--color-accent);
+}
+.macro-node[data-state="running"]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  animation: macro-pulse 1.6s ease-in-out infinite;
+}
+@keyframes macro-pulse {
+  50% { opacity: 0.45; transform: scale(0.75); }
+}
+.macro-condensed { gap: 5px; }
+.macro-segs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  height: 14px;
+}
+.macro-segs[data-tight] { gap: 2px; }
+/* The segment fills the row so it is easy to point at; the bar is drawn inside. */
+.macro-seg {
+  --seg: var(--track-rest);
+  --seg-h: 4px;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+}
+.macro-seg::after {
+  content: "";
+  flex: 1;
+  height: var(--seg-h);
+  border-radius: 2px;
+  background: var(--seg);
+  transition: background-color 300ms ease;
+}
+.macro-seg[data-state="done"] { --seg: var(--track-done); }
+.macro-seg[data-state="skipped"] { --seg: var(--track-skip); --seg-h: 2px; }
+.macro-seg[data-state="stopped"] { --seg: color-mix(in srgb, var(--color-ink) 50%, transparent); --seg-h: 8px; }
+.macro-seg:is([data-state="failed"], [data-state="interrupted"]) { --seg: var(--color-err); --seg-h: 8px; }
+.macro-seg[data-state="running"] { --seg: var(--color-accent); --seg-h: 8px; }
+.macro-seg[data-state="running"]::after { animation: macro-glow 1.6s ease-in-out infinite; }
+@keyframes macro-glow {
+  50% { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .macro-track *,
+  .macro-track *::after { animation: none !important; transition: none !important; }
+}
+
 /* The captain's name floats over the feed. */
 .channel-header {
   background: color-mix(in srgb, color-mix(in srgb, var(--color-ink) 7%, var(--color-canvas)) 82%, transparent);
@@ -406,28 +547,6 @@ html[data-theme-mode="light"] .channel-header {
 }
 html[data-theme-mode="light"] .channel-header:hover {
   background: color-mix(in srgb, var(--color-ink) 5%, var(--color-panel));
-}
-/* Progress of the work under way, pinned at the top right under the MCP and Skills pills. */
-.channel-progress-panel {
-  background: color-mix(in srgb, var(--color-ink) 6%, var(--color-canvas));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent),
-    0 14px 36px -12px rgb(0 0 0 / 0.6);
-}
-html[data-theme-mode="light"] .channel-progress-panel {
-  background: var(--color-panel);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 9%, transparent),
-    0 12px 30px -12px rgb(0 0 0 / 0.25);
-}
-/* A closed pane pulls the docks off the window edge. The progress widget stays lined up with them. */
-[data-dock-inset],
-:has(> [data-dock-inset]) > .channel-progress-row {
-  padding-right: 2.75rem;
-}
-/* An open MCP or Skills card takes the row. */
-:has(> div > .chat-docks > [data-dock-open]) > .channel-header-row {
-  visibility: hidden;
 }
 .channel-working {
   background: linear-gradient(90deg, var(--color-muted) 35%, var(--color-ink) 50%, var(--color-muted) 65%) 100% 0 / 300% 100%;

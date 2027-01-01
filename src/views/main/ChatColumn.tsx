@@ -6,6 +6,8 @@ import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { TranscriptSkeleton } from "../../components/Skeleton";
 import { SkillDock } from "../../components/SkillDock";
 import { ConversationDocks } from "../../components/SubagentDock";
+import { CornerCard } from "../../components/captain/CornerCard";
+import { CornerCtx, useCornerLink } from "../../hooks/useCornerCard";
 import { ActivityStatus, ChatTranscript, DropImagesHint, PendingUserMessage } from "../../components/ChatTranscript";
 import { SubagentCrumb, useSubagentParentId } from "../../components/SubagentCrumb";
 import { conversationActivityLabel } from "../../lib/core";
@@ -29,7 +31,7 @@ import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
 import { BrowserDock } from "./BrowserPane";
 
-export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
+export function ChatColumn() {
   const {
     activeId,
     answerPlan,
@@ -78,6 +80,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const subagentParent = useSubagentParentId(activeId);
   const openRow = conversations.find((row: { id: string; title?: string; parent_id?: string | null; kind?: string | null }) => row.id === activeId);
   const captain = openRow?.kind === "captain";
+  const corner = useCornerLink();
   const subagentTitle = openRow?.title?.trim() || "Subagent";
   const parentTitle = conversations.find((row: { id: string; title?: string }) => row.id === subagentParent)?.title?.trim() || "Chat";
   const heldRef = useRef({ id: activeId, messages, model });
@@ -130,27 +133,36 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
   const reduceMotion = useReducedMotion();
   const showSkeleton =
     transcriptPending && queued.length === 0 && !pendingShell && (!showingTranscript || !activeRunning);
+    const docks = (
+      <>
+        <McpDock
+          servers={mcpServers}
+          busyName={mcpBusy}
+          onToggle={(server, enabled) => void toggleMcpServer(server, enabled)}
+          onEdit={() => void editMcpServer()}
+          onReauth={(server) => void reauthMcpServer(server)}
+          onAdded={bumpFiles}
+        />
+        <SkillDock
+          skills={skills}
+          busyName={skillBusy}
+          onToggle={(skill, enabled) => void toggleSkill(skill, enabled)}
+          onEdit={(skill) => void editSkill(skill)}
+        />
+      </>
+    );
     return (
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="relative min-h-0 flex-1">
         <StreamBackground blank={centeredWithoutStream && !captain && !subagentParent && !pendingShell && !pendingPlan} />
-        <ConversationDocks align="end" insetEnd={paneClosed}>
-          {captain ? null : <StreamBrowserDock blank={centeredWithoutStream} />}
-          <McpDock
-            servers={mcpServers}
-            busyName={mcpBusy}
-            onToggle={(server, enabled) => void toggleMcpServer(server, enabled)}
-            onEdit={() => void editMcpServer()}
-            onReauth={(server) => void reauthMcpServer(server)}
-            onAdded={bumpFiles}
-          />
-          <SkillDock
-            skills={skills}
-            busyName={skillBusy}
-            onToggle={(skill, enabled) => void toggleSkill(skill, enabled)}
-            onEdit={(skill) => void editSkill(skill)}
-          />
-        </ConversationDocks>
+        {captain ? (
+          <CornerCard link={corner}>{docks}</CornerCard>
+        ) : (
+          <ConversationDocks align="end">
+            <StreamBrowserDock blank={centeredWithoutStream} />
+            {docks}
+          </ConversationDocks>
+        )}
         {captain ? (
           <CaptainHeader
             chatId={activeId}
@@ -184,6 +196,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
           >
             {showingTranscript ? (
               captain ? (
+                <CornerCtx.Provider value={corner}>
                 <CaptainLive
                   key={transcriptId}
                   chatId={transcriptId}
@@ -206,6 +219,7 @@ export function ChatColumn({ paneClosed = false }: { paneClosed?: boolean }) {
                   turns={runningTurns}
                   startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}
                 />
+                </CornerCtx.Provider>
               ) : (
               <LiveTranscript
                 key={transcriptId}

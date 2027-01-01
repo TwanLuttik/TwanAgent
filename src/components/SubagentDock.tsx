@@ -13,17 +13,13 @@ const DURATION = 0.32;
 export function ConversationDocks({
   children,
   align = "center",
-  insetEnd = false,
 }: {
   children: ReactNode;
   align?: "center" | "end";
-  /** Pull the trailing pills off the window edge, where a closed pane leaves them. */
-  insetEnd?: boolean;
 }) {
   return (
     <div
-      data-dock-inset={align === "end" && insetEnd ? "" : undefined}
-      className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex px-4 pt-2 transition-[padding] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+      className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex px-4 pt-2 ${
         align === "end" ? "justify-end" : "justify-center"
       }`}
     >

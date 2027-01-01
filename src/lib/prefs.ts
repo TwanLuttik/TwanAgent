@@ -633,6 +633,17 @@ export function savePaneCollapsed(collapsed: boolean): void {
   localStorage.setItem(PANE_COLLAPSED_KEY, collapsed ? "on" : "off");
 }
 
+const CORNER_COLLAPSED_KEY = "twanagent.cornerCollapsed";
+
+/** The progress card in a captain chat's corner is folded to one row. */
+export function loadCornerCollapsed(): boolean {
+  return loadCollapsedFlag(CORNER_COLLAPSED_KEY);
+}
+
+export function saveCornerCollapsed(collapsed: boolean): void {
+  localStorage.setItem(CORNER_COLLAPSED_KEY, collapsed ? "on" : "off");
+}
+
 const MARKDOWN_OPEN_KEY = "twanagent.markdownOpen";
 
 export function loadMarkdownOpenMode(): MarkdownOpenMode {

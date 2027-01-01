@@ -16,6 +16,7 @@ import { isGlobalCaptainHome, loadCaptainProfiles } from "../lib/captain-profile
 import { captainRecord, refreshCaptains, setCaptainModel } from "../lib/captain-store";
 import type { CaptainModelChoice } from "../lib/captain-model";
 import { finishedCaptainTranscript, isHostedCaptain } from "../lib/hosted-captain";
+import { captainShowsStream, withStoppedReply } from "../lib/captain-turn";
 import { setCaptainSettingsOpen } from "../lib/create-captain";
 import { dismissFinishedCommandRuns, isCommandStreamEvent, stopForegroundCommandRuns } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
@@ -341,6 +342,7 @@ function applyDetachedEvent(
     tool?: { id: string; name: string; arguments: string } | null;
     messages?: ChatMessage[] | null;
     usage?: ChatUsage | null;
+    channel?: boolean;
   },
 ) {
   // The seal already painted and saved the reply. A tool snapshot that was
@@ -350,6 +352,25 @@ function applyDetachedEvent(
     if (event.kind === "saved" && event.usage) {
       setUsageByChat((prev) => (sameChatUsage(prev[id], event.usage!) ? prev : { ...prev, [id]: event.usage! }));
       setUsageTick();
+    }
+    return;
+  }
+  if (event.channel && event.messages) {
+    const live = liveByChatRef.current.get(id);
+    const messages = withTurnModel(id, event.messages);
+    const covered =
+      event.kind === "reply" || captainShowsStream(messages, live?.streamText ?? "", live?.streamReasoning ?? "");
+    rememberLive(id, covered ? { messages, streamText: "", streamReasoning: "" } : { messages });
+    if (event.usage) {
+      setUsageByChat((prev) => (sameChatUsage(prev[id], event.usage!) ? prev : { ...prev, [id]: event.usage! }));
+      setUsageTick();
+    }
+    if (visible()) {
+      setMessages(messages);
+      if (covered) {
+        setStreamText("");
+        setStreamReasoning("");
+      }
     }
     return;
   }
@@ -2047,8 +2068,10 @@ async function runTurn(
       if (visible()) setFlash({ kind: "err", text: String(e) });
     }
   }
+  const captainTurn = isHostedCaptain(chat?.kind, Boolean(captainRecord(id)), next);
   try {
     const done = await resumeLocalTurn({
+          captain: captainTurn,
           workspace: ws,
           conversationId: id,
           messages: next,
@@ -2074,18 +2097,17 @@ async function runTurn(
     sealedEpoch.set(id, epoch);
     const partial = partialReply(id);
     const painted = liveByChatRef.current.get(id)?.messages ?? [];
-    latestMessages = withTurnModel(
-      id,
-      stampTurnDuration(
-        mergeFinishedTranscript(
-          commitPartialReply(closeDanglingToolCalls(storeWorktreeName(done, id, ws)), partial),
-          painted,
-        ),
-        Date.now() - startedAt,
-        nowIso(),
-      ),
-    );
-    const covered = messagesShowStream(latestMessages, partial.text, partial.reasoning);
+    const named = storeWorktreeName(done, id, ws);
+    // The stored captain channel is whole. Only a stopped turn leaves text unsaved.
+    const finished = captainTurn
+      ? ac.signal.aborted
+        ? withStoppedReply(named, partial)
+        : named
+      : mergeFinishedTranscript(commitPartialReply(closeDanglingToolCalls(named), partial), painted);
+    latestMessages = withTurnModel(id, stampTurnDuration(finished, Date.now() - startedAt, nowIso()));
+    if (captainTurn && latestMessages.length) shownMessagesRef.current.set(id, latestMessages);
+    const covered =
+      captainTurn || messagesShowStream(latestMessages, partial.text, partial.reasoning);
     rememberLive(
       id,
       covered

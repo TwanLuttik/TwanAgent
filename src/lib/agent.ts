@@ -1,6 +1,7 @@
 import type { ChatUsage } from "./context.ts";
 import { parseChatUsage } from "./context.ts";
 import type { ChatMessage, ChatToolCall } from "./core.ts";
+import { captainTurnTranscript } from "./captain-turn.ts";
 import { keepCompaction, type CompactionState } from "./compact.ts";
 import { persistableMessages } from "./image.ts";
 import * as api from "./tauri";
@@ -14,6 +15,8 @@ export type LocalTurnEvent = {
   fromIndex?: number | null;
   usage?: ChatUsage | null;
   compaction?: CompactionState | null;
+  /** `messages` is a captain channel to show as it is. */
+  channel?: boolean;
 };
 
 /**
@@ -36,9 +39,12 @@ export async function resumeLocalTurn(input: {
   allowSpawn?: boolean;
   signal: AbortSignal;
   resume?: boolean;
+  /** This window's turn in a captain channel, which the app process owns. */
+  captain?: boolean;
   onEvent: (event: LocalTurnEvent) => void;
 }): Promise<ChatMessage[]> {
   let latest = input.messages;
+  const channel = input.captain && !input.resume ? captainTurnTranscript(input.messages) : null;
   let unlisten: (() => void) | undefined;
   const onAbort = () => {
     void api.localTurnStop(input.conversationId);
@@ -57,10 +63,12 @@ export async function resumeLocalTurn(input: {
         const row = event.conversation as { messages?: ChatMessage[]; from_index?: number };
         // A tool save is large and can arrive after the reply that followed it.
         // Replacing the transcript with that older copy drops the final text.
-        latest = mergeSavedTranscript(latest, (row.messages as ChatMessage[]) ?? [], row.from_index);
+        const saved = (row.messages as ChatMessage[]) ?? [];
+        latest = channel ? channel.saved(saved, row.from_index) : mergeSavedTranscript(latest, saved, row.from_index);
         input.onEvent({
           kind: "saved",
           messages: latest,
+          ...(channel ? { channel: true } : {}),
           fromIndex: row.from_index,
           usage: parseChatUsage(event.conversation.context_usage),
           compaction: keepCompaction(null, event.conversation.compaction),
@@ -68,6 +76,11 @@ export async function resumeLocalTurn(input: {
         return;
       }
       if (event.kind === "reply" && event.text) {
+        if (channel) {
+          latest = channel.reply(event.text);
+          input.onEvent({ kind: "reply", text: event.text, messages: latest, channel: true });
+          return;
+        }
         latest = commitPartialReply(latest, { text: event.text });
         input.onEvent({ kind: "reply", text: event.text, messages: latest });
         return;
@@ -116,6 +129,7 @@ export async function resumeLocalTurn(input: {
       const stored = await api.getConversation(input.workspace, input.conversationId);
       // Same length used to keep the live copy, even when only the saved row
       // had the reply. That is the text a reload showed and the window did not.
+      if (channel) return channel.finish((stored.messages as ChatMessage[]) ?? []);
       return mergeFinishedTranscript(ended, (stored.messages as ChatMessage[]) ?? []);
     } catch {
       return ended;
