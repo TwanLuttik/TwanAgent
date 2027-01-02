@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Signed Release build for a physical iPhone, using an existing provisioning profile.
-# --debug builds the Debug app that loads its JavaScript from Metro (see dev-ios.sh).
+# --debug builds the separate dev app, which loads its JavaScript from Metro (see dev-ios.sh).
 # Never asks Xcode to create or update anything in the developer account.
 source "$(dirname "$0")/common.sh"
 usage() { echo "usage: npm run build:ios -- [--demo] [--clean] [--debug]"; }
@@ -8,7 +8,7 @@ parse_flags "$@"
 CONFIG=Release
 NAME=ios
 for arg in ${REST[@]+"${REST[@]}"}; do
-  case "$arg" in --debug) CONFIG=Debug; NAME=ios-debug ;; *) usage; exit 1 ;; esac
+  case "$arg" in --debug) CONFIG=Debug; NAME=ios-debug; use_dev_variant ;; *) usage; exit 1 ;; esac
 done
 [ "$CONFIG" = Release ] || [ "$DEMO" = 0 ] || die "debug builds always include the demo; drop --demo"
 
@@ -16,12 +16,13 @@ load_signing
 for v in IOS_TEAM_ID IOS_SIGNING_IDENTITY IOS_PROVISIONING_PROFILE; do
   [ -n "${!v:-}" ] || die "$v is not set. Copy signing.local.env.example to signing.local.env and fill it in."
 done
-export MOBILE_BUNDLE_ID="$(bundle_id)"
+export MOBILE_BUNDLE_ID="$(base_bundle_id)"
+APP_ID="$(bundle_id)"
 
 helper() { /usr/bin/env python3 "$ROOT/scripts/signing.py" "$@"; }
 field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" <<< "$INFO"; }
 
-INFO="$(helper inspect "$IOS_PROVISIONING_PROFILE" "$IOS_TEAM_ID" "$IOS_SIGNING_IDENTITY" "$MOBILE_BUNDLE_ID")"
+INFO="$(helper inspect "$IOS_PROVISIONING_PROFILE" "$IOS_TEAM_ID" "$IOS_SIGNING_IDENTITY" "$APP_ID")"
 PROFILE="$(field path)"
 UUID="$(field uuid)"
 IDENTITY="$(field identity)"
@@ -57,16 +58,19 @@ DEST="$OUT/$NAME"
 STAGE="$DEST/stage"
 APP="$DEST/$SCHEME$SUFFIX.app"
 IPA="$DEST/$SCHEME$SUFFIX.ipa"
-rm -rf "$STAGE" "$APP" "$IPA"
+rm -rf "$STAGE" "$APP" "$IPA" "$DEST/entitlements.plist"
+# Nothing from another variant or project name may linger here.
+if [ "$CONFIG" = Debug ]; then rm -rf "$DEST"; fi
 mkdir -p "$STAGE/Payload"
 cp -R "$DERIVED/Build/Products/$CONFIG-iphoneos/$SCHEME.app" "$STAGE/Payload/"
 BUILT="$STAGE/Payload/$SCHEME.app"
+check_variant "$BUILT"
 [ "$CONFIG" = Debug ] || [ -f "$BUILT/main.jsbundle" ] || die "the JS bundle is missing from the app"
 
 if [ "$MODE" = codesign ]; then
   log "Signing with the existing profile"
   ENT="$DEST/entitlements.plist"
-  helper entitlements "$PROFILE" "$MOBILE_BUNDLE_ID" "ios/$SCHEME/$SCHEME.entitlements" "$ENT"
+  helper entitlements "$PROFILE" "$APP_ID" "ios/$SCHEME/$SCHEME.entitlements" "$ENT"
   cp "$PROFILE" "$BUILT/embedded.mobileprovision"
   # Nested code first, deepest paths first.
   find "$BUILT" -depth \( -name '*.framework' -o -name '*.dylib' -o -name '*.appex' \) -print0 |

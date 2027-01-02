@@ -2,6 +2,11 @@ import type { CaptainClient, ChatView, ClientState, MemberView } from "../client
 
 const GONE = "This chat isn't open anymore. Go back and try again.";
 
+const owners = new WeakMap<CaptainClient, () => boolean>();
+
+/** Whether this screen's chat is the one the client has open right now. */
+export const holdsChat = (client: CaptainClient) => owners.get(client)?.() ?? true;
+
 /**
  * The client as one screen sees it. The client holds a single open chat; a screen
  * that is covered or leaving keeps showing what it last had, and can't act on
@@ -45,11 +50,13 @@ export function scopeClient(client: CaptainClient, captainId: string, memberId?:
     openMember: (id) => void (mine() && client.openMember(id)),
   };
   // Everything else, including methods added later, goes straight through.
-  return new Proxy(client, {
+  const scoped = new Proxy(client, {
     get(target, key) {
       if (Object.prototype.hasOwnProperty.call(own, key)) return own[key as keyof CaptainClient];
       const v = Reflect.get(target, key, target);
       return typeof v === "function" ? v.bind(target) : v;
     },
   });
+  owners.set(scoped, mine);
+  return scoped;
 }

@@ -28,6 +28,12 @@ export const secureStore: CredentialStore = {
   clear: () => SecureStore.deleteItemAsync(KEY, opts),
 };
 
+/** Small preferences. The keychain is the only storage this app ships. */
+export const prefs = {
+  load: (key: string) => SecureStore.getItemAsync(`twanagent.pref.${key}`, opts).catch(() => null),
+  save: (key: string, value: string) => void SecureStore.setItemAsync(`twanagent.pref.${key}`, value, opts).catch(() => {}),
+};
+
 const quiet = (p: Promise<void>) => void p.catch(() => {});
 export const haptic = {
   tap: () => quiet(Haptics.selectionAsync()),

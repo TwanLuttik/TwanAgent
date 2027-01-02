@@ -1,16 +1,18 @@
 import type { CaptainClient, CaptainRef } from "../client/types.ts";
 
-export type CaptainParams = { target: CaptainRef; tab?: "chat" | "team"; picking?: boolean; image?: boolean; toChat?: number };
+/** A simulated dictation, for demo screenshots. */
+export type DictationPreview = "talk" | "idle" | "finishing" | "languages" | "denied";
+export type CaptainParams = { target: CaptainRef; tab?: "chat" | "team"; picking?: boolean; image?: boolean; dictate?: DictationPreview; toChat?: number };
 export type MemberParams = { target: CaptainRef; memberId: string };
 export type Routes = { List: { sheet?: boolean } | undefined; Captain: CaptainParams; Member: MemberParams };
 export type Entry = { [K in keyof Routes]: { name: K; params?: Routes[K]; key?: string } }[keyof Routes];
 
 /** Where the app starts. */
-export type Route = { k: "list"; sheet?: boolean } | { k: "captain"; target: CaptainRef; tab?: "chat" | "team"; member?: string; picking?: boolean; image?: boolean };
+export type Route = { k: "list"; sheet?: boolean } | { k: "captain"; target: CaptainRef; tab?: "chat" | "team"; member?: string; picking?: boolean; image?: boolean; dictate?: DictationPreview };
 
 export function entriesFor(r: Route): Entry[] {
   if (r.k === "list") return [{ name: "List", params: { sheet: r.sheet } }];
-  const out: Entry[] = [{ name: "List" }, { name: "Captain", params: { target: r.target, tab: r.tab, picking: r.picking, image: r.image } }];
+  const out: Entry[] = [{ name: "List" }, { name: "Captain", params: { target: r.target, tab: r.tab, picking: r.picking, image: r.image, dictate: r.dictate } }];
   if (r.member) out.push({ name: "Member", params: { target: r.target, memberId: r.member } });
   return out;
 }

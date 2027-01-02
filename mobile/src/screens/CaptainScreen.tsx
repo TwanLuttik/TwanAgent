@@ -9,11 +9,14 @@ import { needsYou } from "../client/captains";
 import type { CaptainRef } from "../client/types";
 import { useLinger } from "../hooks/useAnimate";
 import { useClient, useClientState } from "../hooks/useClient";
+import type { DictationScope } from "../hooks/useDictation";
 import type { FeedHandle } from "../hooks/useFeedScroll";
 import { useKeyboard } from "../hooks/useKeyboard";
 import { useModelSettings } from "../hooks/useModelSettings";
 import { useRefresh } from "../hooks/useRefresh";
 import { plain } from "../lib/markdown";
+import { holdsChat } from "../lib/scoped-client";
+import type { DictationPreview } from "../lib/stack";
 import { css, tintOf } from "../lib/tint";
 import type { Message } from "../protocol/types";
 import { isActive, Team } from "../team/Team";
@@ -26,7 +29,7 @@ import { ChatSkeleton, Fold, Pane } from "../ui/Motion";
 import { C } from "../ui/theme";
 
 export type CaptainTab = "chat" | "team";
-export type CaptainStart = { tab?: CaptainTab; picking?: boolean; image?: boolean };
+export type CaptainStart = { tab?: CaptainTab; picking?: boolean; image?: boolean; dictate?: DictationPreview };
 
 type Props = CaptainStart & {
   target: CaptainRef;
@@ -65,7 +68,7 @@ function FirstImage({ messages }: { messages: Message[] }) {
   return null;
 }
 
-function Screen({ target, tab: initialTab = "chat", picking: initialPicking = false, image, focused, toChat, backTo, onBack, onHome, onOpen, onMember, onLock }: Props) {
+function Screen({ target, tab: initialTab = "chat", picking: initialPicking = false, image, dictate, focused, toChat, backTo, onBack, onHome, onOpen, onMember, onLock }: Props) {
   const client = useClient();
   const state = useClientState();
   const keyboard = useKeyboard() && focused;
@@ -129,6 +132,23 @@ function Screen({ target, tab: initialTab = "chat", picking: initialPicking = fa
   }, [client]);
   const stop = useCallback(() => client.stopWork(), [client]);
   const closePicker = useCallback(() => setPicking(false), []);
+  const here = useRef(focused);
+  here.current = focused;
+  const voice = useMemo<DictationScope>(() => ({
+    active: focused,
+    preview: dictate,
+    canSend: () => here.current && holdsChat(client) && client.getState().chat?.captainId === id,
+    context: () => {
+      const now = client.getState();
+      const open = now.chat?.captainId === id ? now.chat.chat : null;
+      const me = open?.captain ?? now.captains.find((r) => r.captain.id === id)?.captain;
+      return {
+        names: [me?.name ?? "", ...now.captains.map((r) => r.captain.name)].filter(Boolean),
+        project: me?.project ?? "",
+        text: (open?.messages ?? []).slice(-30).map((m) => m.text).join("\n"),
+      };
+    },
+  }), [client, id, focused, dictate]);
 
   const dock = chat ? (
     <Dock<CaptainTab>
@@ -212,7 +232,7 @@ function Screen({ target, tab: initialTab = "chat", picking: initialPicking = fa
         ) : chat ? (
           <Fold open={!keyboard} gap={8} style={{ alignItems: "center" }}>{dock}</Fold>
         ) : null}
-        {tab === "chat" && chat ? <Composer id={id} name={name} fill={tint.bubble} running={busy} queues={chat.live.running} offline={down} onSend={send} onStop={stop} onFocus={closePicker} /> : null}
+        {tab === "chat" && chat ? <Composer key={id} id={id} name={name} tint={tint} voice={voice} running={busy} queues={chat.live.running} offline={down} onSend={send} onStop={stop} onFocus={closePicker} /> : null}
       </View>
       <KeyboardGap active={focused && tab === "chat"} />
     </View>

@@ -13,6 +13,9 @@ import { isPairingLink } from "./protocol/link";
 import type { PairingLink } from "./protocol/types";
 import { PairScreen, type Incoming } from "./screens/PairScreen";
 
+// The dev app has its own scheme, twanagent-dev.
+const DEMO_LINK = /^twanagent(?:-dev)?:\/\/demo\/?([a-z]*)/i;
+
 type App = { k: "boot" } | { k: "pair"; notice?: string; preview?: boolean } | { k: "main"; client: CaptainClient; demo: boolean; route: Route; repairing?: boolean };
 
 export default function Root() {
@@ -49,7 +52,7 @@ function App() {
     let booted = false;
     const handle = (url: string | null | undefined) => {
       if (!url) return false;
-      const d = /^twanagent:\/\/demo\/?([a-z]*)/i.exec(url);
+      const d = DEMO_LINK.exec(url);
       if (d && demo) {
         if (d[1] === "pair") exit();
         else if (d[1] === "address") {
@@ -72,7 +75,7 @@ function App() {
       if (typeof screen === "string") url = `twanagent://demo/${screen}`;
       const creds = await secureStore.load().catch(() => null);
       booted = true;
-      if (url && /^twanagent:\/\/demo/i.test(url) && handle(url)) return;
+      if (url && DEMO_LINK.test(url) && handle(url)) return;
       if (creds) enter(real(creds), false);
       else setApp({ k: "pair" });
       handle(url);

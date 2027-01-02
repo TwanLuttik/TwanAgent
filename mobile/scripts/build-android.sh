@@ -5,7 +5,7 @@ usage() { echo "usage: npm run build:android -- [--demo] [--clean]"; }
 parse_flags "$@"
 [ ${#REST[@]} -eq 0 ] || { usage; exit 1; }
 load_signing
-export MOBILE_BUNDLE_ID="$(bundle_id)"
+export MOBILE_BUNDLE_ID="$(base_bundle_id)"
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [ -z "$SDK" ]; then

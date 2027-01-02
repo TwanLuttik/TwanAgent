@@ -23,6 +23,8 @@ EOF
 parse_flags "$@"
 [ "$DEMO" = 0 ] || die "debug builds always include the demo; drop --demo"
 load_signing
+# Its own app, installed beside the release one.
+use_dev_variant
 
 CMD=start REBUILD="$CLEAN" INSTALL=0 CLEAR=0 ONLY="" WANT=""
 PORT="$(metro_port)"
@@ -93,7 +95,7 @@ start_metro() {
   [ -f "$LOG" ] && mv "$LOG" "$LOG.1"
   log "Starting Metro (log: $LOG)"
   # Its own session, so it outlives this shell. CI must be unset: it turns off Fast Refresh.
-  env -u CI -u NODE_ENV -u EXPO_PUBLIC_DEMO MOBILE_METRO_LOG=1 MOBILE_BUNDLE_ID="$(bundle_id)" \
+  env -u CI -u NODE_ENV -u EXPO_PUBLIC_DEMO MOBILE_METRO_LOG=1 MOBILE_BUNDLE_ID="$(base_bundle_id)" \
     python3 - "$LOG" "$PIDFILE" node "$ROOT/node_modules/expo/bin/cli" start --host lan --port "$PORT" ${extra[@]+"${extra[@]}"} <<'PY'
 import signal, subprocess, sys
 log, pidfile, *cmd = sys.argv[1:]
@@ -137,7 +139,8 @@ if [ "$REBUILD" = 1 ] || [ -z "$APP" ] || [ "$(cat "$DIR/stamp" 2>/dev/null || t
   if [ "$CLEAN" = 1 ]; then bash "$ROOT/scripts/build-ios.sh" --debug --clean; else bash "$ROOT/scripts/build-ios.sh" --debug; fi
   APP="$(find_app)"
 fi
-ID="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")"
+check_variant "$APP"
+ID="$(bundle_id)"
 
 if ! DEVICE="$(pick_device "$WANT")"; then
   die "Metro is running, but no iPhone is reachable. Unlock the phone and connect it by USB or to the same Wi-Fi, then run npm run dev:ios again. If the debug app is already installed, you can also just open it on the phone."

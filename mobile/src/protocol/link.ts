@@ -19,11 +19,12 @@ export class LinkError extends Error {
 
 const bad = () => new LinkError("invalid", "That isn't a TwanAgent pairing link. Copy the whole link from TwanAgent on your computer.");
 
-export const isPairingLink = (text: string) => /^twanagent:\/\/\/?pair\/?\?/i.test(text.trim());
+// The dev app registers twanagent-dev so it doesn't take over the release app's links.
+export const isPairingLink = (text: string) => /^twanagent(?:-dev)?:\/\/\/?pair\/?\?/i.test(text.trim());
 
 /** Reads `twanagent://pair?d=…`. Also finds one inside surrounding text. */
 export function parsePairingLink(text: string, now = Date.now()): PairingLink {
-  const found = /twanagent:\/\/\/?pair\/?\?([^\s#]*)/i.exec(text.trim());
+  const found = /twanagent(?:-dev)?:\/\/\/?pair\/?\?([^\s#]*)/i.exec(text.trim());
   if (!found) throw bad();
   const d = found[1].split("&").find((p) => p.startsWith("d="))?.slice(2);
   if (!d || d.length > 16384) throw bad();

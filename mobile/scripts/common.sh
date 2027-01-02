@@ -43,14 +43,37 @@ parse_flags() {
   return 0
 }
 
-bundle_id() { echo "${MOBILE_BUNDLE_ID:-app.twanagent.mobile}"; }
+# Every script builds the release app unless it opts into the dev variant.
+export MOBILE_VARIANT=release
+use_dev_variant() { export MOBILE_VARIANT=dev; }
+
+# The id handed to app.config.js, which adds .dev for the dev variant.
+base_bundle_id() { echo "${MOBILE_BUNDLE_ID:-app.twanagent.mobile}"; }
+# The id the app is installed under.
+bundle_id() { if [ "$MOBILE_VARIANT" = dev ]; then echo "$(base_bundle_id).dev"; else base_bundle_id; fi; }
+url_scheme() { if [ "$MOBILE_VARIANT" = dev ]; then echo twanagent-dev; else echo twanagent; fi; }
+
+# Everything that shapes the generated native project.
+native_inputs() {
+  cat app.config.js package-lock.json assets/*
+  find plugins modules -type f ! -name .DS_Store | LC_ALL=C sort | while read -r f; do echo "$f"; cat "$f"; done
+}
+
+# Fails when a built app belongs to another variant.
+check_variant() {
+  local plist="$1/Info.plist" id schemes
+  id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")"
+  schemes="$(/usr/libexec/PlistBuddy -c 'Print CFBundleURLTypes' "$plist" 2>/dev/null | tr -d ' ' || true)"
+  [ "$id" = "$(bundle_id)" ] || die "${1#"$ROOT/"} is $id, expected $(bundle_id). Rebuild it."
+  grep -qx "$(url_scheme)" <<< "$schemes" || die "${1#"$ROOT/"} doesn't use the $(url_scheme):// scheme. Rebuild it."
+}
 
 # Generates ios/ or android/ when missing or when the config changed.
 ensure_native() {
   local platform="$1"
   [ -d node_modules ] || npm ci
   local stamp
-  stamp="$(cat app.config.js package-lock.json | shasum | cut -d' ' -f1)-$(bundle_id)"
+  stamp="$(native_inputs | shasum | cut -d' ' -f1)-$MOBILE_VARIANT-$(bundle_id)"
   if [ "$CLEAN" = 1 ] || [ "$(cat "$platform/.twanagent-stamp" 2>/dev/null || true)" != "$stamp" ]; then
     log "Generating $platform/ with expo prebuild"
     npx expo prebuild --platform "$platform" --clean > "$OUT/prebuild-$platform.log" 2>&1 || { tail -40 "$OUT/prebuild-$platform.log"; die "expo prebuild failed"; }
@@ -143,7 +166,7 @@ metro_hosts() {
 
 # Changes whenever the native debug app has to be rebuilt.
 debug_stamp() {
-  { cat app.config.js package-lock.json scripts/metro-host.swift scripts/metro_host.py assets/*; bundle_id; metro_port; } | shasum | cut -d' ' -f1
+  { native_inputs; cat scripts/metro-host.swift scripts/metro_host.py; bundle_id; metro_port; } | shasum | cut -d' ' -f1
 }
 
 # A simulator that isn't already booted, so we don't disturb one in use.

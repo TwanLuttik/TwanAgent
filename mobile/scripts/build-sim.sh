@@ -19,6 +19,7 @@ APP="$OUT/simulator/$SCHEME$SUFFIX.app"
 mkdir -p "$OUT/simulator"
 rm -rf "$APP"
 cp -R "$DERIVED/Build/Products/Release-iphonesimulator/$SCHEME.app" "$APP"
+check_variant "$APP"
 log "Built ${APP#"$ROOT/"}"
 
 if [ "$RUN" = 1 ]; then
