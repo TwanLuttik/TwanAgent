@@ -6,6 +6,8 @@ import { cn } from "../../lib/cn";
 import { tip } from "../../lib/tooltip";
 import { Symbol } from "../Symbol";
 import { controlTransition, focusRing } from "../ui/styles";
+import { FeedError } from "./FeedBits";
+import { stagger } from "./story/StoryBits";
 
 /** Unsent text per member, kept while stepping between members. */
 const drafts = new Map<string, string>();
@@ -56,12 +58,17 @@ export const MemberFollowUp = memo(function MemberFollowUp({
 
   if (blocked && !onDirect) {
     return (
-      <p className="m-0 shrink-0 border-t border-ink/[0.07] px-4 py-3 text-[12px] leading-snug text-muted">
-        Answer {captain}'s question in the chat first.
-      </p>
+      <div className="member-dock">
+        <p className="story-glass m-0 flex items-center gap-2 rounded-[16px] px-3.5 py-2.5 text-[12px] leading-snug text-ink/70">
+          <Symbol name="team.message" className="size-3.5 shrink-0 text-warn" />
+          Answer {captain}'s question in the chat first.
+        </p>
+      </div>
     );
   }
-  const ready = Boolean(value.trim()) && !busy;
+  const typed = Boolean(value.trim());
+  const ready = typed && !busy;
+  const done = Boolean(sent) && !ready;
   const shown = blocked ? options.filter((option) => option.direct) : options;
   const send = async () => {
     if (!ready) return;
@@ -82,13 +89,15 @@ export const MemberFollowUp = memo(function MemberFollowUp({
     setSent(target);
   };
   return (
-    <div className="flex shrink-0 flex-col gap-2 border-t border-ink/[0.07] px-3 pt-2.5 pb-3">
-      {value.trim() || !shown.length ? null : (
-        <div className="flex flex-wrap gap-1.5">
-          {shown.map((option) => (
+    <div className="member-dock">
+      {typed || !shown.length ? null : (
+        <div className="member-chips">
+          {shown.map((option, i) => (
             <button
               key={option.id}
               type="button"
+              style={stagger(i)}
+              data-solid={option.id === "retry" ? "" : undefined}
               {...tip(option.draft.trim())}
               onClick={() => {
                 write(option.draft);
@@ -100,69 +109,59 @@ export const MemberFollowUp = memo(function MemberFollowUp({
                   el.setSelectionRange(el.value.length, el.value.length);
                 });
               }}
-              className={cn(
-                "flex h-6 cursor-pointer items-center gap-1.5 rounded-full bg-ink/[0.06] px-2.5 text-[12px] text-ink/80 hover:bg-ink/[0.11] hover:text-ink",
-                controlTransition,
-                focusRing,
-              )}
+              className={cn("channel-pill member-chip inline-flex items-center gap-1.5 leading-4", focusRing)}
             >
-              <Symbol name={option.icon} className="size-3 text-muted" />
+              <Symbol name={option.icon} className={cn("size-3 shrink-0", option.id !== "retry" && "text-ink/60")} />
               {option.label}
             </button>
           ))}
         </div>
       )}
-      {onDirect && !blocked && value.trim() ? (
-        <div className="flex items-center gap-1 px-1 text-[12px] text-muted" role="radiogroup" aria-label="Send to">
-          <span className="mr-1">To</span>
-          {[name, captain].map((who, i) => (
-            <button
-              key={i}
-              type="button"
-              role="radio"
-              aria-checked={direct === (i === 0)}
-              onClick={() => setRelay(i === 1)}
-              className={cn("h-6 max-w-40 cursor-pointer truncate rounded-full px-2.5", direct === (i === 0) ? "bg-ink/[0.12] font-medium text-ink" : "hover:bg-wash hover:text-ink", focusRing)}
-            >
-              {who}
-            </button>
-          ))}
+      <FeedError text={error} className="story-view px-3" />
+      <div className="story-glass member-compose">
+        {onDirect && !blocked && typed ? (
+          <div className="story-view flex items-center gap-1 px-2 pt-0.5 pb-1 text-[11.5px] text-muted" role="radiogroup" aria-label="Send to">
+            <span className="mr-0.5">To</span>
+            {[name, captain].map((who, i) => {
+              const on = direct === (i === 0);
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => setRelay(i === 1)}
+                  className={cn("h-[22px] max-w-40 min-w-0 cursor-pointer truncate rounded-full px-2.5", on ? "bg-ink/[0.12] font-medium text-ink" : "hover:bg-wash hover:text-ink", controlTransition, focusRing)}
+                >
+                  {who}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        <div className="flex items-end gap-1.5 pl-2.5">
+          <textarea
+            ref={area}
+            rows={1}
+            value={value}
+            aria-label={direct ? `Message ${name}` : `Message ${captain} about ${name}`}
+            placeholder={sent ? `Sent to ${sent}` : direct ? (working ? `Tell ${name} what to change…` : `Message ${name}…`) : `Ask ${captain} about this…`}
+            onChange={(event) => write(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void send();
+              } else if (event.key === "Escape") {
+                event.stopPropagation();
+                event.currentTarget.blur();
+              }
+            }}
+            className="block min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-ink outline-none placeholder:truncate placeholder:text-ink/55"
+          />
+          <button type="button" aria-label={`Send to ${target}`} disabled={!ready} data-sent={done ? "" : undefined} onClick={() => void send()} className={cn("member-send", focusRing)}>
+            <Symbol name={done ? "checkmark" : "arrow.up"} className="size-3.5" weight="semibold" />
+          </button>
         </div>
-      ) : null}
-      {error ? <p role="alert" className="m-0 px-1 text-[12px] text-err">{error}</p> : null}
-      <div className="flex items-end gap-1.5 rounded-[12px] bg-ink/[0.05] py-1 pr-1 pl-3 transition-shadow focus-within:ring-2 focus-within:ring-accent/30">
-        <textarea
-          ref={area}
-          rows={1}
-          value={value}
-          aria-label={direct ? `Message ${name}` : `Message ${captain} about ${name}`}
-          placeholder={sent ? `Sent to ${sent}` : direct ? (working ? `Tell ${name} what to change…` : `Message ${name}…`) : `Ask ${captain} about this…`}
-          onChange={(event) => write(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void send();
-            } else if (event.key === "Escape") {
-              event.stopPropagation();
-              event.currentTarget.blur();
-            }
-          }}
-          className="block min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-ink outline-none placeholder:text-muted"
-        />
-        <button
-          type="button"
-          aria-label={`Send to ${target}`}
-          disabled={!ready}
-          onClick={() => void send()}
-          className={cn(
-            "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default",
-            ready ? "bg-ink text-canvas hover:opacity-85" : "text-muted/60",
-            controlTransition,
-            focusRing,
-          )}
-        >
-          <Symbol name={sent && !ready ? "checkmark" : "arrow.up"} className={cn("size-3.5", sent && !ready && "text-ok")} weight="semibold" />
-        </button>
       </div>
     </div>
   );

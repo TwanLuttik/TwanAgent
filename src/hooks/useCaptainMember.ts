@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { runSummaries, transcriptMark, type RunSummary } from "../lib/captain-member";
+import { shareList } from "../lib/captain-share";
 import { captainError, onCaptainTouched, serverCaptainTranscript } from "../lib/captain-store";
 import type { ChatMessage } from "../lib/chat-types";
 import * as api from "../lib/tauri";
@@ -176,7 +177,7 @@ function loadShared(entry: Shared, captainId: string, home: string, id: string, 
       const mark = `${transcriptMark(data.messages)}:${data.updatedAt}`;
       if (mark !== entry.mark) {
         entry.mark = mark;
-        entry.data = { runs: runSummaries(data.messages, home), instructions: data.instructions };
+        entry.data = { runs: shareList(entry.data?.runs, runSummaries(data.messages, home)), instructions: data.instructions };
         for (const listener of entry.listeners) listener();
       }
     } catch {
@@ -190,9 +191,34 @@ function loadShared(entry: Shared, captainId: string, home: string, id: string, 
   });
 }
 
+const nearWatchers = new Map<Element, () => void>();
+let nearWatch: IntersectionObserver | null = null;
+
+/** Calls `then` once, when `el` comes near the screen. One observer serves every card. */
+function whenNear(el: Element, then: () => void): () => void {
+  nearWatch ??= new IntersectionObserver(
+    (seen) => {
+      for (const row of seen) {
+        if (!row.isIntersecting) continue;
+        const hit = nearWatchers.get(row.target);
+        nearWatchers.delete(row.target);
+        nearWatch?.unobserve(row.target);
+        hit?.();
+      }
+    },
+    { rootMargin: "600px 0px" },
+  );
+  nearWatchers.set(el, then);
+  nearWatch.observe(el);
+  return () => {
+    if (nearWatchers.delete(el)) nearWatch?.unobserve(el);
+  };
+}
+
 /**
  * Summaries of a member's runs for cards in the chat. Cards of one member share
- * a read. `enabled` waits until a card is near the screen.
+ * a read. `enabled` waits until a card is near the screen; `near` waits for that
+ * element without rendering the card again.
  */
 export function useMemberRuns({
   captainId,
@@ -201,8 +227,10 @@ export function useMemberRuns({
   remote,
   working,
   enabled,
+  near,
   signal,
 }: {
+  near?: RefObject<Element | null>;
   captainId: string;
   home: string;
   id: string;
@@ -222,8 +250,19 @@ export function useMemberRuns({
   );
   const data = useSyncExternalStore(subscribe, () => shared.get(key)?.data ?? null);
   const wanted = working ? `live:${signal}` : `done:${signal}`;
+  const reached = useRef(false);
   useEffect(() => {
-    if (!id || !home || (!enabled && !working)) return;
+    if (!id || !home) return;
+    if (!enabled && !working && !reached.current) {
+      const el = near?.current;
+      if (!el) return;
+      return whenNear(el, () => {
+        reached.current = true;
+        const entry = sharedFor(key);
+        if (entry.signal !== wanted) loadShared(entry, captainId, home, id, remote, wanted);
+      });
+    }
+    if (near) reached.current = true;
     const entry = sharedFor(key);
     if (entry.signal !== wanted) loadShared(entry, captainId, home, id, remote, wanted);
     if (!working) return;
@@ -233,6 +272,6 @@ export function useMemberRuns({
       if (!document.hidden && Date.now() - entry.readAt >= every * 0.8) loadShared(entry, captainId, home, id, remote, wanted);
     }, every);
     return () => window.clearInterval(timer);
-  }, [key, captainId, home, id, remote, working, enabled, wanted]);
+  }, [key, captainId, home, id, remote, working, enabled, near, wanted]);
   return data;
 }

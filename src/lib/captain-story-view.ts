@@ -6,6 +6,7 @@ import type { Story, StoryChild, StoryEntry, StoryMacro, StoryMember } from "./c
 import { count } from "./captain-summary.ts";
 import type { FeedItem } from "./captain-timeline.ts";
 import { keepSame } from "./keep-same.ts";
+import { formatDay, formatWeekday } from "./relative-time.ts";
 
 /** Stories read against what is happening now, ready for the timeline. */
 
@@ -215,8 +216,8 @@ export function dayLabel(ms: number, now = Date.now()): string {
   if (days === 1) return "Yesterday";
   if (days === -1) return "Tomorrow";
   const d = new Date(ms);
-  if (Math.abs(days) < 7) return d.toLocaleDateString([], { weekday: "long" });
-  return d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }) });
+  if (Math.abs(days) < 7) return formatWeekday(d);
+  return formatDay(d, d.getFullYear() !== new Date(now).getFullYear());
 }
 
 export type StoryDay = { key: string; label: string; day: number; stories: StoryView[] };
@@ -241,7 +242,7 @@ export function weekActivity(views: readonly StoryView[], now = Date.now()): Wee
   for (let i = 6; i >= 0; i--) {
     const day = dayStart(now, -i);
     const d = new Date(day);
-    days.push({ day, letter: d.toLocaleDateString([], { weekday: "narrow" }), label: i ? d.toLocaleDateString([], { weekday: "long" }) : "Today", count: 0, share: 0, target: "" });
+    days.push({ day, letter: formatWeekday(d, true), label: i ? formatWeekday(d) : "Today", count: 0, share: 0, target: "" });
   }
   for (const view of views) {
     if (!view.at && !view.active) continue;

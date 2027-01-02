@@ -17,10 +17,11 @@ import { chatHasRunningTurn, mergeHostedTranscript, pendingForChat, runningTurnS
 import { rememberSplitPane, splitGroupForChat, splitPaneCache, subscribeSplitPanes } from "../../lib/split-pane";
 import { useMain } from "./context";
 import { SessionComposer } from "./SessionComposer";
-import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
+import { focusCaptainMember, transcriptShell } from "../../lib/captain";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { captainRecord } from "../../lib/captain-store";
 import { hostedCaptainTranscript } from "../../lib/hosted-captain";
-import { CaptainChannel, CaptainHeader } from "../../components/CaptainChannel";
+import { CaptainHeader } from "../../components/CaptainChannel";
 import { CaptainLive } from "./CaptainConversation";
 import { PinnedPromptHost } from "../../components/PinnedPrompt";
 import { catalogModelName, ComposerDockChrome, LiveTranscript } from "./ChatColumn";
@@ -165,6 +166,8 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
   const queued = pendingForChat(pendingByChat, chatId);
   const captainRow = conversations.find((row: { id: string; title?: string; kind?: string | null }) => row.id === chatId);
   const captain = captainRow?.kind === "captain";
+  const openMember = useCallback((id: string) => focusCaptainMember(chatId, id), [chatId]);
+  const answerCaptainShell = useStableCallback((approved: boolean, id: string) => answerShell(approved, id || chatId));
   const centered = !captain && !loading && messages.length === 0 && !activeRunning && queued.length === 0 && streamEmpty;
   useComposerDock(dockRef, centered, { at: SPLIT_COMPOSER_DOCK_CENTER });
   const paneModel = active
@@ -284,50 +287,21 @@ function SplitChatPane({ chatId, active = false }: { chatId: string; active?: bo
       >
         <div className={`relative mx-auto w-full min-w-0 max-w-[720px] px-4 ${captain || subagentParent ? "pt-14" : "pt-5"}`}>
           {captain ? (
-            active ? (
               <CaptainLive
                 key={chatId}
                 chatId={chatId}
                 title={captainRow?.title ?? ""}
                 home={tabHomes?.[chatId] || workspace || ""}
                 messages={messages}
-                shell={channelShell(
-                  channelItems(messages),
-                  shellWaits,
-                  conversations
-                    .filter((row: { id: string; parent_id?: string | null }) => row.parent_id === chatId)
-                    .map((row: { id: string }) => row.id),
-                )}
-                onOpenTeammate={(id) => focusCaptainMember(chatId, id)}
-                onAnswer={(text) => {
-                  void send(chatId, text);
-                }}
-                onShell={(approved, id) => answerShell(approved, id || chatId)}
-                activeRunning={activeRunning}
-                turns={runningTurns}
-                startedAt={runningTurnStartedAt(runningTurns, chatId)}
+                shell={transcriptShell(messages, shellWaits, conversations, chatId)}
+                onOpenTeammate={openMember}
+                onAnswer={onChooseOption}
+                onShell={answerCaptainShell}
+                idle={!active}
+                activeRunning={active && activeRunning}
+                turns={active ? runningTurns : undefined}
+                startedAt={active ? runningTurnStartedAt(runningTurns, chatId) : 0}
               />
-            ) : (
-              <CaptainChannel
-                key={chatId}
-                chatId={chatId}
-                title={captainRow?.title ?? ""}
-                home={tabHomes?.[chatId] || workspace || ""}
-                messages={messages}
-                shell={channelShell(
-                  channelItems(messages),
-                  shellWaits,
-                  conversations
-                    .filter((row: { id: string; parent_id?: string | null }) => row.parent_id === chatId)
-                    .map((row: { id: string }) => row.id),
-                )}
-                onOpenTeammate={(id) => focusCaptainMember(chatId, id)}
-                onAnswer={(text) => {
-                  void send(chatId, text);
-                }}
-                onShell={(approved, id) => answerShell(approved, id || chatId)}
-              />
-            )
           ) : (
           <LiveTranscript
             key={chatId}

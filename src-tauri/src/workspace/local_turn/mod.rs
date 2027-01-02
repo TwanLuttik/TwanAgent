@@ -124,6 +124,10 @@ fn turns() -> &'static Mutex<HashMap<String, Arc<LiveTurn>>> {
     TURNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn remote_frame(id: &str, phase: &mut String, event: twanagent_service::TurnEvent) -> Value {
+    service_turn::remote_frame(id, phase, event)
+}
+
 fn emit(
     app: &AppHandle,
     conversation_id: &str,

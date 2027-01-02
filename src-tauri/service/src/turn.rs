@@ -710,6 +710,7 @@ pub fn run_live_turn_driven(
     let mut empty_tries = 0u8;
     remember_compaction(&mut conversation, &compaction);
     crate::files::set_command_cancel(cancel.clone());
+    crate::turn_stream::opened(&conversation);
     let host = PermissionHost {
         permission: request.permission.clone(),
         ask,

@@ -2,6 +2,8 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { useCaptainApprovals, useCaptainLive, useCaptainRow, useCaptainSelect, useShared } from "../hooks/useCaptainSelect";
 import { useCaptainUnread } from "../hooks/useCaptainUnread";
 import { useChildClosed } from "../hooks/useChildCaptain";
+import { useFeedLiveStore } from "../hooks/useFeedLive";
+import { useFeedWindow } from "../hooks/useFeedWindow";
 import { useCaptainMacroScope, useMacroSelect } from "../hooks/useMacros";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { isSameProject } from "../lib/all-projects.ts";
@@ -9,14 +11,15 @@ import type { ChatMessage } from "../lib/chat-types.ts";
 import { captainActivityLabel, focusCaptainPanel } from "../lib/captain.ts";
 import { captainAvatarColor, captainBubbleFill } from "../lib/captain-avatar.ts";
 import { feedSlots, feedTimeLabel, firstArrival } from "../lib/captain-feed.ts";
-import { plainPreview } from "../lib/captain-member.ts";
+import { quotedRow, quoteNeedle } from "../lib/captain-feed-window.ts";
+import { plainPreview, QUEUED_STATUS } from "../lib/captain-member.ts";
 import { openAskKey } from "../lib/captain-corner.ts";
 import { currentPlan, planInPlay, planView, type PlanView } from "../lib/captain-progress.ts";
 import { focusComposer, setReplyQuote } from "../lib/captain-reply.ts";
 import { captainRetry, type CaptainRetry } from "../lib/captain-retry.ts";
 import { shareFeed, shareFeedItems, shareMap } from "../lib/captain-share.ts";
 import { isLive, macroApproval } from "../lib/captain-macros.ts";
-import { linkCaptain } from "../lib/captain-link.ts";
+import { linkCaptain, onMountFeedRow } from "../lib/captain-link.ts";
 import { sharedFeed, starters, withLiveRuns, withMacroRuns, type MacroAnchor, type Feed, type FeedItem, type FeedSteps, type Quote } from "../lib/captain-timeline.ts";
 import { chatScrollerFor } from "../lib/chat-scroller.ts";
 import { captainCan, type CaptainApproval, type CaptainDetail } from "../lib/captain-settings.ts";
@@ -49,7 +52,7 @@ import { ChatMarkdown, PlainLinks, useWorkspaceFileLinks } from "./ChatMarkdown"
 import { PromptImages } from "./PromptImages";
 import { StepElapsed } from "./RunningElapsed";
 import { Symbol } from "./Symbol";
-import { formatMessageTime } from "../lib/relative-time.ts";
+import { formatFullStamp, formatMessageTime } from "../lib/relative-time.ts";
 import { Button } from "./ui/button";
 import { focusRing } from "./ui/styles";
 
@@ -143,7 +146,7 @@ export const CaptainHeader = memo(function CaptainHeader({
 });
 
 /** What the captain is doing, under the last message. */
-export function CaptainWorking({
+export const CaptainWorking = memo(function CaptainWorking({
   chatId,
   label,
   startedAt = 0,
@@ -199,7 +202,7 @@ export function CaptainWorking({
       ) : null}
     </div>
   );
-}
+});
 
 export function captainWorkingLabel(profile: CaptainProfile, label: string, writing = false): string {
   return captainActivityLabel(profileName(profile), label, writing);
@@ -212,7 +215,7 @@ export function useCaptainFeed(messages: ChatMessage[], given?: Feed): Feed {
 
 const sharePlans = (prev: Map<string, PlanView>, next: Map<string, PlanView>) => shareMap(prev, next);
 
-export function CaptainChannel({
+export const CaptainChannel = memo(function CaptainChannel({
   messages,
   feed: given,
   shell = null,
@@ -247,6 +250,8 @@ export function CaptainChannel({
   const homeless = isGlobalCaptainHome(where);
   const busy = running || Boolean(stored?.busy);
   const live = useCaptainLive(chatId);
+  // Status text changes often and moves no card or plan.
+  const crew = useShared(useMemo(() => live.map(({ id, name, role, status, started_at }) => ({ id, name, role, started_at, status: status === QUEUED_STATUS ? status : "" })), [live]));
   const waiting = useCaptainApprovals(chatId);
 
   const built = useCaptainFeed(messages, given);
@@ -255,21 +260,25 @@ export function CaptainChannel({
   const macroRuns = useShared(
     useMacroSelect(macroScope, (board) => board.runs).map(({ id, name, status, started_by, captain_id, started_at }): MacroAnchor => ({ id, name, status, started_by, captain_id, started_at })),
   );
-  const items = useShared(useMemo(() => withLiveRuns(withMacroRuns(built.items, macroRuns, chatId), live), [built.items, macroRuns, chatId, live]), shareFeedItems);
+  const items = useShared(useMemo(() => withLiveRuns(withMacroRuns(built.items, macroRuns, chatId), crew), [built.items, macroRuns, chatId, crew]), shareFeedItems);
   const feed = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => (chatId ? linkCaptain(chatId, { messages, feed: built, running, root: () => feed.current }) : undefined), [chatId, messages, built, running]);
+  const { start, mount } = useFeedWindow(chatId, items, feed);
+  const mountRow = useStableCallback((key: string) => mount(items.findIndex((item) => item.key === key)));
+  useLayoutEffect(() => (feed.current ? onMountFeedRow(feed.current, mountRow) : undefined), [mountRow]);
+  const mountQuoted = useStableCallback((from: string, quote: Quote) => {
+    const here = items.findIndex((item) => item.key === from);
+    mount(quotedRow(items, Math.min(here, start), quote.text));
+  });
   // Only posts that arrive while the feed is open pop in.
-  const [seen, setSeen] = useState({ items, from: -1 });
-  let arrivals = seen;
-  if (seen.items !== items) {
-    arrivals = { items, from: firstArrival(seen.items, items) };
-    setSeen(arrivals);
-  }
+  const seen = useRef({ items, from: -1 });
+  if (seen.current.items !== items) seen.current = { items, from: firstArrival(seen.current.items, items) };
+  const arrivals = seen.current;
   const delayOf = (index: number) => (arrivals.from >= 0 && index >= arrivals.from ? (index - arrivals.from) * STAGGER_MS : -1);
   useLayoutEffect(() => {
-    if (seen.from < 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (arrivals.from < 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     chatScrollerFor(feed.current?.closest<HTMLElement>(".chat-scroll"))?.glideToEnd();
-  }, [seen]);
+  }, [arrivals]);
   const unread = useCaptainUnread(chatId, messages, built.items);
   const closed = useChildClosed(chatId, messages);
   const layout = useMemo(() => feedSlots(items), [items]);
@@ -298,8 +307,9 @@ export function CaptainChannel({
   const loose = waiting.filter((row) => (!row.member_id || !housed.has(row.member_id)) && !macroRuns.some((run) => run.captain_id === chatId && macroApproval(run, [row])));
   const attached = shell ? items.some((item) => item.kind === "team" && item.runs.some((run) => shellFor(run, shell))) : false;
 
-  const needsDetail = Boolean(stored) && !homeless && built.items.some((item) => item.kind === "event" && (item.event.type === "memory" || item.event.type === "routine"));
-  const detail = useShared(useCaptainDetail(needsDetail ? chatId : "", where, title).detail);
+  const hasEvents = useMemo(() => built.items.some((item) => item.kind === "event" && (item.event.type === "memory" || item.event.type === "routine")), [built.items]);
+  const needsDetail = Boolean(stored) && !homeless && hasEvents;
+  const detail = useShared(useCaptainDetail(needsDetail ? chatId : "", where, title, true).detail);
 
   const { setChatDraft, openSidebarChat } = useMainSlice(FIELDS, ACTIONS);
   const links = useWorkspaceFileLinks();
@@ -353,21 +363,22 @@ export function CaptainChannel({
   const memberNamed = useMemo(() => (name: string) => byName.get(name.trim().toLowerCase()) ?? "", [byName]);
   const cardOf = useMemo(() => (id: string) => cards.get(id) ?? "", [cards]);
   const now = useMemo<FeedLive>(
-    () => ({ busy, live, approvals: waiting, shell, detail, signals, memberNamed, cardOf }),
+    () => ({ busy, live, approvals: waiting, shell, signals, memberNamed, cardOf }),
     // `shell` is rebuilt by callers on every render.
-    [busy, live, waiting, shell?.chatId, shell?.command, detail, signals, memberNamed, cardOf],
+    [busy, live, waiting, shell?.chatId, shell?.command, signals, memberNamed, cardOf],
   );
+  const liveStore = useFeedLiveStore(now);
 
   const shellId = shell?.chatId ?? "";
   const macroLive = macroRuns.some((run) => run.captain_id === chatId && isLive(run));
   const plans = useMemo(() => {
     const current = currentPlan(items);
-    const inPlay = Boolean(current && planInPlay(items, current, live));
-    const now = { busy: busy || macroLive, live, waiting: [...waiting.map((row) => row.member_id), shellId].filter(Boolean) };
+    const inPlay = Boolean(current && planInPlay(items, current, crew));
+    const now = { busy: busy || macroLive, live: crew, waiting: [...waiting.map((row) => row.member_id), shellId].filter(Boolean) };
     const views = new Map<string, PlanView>();
     for (const item of items) if (item.kind === "plan") views.set(item.key, planView(items, item, now, item === current && inPlay));
     return { views, current: current?.key ?? "", pinned: current && inPlay ? current.key : "" };
-  }, [items, live, busy, macroLive, waiting, shellId]);
+  }, [items, crew, busy, macroLive, waiting, shellId]);
   const planViews = useShared(plans.views, sharePlans);
   const pinned = plans.pinned ? (planViews.get(plans.pinned) ?? null) : null;
   const askKey = useMemo(() => (built.asking ? openAskKey(built.items) : ""), [built.asking, built.items]);
@@ -391,7 +402,7 @@ export function CaptainChannel({
 
   return (
     <FeedCtx.Provider value={context}>
-      <FeedLiveCtx.Provider value={now}>
+      <FeedLiveCtx.Provider value={liveStore}>
       <div ref={feed} className="channel-feed @container flex flex-col" style={{ "--bubble-mine": tint } as CSSProperties}>
         {empty && stored?.child ? (
           <ChildBrief item={{ kind: "brief", key: "brief", row: 0, last: 0, id: stored.child.parent_captain_id, name: "Another captain", text: job }} />
@@ -406,7 +417,8 @@ export function CaptainChannel({
             {!homeless && canTalk && !busy ? <Starters job={job} /> : null}
           </div>
         ) : null}
-        {items.map((item, index) => {
+        {(start ? items.slice(start) : items).map((item, i) => {
+          const index = start + i;
           const place = layout[index];
           const delay = delayOf(index);
           const fresh = item.key === unread;
@@ -424,6 +436,7 @@ export function CaptainChannel({
                 retry={item.kind === "captain" && item.failed && index === items.length - 1 && !busy ? retry : null}
                 onRetry={runRetry}
                 onAnswer={send}
+                onQuote={mountQuoted}
                 detail={item.kind === "event" && (item.event.type === "memory" || item.event.type === "routine") ? detail : null}
                 view={item.kind === "plan" ? planViews.get(item.key) : undefined}
                 current={item.kind === "plan" && plans.current === item.key}
@@ -466,7 +479,7 @@ export function CaptainChannel({
       </FeedLiveCtx.Provider>
     </FeedCtx.Provider>
   );
-}
+});
 
 function Starters({ job }: { job: string }) {
   const { send, compose } = useFeed();
@@ -507,6 +520,7 @@ const FeedRow = memo(function FeedRow({
   retry,
   onRetry,
   onAnswer,
+  onQuote,
   detail,
   view,
   current,
@@ -519,6 +533,7 @@ const FeedRow = memo(function FeedRow({
   retry: CaptainRetry | null;
   onRetry: (retry: CaptainRetry) => Promise<void>;
   onAnswer: (text: string) => void;
+  onQuote: QuoteJump;
   detail: CaptainDetail | null;
   view?: PlanView;
   current: boolean;
@@ -591,7 +606,7 @@ const FeedRow = memo(function FeedRow({
       }
       return <ChannelPost item={item} grouped={grouped} hasNext={hasNext} delay={delay} />;
     default:
-      return <ChannelPost item={item} grouped={grouped} hasNext={hasNext} delay={delay} other={other} />;
+      return <ChannelPost item={item} grouped={grouped} hasNext={hasNext} delay={delay} other={other} onQuote={onQuote} />;
   }
 });
 
@@ -672,7 +687,7 @@ const Divider = memo(function Divider({ at, day, time, delay }: { at: string; da
   const entrance = useEntrance(delay, "channel-enter");
   return (
     <p style={entrance.style} className={`channel-mark m-0 mt-7 mb-3.5 text-center text-[12px] leading-4 text-muted/80 first:mt-0 ${entrance.className}`}>
-      <time dateTime={at} title={new Date(at).toLocaleString()}>
+      <time dateTime={at} title={formatFullStamp(at)}>
         {day ? <span className="mr-1.5 font-medium text-muted">{day}</span> : null}
         {time}
       </time>
@@ -680,15 +695,33 @@ const Divider = memo(function Divider({ at, day, time, delay }: { at: string; da
   );
 });
 
+/** Mounts older rows back to where a quote came from. */
+type QuoteJump = (from: string, quote: Quote) => void;
+
 /** Scrolls back to the message a quote came from. */
-function jumpToQuote(from: HTMLElement, quote: Quote) {
-  const needle = quote.text.replace(/…$/, "").slice(0, 60).toLowerCase();
-  const rows = [...(from.closest(".channel-feed")?.querySelectorAll<HTMLElement>("[data-feed]") ?? [])];
-  const here = rows.indexOf(from.closest<HTMLElement>("[data-feed]")!);
-  const hit = rows
-    .slice(0, Math.max(0, here))
-    .reverse()
-    .find((row) => (row.textContent ?? "").replace(/\s+/g, " ").toLowerCase().includes(needle));
+function jumpToQuote(from: HTMLElement, quote: Quote, mount?: QuoteJump) {
+  const needle = quoteNeedle(quote.text);
+  const root = from.closest(".channel-feed");
+  const post = from.closest<HTMLElement>("[data-feed]")!;
+  const find = () => {
+    const rows = [...(root?.querySelectorAll<HTMLElement>("[data-feed]") ?? [])];
+    return rows
+      .slice(0, Math.max(0, rows.indexOf(post)))
+      .reverse()
+      .find((row) => (row.textContent ?? "").replace(/\s+/g, " ").toLowerCase().includes(needle));
+  };
+  let hit = find();
+  if (!hit && mount) {
+    mount(post.dataset.feed ?? "", quote);
+    hit = find();
+    const control = chatScrollerFor(root?.closest<HTMLElement>(".chat-scroll"));
+    if (hit && control) {
+      const view = root!.closest<HTMLElement>(".chat-scroll")!.clientHeight;
+      control.reveal(hit, Math.max(0, (view - hit.offsetHeight) / 2));
+      hit.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 700, easing: "ease-out" });
+      return;
+    }
+  }
   if (!hit) return;
   hit.scrollIntoView({ behavior: "smooth", block: "center" });
   hit.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 700, easing: "ease-out" });
@@ -700,7 +733,9 @@ function ChannelPost({
   hasNext,
   delay,
   other,
+  onQuote,
 }: {
+  onQuote?: QuoteJump;
   item: Extract<FeedItem, { kind: "user" | "captain" | "handoff" }>;
   grouped: boolean;
   hasNext: boolean;
@@ -765,7 +800,7 @@ function ChannelPost({
               <button
                 type="button"
                 title="Go to message"
-                onClick={(event) => jumpToQuote(event.currentTarget, quote)}
+                onClick={(event) => jumpToQuote(event.currentTarget, quote, onQuote)}
                 className="mb-1.5 block w-full cursor-pointer rounded-[10px] border-l-2 border-white/60 bg-black/15 px-2.5 py-1.5 text-left text-[12px] leading-snug outline-none hover:bg-black/25 focus-visible:ring-2 focus-visible:ring-white/50"
               >
                 <span className="block font-semibold">{quote.who}</span>
@@ -820,13 +855,13 @@ function PostActions({ text, at, time, flip, onReply }: { text: string; at: stri
   );
 }
 
-function Stamp({ at, time, className = "" }: { at: string; time: string; className?: string }) {
+const Stamp = memo(function Stamp({ at, time, className = "" }: { at: string; time: string; className?: string }) {
   return (
-    <time dateTime={at} title={new Date(at).toLocaleString()} className={`shrink-0 text-[11px] leading-none whitespace-nowrap tabular-nums text-muted/70 ${className}`}>
+    <time dateTime={at} title={formatFullStamp(at)} className={`shrink-0 text-[11px] leading-none whitespace-nowrap tabular-nums text-muted/70 ${className}`}>
       {time}
     </time>
   );
-}
+});
 
 function ShellActions({ command, chatId, onShell }: { command: string; chatId: string; onShell: ShellAnswer }) {
   return (

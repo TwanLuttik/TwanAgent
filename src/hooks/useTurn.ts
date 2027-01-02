@@ -9,6 +9,15 @@ const stoppedChats = new Set<string>();
 const placingChats = new Set<string>();
 /** Local chats whose queue waited on a turn this window only watched. */
 const followedHomes = new Map<string, string>();
+/** Server turns this window joined through the full stream. */
+const joiningStreams = new Set<string>();
+const joinedTurns = new Set<string>();
+/** A newer turn announced while the one before it was still closing here. */
+const waitingTurns = new Map<string, { ws: string; info: HostedTurnInfo }>();
+/** New server chats whose first prompt never arrived. The server does not know them yet. */
+const unbornChats = new Set<string>();
+/** Hands a freshly read captain channel to the stream that owns it. */
+const streamPosts = new Map<string, (stored: ChatMessage[]) => void>();
 let placingNewChat = false;
 import { expectSidebarChat, finishedSidebarTime, isSameProject, nextTopSort } from "../lib/all-projects";
 import { resumeLocalTurn } from "../lib/agent";
@@ -21,6 +30,7 @@ import { setCaptainSettingsOpen } from "../lib/create-captain";
 import { dismissFinishedCommandRuns, isCommandStreamEvent, stopForegroundCommandRuns } from "../lib/command-run";
 import { keepCompaction } from "../lib/compact";
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedStatusIsTool, hostedTurnStaysOnServer, hostedTurnStopped, hostedTurnWasReplaced, linkSendBlock, replaceHostedTurn } from "../lib/hosted";
+import { bindStreamDriver, isStreamHome, liveAfterEvent, liveFromSnapshot, markStreamed, noteSettled, noteSynced, promptArrived, RECONNECTING, recoveredDraft, serverTranscript, settledTranscript, withoutLostPrompt, withLateReports, type HostedLive, type HostedStreamFrame, type HostedTurnInfo } from "../lib/hosted-stream";
 import { seedOnSend } from "../lib/seed-server";
 import {
   activityFromToolCall,
@@ -40,7 +50,7 @@ import {
   type ConversationActivity,
   type LiveToolRow,
 } from "../lib/core";
-import { sameChatUsage, type ChatUsage } from "../lib/context";
+import { parseChatUsage, sameChatUsage, type ChatUsage } from "../lib/context";
 import {
   MAX_PROMPT_IMAGES,
   appendPromptImages,
@@ -86,6 +96,7 @@ import {
   hideOpenWorktreeMarker,
   placeEditingChat,
   promptWithWorktreeName,
+  worktreeNamePrompt,
   publishWorktreeList,
   rememberWorktreeName,
   storedChatFolder,
@@ -499,8 +510,8 @@ function permissionForChat(chatId: string): PermissionMode {
   return parsePermissionMode(permissionRef.current);
 }
 
-function confirmShell(command: string, chatId = activeIdRef.current): Promise<boolean> {
-  const mode = permissionForChat(chatId);
+function confirmShell(command: string, chatId = activeIdRef.current, ask = false): Promise<boolean> {
+  const mode = ask ? "ask" : permissionForChat(chatId);
   if (!shouldPromptShell(mode)) {
     return Promise.resolve(mode === "approve-all");
   }
@@ -1265,7 +1276,7 @@ function rememberEdit(next: PendingEdit | null) {
   setEditingPending(next);
 }
 
-async function continueWithPending(finishedId: string, ws: string, latestMessages: ChatMessage[]) {
+async function continueWithPending(finishedId: string, ws: string, latestMessages: ChatMessage[], hosted = false) {
   const queued = takeLivePending(finishedId);
   if (!queued) return false;
   let msgs = latestMessages;
@@ -1285,7 +1296,7 @@ async function continueWithPending(finishedId: string, ws: string, latestMessage
     queued.chatId,
     [...msgs, userMessage(expandProjectMentions(queued.item.text, mentionProjects), queued.item.images ?? [])],
     undefined,
-    false,
+    hosted && queued.chatId === finishedId,
     followedHomes.has(queued.chatId),
   );
   return true;
@@ -1717,7 +1728,7 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
         history = screenHasTranscript(id) ? [...messagesForSend(history, loaded)] : loaded;
       }
     }
-    if (history.length === 0) {
+    if (history.length === 0 && !unbornChats.has(id)) {
       try {
         const full = hostedTurnStaysOnServer(remoteRef.current)
           ? await api.getConversationById(id)
@@ -1790,6 +1801,389 @@ async function send(targetId = activeIdRef.current, textOverride?: string, runOn
   }
 }
 
+const QUIET_LIVE: HostedLive = { messages: [], streamText: "", streamReasoning: "", liveTools: [], activity: null };
+
+/** `prev` null repaints everything. */
+function paintHostedLive(id: string, prev: HostedLive | null, next: HostedLive) {
+  const moved = !prev || next.messages !== prev.messages;
+  rememberLive(id, next);
+  // After rememberLive, whose merge would keep rows the server dropped.
+  if (moved && next.messages.length) shownMessagesRef.current.set(id, next.messages);
+  if (!prev || next.activity !== prev.activity) markRunning(id, { activity: next.activity });
+  if (!turnAppliesToChat(id, activeIdRef.current)) return;
+  if (moved && next.messages.length) setMessages(next.messages);
+  if (!prev || next.streamText !== prev.streamText) setStreamText(next.streamText);
+  if (!prev || next.streamReasoning !== prev.streamReasoning) setStreamReasoning(next.streamReasoning);
+  if (!prev || next.liveTools !== prev.liveTools) setLiveTools(next.liveTools);
+  if (!prev || next.activity !== prev.activity) setRunningActivity(next.activity);
+}
+
+function noteHostedUsage(id: string, raw: unknown) {
+  const usage = parseChatUsage(raw);
+  if (!usage) return;
+  setUsageByChat((prev) => (sameChatUsage(prev[id], usage) ? prev : { ...prev, [id]: usage }));
+  setUsageTick();
+}
+
+/**
+ * One server turn on the full stream, whether this window sent it or joined it.
+ * `sent` is the prompt this window painted before the server had it.
+ */
+async function openHostedStream(
+  id: string,
+  streamId: string,
+  epoch: number,
+  ac: AbortController,
+  start: ChatMessage[],
+  sent: ChatMessage | null,
+  startedAt: number,
+  onBegin?: (frame: HostedStreamFrame) => void,
+  accepted?: Promise<unknown>,
+  sentText = "",
+) {
+  let live: HostedLive = { ...QUIET_LIVE, messages: start };
+  let lost = false;
+  // `live` holds the stream's exact transcript. `shown` adds member reports it has not taken in yet.
+  let shown = live;
+  let channel: ChatMessage[] = [];
+  let began = false;
+  let over = false;
+  let captain = false;
+  let asking = "";
+  let asked = 0;
+  let clock = startedAt;
+  let grace = 0;
+  let resolve: (rows: ChatMessage[]) => void = () => {};
+  const done = new Promise<ChatMessage[]>((r) => (resolve = r));
+  const mine = () => turnEpoch.get(id) === epoch;
+
+  const overlay = (next: HostedLive): HostedLive => {
+    const messages = withLateReports(next.messages, channel);
+    return messages === next.messages ? next : { ...next, messages };
+  };
+  const paint = (next: HostedLive) => {
+    const prev = shown;
+    const moved = next.messages !== live.messages;
+    live = next;
+    shown = moved ? overlay(next) : prev.messages === next.messages ? next : { ...next, messages: prev.messages };
+    if (mine() && !stoppedChats.has(id)) paintHostedLive(id, prev, shown);
+  };
+  const takePosts = (stored: ChatMessage[]) => {
+    if (over || !mine()) return;
+    channel = stored;
+    if (!began) return;
+    const prev = shown;
+    shown = overlay(live);
+    if (shown.messages.length === prev.messages.length && shown.messages.every((row, i) => row === prev.messages[i])) {
+      shown = prev;
+      return;
+    }
+    if (!stoppedChats.has(id)) paintHostedLive(id, prev, shown);
+  };
+  const dismiss = () => {
+    if (!asking) return;
+    asking = "";
+    asked++;
+    // The answer came from elsewhere or the turn moved on. Nothing is sent back.
+    rejectShells(id);
+  };
+  const ask = (command: string) => {
+    if (!command || asking === command || ac.signal.aborted) return;
+    dismiss();
+    asking = command;
+    const mineAsk = ++asked;
+    // The server only asks in ask mode, whatever this window's row says.
+    void confirmShell(command, id, true).then((ok) => {
+      if (asked !== mineAsk || over || !mine() || ac.signal.aborted) return;
+      asking = "";
+      void api.hostedShellAnswer(id, ok).catch((e) => {
+        if (turnAppliesToChat(id, activeIdRef.current)) setFlash({ kind: "err", text: String(e) });
+      });
+    });
+  };
+  const finish = (rows: ChatMessage[]) => {
+    if (over) return;
+    over = true;
+    if (streamPosts.get(id) === takePosts) streamPosts.delete(id);
+    window.clearTimeout(grace);
+    dismiss();
+    unlisten();
+    ac.signal.removeEventListener("abort", onAbort);
+    void api.hostedStream("detach", streamId).catch(() => undefined);
+    resolve(rows);
+  };
+  const stop = () => {
+    if (over || grace) return;
+    dismiss();
+    if (sent && !began) {
+      // The prompt may not have left yet. Then it must not leave at all.
+      void Promise.resolve(accepted)
+        .then((ok) => (ok === true ? api.hostedStream("cancel", streamId) : undefined))
+        .catch(() => undefined);
+    } else void api.hostedCancel(id);
+    live = { ...live, activity: null, liveTools: [] };
+    shown = { ...shown, activity: null, liveTools: [] };
+    if (mine()) {
+      liveByChatRef.current.set(id, shown);
+      if (turnAppliesToChat(id, activeIdRef.current)) setLiveTools([]);
+    }
+    // The server normally answers with what it saved. An unreachable one must not hold the chat.
+    grace = window.setTimeout(() => finish(settledTranscript({ live: shown, stored: null, sent, began, stopped: true })), 8000);
+  };
+  const onAbort = () => {
+    // A newer prompt replaces this turn on the server.
+    if (!mine()) {
+      hostedTurnWasReplaced(id);
+      finish(live.messages);
+      return;
+    }
+    stop();
+  };
+  const unlisten = await api.onHostedStream(streamId, (frame) => {
+    if (over || !mine()) return;
+    if (frame.kind === "snapshot") {
+      if (frame.turn) joinedTurns.add(frame.turn);
+      captain = frame.chat_kind === "captain" || Boolean(captainRecord(id));
+      if (!began) {
+        began = true;
+        unbornChats.delete(id);
+        if (!sent && frame.started_at) clock = Math.min(frame.started_at, Date.now());
+        markStreamed(id, true);
+        onBegin?.(frame);
+        if (over || !mine()) return;
+      }
+      noteHostedUsage(id, frame.context_usage);
+      const next = liveFromSnapshot(live.messages, frame);
+      live = next;
+      shown = overlay(next);
+      if (!stoppedChats.has(id)) paintHostedLive(id, null, shown);
+      const command = frame.approval?.command ?? "";
+      if (command) ask(command);
+      else dismiss();
+    } else if (frame.kind === "event" && frame.event) {
+      const event = frame.event;
+      if (event.kind === "approval") ask(event.text ?? "");
+      else if (event.kind === "approval_done" || event.kind === "stopping") dismiss();
+      if (event.kind === "refresh") bumpFiles();
+      if (event.saved?.context_usage) noteHostedUsage(id, event.saved.context_usage);
+      paint(liveAfterEvent(live, event));
+    } else if (frame.kind === "offline") {
+      if (began) paint({ ...live, activity: { kind: "tool", label: RECONNECTING } });
+    } else if (frame.kind === "end") {
+      const stored = frame.conversation?.messages ?? null;
+      captain ||= frame.conversation?.kind === "captain";
+      if (stored) {
+        noteSynced(id, true);
+        noteHostedUsage(id, frame.conversation?.context_usage);
+      }
+      const at = sent ? start.lastIndexOf(sent) : -1;
+      const before = at >= 0 ? start.slice(0, at) : [];
+      const unsure = frame.delivery === "unsure";
+      lost = !began && at >= 0 && (frame.delivery === "lost" || (unsure && !promptArrived(before, stored ?? [], sentText)));
+      if (lost) {
+        if (captain || captainRecord(id)) void refreshCaptains();
+        if (!ac.signal.aborted && !frame.stopped) {
+          const why =
+            frame.error ||
+            (stored || frame.missing
+              ? "The connection dropped before your message reached the server."
+              : "The connection dropped and the server could not confirm your message.");
+          setFlash({ kind: "err", text: `${why.replace(/[.\s]*$/, ".")} Your message is back in the composer.` });
+        }
+        finish(withoutLostPrompt(before, stored));
+        return;
+      }
+      let rows = settledTranscript({
+        live: began && !stored?.length ? shown : live,
+        stored,
+        sent,
+        began,
+        stopped: Boolean(frame.stopped) || ac.signal.aborted,
+        failed: Boolean(frame.error),
+        taken: frame.delivery === "taken" || unsure,
+      });
+      if (began && stored?.length && !captain) rows = stampTurnDuration(rows, Math.max(0, Date.now() - clock), nowIso());
+      if (frame.error && frame.error !== "Stopped." && turnAppliesToChat(id, activeIdRef.current)) setFlash({ kind: "err", text: frame.error });
+      if (captain) void refreshCaptains();
+      finish(rows);
+    }
+  });
+  ac.signal.addEventListener("abort", onAbort);
+  if (sent) markStreamed(id, true);
+  if (mine()) streamPosts.set(id, takePosts);
+  return {
+    done,
+    stop,
+    began: () => began,
+    lost: () => lost,
+    /** The server took the older path. */
+    drop: () => {
+      if (mine()) markStreamed(id, false);
+      finish(live.messages);
+    },
+    close: () => finish(live.messages),
+  };
+}
+
+/** Put a prompt the server never took back in the composer, with what was queued behind it. */
+function recoverLostPrompt(id: string, prompt: ChatMessage) {
+  const marker = `\n\n${worktreeNamePrompt(false)}`;
+  const text = String(prompt.content ?? "");
+  const queued = pendingRef.current[id] ?? [];
+  if (queued.length) {
+    if (editingRef.current?.chatId === id) rememberEdit(null);
+    setPending(clearPendingForChat(pendingRef.current, id));
+  }
+  const own = text.endsWith(marker) ? text.slice(0, -marker.length) : text;
+  commitDraft(id, recoveredDraft([own, ...queued.map((item) => item.text)], draftForChat(draftsRef.current, id)));
+  const images = [...(prompt.images ?? []), ...queued.flatMap((item) => item.images ?? [])];
+  if (images.length) commitImages(id, appendPromptImages(images, imagesForChat(draftImagesRef.current, id)));
+}
+
+function finishHostedStream(id: string, ws: string, epoch: number, ac: AbortController, rows: ChatMessage[], lost = false) {
+  if (turnEpoch.get(id) !== epoch) return;
+  noteConversationFinished(id, nowIso());
+  rememberReplySeries(id, rows);
+  noteSettled(id);
+  markStreamed(id, false);
+  stoppedChats.delete(id);
+  if (rows.length) shownMessagesRef.current.set(id, rows);
+  else if (lost) {
+    shownMessagesRef.current.delete(id);
+    unbornChats.add(id);
+  }
+  if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);
+  if (abortRef.current === ac) abortRef.current = null;
+  liveByChatRef.current.delete(id);
+  if (sideChatIdRef?.current === id) {
+    rememberSplitPane(id, { messages: rows, streamText: "", streamReasoning: "", liveTools: [], activity: null });
+    setSecondaryLiveStream({ streamText: "", streamReasoning: "", liveTools: [], runningActivity: null });
+  }
+  if (runningIdRef.current === id) {
+    turnMessagesRef.current = null;
+    turnLiveRef.current = { streamText: "", streamReasoning: "", liveTools: [], activity: null };
+    runningIdRef.current = "";
+    setRunningId("");
+  }
+  clearRunning(id);
+  rejectShells(id);
+  syncRunningFromTurns();
+  if (turnAppliesToChat(id, activeIdRef.current)) {
+    if (rows.length || lost) setMessages(rows);
+    setStreamText("");
+    setStreamReasoning("");
+    setLiveTools([]);
+    setRunningActivity(null);
+    setTurnStartedAt(0);
+  }
+  const waiting = waitingTurns.get(id);
+  waitingTurns.delete(id);
+  if (waiting && !pendingRef.current[id]?.length) void joinHostedStream(waiting.ws || ws, waiting.info);
+}
+
+/** Attach to a turn the server is already running and paint it like one started here. */
+async function joinHostedStream(ws: string, info: HostedTurnInfo) {
+  const id = info.conversation_id;
+  if (!id || info.stopping || joinedTurns.has(info.turn) || deletedIdsRef.current.has(id)) return;
+  if (turnsRef.current.has(id) || joiningStreams.has(id)) {
+    waitingTurns.set(id, { ws, info });
+    return;
+  }
+  joiningStreams.add(id);
+  const before = turnEpoch.get(id) ?? 0;
+  const epoch = before + 1;
+  turnEpoch.set(id, epoch);
+  sealedEpoch.delete(id);
+  const ac = new AbortController();
+  const streamId = crypto.randomUUID();
+  const held = shownMessagesRef.current.get(id) ?? [];
+  try {
+    const feed = await openHostedStream(id, streamId, epoch, ac, held, null, Date.now(), (frame) => {
+      const startedAt = Math.min(frame.started_at || info.started_at || Date.now(), Date.now());
+      turnsRef.current.set(id, ac);
+      busyRef.current = true;
+      setBusy(true);
+      startRunningTurn(id, startedAt);
+      if (frame.model) markRunning(id, { model: frame.model });
+      if (isSameProject(ws, workspace) && !conversationsRef.current.some((row) => row.id === id)) {
+        // A new chat reaches the server's list only after its first round.
+        const at = info.created_at || new Date(startedAt).toISOString();
+        const row: ConversationSummary = {
+          id,
+          title: frame.title || info.title || "Chat",
+          created_at: at,
+          updated_at: at,
+          kind: frame.chat_kind || info.kind || "chat",
+          model: frame.model || info.model || null,
+          permission: info.permission || null,
+          sort_order: nextTopSort(conversationsRef.current.map((item) => item.sort_order)),
+        };
+        expectSidebarChat(id);
+        conversationsRef.current = [row, ...conversationsRef.current];
+        setConversations((rows) => (rows.some((item) => item.id === id) ? rows : [row, ...rows]));
+      }
+      if (turnAppliesToChat(id, activeIdRef.current)) {
+        setRunningId(id);
+        runningIdRef.current = id;
+        runningWsRef.current = ws;
+        abortRef.current = ac;
+        setTurnStartedAt(startedAt);
+      } else if (!runningIdRef.current) {
+        runningWsRef.current = ws;
+      }
+    });
+    try {
+      const reply = await api.hostedStream("attach", streamId, ws, id);
+      if (!reply.supported) feed.close();
+    } catch {
+      feed.close();
+    }
+    const rows = await feed.done;
+    joiningStreams.delete(id);
+    if (turnEpoch.get(id) !== epoch) return;
+    if (feed.began()) {
+      finishHostedStream(id, ws, epoch, ac, rows);
+      await continueWithPending(id, ws, rows, true);
+      return;
+    }
+    // It ended before this window got there.
+    joinedTurns.add(info.turn);
+    if (rows.length && rows !== held) settleIdleHosted(id, rows);
+    const waiting = waitingTurns.get(id);
+    waitingTurns.delete(id);
+    if (waiting) void joinHostedStream(waiting.ws, waiting.info);
+  } catch {
+    joiningStreams.delete(id);
+  }
+}
+
+function settleIdleHosted(id: string, rows: ChatMessage[]) {
+  if (turnsRef.current.has(id) || !rows.length) return;
+  const held = shownMessagesRef.current.get(id);
+  if (!held && !turnAppliesToChat(id, activeIdRef.current)) return;
+  const next = serverTranscript(held ?? [], rows);
+  if (next === held) return;
+  liveByChatRef.current.delete(id);
+  shownMessagesRef.current.set(id, next);
+  if (turnAppliesToChat(id, activeIdRef.current)) setMessages(next);
+}
+
+bindStreamDriver({
+  posts: (id, stored) => streamPosts.get(id)?.(stored),
+  join: (ws, info) => void joinHostedStream(ws, info),
+  refresh: (ws, id) => {
+    if (turnsRef.current.has(id) || joiningStreams.has(id)) return;
+    if (!shownMessagesRef.current.has(id) && activeIdRef.current !== id) return;
+    const epoch = turnEpoch.get(id);
+    void api
+      .getHostedConversation(ws, id, true)
+      .then((full) => {
+        if (full.synced && turnEpoch.get(id) === epoch) settleIdleHosted(id, (full.messages as ChatMessage[]) ?? []);
+      })
+      .catch(() => undefined);
+  },
+});
+
 async function runTurn(
   ws: string,
   id: string,
@@ -1804,6 +2198,7 @@ async function runTurn(
   turnEpoch.set(id, epoch);
   sealedEpoch.delete(id);
   if (onServer) cutHostedTail(id);
+  waitingTurns.delete(id);
   rememberLive(id, { messages: next, streamText: "", streamReasoning: "", liveTools: [], activity: null });
   showLive(id);
   const ac = new AbortController();
@@ -1887,9 +2282,26 @@ async function runTurn(
       return;
     }
     const streamId = crypto.randomUUID();
+    const request = {
+      workspace: ws,
+      streamId,
+      conversationId: id,
+      prompt: text,
+      model: turnSettings.model,
+      effort: turnSettings.effort,
+      permission: turnSettings.permission,
+      contextWindow: turnSettings.contextWindow || undefined,
+      serviceTier: openAiServiceTier(turnSettings.model),
+      modelsUsed: conversationsRef.current.find((row) => row.id === id)?.models_used,
+    };
+    let streamed = false;
+    let deciding = true;
+    let listening = false;
     let unlisten: (() => void) | undefined;
     let finishWait: (() => void) | undefined;
     const onAbort = () => {
+      // The stream's own listener stops it, even before the server answered.
+      if (streamed || (deciding && listening)) return;
       // A newer prompt already owns the chat. Cancel would hit that turn.
       if (turnEpoch.get(id) !== epoch) {
         hostedTurnWasReplaced(id);
@@ -1911,6 +2323,7 @@ async function runTurn(
         const own = ev.stream_id === streamId;
         const followedDone = ev.kind === "done" && ev.conversation?.id === id;
         if (!own && !followedDone) return;
+        if (streamed || (deciding && !own && isStreamHome(ws))) return;
         // Tokens from the turn this prompt replaced. They are not the reply.
         if (!acceptHostedFrame(id, ev.epoch, ev.kind)) return;
         if (ev.kind === "delta" && ev.text && own) {
@@ -2014,18 +2427,34 @@ async function runTurn(
           finishWait?.();
         }
       });
-      await api.hostedTurn({
-        workspace: ws,
-        streamId,
-        conversationId: id,
-        prompt: text,
-        model: turnSettings.model,
-        effort: turnSettings.effort,
-        permission: turnSettings.permission,
-        contextWindow: turnSettings.contextWindow || undefined,
-        serviceTier: openAiServiceTier(turnSettings.model),
-        modelsUsed: conversationsRef.current.find((row) => row.id === id)?.models_used,
-      });
+      let accept: (ok: boolean) => void = () => {};
+      const accepted = new Promise<boolean>((r) => (accept = r));
+      const feed = await openHostedStream(id, streamId, epoch, ac, next, prompt ?? null, startedAt, undefined, accepted, text).catch(() => null);
+      listening = Boolean(feed);
+      try {
+        streamed = (await api.hostedTurn({ ...request, stream: Boolean(feed) })) === true;
+        accept(streamed);
+      } catch (e) {
+        accept(false);
+        listening = false;
+        feed?.drop();
+        throw e;
+      }
+      deciding = false;
+      if (streamed && feed) {
+        unlisten();
+        unlisten = undefined;
+        if (ac.signal.aborted) feed.stop();
+        latestMessages = await feed.done;
+        const lost = feed.lost() && prompt && turnEpoch.get(id) === epoch;
+        if (lost) recoverLostPrompt(id, prompt);
+        else if (latestMessages.length) unbornChats.delete(id);
+        finishHostedStream(id, ws, epoch, ac, latestMessages, Boolean(lost));
+        if (!lost && turnEpoch.get(id) === epoch) await continueWithPending(id, ws, latestMessages, true);
+        return;
+      }
+      feed?.drop();
+      if (listening && ac.signal.aborted) onAbort();
       // The open chat joins under another stream id. Its `done` replaces the live copy
       // and clears the stream. The sender's own join resolves `finished` directly.
       await finished;
@@ -2034,7 +2463,7 @@ async function runTurn(
     } finally {
       ac.signal.removeEventListener("abort", onAbort);
       unlisten?.();
-      if (turnEpoch.get(id) !== epoch) return;
+      if (streamed || turnEpoch.get(id) !== epoch) return;
       noteConversationFinished(id, nowIso());
       stoppedChats.delete(id);
       if (turnsRef.current.get(id) === ac) turnsRef.current.delete(id);

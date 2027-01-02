@@ -179,6 +179,7 @@ fn delete_machine_now(state: &AppState, id: String) -> Result<()> {
     for project in projects.iter().filter(|p| p.machine_id == id) {
         let _ = super::super::mount::unmount(std::path::Path::new(&project.mount_path));
     }
+    super::super::conv_cache::clear_machine_copies(&conn, &id);
     let secrets = config::delete_machine(&conn, &id)?;
     for account in secrets {
         let _ = crate::secrets::delete_ssh_secret(&account);

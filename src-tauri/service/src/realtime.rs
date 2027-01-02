@@ -55,7 +55,19 @@ struct Conn {
     all: bool,
     /// A legacy subscribe named one chat. Empty until then.
     chat: String,
+    /// A desktop on the full turn stream hears these frames only for chats it subscribed to.
+    quiet: bool,
+    named: std::collections::HashSet<String>,
     tx: mpsc::UnboundedSender<String>,
+}
+
+impl Conn {
+    fn hears(&self, conversation_id: &str) -> bool {
+        if self.quiet {
+            return self.named.contains(conversation_id);
+        }
+        self.all || self.chat == conversation_id
+    }
 }
 
 struct Hub {
@@ -199,6 +211,8 @@ pub fn serve_listener(listener: std::net::TcpListener, data_dir: &Path) -> Resul
 }
 
 async fn handle(stream: tokio::net::TcpStream) {
+    // Small frames in a row must not wait for a delayed acknowledgement.
+    let _ = stream.set_nodelay(true);
     let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
         return;
     };
@@ -213,6 +227,8 @@ async fn handle(stream: tokio::net::TcpStream) {
             Conn {
                 all: false,
                 chat: String::new(),
+                quiet: false,
+                named: Default::default(),
                 tx,
             },
         );
@@ -248,13 +264,41 @@ async fn handle(stream: tokio::net::TcpStream) {
             answer_subscribe(id, &value);
             continue;
         }
+        if crate::turn_stream::handles(kind) {
+            let sender = hub().lock().ok().and_then(|hub| {
+                hub.subs.get(&id).filter(|conn| conn.all).map(|conn| conn.tx.clone())
+            });
+            if let Some(sender) = sender {
+                if kind == "sync_hello" && value.get("quiet").and_then(|q| q.as_bool()) == Some(true) {
+                    if let Ok(mut hub) = hub().lock() {
+                        if let Some(conn) = hub.subs.get_mut(&id) {
+                            conn.quiet = true;
+                        }
+                    }
+                }
+                let root = data_root().lock().map(|slot| slot.clone()).unwrap_or_default();
+                crate::turn_stream::handle(id, sender, root, value);
+            }
+            continue;
+        }
+        if kind == "host_watch" {
+            let sender = hub().lock().ok().and_then(|hub| {
+                hub.subs.get(&id).filter(|conn| conn.all).map(|conn| conn.tx.clone())
+            });
+            if let Some(sender) = sender {
+                crate::host_stream::answer_watch(id, sender, &value);
+            }
+            continue;
+        }
         if value.get("id").is_some() && value.get("frame").is_some() {
             answer_request(id, value);
         }
     }
+    crate::host_stream::forget(id);
     if let Ok(mut hub) = hub().lock() {
         hub.subs.remove(&id);
     }
+    crate::turn_stream::closed(id);
     outbound.abort();
 }
 
@@ -339,7 +383,13 @@ fn answer_subscribe(id: u64, value: &serde_json::Value) {
         .ok()
         .and_then(|hub| hub.subs.get(&id).map(|conn| conn.all))
         .unwrap_or(false);
-    if !already {
+    if already {
+        if let Ok(mut hub) = hub().lock() {
+            if let Some(conn) = hub.subs.get_mut(&id) {
+                conn.named.insert(chat.clone());
+            }
+        }
+    } else {
         let stored = crate::keys::KeyFile::in_dir(&root).auth_tokens();
         if !crate::keys::token_matches_any(&stored, token) {
             return;
@@ -470,6 +520,9 @@ pub fn publish(conversation_id: &str, frame: &LiveFrame) {
 
 /// `epoch` is the turn that produced the frame. A newer turn must not wear it.
 pub fn publish_at(conversation_id: &str, frame: &LiveFrame, epoch: u64) {
+    if hub().lock().is_ok_and(|hub| !hub.subs.values().any(|conn| conn.hears(conversation_id))) {
+        return;
+    }
     let Some(text) = frame_json(frame) else {
         return;
     };
@@ -477,8 +530,7 @@ pub fn publish_at(conversation_id: &str, frame: &LiveFrame, epoch: u64) {
     let mut dead = Vec::new();
     if let Ok(hub) = hub().lock() {
         for (id, conn) in &hub.subs {
-            let watching = conn.all || conn.chat == conversation_id;
-            if watching && conn.tx.send(text.clone()).is_err() {
+            if conn.hears(conversation_id) && conn.tx.send(text.clone()).is_err() {
                 dead.push(*id);
             }
         }
@@ -524,11 +576,12 @@ pub fn host_push_with_details(
 }
 
 pub fn publish_host(sample: &crate::host::HostSample, details: &crate::host::HostDetails) {
+    let streamed = crate::host_stream::publish(sample, details);
     let text = host_push_with_details(sample, details);
     let mut dead = Vec::new();
     if let Ok(hub) = hub().lock() {
         for (id, conn) in &hub.subs {
-            if conn.all && conn.tx.send(text.clone()).is_err() {
+            if conn.all && !streamed.contains(id) && conn.tx.send(text.clone()).is_err() {
                 dead.push(*id);
             }
         }
@@ -764,6 +817,115 @@ mod tests {
             assert_eq!(push["type"], "delta");
             assert_eq!(push["conversation_id"], "chat-9");
             assert_eq!(push["text"], "Hi");
+        });
+    }
+
+    #[test]
+    fn a_quiet_socket_hears_older_frames_only_for_named_chats() {
+        let _guard = socket_test_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let token = "token-token-token-token-token-tok";
+        std::fs::write(root.path().join("auth-token"), token).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        serve_listener(listener, root.path()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+            let text = |v: serde_json::Value| Message::Text(v.to_string().into());
+            socket.send(text(serde_json::json!({ "type": "hello", "version": SOCKET_VERSION, "token": token }))).await.unwrap();
+            assert_eq!(next_socket_json(&mut socket).await["type"], "hello");
+            socket.send(Message::Text(subscribe_text_with("quiet-early", token).into())).await.unwrap();
+            socket.send(text(serde_json::json!({ "type": "sync_hello", "quiet": true }))).await.unwrap();
+            socket.send(Message::Text(subscribe_text_with("quiet-late", token).into())).await.unwrap();
+            socket.send(text(serde_json::json!({ "type": "turn_ping" }))).await.unwrap();
+            next_own_json(&mut socket, |v| v["type"] == "turn_pong").await;
+            let frame = LiveFrame::Status { text: "s".into() };
+            for chat in ["quiet-other", "quiet-early", "quiet-late"] {
+                publish(chat, &frame);
+            }
+            for chat in ["quiet-early", "quiet-late"] {
+                let got = next_own_json(&mut socket, |v| v["watch"].as_str().is_some_and(|w| w.starts_with("quiet-"))).await;
+                assert_eq!(got["watch"], chat);
+            }
+        });
+    }
+
+    #[test]
+    fn sync_features_arrive_before_the_probe_reply() {
+        let _guard = socket_test_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let token = "token-token-token-token-token-tok";
+        std::fs::write(root.path().join("auth-token"), token).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        serve_listener(listener, root.path()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+            let text = |v: serde_json::Value| Message::Text(v.to_string().into());
+            socket.send(text(serde_json::json!({ "type": "hello", "version": SOCKET_VERSION, "token": token }))).await.unwrap();
+            assert_eq!(next_socket_json(&mut socket).await["type"], "hello");
+            socket.send(text(serde_json::json!({ "type": "sync_hello" }))).await.unwrap();
+            let probe = serde_json::json!({ "id": "sync-probe", "project": "",
+                "frame": crate::ClientFrame::Hello { version: crate::PROTOCOL_VERSION } });
+            socket.send(text(probe)).await.unwrap();
+            let first = next_own_json(&mut socket, |v| v["type"] == "sync_hello" || v["id"] == "sync-probe").await;
+            assert_eq!(first["type"], "sync_hello");
+            let project = root.path().join("p").to_string_lossy().to_string();
+            socket.send(text(serde_json::json!({ "type": "sync_call", "req": "q", "op": "turns", "project": project }))).await.unwrap();
+            let reply = next_own_json(&mut socket, |v| v["req"] == "q").await;
+            assert_eq!(reply["turns"], serde_json::json!([]));
+            socket.send(text(serde_json::json!({ "type": "turn_attach", "watch": "idle-chat", "req": "a" }))).await.unwrap();
+            let snap = next_own_json(&mut socket, |v| v["req"] == "a").await;
+            assert_eq!(snap["active"], false);
+        });
+    }
+
+    #[test]
+    fn an_opted_in_socket_gets_host_changes_only_while_watching() {
+        let _guard = socket_test_lock()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let token = "token-token-token-token-token-tok";
+        std::fs::write(root.path().join("auth-token"), token).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        serve_listener(listener, root.path()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+                .await
+                .unwrap();
+            let watch = crate::host_stream::watch_text(true);
+            // Before hello this is ignored.
+            socket.send(Message::Text(watch.clone().into())).await.unwrap();
+            let hello = serde_json::json!({ "type": "hello", "version": SOCKET_VERSION, "token": token });
+            socket.send(Message::Text(hello.to_string().into())).await.unwrap();
+            assert_eq!(next_socket_json(&mut socket).await["type"], "hello");
+            socket.send(Message::Text(watch.into())).await.unwrap();
+            let ack = next_own_json(&mut socket, |v| v["type"] == "host_watch").await;
+            assert!(crate::host_stream::accepted(&ack));
+            let mut sample = crate::host::HostSample {
+                at: 9_000_000_000_000,
+                cpu_pct: 10,
+                mem_used: 4,
+                mem_total: 8,
+                disk_used: 1,
+                disk_total: 9,
+            };
+            let details = crate::host::HostDetails::default();
+            publish_host(&sample, &details);
+            let first = next_own_json(&mut socket, |v| v["at"] == 9_000_000_000_000_i64).await;
+            assert!(first["type"] == "host" || first["type"] == "host_delta");
+            sample.at += 2_000;
+            sample.cpu_pct = 50;
+            publish_host(&sample, &details);
+            let next = next_own_json(&mut socket, |v| v["at"] == 9_000_000_002_000_i64).await;
+            assert_eq!(next["type"], "host_delta");
+            assert_eq!(next["cpu_pct"], 50);
+            assert!(next.get("cpu_brand").is_none());
         });
     }
 

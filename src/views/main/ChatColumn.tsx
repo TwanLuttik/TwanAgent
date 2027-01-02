@@ -21,7 +21,8 @@ import { useComposerDock } from "../../hooks/useComposerDock";
 import { chatHasRunningTurn, runningTurnStartedAt, type PendingMessage, type RunningTurn } from "../../lib/turn";
 import { providerProfile } from "../../lib/provider";
 import { rememberSplitPane } from "../../lib/split-pane";
-import { channelItems, channelShell, focusCaptainMember } from "../../lib/captain";
+import { focusCaptainMember, transcriptShell } from "../../lib/captain";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { shellApprovalLabel } from "../../lib/permission";
 import { PlanApproval } from "../../components/PlanApproval";
 import { LIVE_CHANNEL, SECONDARY_LIVE_CHANNEL, useLiveLayout, useLiveStreamEmpty } from "../../lib/live-stream";
@@ -116,6 +117,11 @@ export function ChatColumn() {
     const id = chooseChatRef.current;
     if (id) void sendRef.current(id, letter);
   }, []);
+  const openMember = useStableCallback((id: string) => focusCaptainMember(transcriptId, id));
+  const answerCaptain = useStableCallback((text: string) => {
+    if (transcriptId) void send(transcriptId, text);
+  });
+  const answerCaptainShell = useStableCallback((approved: boolean, chatId: string) => answerShell(approved, chatId || transcriptId));
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   useEffect(() => {
@@ -203,18 +209,10 @@ export function ChatColumn() {
                   title={openRow?.title ?? ""}
                   home={tabHomes?.[transcriptId] || (transcriptId === activeId ? workspace : "") || ""}
                   messages={transcriptMessages}
-                  shell={channelShell(
-                    channelItems(transcriptMessages),
-                    shellWaits,
-                    conversations
-                      .filter((row: { id: string; parent_id?: string | null }) => row.parent_id === transcriptId)
-                      .map((row: { id: string }) => row.id),
-                  )}
-                  onOpenTeammate={(id) => focusCaptainMember(transcriptId, id)}
-                  onAnswer={(text) => {
-                    if (transcriptId) void send(transcriptId, text);
-                  }}
-                  onShell={(approved, chatId) => answerShell(approved, chatId || transcriptId)}
+                  shell={transcriptShell(transcriptMessages, shellWaits, conversations, transcriptId)}
+                  onOpenTeammate={openMember}
+                  onAnswer={answerCaptain}
+                  onShell={answerCaptainShell}
                   activeRunning={activeRunning}
                   turns={runningTurns}
                   startedAt={runningTurnStartedAt(runningTurns, transcriptId) || turnStartedAt}

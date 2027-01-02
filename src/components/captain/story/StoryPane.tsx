@@ -27,7 +27,7 @@ import "./story.css";
 const NONE = [] as const;
 const ACTIONS = ["send", "answerShell", "openSidebarChat", "setEditor", "blurBrowser", "closeOverlays"] as const;
 
-export const StoryPane = memo(function StoryPane({ chatId, home, title, managed, stored, detail, error, view, onView, messages, posts, members, live, approvals, running, onOpen, onOrder }: {
+export const StoryPane = memo(function StoryPane({ chatId, home, title, managed, stored, detail, error, view, onView, messages, posts, members, live, approvals, running, beside = false, onOpen, onOrder }: {
   chatId: string;
   home: string;
   title: string;
@@ -43,12 +43,13 @@ export const StoryPane = memo(function StoryPane({ chatId, home, title, managed,
   live: LiveCaptainMember[];
   approvals: CaptainApproval[];
   running: boolean;
+  beside?: boolean;
   onOpen: (id: string) => void;
   onOrder: (ids: string[]) => void;
 }) {
   const main = useMainSlice(NONE, ACTIONS);
   const profile = useCaptainProfile(chatId, title, home);
-  const { views, items, asking, shell, scope, linked, summaries } = useCaptainStories({ chatId, home, stored, messages, posts, members, live, approvals, running });
+  const { views, loading, items, asking, shell, scope, linked, summaries } = useCaptainStories({ chatId, home, stored, messages, posts, members, live, approvals, running });
   const [search, setSearch] = useState<Search>(null);
   const [target, setTarget] = useState<Target>(null);
   const [picked, setPicked] = useState(0);
@@ -58,6 +59,7 @@ export const StoryPane = memo(function StoryPane({ chatId, home, title, managed,
   useKeptScroll(scroller, `${shown}:${Boolean(query)}`);
   const away = useScrolledPast(scroller, 72, `${shown}:${Boolean(query)}`);
 
+  const canJump = linked || beside;
   const remote = Boolean(stored?.remote);
   const direct = managed && captainCan(stored, "member_message");
   const showChat = useStableCallback(() => {
@@ -75,12 +77,12 @@ export const StoryPane = memo(function StoryPane({ chatId, home, title, managed,
       const row = captainRecord(id);
       if (row?.home) void main.openSidebarChat(row.home, id);
     },
-    jump: linked ? (key) => { showChat(); requestAnimationFrame(() => revealInChat(chatId, key)); } : undefined,
+    jump: canJump ? (key) => { showChat(); requestAnimationFrame(() => revealInChat(chatId, key)); } : undefined,
     messageMember: direct ? (id, text) => messageCaptainMember(chatId, id, text, home) : undefined,
     send: managed && !asking ? (text) => { showChat(); void main.send(chatId, text); } : undefined,
     answerShell: (allow, id) => main.answerShell(allow, id),
     // Main actions keep one identity.
-  }), [chatId, home, remote, scope, onOpen, linked, direct, managed, asking, showChat]);
+  }), [chatId, home, remote, scope, onOpen, canJump, direct, managed, asking, showChat]);
 
   const openSettings = useStableCallback(() => setCaptainSettingsOpen({ ...profile }));
   const stop = useStableCallback(() => void stopCaptain(chatId).catch(() => undefined));
@@ -119,17 +121,18 @@ export const StoryPane = memo(function StoryPane({ chatId, home, title, managed,
     }
   };
 
+  const tint = useMemo(() => tintOf(profile), [profile]);
   const head = useMemo(() => ({ profile, working, onSettings: openSettings }), [profile, working, openSettings]);
   const job = detail ? detail.captain.settings.job : managed ? (stored?.settings.job ?? null) : null;
   const pending = error ? <div className="story-body py-2"><Failure text={error} /></div> : <ListSkeleton label="Loading" className="story-body py-1" />;
   const dock = useCallback((extra?: ReactNode) => <StoryDock view={shown} tabs={managed} alert={alert} search={search} onView={pick} onSearch={find}>{extra}</StoryDock>, [shown, managed, alert, search, pick, find]);
   const stopAll = useMemo(() => (working ? <StopAll onStop={stop} /> : null), [working, stop]);
-  const timeline = <StoryTimeline chatId={chatId} home={home} views={views} query={query} summaries={summaries} target={target} scroller={scroller} />;
+  const timeline = loading ? <ListSkeleton label="Loading team" rows={5} className="py-1" /> : <StoryTimeline chatId={chatId} home={home} views={views} query={query} summaries={summaries} target={target} scroller={scroller} />;
 
   return (
     <StoryCtx value={actions}>
       <StoryShellCtx value={shell}>
-        <div className="story-pane @container/story relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[11px] rounded-tr-[11px]" style={tintOf(profile)} onKeyDown={keys}>
+        <div className="story-pane @container/story relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[11px] rounded-tr-[11px]" style={tint} onKeyDown={keys}>
           {query ? (
             <>
               <div ref={scroller} key="search" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-20">

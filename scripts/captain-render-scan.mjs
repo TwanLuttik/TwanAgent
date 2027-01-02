@@ -263,6 +263,7 @@ async function worker() {
       scanner.begin();
       await s.run();
       out[name] = scanner.end();
+      if (env.SCAN_TRACE) process.stderr.write(`\n## ${name}\n${out[name].frames.join("\n")}\n`);
       await s.after?.();
       await advance(500);
     }

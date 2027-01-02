@@ -57,3 +57,26 @@ export function glideFrom(before: Box, after: Box): number {
   const delta = before.left + before.width / 2 - (after.left + after.width / 2);
   return Math.abs(delta) < 1 ? 0 : Math.round(delta);
 }
+
+/** One keyed child of a list whose rows fold away before they go. */
+export type PresenceRow<T> = { key: string; node: T; leaving: boolean; enters: boolean };
+
+/**
+ * The rows to draw now. Rows that went stay in their old place while they leave,
+ * and rows that came after the first draw ease in.
+ */
+export function presenceRows<T>(before: readonly PresenceRow<T>[] | null, next: readonly { key: string; node: T }[], keep: boolean): PresenceRow<T>[] {
+  if (!before) return next.map(({ key, node }) => ({ key, node, leaving: false, enters: false }));
+  const old = new Map(before.map((row) => [row.key, row]));
+  const out: PresenceRow<T>[] = next.map(({ key, node }) => ({ key, node, leaving: false, enters: old.get(key)?.enters ?? true }));
+  if (!keep) return out;
+  const here = new Set(next.map((row) => row.key));
+  before.forEach((row, i) => {
+    if (here.has(row.key)) return;
+    // Right after the row that stood before it.
+    let at = 0;
+    for (let j = i - 1; j >= 0 && !at; j--) at = out.findIndex((r) => r.key === before[j].key) + 1;
+    out.splice(at, 0, { ...row, leaving: true });
+  });
+  return out;
+}

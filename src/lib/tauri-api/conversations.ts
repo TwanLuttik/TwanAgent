@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { hostedTranscriptsToWarm, runPool } from "../hosted.ts";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { noteSynced, sharedReads, type HostedStreamFrame, type HostedTurnInfo } from "../hosted-stream.ts";
 import { projectKey } from "../project-rows.ts";
 
 export type ConversationSummary = {
@@ -34,6 +36,8 @@ export type Conversation = ConversationSummary & {
   messages: unknown[];
   context_usage?: ApiChatUsage | null;
   compaction?: Compaction | null;
+  /** Read through the incremental sync, so it is the server's exact copy. */
+  synced?: boolean;
 };
 export type Journey = {
   id: string;
@@ -144,12 +148,49 @@ export function warmHostedTranscripts(
   });
 }
 
-export async function getHostedConversation(workspace: string, id: string): Promise<Conversation> {
+const hostedReads = sharedReads<Conversation>();
+
+/** Reads of one chat that overlap share a single request. */
+export function getHostedConversation(workspace: string, id: string, fresh = false): Promise<Conversation> {
+  return hostedReads(`${projectKey(workspace)}\t${id}`, id, () => readHostedConversation(workspace, id), fresh);
+}
+
+async function readHostedConversation(workspace: string, id: string): Promise<Conversation> {
   const frame = await hostedFrame(workspace, { type: "get_conversation", id });
   const row = frame;
+  const synced = row.synced === true;
+  noteSynced(id, synced);
   return {
     ...summaryFromHosted(row),
     messages: Array.isArray(row.messages) ? row.messages : [],
+    ...(synced ? { synced, context_usage: (row.context_usage as ApiChatUsage | undefined) ?? null } : {}),
+  };
+}
+
+/** Discover and follow running server turns. `supported` is false on an older server. */
+export function hostedStream(
+  op: "watch" | "attach" | "detach" | "cancel",
+  streamId: string,
+  workspace = "",
+  conversationId = "",
+): Promise<{ supported: boolean; turns?: HostedTurnInfo[] }> {
+  return invoke("hosted_stream", { op, stream_id: streamId, workspace, conversation_id: conversationId });
+}
+
+const streamListeners = new Map<string, (frame: HostedStreamFrame) => void>();
+let streamListening: Promise<UnlistenFn> | null = null;
+
+export async function onHostedStream(streamId: string, fn: (frame: HostedStreamFrame) => void): Promise<() => void> {
+  streamListening ??= listen<HostedStreamFrame>("dev-hosted-turn", (ev) => {
+    streamListeners.get(ev.payload.stream_id)?.(ev.payload);
+  }).catch((error: unknown) => {
+    streamListening = null;
+    throw error;
+  });
+  await streamListening;
+  streamListeners.set(streamId, fn);
+  return () => {
+    streamListeners.delete(streamId);
   };
 }
 
@@ -315,8 +356,11 @@ export function hostedTurn(input: {
   contextWindow?: number;
   serviceTier?: string;
   modelsUsed?: string[] | null;
-}): Promise<void> {
+  /** Ask for the full turn stream when the server has it. */
+  stream?: boolean;
+}): Promise<boolean> {
   return invoke("hosted_turn", {
+    stream: input.stream ?? null,
     workspace: input.workspace,
     streamId: input.streamId,
     stream_id: input.streamId,

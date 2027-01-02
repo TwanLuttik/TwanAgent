@@ -1,14 +1,15 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { channelShell, type ChannelItem, type TeamMember } from "../lib/captain";
 import { childrenOf, childStatus, type ChildStatus } from "../lib/captain-children";
 import { captainLink, subscribeCaptainLink, type CaptainLink } from "../lib/captain-link";
 import type { MacroRunStatus } from "../lib/captain-macros";
 import { captainCan, type CaptainApproval, type LiveCaptainMember, type StoredCaptain } from "../lib/captain-settings";
 import { shareFeedItems, shareRows } from "../lib/captain-share";
-import { buildStories, type LooseChild } from "../lib/captain-story";
+import { buildStories, withoutOutside, type LooseChild } from "../lib/captain-story";
 import { shareStories, storyViews, type EntryState } from "../lib/captain-story-view";
 import { sharedFeed, withLiveRuns, withMacroRuns, type MacroAnchor } from "../lib/captain-timeline";
 import type { ChatMessage } from "../lib/chat-types";
+import { useTranscriptPreview } from "../lib/transcript-open";
 import { useMainSlice } from "../views/main/context";
 import { useCaptainSelect, useShared } from "./useCaptainSelect";
 import { useCaptainMacroScope, useMacroSelect } from "./useMacros";
@@ -23,6 +24,22 @@ function ownRows(chatId: string, rows: ChatMessage[] | undefined): ChatMessage[]
   const owner = owners.get(rows);
   if (!owner) owners.set(rows, chatId);
   return !owner || owner === chatId ? rows : NONE;
+}
+
+/** Longest the timeline waits for the rest of a transcript before listing unmatched members. */
+const PARTIAL_MS = 1500;
+
+/** The transcript is missing or only its end is in, and the rest is on its way. */
+function usePartial(chatId: string, rows: ChatMessage[]): boolean {
+  const preview = useTranscriptPreview();
+  const partial = rows === NONE || (preview?.id === chatId && preview.messages === rows);
+  const [late, setLate] = useState("");
+  useEffect(() => {
+    if (!partial) return;
+    const id = window.setTimeout(() => setLate(chatId), PARTIAL_MS);
+    return () => window.clearTimeout(id);
+  }, [chatId, partial]);
+  return partial && late !== chatId;
 }
 
 const MACRO: Record<MacroRunStatus, EntryState> = { running: "working", waiting: "waiting", done: "done", failed: "failed", stopped: "stopped", interrupted: "lost", declined: "stopped" };
@@ -85,9 +102,13 @@ export function useCaptainStories({
   const waiting = useShared(useMemo(() => [...approvals.map((a) => a.member_id), shell?.chatId ?? ""].filter(Boolean), [approvals, shell]));
 
   const roster = useShared(useMemo(() => members.map((m) => ({ ...m, updatedAt: "", model: "", ...(m.status === "working" || m.status === "needs you" ? { preview: "" } : {}) })), [members]));
-  const stories = useMemo(() => buildStories(rows, items, roster, kids), [rows, items, roster, kids]);
+  const partial = usePartial(chatId, rows);
+  const stories = useMemo(() => {
+    const all = buildStories(rows, items, roster, kids);
+    return partial ? withoutOutside(all) : all;
+  }, [rows, items, roster, kids, partial]);
   const tracked = Boolean(stored);
   const views = useShared(useMemo(() => storyViews(stories, items, { busy, live: crew, waiting, children, macros, tracked }), [stories, items, busy, crew, waiting, children, macros, tracked]), shareStories);
 
-  return { views, items: feed.items, asking: feed.asking, shell, scope, linked: Boolean(link), summaries: captainCan(stored, "team_summary") };
+  return { views, loading: partial && !views.length && (roster.length > 0 || kids.length > 0), items: feed.items, asking: feed.asking, shell, scope, linked: Boolean(link), summaries: captainCan(stored, "team_summary") };
 }

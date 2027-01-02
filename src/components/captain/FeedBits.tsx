@@ -1,7 +1,6 @@
 import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { splitPathLine } from "../../lib/captain-cards";
 import { projectPath } from "../../lib/captain-member";
-import type { CaptainDetail, CaptainApproval, LiveCaptainMember } from "../../lib/captain-settings";
 import { useCaptainSelect } from "../../hooks/useCaptainSelect";
 import { captainError } from "../../lib/captain-store";
 import type { Quote } from "../../lib/captain-timeline";
@@ -13,20 +12,7 @@ import { controlTransition, focusRing } from "../ui/styles";
 
 export const FEED_TEXT = "text-[13px] leading-[1.5]";
 
-/** What changes while the team works. Kept apart, so settled rows skip those updates. */
-export type FeedLive = {
-  /** The captain is mid-turn. */
-  busy: boolean;
-  live: LiveCaptainMember[];
-  approvals: CaptainApproval[];
-  shell: { chatId: string; command: string } | null;
-  detail: CaptainDetail | null;
-  /** Changes per member whenever that member's cards moved. */
-  signals: Map<string, string>;
-  memberNamed: (name: string) => string;
-  /** Feed key of the card holding this member's latest work. */
-  cardOf: (id: string) => string;
-};
+export { FeedLiveCtx, useFeedLive, useFeedLiveSelect, type FeedLive } from "../../hooks/useFeedLive";
 
 export type FeedContext = {
   chatId: string;
@@ -54,14 +40,6 @@ export const FeedCtx = createContext<FeedContext | null>(null);
 export function useFeed(): FeedContext {
   const feed = useContext(FeedCtx);
   if (!feed) throw new Error("useFeed needs a captain feed");
-  return feed;
-}
-
-export const FeedLiveCtx = createContext<FeedLive | null>(null);
-
-export function useFeedLive(): FeedLive {
-  const feed = useContext(FeedLiveCtx);
-  if (!feed) throw new Error("useFeedLive needs a captain feed");
   return feed;
 }
 

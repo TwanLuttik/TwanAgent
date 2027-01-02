@@ -218,7 +218,14 @@ pub fn submit_streaming<W: Write>(
 ) -> Result<()> {
     let stored = keys.load().unwrap_or_default();
     let resolved = provider_keys_from_env(&stored);
+    let stream = gate
+        .as_ref()
+        .map(|_| crate::turn_stream::begin(service, &request.conversation_id));
     if !resolved.any() {
+        if let (Some(stream), Some(gate)) = (&stream, &gate) {
+            stream.finish(Some("Copy provider keys to this server in Settings."));
+            forget_gate(&request.conversation_id, gate);
+        }
         write_server(
             output,
             &ServerFrame::Error {
@@ -246,14 +253,18 @@ pub fn submit_streaming<W: Write>(
     let pending = gate_for_turn.as_ref().map(|gate| gate.pending.clone());
     let watch_dir = data_dir.clone();
     let watch_id = id.clone();
-    let stop_watch = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_flag = stop_watch.clone();
+    // Dropping this wakes the watcher at once, so the end of a turn is not held up.
+    let (stop_watch, stop_flag) = std::sync::mpsc::channel::<()>();
     if let Some(pending) = pending {
         let watch_tx = tx.clone();
+        let watch_stream = stream.as_ref().map(|stream| stream.handle());
         std::thread::spawn(move || {
             let mut sent = String::new();
-            while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            loop {
                 let next = pending.lock().ok().and_then(|slot| slot.clone());
+                if let Some(stream) = &watch_stream {
+                    stream.approval(next.clone());
+                }
                 if let Some((command, description)) = next {
                     if sent != command {
                         sent = command.clone();
@@ -270,10 +281,15 @@ pub fn submit_streaming<W: Write>(
                 } else {
                     sent.clear();
                 }
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                if stop_flag.recv_timeout(std::time::Duration::from_millis(30))
+                    != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    break;
+                }
             }
         });
     }
+    let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::turn::run_live_turn_gated(
             service,
@@ -283,7 +299,15 @@ pub fn submit_streaming<W: Write>(
             gate_for_turn.as_deref(),
             {
                 let watch = gate_for_turn.clone();
+                let stream = stream.as_ref().map(|stream| stream.handle());
+                let failure = failure.clone();
                 move |event| {
+                    if let Some(stream) = &stream {
+                        stream.record(&event);
+                        if let TurnEvent::Error(message) = &event {
+                            *failure.lock().unwrap_or_else(|err| err.into_inner()) = Some(message.clone());
+                        }
+                    }
                     // Stop already told the client. A token that was in flight must not mark the
                     // chat running again. The saved transcript still has to arrive.
                     if watch
@@ -329,7 +353,7 @@ pub fn submit_streaming<W: Write>(
             },
         )
     }));
-    stop_watch.store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(stop_watch);
     drop(tx);
     for frame in rx {
         write_server(output, &frame)?;
@@ -339,6 +363,10 @@ pub fn submit_streaming<W: Write>(
         Ok(Err(err)) => Some(err.to_string()),
         Err(_) => Some("the turn stopped unexpectedly".to_string()),
     };
+    if let Some(stream) = &stream {
+        let noted = failure.lock().unwrap_or_else(|err| err.into_inner()).take();
+        stream.finish(failed.as_deref().or(noted.as_deref()));
+    }
     if let Some(message) = failed {
         // A panic never reaches the event callback, so the activity line would
         // stay on "Waiting for the model". The sink above is not the live socket.
@@ -415,6 +443,7 @@ struct HeldPrompt {
     service: ProjectService,
     keys: KeyFile,
     request: TurnRequest,
+    receipt: String,
 }
 
 fn held_prompts() -> &'static Mutex<HashMap<String, HeldPrompt>> {
@@ -424,7 +453,9 @@ fn held_prompts() -> &'static Mutex<HashMap<String, HeldPrompt>> {
 
 fn hold_prompt(id: &str, held: HeldPrompt) {
     if let Ok(mut map) = held_prompts().lock() {
-        map.insert(id.to_string(), held);
+        if let Some(old) = map.insert(id.to_string(), held) {
+            crate::turn_stream::replaced(&old.receipt);
+        }
     }
 }
 
@@ -443,13 +474,9 @@ fn start_held(held: HeldPrompt) {
     };
     std::thread::spawn(move || {
         let mut sink = std::io::sink();
-        let _ = submit_streaming(
-            &held.service,
-            &held.keys,
-            held.request,
-            Some(gate),
-            &mut sink,
-        );
+        let _ = crate::turn_stream::with_receipt(held.receipt, || {
+            submit_streaming(&held.service, &held.keys, held.request, Some(gate), &mut sink)
+        });
     });
 }
 
@@ -490,6 +517,7 @@ pub(crate) fn cancel_turn(id: &str) {
         gate.shell.answer(false);
     }
     crate::live::stop_tail(id);
+    crate::turn_stream::stopping(id);
     crate::realtime::publish_server(
         id,
         &ServerFrame::Status {
@@ -633,6 +661,7 @@ pub(crate) fn dispatch_resident(
                         service: service.clone(),
                         keys: keys.clone(),
                         request,
+                        receipt: crate::turn_stream::take_receipt(),
                     },
                 );
                 cancel_turn(&id);
@@ -641,9 +670,12 @@ pub(crate) fn dispatch_resident(
             let gate = Arc::new(TurnGate::new());
             remember_gate(&request.conversation_id, gate.clone());
             let keys = keys.clone();
+            let receipt = crate::turn_stream::take_receipt();
             std::thread::spawn(move || {
                 let mut sink = std::io::sink();
-                let _ = submit_streaming(&service, &keys, request, Some(gate), &mut sink);
+                let _ = crate::turn_stream::with_receipt(receipt, || {
+                    submit_streaming(&service, &keys, request, Some(gate), &mut sink)
+                });
             });
             ServerFrame::Ok
         }

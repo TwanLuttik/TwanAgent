@@ -8,7 +8,7 @@ import { cn } from "../../lib/cn";
 import { Symbol } from "../Symbol";
 import { Spinner } from "../ui/spinner";
 import { controlTransition, focusRing } from "../ui/styles";
-import { Panel, Quiet, useFeed, useFeedLive, useLatch } from "./FeedBits";
+import { Panel, Quiet, useFeed, useFeedLiveSelect, useLatch } from "./FeedBits";
 
 export const BAR: Record<StepState, string> = {
   done: "bg-ok",
@@ -73,11 +73,12 @@ export const PlanBar = memo(function PlanBar({ plan, mini = false, view }: { pla
 /** What the member on this step is doing, and how far along its own checklist is. */
 export function useStepWork(row: StepView) {
   const feed = useFeed();
-  const now = useFeedLive();
   const id = row.run?.id ?? "";
-  const live = now.live.find((m) => m.id === id);
-  const on = row.state === "working" && Boolean(live);
-  const data = useMemberRuns({ captainId: feed.chatId, home: feed.home, id, remote: feed.remote, working: on, enabled: false, signal: now.signals.get(id) ?? "" });
+  const working = row.state === "working";
+  const live = useFeedLiveSelect((now) => (working ? now.live.find((m) => m.id === id) : undefined));
+  const signal = useFeedLiveSelect((now) => (working ? (now.signals.get(id) ?? "") : ""));
+  const on = working && Boolean(live);
+  const data = useMemberRuns({ captainId: feed.chatId, home: feed.home, id, remote: feed.remote, working: on, enabled: false, signal });
   if (!on || !row.run) return null;
   const summary = data ? summaryFor(row.run, data.runs) : null;
   const plan = summary?.plan ?? null;
@@ -143,10 +144,12 @@ export const PlanSteps = memo(function PlanSteps({ plan, moving, compact = false
   return <Steps large={!compact} rows={plan.steps.map((step) => ({ text: step.text, member: step.member, state: plainState(step, moving) }))} />;
 });
 
+const namedIn = (now: { memberNamed: (name: string) => string }) => now.memberNamed;
+
 /** The captain's plan, with each step's real state. */
 export function LiveSteps({ view, onLeave }: { view: PlanView; onLeave?: () => void }) {
   const feed = useFeed();
-  const { memberNamed } = useFeedLive();
+  const memberNamed = useFeedLiveSelect(namedIn);
   return (
     <Steps
       rows={view.steps.map((row) => ({ text: row.step.text, member: row.step.member, state: row.state, view: row }))}
@@ -163,7 +166,7 @@ export function LiveSteps({ view, onLeave }: { view: PlanView; onLeave?: () => v
   );
 }
 
-export function ContinuePlan({ view, onLeave }: { view: PlanView; onLeave?: () => void }) {
+export const ContinuePlan = memo(function ContinuePlan({ view, onLeave }: { view: PlanView; onLeave?: () => void }) {
   const { send } = useFeed();
   const [sent, latch] = useLatch(6000);
   if (!send || view.moving || view.plan.finished) return null;
@@ -181,7 +184,7 @@ export function ContinuePlan({ view, onLeave }: { view: PlanView; onLeave?: () =
       Continue
     </Quiet>
   );
-}
+});
 
 /** `view` is the plan read against its members. */
 export function PlanCard({ plan, view, current }: { plan: Plan; view?: PlanView; current: boolean }) {

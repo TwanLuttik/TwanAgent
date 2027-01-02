@@ -275,6 +275,8 @@ export type ServerHostPush = {
   machine_id: string;
   sample: HostSample;
   details?: HostDetails | null;
+  /** Names one unbroken change stream. Null or absent for servers that push whole readings. */
+  feed?: number | null;
 };
 
 export function listAgentServers(): Promise<AgentServer[]> {
@@ -456,6 +458,11 @@ export function serverStorage(id: string): Promise<ServerStorage> {
 /** CPU, memory, and disk the server process already stored. Does not measure on this call. */
 export function serverHost(id: string): Promise<ServerHost> {
   return invoke("server_host", { id });
+}
+
+/** Start, renew, or end one screen's watch. Live samples arrive only while one is held. */
+export function watchServerHost(watcher: string, id: string, on: boolean): Promise<void> {
+  return invoke("watch_server_host", { watcher, id, on });
 }
 
 /** A sample the resident process just pushed on the live socket. */

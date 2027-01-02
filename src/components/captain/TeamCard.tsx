@@ -18,7 +18,7 @@ import { Symbol } from "../Symbol";
 import { LineChangeCounts } from "../ToolBody";
 import { Spinner } from "../ui/spinner";
 import { controlTransition, focusRing } from "../ui/styles";
-import { Chevron, FeedError, Panel, Pill, useFeed, useFeedAction, useFeedLive, useLatch, type FeedLive } from "./FeedBits";
+import { Chevron, FeedError, Panel, Pill, useFeed, useFeedAction, useFeedLiveSelect, useLatch, type FeedLive } from "./FeedBits";
 import { ChangedFile, StepList } from "./MemberActivity";
 import { MemberIcon, MemberMark } from "./MemberBits";
 import { PlanBar, PlanSteps } from "./PlanCard";
@@ -79,12 +79,13 @@ const runKey = (now: RunNow) => now.key;
 
 const active = (state: State) => state === "queued" || state === "working" || state === "waiting";
 
-export function TeamCard({ runs }: { runs: MemberRun[] }) {
-  const feed = useFeedLive();
+const shareNow = (prev: RunNow[], next: RunNow[]) => shareRows(prev, next, runKey);
+
+export const TeamCard = memo(function TeamCard({ runs }: { runs: MemberRun[] }) {
   const [mountedAt] = useState(() => Date.now());
   const [, expire] = useState(false);
-  const held = useRef<RunNow[]>(undefined);
-  const now = useMemo(() => (held.current = shareRows(held.current, runs.map((run) => runNow(run, feed)), runKey)), [runs, feed]);
+  // Other members' progress doesn't reach this card.
+  const now = useFeedLiveSelect((feed) => runs.map((run) => runNow(run, feed)), shareNow);
   const unsettled = runs.some((run, i) => !run.report && !now[i].live);
   useEffect(() => {
     if (!unsettled) return;
@@ -129,21 +130,7 @@ export function TeamCard({ runs }: { runs: MemberRun[] }) {
       </div>
     </Panel>
   );
-}
-
-/** True once the element has come near the screen. */
-function useNear<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  const [near, setNear] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (near || !el) return;
-    const watch = new IntersectionObserver((seen) => seen.some((row) => row.isIntersecting) && setNear(true), { rootMargin: "600px 0px" });
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [near]);
-  return [ref, near] as const;
-}
+});
 
 const workingLabel = (label: string) => <span className="channel-working">{label}</span>;
 
@@ -162,7 +149,7 @@ type Drawer = "" | "task" | "steps" | "files" | "plan" | `check:${string}`;
 /** `shown` is the card's reading of this run, so the run renders again when its grace period ends. */
 const Run = memo(function Run({ run, now, grouped, mountedAt }: { run: MemberRun; now: RunNow; grouped: boolean; mountedAt: number; shown: State }) {
   const feed = useFeed();
-  const [ref, near] = useNear<HTMLDivElement>();
+  const ref = useRef<HTMLDivElement>(null);
   const live = now.live;
   const waits = waitsFor(now, feed.answerShell);
   const data = useMemberRuns({
@@ -171,7 +158,8 @@ const Run = memo(function Run({ run, now, grouped, mountedAt }: { run: MemberRun
     id: run.id,
     remote: feed.remote,
     working: Boolean(live) && live?.status !== QUEUED_STATUS,
-    enabled: near,
+    enabled: false,
+    near: ref,
     signal: now.signal,
   });
   const summary = data ? summaryFor(run, data.runs) : null;
@@ -400,7 +388,7 @@ const Run = memo(function Run({ run, now, grouped, mountedAt }: { run: MemberRun
       ) : null}
 
       {writing ? <Composer name={run.name} working={on} busy={busy} onSend={write} onClose={() => setWriting(false)} /> : null}
-      <FeedError text={error} className="mt-1.5" />
+      {error ? <FeedError text={error} className="mt-1.5" /> : null}
     </div>
   );
 });

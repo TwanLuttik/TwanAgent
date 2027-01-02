@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { SetupDone } from "../hooks/useServerSetup";
+import { useHostWatch } from "../hooks/useHostWatch";
 import { useServersGuard } from "../hooks/useServersGuard";
 import { cn } from "../lib/cn";
 import { applyLiveSample, mergeHostPull } from "../lib/host-stats";
+import { createFeedTracker } from "../lib/host-watch";
 import { detectMcp, withMcpAuth, type DetectedMcpServer } from "../lib/mcp";
 import { guardLeaving } from "../lib/overlay";
 import { hostLabel, selectedAfterReload } from "../lib/server-add";
@@ -91,6 +93,7 @@ export function ServersPane({
   const [storageById, setStorageById] = useState<Record<string, ServerStorage>>({});
   const [hostById, setHostById] = useState<Record<string, ServerHost | null>>({});
   const [hostPending, setHostPending] = useState<Record<string, boolean>>({});
+  const [feeds] = useState(createFeedTracker);
   const [gitById, setGitById] = useState<Record<string, boolean | "checking">>({});
   const [windowsById, setWindowsById] = useState<Record<string, boolean>>({});
   const [keysById, setKeysById] = useState<Record<string, ServerProviderKeys>>({});
@@ -196,6 +199,8 @@ export function ServersPane({
         if (gone) return;
         const row = savedRef.current.find((item) => item.machine_id === event.machine_id);
         if (!row) return;
+        // The stream restarted, so fill in what was missed meanwhile.
+        if (feeds.heard(row.id, event.feed, Date.now())) loadHost(row.id);
         setHostById((prev) => ({ ...prev, [row.id]: applyLiveSample(prev[row.id], event.sample, event.details) }));
         setHostPending((prev) => (prev[row.id] === false ? prev : { ...prev, [row.id]: false }));
       })
@@ -210,17 +215,26 @@ export function ServersPane({
     };
   }, []);
 
+  /** Pull history for every reachable server that no change stream covers. */
+  function refreshHosts() {
+    for (const row of savedRef.current) {
+      const status = installsRef.current[row.id];
+      if (!row.paired || feeds.covered(row.id, Date.now())) continue;
+      if (status && typeof status !== "string" && status.online && status.installed) loadHost(row.id);
+    }
+  }
+
+  const hostIds = open ? saved.filter((row) => row.paired).map((row) => row.id) : [];
+  const hostVisible = useHostWatch(hostIds, () => {
+    feeds.clear();
+    refreshHosts();
+  });
+
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      for (const row of savedRef.current) {
-        const status = installsRef.current[row.id];
-        if (row.paired && status && typeof status !== "string" && status.online && status.installed) {
-          loadHost(row.id);
-        }
-      }
-    }, 30_000);
+    if (!open || !hostVisible) return;
+    const timer = window.setInterval(refreshHosts, 30_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [open, hostVisible]);
 
   function loadStorage(id: string) {
     const fresh = sameSpot(id);
@@ -253,6 +267,7 @@ export function ServersPane({
     moves.current[id] = (moves.current[id] ?? 0) + 1;
     forgetServerReach(id);
     drop(setInstalls, id);
+    feeds.forget(id);
     drop(setHostById, id);
     drop(setHostPending, id);
     drop(setLiveProjects, id);

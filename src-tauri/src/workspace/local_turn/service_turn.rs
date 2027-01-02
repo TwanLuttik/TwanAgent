@@ -972,6 +972,28 @@ fn painted(id: &str, event: twanagent_service::TurnEvent) -> Painted {
     }
 }
 
+/// A server turn's event in the shape a local turn paints, so both look alike.
+pub(super) fn remote_frame(id: &str, phase: &mut String, event: twanagent_service::TurnEvent) -> Value {
+    use twanagent_service::TurnEvent;
+    let lead = match &event {
+        TurnEvent::Delta(text) => next_phase(phase, "delta", text),
+        TurnEvent::Reasoning(text) => next_phase(phase, "reasoning", text),
+        TurnEvent::Status(text) => {
+            *phase = text.clone();
+            None
+        }
+        _ => None,
+    };
+    let painted = painted(id, event);
+    json!({
+        "kind": painted.kind,
+        "text": painted.text,
+        "tool": painted.tool,
+        "saved": painted.saved,
+        "phase": lead,
+    })
+}
+
 fn paint(
     app: &AppHandle,
     id: &str,

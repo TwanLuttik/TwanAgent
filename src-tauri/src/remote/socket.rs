@@ -93,6 +93,8 @@ fn listeners() -> &'static Mutex<(u64, HashMap<String, Vec<Listener>>)> {
 }
 
 fn ensure_link(target: &Target) -> async_mpsc::UnboundedSender<Cmd> {
+    super::conv_cache::note_secret(&target.token);
+    super::conv_cache::note_secret(target.secret.as_deref().unwrap_or(""));
     let mut map = links().lock().unwrap_or_else(|err| err.into_inner());
     if let Some(link) = map.get(&target.machine.id) {
         return link.cmd.clone();
@@ -113,6 +115,11 @@ fn ensure_link(target: &Target) -> async_mpsc::UnboundedSender<Cmd> {
         },
     );
     cmd_tx
+}
+
+/// Keep this machine's socket up for turn streams and incremental reads.
+pub(super) fn open_for_sync(target: &Target) {
+    let _ = ensure_link(target);
 }
 
 /// Send one frame and wait for the matching reply.
@@ -163,46 +170,17 @@ pub fn listen(target: &Target, conversation_id: &str) -> Listen {
     Listen {
         machine_id: target.machine.id.clone(),
         id,
-        host: false,
         rx,
     }
 }
 
-/// Receive the machine samples the server pushes. Hello already authorizes the socket.
-/// There is no conversation to name.
-pub fn listen_host(target: &Target) -> Listen {
-    let (tx, rx) = mpsc::channel();
-    let id = {
-        let mut map = host_listeners()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        let id = map.0;
-        map.0 += 1;
-        map.1
-            .entry(target.machine.id.clone())
-            .or_default()
-            .push(Listener {
-                id,
-                conversation_id: String::new(),
-                tx,
-            });
-        id
-    };
+/// Keep this machine's socket up for host readings. `host_feed` says who watches.
+pub fn open_for_host(target: &Target) {
     let _ = ensure_link(target);
-    Listen {
-        machine_id: target.machine.id.clone(),
-        id,
-        host: true,
-        rx,
-    }
-}
-
-fn host_listeners() -> &'static Mutex<(u64, HashMap<String, Vec<Listener>>)> {
-    static HOST: OnceLock<Mutex<(u64, HashMap<String, Vec<Listener>>)>> = OnceLock::new();
-    HOST.get_or_init(|| Mutex::new((1, HashMap::new())))
 }
 
 /// A pushed machine sample, or nothing when the text is some other socket message.
+#[cfg(test)]
 pub fn parse_host_push(text: &str) -> Option<twanagent_service::host::HostSample> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     if value.get("type").and_then(|item| item.as_str()) != Some("host") {
@@ -211,16 +189,9 @@ pub fn parse_host_push(text: &str) -> Option<twanagent_service::host::HostSample
     serde_json::from_value(value).ok()
 }
 
-/// Machine details sent with a pushed sample. Older servers send none.
-pub fn parse_host_details(text: &str) -> Option<twanagent_service::host::HostDetails> {
-    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
-    serde_json::from_value(value.get_mut("details")?.take()).ok()
-}
-
 pub struct Listen {
     machine_id: String,
     id: u64,
-    host: bool,
     rx: Receiver<Incoming>,
 }
 
@@ -235,31 +206,10 @@ impl Listen {
 
 impl Drop for Listen {
     fn drop(&mut self) {
-        let slots = if self.host {
-            host_listeners()
-        } else {
-            listeners()
-        };
-        let mut map = slots.lock().unwrap_or_else(|err| err.into_inner());
+        let mut map = listeners().lock().unwrap_or_else(|err| err.into_inner());
         if let Some(rows) = map.1.get_mut(&self.machine_id) {
             rows.retain(|row| row.id != self.id);
         }
-    }
-}
-
-fn deliver_host(machine_id: &str, port: u16, text: &str) {
-    let map = host_listeners()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let Some(rows) = map.1.get(machine_id) else {
-        return;
-    };
-    let incoming = Incoming {
-        port,
-        text: text.to_string(),
-    };
-    for row in rows {
-        let _ = row.tx.send(incoming.clone());
     }
 }
 
@@ -369,6 +319,15 @@ async fn open_socket(
             Ok(socket) => return Ok((socket, port)),
             Err(err) if attempt == 0 && !err.contains("pairing token") => {
                 drop_live_tunnel(&target.machine.id);
+                // The next attempt restarts the server and ends its turns. One slow
+                // answer after a dropped connection must not cost that.
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                if let Ok(port) = open_live_tunnel(&target.machine).await {
+                    if let Ok(socket) = try_hello(port, &target.token).await {
+                        return Ok((socket, port));
+                    }
+                }
+                drop_live_tunnel(&target.machine.id);
             }
             Err(err) => return Err(err),
         }
@@ -384,9 +343,11 @@ async fn try_hello(
     String,
 > {
     let url = format!("ws://127.0.0.1:{port}");
+    // A whole transcript can arrive in one frame.
+    let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_frame_size(Some(64 << 20));
     let (mut socket, _) = tokio::time::timeout(
         Duration::from_secs(8),
-        tokio_tungstenite::connect_async(&url),
+        tokio_tungstenite::connect_async_with_config(&url, Some(limits), true),
     )
     .await
     .map_err(|_| "the server did not open its live socket".to_string())?
@@ -452,8 +413,20 @@ async fn run_socket(
     for conversation_id in wanted.iter() {
         let _ = out_tx.send(subscribe_text_with(conversation_id, &target.token));
     }
+    let mut sync = super::sync_link::Feed::open(&target.machine.id, &out_tx);
+    let mut host = super::host_feed::Feed::open(&target.machine.id, port, &out_tx);
     loop {
         tokio::select! {
+            _ = host.ready() => {
+                if !host.step() {
+                    break;
+                }
+            }
+            _ = sync.ready() => {
+                if !sync.step() {
+                    break;
+                }
+            }
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else {
                     writer.abort();
@@ -469,6 +442,12 @@ async fn run_socket(
                     break;
                 }
                 let Message::Text(text) = message else { continue };
+                if host.take(&text) {
+                    continue;
+                }
+                if sync.take(&text) {
+                    continue;
+                }
                 take_message(&text, &mut pending, &target.machine.id, port);
             }
         }
@@ -518,10 +497,6 @@ fn take_message(
     machine_id: &str,
     port: u16,
 ) {
-    if parse_host_push(text).is_some() {
-        deliver_host(machine_id, port, text);
-        return;
-    }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return;
     };

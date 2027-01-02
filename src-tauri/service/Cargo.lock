@@ -1389,6 +1389,7 @@ dependencies = [
  "futures-util",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

@@ -1,5 +1,5 @@
 import { tip } from "../../lib/tooltip";
-import { startTransition, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Editor } from "../../components/Editor";
 import { Workspace } from "../../components/Workspace";
 import { BrowserPane } from "./BrowserPane";
@@ -182,6 +182,7 @@ export function ChatStage() {
   });
   const collapsePane = useStableCallback(() => slidePane(true));
   const showTeamPane = useStableCallback(() => setPaneMode("team"));
+  const showFilesPane = useCallback(() => setPaneMode("files"), []);
 
   // Conversations sit straight on the window background. Other screens keep their fill.
   const chatShown = !chatHidden && !browserFull && !(editor.focus === "file" && editor.activePath && opened);
@@ -424,8 +425,9 @@ export function ChatStage() {
               {showTeam ? (
                 <CaptainTeamPane
                   chatId={captainId}
-                  onShowFiles={() => setPaneMode("files")}
-                  onCollapse={() => slidePane(true)}
+                  onShowFiles={showFilesPane}
+                  onCollapse={collapsePane}
+                  beside={!browserFull && !(editor.focus === "file" && editor.activePath && opened)}
                   caption={isWindows() && paneShown ? <WindowButtons /> : null}
                 />
               ) : null}

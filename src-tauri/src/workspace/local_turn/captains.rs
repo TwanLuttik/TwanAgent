@@ -153,6 +153,8 @@ impl Host for DesktopHost {
 /// One paired server, reached through a project on it.
 struct Remote {
     server: String,
+    dir: PathBuf,
+    scope: crate::remote::conv_cache::Scope,
     project: String,
     pool: Arc<crate::remote::ssh::Pool>,
     machine: crate::remote::config::Machine,
@@ -180,8 +182,16 @@ fn remote_for(state: &AppState, home: &str) -> Result<Option<Remote>> {
         .ok_or_else(|| Error::Other("Pair this server first.".into()))?;
     let token = crate::remote::hosted::server_token_for(&conn, &server.id)?;
     let secret = machine.secret_account.as_deref().and_then(crate::secrets::get_ssh_secret);
+    crate::remote::conv_cache::note_secret(secret.as_deref().unwrap_or(""));
     Ok(Some(Remote {
         server: machine.id.clone(),
+        dir: state.data_dir.clone(),
+        scope: crate::remote::conv_cache::Scope {
+            server: server.id.clone(),
+            machine: machine.id.clone(),
+            project: project.remote_path.clone(),
+            mount: project.mount_path.clone(),
+        },
         project: project.remote_path,
         pool: state.ssh_pool.clone(),
         machine,
@@ -205,6 +215,17 @@ impl Remote {
     }
 
     fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
+        use crate::remote::conv_cache::{load, Loaded};
+        let target = crate::remote::socket::Target {
+            machine: self.machine.clone(),
+            secret: self.secret.clone(),
+            token: self.token.clone(),
+        };
+        match load(&self.dir, &self.scope, &target, id, std::time::Duration::from_secs(30)) {
+            Ok(Loaded::Found(row)) => return Ok(Some(*row)),
+            Ok(Loaded::Missing) => return Ok(None),
+            Ok(Loaded::Unsupported) | Err(_) => {}
+        }
         match self.frame(&ClientFrame::GetConversation { id: id.into() }, 30) {
             Ok(ServerFrame::Conversation(row)) => Ok(Some(row)),
             Ok(_) => Err(Error::Other("the server did not send this captain's conversation".into())),
@@ -218,6 +239,9 @@ impl Remote {
     }
 
     fn drop_conversation(&self, id: &str) -> Result<()> {
+        if let Ok(conn) = crate::appdb::open(&self.dir) {
+            crate::remote::conv_cache::forget(&conn, &self.scope, id);
+        }
         match self.frame(&ClientFrame::DeleteConversation { id: id.into() }, 30) {
             Err(err) if !missing(&err) => Err(err),
             _ => Ok(()),
@@ -290,7 +314,7 @@ fn cache(dir: &Path, home: &str, row: &Conversation) {
     let Ok(conn) = crate::appdb::open(dir) else {
         return;
     };
-    let _ = crate::appdb::save_sidebar_transcript(&conn, home, row);
+    crate::remote::conv_cache::keep_copy(&conn, home, row, true);
     if let Ok(mut summary) = summary_of(row) {
         let known = crate::appdb::sidebar_for(&conn, home).unwrap_or_default().0;
         if let Some(old) = known.into_iter().find(|item| item.id == row.id) {
@@ -304,9 +328,8 @@ fn cache(dir: &Path, home: &str, row: &Conversation) {
 /// The copy of a server captain this machine still has.
 fn cached(dir: &Path, home: &str, id: &str) -> Option<Conversation> {
     let conn = crate::appdb::open(dir).ok()?;
-    crate::appdb::sidebar_transcript(&conn, home, id)
-        .ok()
-        .flatten()
+    crate::remote::conv_cache::for_mount(&conn, home, id)
+        .or_else(|| crate::appdb::sidebar_transcript(&conn, home, id).ok().flatten())
         .or_else(|| crate::appdb::sidebar_transcript_by_id(&conn, id).ok().flatten())
         .or_else(|| {
             let store = super::super::conv::conv_store_dir(dir, home);
@@ -321,6 +344,7 @@ fn uncache(dir: &Path, home: &str, id: &str) {
     }
     if let Ok(conn) = crate::appdb::open(dir) {
         let _ = crate::appdb::forget_sidebar_conversation(&conn, home, id);
+        crate::remote::conv_cache::forget_at(&conn, home, id);
     }
 }
 
@@ -1098,6 +1122,21 @@ mod tests {
         uncache(dir, "/mounts/server", "cap");
         assert!(crate::appdb::sidebar_for(&conn, "/mounts/server").unwrap().0.is_empty());
         assert!(cached(dir, "/mounts/server", "cap").is_none());
+    }
+
+    #[test]
+    fn a_captain_with_a_credential_is_cached_in_memory_only() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let mut row = blank("cap-with-key", "Ada").unwrap();
+        row.messages = vec![json!({ "role": "user", "content": format!("ghp_{}", "a".repeat(36)) })];
+        cache(dir, "/mounts/server", &row);
+        let conn = crate::appdb::open(dir).unwrap();
+        let disk = crate::appdb::sidebar_transcript(&conn, "/mounts/server", "cap-with-key").unwrap().unwrap();
+        assert!(disk.messages.is_empty());
+        assert_eq!(cached(dir, "/mounts/server", "cap-with-key"), Some(row));
+        uncache(dir, "/mounts/server", "cap-with-key");
+        assert!(cached(dir, "/mounts/server", "cap-with-key").is_none());
     }
 
     fn link(parent: &str, phase: &str) -> Child {

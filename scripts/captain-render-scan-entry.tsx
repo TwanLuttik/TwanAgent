@@ -31,6 +31,15 @@ let recording = false;
 let commits = 0;
 let rows = new Map<string, Row>();
 let regions: Record<string, Row> = {};
+const trace = Boolean((globalThis as any).process?.env?.SCAN_TRACE);
+let batch = new Map<string, number>();
+let frames: string[] = [];
+const closeFrame = () => {
+  if (!batch.size) return;
+  const top = [...batch].sort((a, b) => b[1] - a[1]);
+  frames.push(`${top.reduce((n, [, c]) => n + c, 0)}: ${top.slice(0, 14).map(([k, c]) => `${k}x${c}`).join(" ")}`);
+  batch = new Map();
+};
 
 scan({
   enabled: true,
@@ -40,6 +49,7 @@ scan({
   useOffscreenCanvasWorker: false,
   onCommitStart() {
     if (recording) commits++;
+    if (trace) closeFrame();
   },
   onRender(fiber, renders) {
     if (!recording) return;
@@ -51,6 +61,7 @@ scan({
       total.ms += ms;
       if (region === "other") continue;
       const key = `${region}:${render.componentName || "(anonymous)"}`;
+      if (trace) batch.set(key, (batch.get(key) ?? 0) + (render.count || 1));
       let row = rows.get(key);
       if (!row) rows.set(key, (row = { count: 0, ms: 0 }));
       row.count += render.count || 1;
@@ -63,12 +74,15 @@ export function begin() {
   rows = new Map();
   regions = {};
   commits = 0;
+  frames = [];
+  batch = new Map();
   recording = true;
 }
 
 export function end() {
   recording = false;
-  return { commits, regions, components: Object.fromEntries(rows) };
+  if (trace) closeFrame();
+  return { commits, regions, components: Object.fromEntries(rows), ...(trace ? { frames } : {}) };
 }
 
 /** Loads the app after React Scan has patched React. */

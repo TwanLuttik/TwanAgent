@@ -22,7 +22,8 @@ import { ChildFace, ChildGlyph, childLabel } from "../ChildBits";
 import { FeedError, useFeedAction } from "../FeedBits";
 import { MACRO_ICON, MacroBar } from "../MacroBits";
 import { PlanBar } from "../PlanCard";
-import { BriefCtx, Glyph, Pill, RoleMark, stagger, STATE_WORD, StoryShellCtx, toneClass, useStory } from "./StoryBits";
+import { useBriefs } from "../../../hooks/useTeamSummary";
+import { Glyph, Pill, RoleMark, stagger, STATE_WORD, StoryShellCtx, toneClass, useStory } from "./StoryBits";
 
 type Props<T> = { entry: T & { state: EntryState }; index: number };
 
@@ -88,7 +89,7 @@ function reportText(text: string): string {
 export const MemberRow = memo(function MemberRow({ entry, step, index, verbose }: Props<StoryMember> & { step: string; verbose: boolean }) {
   const act = useStory();
   const asking = useContext(StoryShellCtx);
-  const briefs = useContext(BriefCtx);
+  const known = useBriefs((briefs) => briefs.get(entry.id));
   const { busy, error, run: perform } = useFeedAction();
   const { run, state } = entry;
   const on = isActive(state);
@@ -98,7 +99,6 @@ export const MemberRow = memo(function MemberRow({ entry, step, index, verbose }
   // Shares the read the chat's card already makes.
   const data = useMemberRuns({ captainId: act.chatId, home: act.home, id: entry.id, remote: act.remote, working: Boolean(live) && state !== "queued", enabled: false, signal });
   const full = data ? summaryFor(run, data.runs) : null;
-  const known = briefs.get(entry.id);
   const brief = (known && briefFor(run, known.runs)) || (full && !on ? briefOf(full) : null);
   const role = teammateRole(entry.role || live?.role || known?.role || data?.instructions || "").id;
   const mark = <RoleMark role={role} name={entry.name} />;

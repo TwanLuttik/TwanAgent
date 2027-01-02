@@ -28,14 +28,29 @@ import {
   saveCaptainRoutine,
 } from "../lib/captain-store";
 import { cn } from "../lib/cn";
+import { keepSame } from "../lib/keep-same";
 import { formatRelativeAge } from "../lib/relative-time";
 import { Symbol } from "./Symbol";
 import { Button, IconButton, OptionSelect, Switch } from "./ui";
 import { controlTransition, focusRing } from "./ui/styles";
 
 /** Memory, routines, and settings of one captain, refreshed when it changes. Empty id loads nothing. */
-export function useCaptainDetail(id: string, home: string, name = "") {
-  const [detail, setDetail] = useState<CaptainDetail | null>(null);
+/** The last detail read per captain, shown while a fresh one loads. */
+const lastDetail = new Map<string, CaptainDetail>();
+const DETAILS_KEPT = 8;
+
+function rememberDetail(key: string, next: CaptainDetail): CaptainDetail {
+  const kept = keepSame(lastDetail.get(key) ?? next, next);
+  lastDetail.delete(key);
+  lastDetail.set(key, kept);
+  if (lastDetail.size > DETAILS_KEPT) lastDetail.delete(lastDetail.keys().next().value!);
+  return kept;
+}
+
+/** `remembered` starts from the last read and keeps an unchanged detail as it was. Not for forms filled once. */
+export function useCaptainDetail(id: string, home: string, name = "", remembered = false) {
+  const key = remembered && id && home ? `${home}\0${id}` : "";
+  const [detail, setDetail] = useState<CaptainDetail | null>(() => lastDetail.get(key) ?? null);
   const [error, setError] = useState("");
   const latest = useRef(0);
   const nameRef = useRef(name);
@@ -47,18 +62,24 @@ export function useCaptainDetail(id: string, home: string, name = "") {
       const turn = ++latest.current;
       try {
         const next = await loadCaptainDetail(id, home, nameRef.current);
+        const value = key ? rememberDetail(key, next) : next;
         if (turn !== latest.current) return;
-        setDetail(next);
+        setDetail(value);
         setError("");
       } catch (e) {
-        if (turn === latest.current && first) setError(captainError(e));
+        if (turn !== latest.current || !first) return;
+        if (key) {
+          lastDetail.delete(key);
+          setDetail(null);
+        }
+        setError(captainError(e));
       }
     },
-    [id, home],
+    [id, home, key],
   );
 
   useEffect(() => {
-    setDetail(null);
+    setDetail(lastDetail.get(key) ?? null);
     setError("");
     if (!id || !home) return;
     void load(true);
@@ -73,9 +94,9 @@ export function useCaptainDetail(id: string, home: string, name = "") {
       clearTimeout(soon);
       stop();
     };
-  }, [id, home, load]);
+  }, [id, home, key, load]);
 
-  return { detail: detail?.captain.id === id ? detail : null, error, reload: () => load(false) };
+  return { detail: detail?.captain.id === id ? detail : (lastDetail.get(key) ?? null), error, reload: () => load(false) };
 }
 
 function useAction() {

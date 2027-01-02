@@ -4,6 +4,9 @@
 export const CAPTAIN = "cap-0";
 export const OTHER_CAPTAIN = "cap-1";
 export const LIVE_MEMBERS = ["m-live-0", "m-live-1", "m-live-2"];
+/** A captain with weeks of history, opened for the first time by `open-cold`. */
+export const LONG_CAPTAIN = "cap-long";
+export const LONG_LIVE = ["l-live-0", "l-live-1"];
 
 export function installCaptains() {
   const B = globalThis.window.benchBackend;
@@ -93,24 +96,26 @@ export function installCaptains() {
     add(ws, id, { kind: "captain", title: name, updated_at: ago(8 + i * 6), messages });
   });
 
-  // The open captain has a long, varied history.
-  const history = [];
   const roles = ["scout", "builder", "tester", "reviewer"];
-  for (let t = 0; t < 8; t++) {
-    const start = 500 - t * 50;
+  const sums = {};
+  // Varied history: requests, teams, plans, and every kind of card.
+  const past = (owner, prefix, total, from, gap) => {
+  const history = [];
+  for (let t = 0; t < total; t++) {
+    const start = from - t * gap;
     const at = ago(start);
     if (t === 2) history.push(user("[Routine]\n\nCheck the nightly build.", at, { author_kind: "routine", author_name: "Nightly check" }));
     else if (t === 5) history.push(user(`[Handoff]\n\nPlease look at ${prose(12)}`, at, { author_kind: "handoff", author_id: "cap-1", author_name: "Linus" }));
     else history.push(user(`Please handle part ${t}: ${prose(14)}`, at));
     history.push(...round([["read_file", { path: `src/api/item${t}.ts` }, "x"], ["grep", { pattern: "total" }, "src/index.ts:1: total"]], at));
-    const id = `m-${t}`;
+    const id = `${prefix}-${t}`;
     const name = `Worker ${t}`;
     const task = `Handle part ${t} of the ledger. ${prose(10)}`;
     const final = report(t);
     const calls = [assign(id, name, roles[t % 4], task)];
     const team = [[id, name, roles[t % 4], task, final]];
     if (t % 3 === 0) {
-      const id2 = `m-${t}b`;
+      const id2 = `${prefix}-${t}b`;
       const task2 = `Verify part ${t}. ${prose(8)}`;
       calls.push(assign(id2, `Checker ${t}`, "tester", task2));
       team.push([id2, `Checker ${t}`, "tester", task2, report(t + 50)]);
@@ -118,7 +123,8 @@ export function installCaptains() {
     if (t % 4 === 1) history.push(...round([plan(`Plan ${t}`, [{ text: "Scout", status: "done" }, { text: "Build", status: "done", member: name }])], at));
     history.push(...round(calls, at));
     team.forEach(([mid, mname, role, mtask, mfinal], k) => {
-      member(CAPTAIN, mid, mname, role, mtask, start, start - 10, t + k, mfinal);
+      member(owner, mid, mname, role, mtask, start, start - 10, t + k, mfinal);
+      sums[mid] = { role, runs: [{ task: mtask, report: mfinal, outcome: "done", steps: 6, files: 2, read: 2, additions: 4, deletions: 2, findings: role === "reviewer" ? 2 : 0, checks: [{ kind: "tests", ok: true, label: "12 tests passed" }] }] };
       history.push(post(mid, mname, "Working.", at));
     });
     history.push(say(`I started ${name}. ${prose(12)}`, at));
@@ -132,6 +138,9 @@ export function installCaptains() {
     if (t === 3) history.push(...round([["remember", { note: "The ledger uses cents." }, "Saved memory mem1."]], later));
     history.push(say(reply(t), later));
   }
+  return history;
+  };
+  const history = past(CAPTAIN, "m", 8, 500, 50);
 
   // Child captains.
   const kids = [["kid-0", "Migration", "done"], ["kid-1", "Docs pass", "active"], ["kid-2", "Old audit", "closed"]];
@@ -170,6 +179,26 @@ export function installCaptains() {
   member("cap-2", "m-other", "Watcher", "scout", otherTask, 6, 2, 2, "");
   members.push({ id: "m-other", captain_id: "cap-2", name: "Watcher", role: "scout", status: "Starting", started_at: base - 360_000 });
 
+  // Days of history, with work still under way.
+  captain(WS, LONG_CAPTAIN, "Ritchie", 20);
+  const long = add(WS, LONG_CAPTAIN, { kind: "captain", title: "Ritchie", updated_at: ago(200) });
+  long.messages = past(LONG_CAPTAIN, "l", 40, 40 * 200 + 100, 200);
+  const longCrew = [[LONG_LIVE[0], "Builder Long", "builder"], [LONG_LIVE[1], "Tester Long", "tester"]];
+  long.messages.push(user(`Rework the archive. ${prose(12)}`, now));
+  long.messages.push(...round([plan("Archive rework", [
+    { text: "Map the archive", status: "done" },
+    { text: "Rebuild it", status: "active", member: "Builder Long" },
+    { text: "Test it", status: "active", member: "Tester Long" },
+    { text: "Ship", status: "todo" },
+  ])], now));
+  long.messages.push(...round(longCrew.map(([id, name, role]) => assign(id, name, role, `${name} handles the archive.`)), now));
+  longCrew.forEach(([id, name, role], i) => {
+    member(LONG_CAPTAIN, id, name, role, `${name} handles the archive.`, 4, 1, i, "");
+    long.messages.push(post(id, name, "Working.", now));
+    members.push({ id, captain_id: LONG_CAPTAIN, name, role, status: "Starting", started_at: base - 240_000 });
+  });
+  long.messages.push(say(`The team is on the archive. ${prose(16)}`, now));
+
   localStorage.setItem("twanagent.conversation", JSON.stringify({ [WS]: CAPTAIN }));
 
   // One ordinary chat keeps running in the background.
@@ -184,7 +213,9 @@ export function installCaptains() {
   handlers.captain_control = ({ request }) => {
     switch (request.op) {
       case "list":
-        return { captains, approvals: [], members, activity: [], cursors: {}, features: ["member_message", "follow_up", "retry", "child_captains"] };
+        return { captains, approvals: [], members, activity: [], cursors: {}, features: ["member_message", "follow_up", "retry", "child_captains", "team_summary"] };
+      case "team_summary":
+        return { members: Object.fromEntries(request.member_ids.filter((id) => sums[id]).map((id) => [id, sums[id]])) };
       case "get":
         return { captain: find(request.id), memories: [{ id: "mem1", text: "The ledger uses cents.", updated_at: base }], routines: [] };
       case "seen": {
@@ -202,7 +233,7 @@ export function installCaptains() {
   const turn = (id, kind, extra = {}) => emit("dev-local-turn", { stream_id: id, kind, text: null, tool_calls: null, usage: null, thinking: null, reasoning_items: null, content_blocks: null, conversation: null, epoch: 0, ...extra });
 
   return {
-    store, owners, find, members, round, say, user, work, reply, turn,
+    store, owners, find, members, round, say, user, post, work, reply, report, turn,
     changed: (id) => emit("dev-captains", id),
     follow(id) {
       live.add(id);

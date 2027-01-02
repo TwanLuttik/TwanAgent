@@ -12,6 +12,7 @@ import { memberActivity } from "../../lib/captain-member";
 import { STEP_NOTE, type PlanView, type StepState } from "../../lib/captain-progress";
 import { keepSame } from "../../lib/keep-same";
 import type { LiveCaptainMember } from "../../lib/captain-settings";
+import { feedRow } from "../../lib/captain-link";
 import { chatScrollerFor } from "../../lib/chat-scroller";
 import { cn } from "../../lib/cn";
 import type { MacroScope } from "../../lib/macro-store";
@@ -20,7 +21,7 @@ import { Symbol } from "../Symbol";
 import { controlTransition, focusRing } from "../ui/styles";
 import { CornerCard } from "./CornerCard";
 import { CornerBar, FadeIn, Fold, Glyph, MovesCtx, Presence, Swap } from "./CornerMotion";
-import { Chevron, Quiet, useFeed, useFeedLive } from "./FeedBits";
+import { Chevron, Quiet, useFeed, useFeedLive, useFeedLiveSelect } from "./FeedBits";
 import { ContinuePlan, LiveSteps, StepGlyph } from "./PlanCard";
 
 /** Bridges the moment between a member finishing and the captain waking. */
@@ -79,7 +80,9 @@ export const ProgressWidget = memo(function ProgressWidget({ feedRef, view, aski
   const own = useCornerLink();
   const link = hosted ?? own;
   const [stage, setStage] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => setStage(feedRef.current?.closest(".chat-scroll")?.parentElement ?? null), [feedRef]);
+  useLayoutEffect(() => {
+    if (!hosted) setStage(feedRef.current?.closest(".chat-scroll")?.parentElement ?? null);
+  }, [feedRef, hosted]);
   useLayoutEffect(() => link.settle(), [link]);
   useLayoutEffect(() => {
     link.set({ active: visible });
@@ -89,7 +92,7 @@ export const ProgressWidget = memo(function ProgressWidget({ feedRef, view, aski
   const jump = useStableCallback((key: string) => {
     if (link.read().fit === "compact") link.set({ peek: false });
     const scroller = feedRef.current?.closest<HTMLElement>(".chat-scroll");
-    const row = [...(feedRef.current?.querySelectorAll<HTMLElement>("[data-feed]") ?? [])].find((el) => el.dataset.feed === key);
+    const row = feedRow(feedRef.current, key);
     if (!row || !scroller) return;
     const gap = link.landing.current;
     const control = chatScrollerFor(scroller);
@@ -118,7 +121,6 @@ function Widget({ link, alone, gone, view: liveView, asking, askKey, runs, onJum
   const filled = useLeaving(showing, link.moves);
   const fit = useCorner(link, fitOf);
   const [all, setAll] = useState(false);
-  const [steps, setSteps] = useState(false);
 
   const liveJobs = useMemo<Job[]>(() => {
     const waiting = [...feed.approvals.map((row) => row.member_id), feed.shell?.chatId ?? ""].filter(Boolean);
@@ -142,7 +144,8 @@ function Widget({ link, alone, gone, view: liveView, asking, askKey, runs, onJum
   const first = jobs[0];
   const target = view?.key || (first?.macro ? first.macro.key : feed.cardOf(first?.member?.member.id ?? ""));
   const { shown, hidden, capped } = capJobs(jobs, all);
-  const now = steps ? [] : planStepsNow(view, live);
+  const now = useMemo(() => planStepsNow(view, live), [view, live]);
+  const nowKey = now.map((row) => view!.steps.indexOf(row)).join(",");
   const full = open && fit === "full";
   const wordy = alone && !full;
 
@@ -193,43 +196,7 @@ function Widget({ link, alone, gone, view: liveView, asking, askKey, runs, onJum
                 ) : null}
                 {view ? (
                   <Fold key="plan">
-                  <div className="px-1.5 pt-1 pb-2">
-                    <button type="button" aria-expanded={steps} title={steps ? "Hide steps" : "Show all steps"} onClick={() => setSteps(!steps)} className={cn("-mx-1 mb-1.5 flex w-[calc(100%+0.5rem)] cursor-pointer items-start gap-1.5 rounded-[6px] px-1 py-0.5 text-left hover:bg-wash", controlTransition, focusRing)}>
-                      <span className="line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-[18px] font-semibold text-ink [overflow-wrap:anywhere]">{view.plan.title}</span>
-                      <Count plan={view.plan} className="text-[11.5px] leading-[18px]" />
-                      <span className="flex h-[18px] items-center">
-                        <Chevron open={steps} className="text-muted" />
-                      </span>
-                    </button>
-                    <CornerBar plan={view.plan} view={view} />
-                    <Presence>
-                    {steps ? (
-                      <Fold key="steps" className="-mx-1 px-1">
-                      <div className="pt-2 pb-0.5">
-                        <LiveSteps view={view} onLeave={leave} />
-                      </div>
-                      </Fold>
-                    ) : now.length ? (
-                      <Fold key="now">
-                      <ul className="m-0 flex list-none flex-col gap-1 p-0 pt-2">
-                        {now.map((row, i) => (
-                          <li key={i} className="flex items-start gap-2 text-[12px] leading-[18px] text-ink/85">
-                            <span className="flex h-[18px] shrink-0 items-center">
-                              <Glyph state={row.state} />
-                            </span>
-                            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                              <Swap value={row.step.text} className="block">
-                                {row.step.text}
-                              </Swap>
-                              {STEP_NOTE[row.state] ? <span className={cn("block text-[11.5px] leading-4", row.state === "failed" ? "text-err" : row.state === "waiting" ? "text-warn" : "text-muted")}>{STEP_NOTE[row.state]}</span> : null}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                      </Fold>
-                    ) : null}
-                    </Presence>
-                  </div>
+                  <PlanHead view={view} now={nowKey} onLeave={leave} />
                   </Fold>
                 ) : null}
                 </Presence>
@@ -238,7 +205,7 @@ function Widget({ link, alone, gone, view: liveView, asking, askKey, runs, onJum
                     {shown.map((job) => (
                       <Fold as="li" key={job.key}>
                         {job.macro ? (
-                          <JobRow name={job.macro.name} text={job.macro.text} state={job.macro.state} plan={job.macro.plan} startedAt={job.macro.startedAt} macro onClick={() => onJump(job.macro!.key)} />
+                          <JobRow name={job.macro.name} text={job.macro.text} state={job.macro.state} plan={job.macro.plan} startedAt={job.macro.startedAt} macro target={job.macro.key} onOpen={onJump} />
                         ) : (
                           <MemberRow member={job.member.member} state={job.member.state} step={job.member.step} onLeave={leave} />
                         )}
@@ -258,12 +225,7 @@ function Widget({ link, alone, gone, view: liveView, asking, askKey, runs, onJum
               </div>
               <div className="flex shrink-0 items-center justify-end gap-1 border-t border-ink/[0.08] px-1.5 py-1 empty:hidden">
                 {view ? <ContinuePlan view={view} onLeave={leave} /> : null}
-                {target ? (
-                  <Quiet onClick={() => onJump(target)}>
-                    <Symbol name="team.jump" className="size-3" />
-                    Show in chat
-                  </Quiet>
-                ) : null}
+                {target ? <JumpButton target={target} onJump={onJump} /> : null}
               </div>
             </>,
             body,
@@ -273,14 +235,68 @@ function Widget({ link, alone, gone, view: liveView, asking, askKey, runs, onJum
   );
 }
 
-function Count({ plan, className }: { plan: Plan; className: string }) {
+/** The plan in play. `now` lists the indexes of the steps worth showing while folded. */
+const PlanHead = memo(function PlanHead({ view, now, onLeave }: { view: PlanView; now: string; onLeave: () => void }) {
+  const [steps, setSteps] = useState(false);
+  const rows = now ? now.split(",").map((i) => view.steps[Number(i)]).filter(Boolean) : [];
+  return (
+    <div className="px-1.5 pt-1 pb-2">
+      <button type="button" aria-expanded={steps} title={steps ? "Hide steps" : "Show all steps"} onClick={() => setSteps(!steps)} className={cn("-mx-1 mb-1.5 flex w-[calc(100%+0.5rem)] cursor-pointer items-start gap-1.5 rounded-[6px] px-1 py-0.5 text-left hover:bg-wash", controlTransition, focusRing)}>
+        <span className="line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-[18px] font-semibold text-ink [overflow-wrap:anywhere]">{view.plan.title}</span>
+        <Count plan={view.plan} className="text-[11.5px] leading-[18px]" />
+        <span className="flex h-[18px] items-center">
+          <Chevron open={steps} className="text-muted" />
+        </span>
+      </button>
+      <CornerBar plan={view.plan} view={view} />
+      <Presence>
+        {steps ? (
+          <Fold key="steps" className="-mx-1 px-1">
+            <div className="pt-2 pb-0.5">
+              <LiveSteps view={view} onLeave={onLeave} />
+            </div>
+          </Fold>
+        ) : rows.length ? (
+          <Fold key="now">
+            <ul className="m-0 flex list-none flex-col gap-1 p-0 pt-2">
+              {rows.map((row, i) => (
+                <li key={i} className="flex items-start gap-2 text-[12px] leading-[18px] text-ink/85">
+                  <span className="flex h-[18px] shrink-0 items-center">
+                    <Glyph state={row.state} />
+                  </span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    <Swap value={row.step.text} className="block">
+                      {row.step.text}
+                    </Swap>
+                    {STEP_NOTE[row.state] ? <span className={cn("block text-[11.5px] leading-4", row.state === "failed" ? "text-err" : row.state === "waiting" ? "text-warn" : "text-muted")}>{STEP_NOTE[row.state]}</span> : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Fold>
+        ) : null}
+      </Presence>
+    </div>
+  );
+});
+
+const JumpButton = memo(function JumpButton({ target, onJump }: { target: string; onJump: (key: string) => void }) {
+  return (
+    <Quiet onClick={() => onJump(target)}>
+      <Symbol name="team.jump" className="size-3" />
+      Show in chat
+    </Quiet>
+  );
+});
+
+const Count = memo(function Count({ plan, className }: { plan: Plan; className: string }) {
   const text = `${plan.done}/${plan.steps.length}`;
   return (
     <Swap value={text} className={cn("shrink-0 text-muted tabular-nums", className)}>
       {text}
     </Swap>
   );
-}
+});
 
 function Row({ onClick, title, children }: { onClick?: () => void; title?: string; children: ReactNode }) {
   const look = "block w-full rounded-[8px] px-1.5 py-1.5 text-left";
@@ -295,7 +311,7 @@ function Row({ onClick, title, children }: { onClick?: () => void; title?: strin
 
 const MemberRow = memo(function MemberRow({ member, state, step, onLeave }: { member: LiveCaptainMember; state: MemberJob["state"]; step: string; onLeave: () => void }) {
   const feed = useFeed();
-  const signal = useFeedLive().signals.get(member.id) ?? "";
+  const signal = useFeedLiveSelect((now) => now.signals.get(member.id) ?? "");
   const queued = state === "queued";
   const data = useMemberRuns({ captainId: feed.chatId, home: feed.home, id: member.id, remote: feed.remote, working: !queued, enabled: false, signal });
   const last = data?.runs[data.runs.length - 1];
@@ -309,17 +325,20 @@ const MemberRow = memo(function MemberRow({ member, state, step, onLeave }: { me
       state={state}
       plan={plan}
       startedAt={queued ? 0 : member.started_at}
-      onClick={() => {
-        onLeave();
-        feed.openMember(member.id);
-      }}
+      target={member.id}
+      onOpen={feed.openMember}
+      onLeave={onLeave}
     />
   );
 });
 
-function JobRow({ name, text, state, plan, startedAt, macro = false, onClick }: { name: string; text: string; state: StepState; plan: Plan | null; startedAt: number; macro?: boolean; onClick: () => void }) {
+const JobRow = memo(function JobRow({ name, text, state, plan, startedAt, macro = false, target, onOpen, onLeave }: { name: string; text: string; state: StepState; plan: Plan | null; startedAt: number; macro?: boolean; target: string; onOpen: (target: string) => void; onLeave?: () => void }) {
   return (
-    <Row onClick={onClick} title={macro ? `Show ${name} in chat` : `Open ${name}`}>
+    <Row
+      onClick={() => {
+        onLeave?.();
+        onOpen(target);
+      }} title={macro ? `Show ${name} in chat` : `Open ${name}`}>
       <span className="flex items-start gap-2">
         <span className="flex h-[18px] w-3.5 shrink-0 items-center justify-center">
           <Glyph state={state} />
@@ -347,4 +366,4 @@ function JobRow({ name, text, state, plan, startedAt, macro = false, onClick }: 
       </span>
     </Row>
   );
-}
+});

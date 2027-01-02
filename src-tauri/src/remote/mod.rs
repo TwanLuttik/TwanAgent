@@ -1,4 +1,5 @@
 pub mod agent_server;
+pub mod conv_cache;
 pub mod client;
 pub mod commands;
 pub mod config;
@@ -8,6 +9,7 @@ pub mod exec;
 pub mod files;
 pub mod git;
 pub mod host_check;
+pub mod host_feed;
 pub mod hosted;
 pub mod identity;
 pub mod machine_card;
@@ -17,6 +19,8 @@ pub mod seed;
 pub mod server_release;
 pub mod socket;
 pub mod ssh;
+pub mod sync_link;
+pub mod turn_feed;
 pub mod windows;
 pub mod winproj;
 

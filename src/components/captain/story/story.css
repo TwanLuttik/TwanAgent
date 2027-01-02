@@ -10,6 +10,12 @@
   --story-node: color-mix(in srgb, var(--color-ink) 24%, var(--color-canvas));
   --story-accent: color-mix(in srgb, var(--color-accent) 62%, var(--color-ink));
   --story-glow: 28%;
+  --tint-a: var(--tint-a-dark, var(--color-accent));
+  --tint-b: var(--tint-b-dark, var(--color-accent));
+  --tint-mark-a: var(--tint-mark-a-dark, var(--color-accent));
+  --tint-mark-b: var(--tint-mark-b-dark, var(--color-accent));
+  --tint-wash: 30%;
+  --tint-dots: 0.42;
   --story-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --story-gutter: 14px;
   container: story / inline-size;
@@ -25,6 +31,12 @@ html[data-theme-mode="light"] .story-pane {
   --story-node: color-mix(in srgb, var(--color-ink) 26%, var(--color-canvas));
   --story-accent: color-mix(in srgb, var(--color-accent) 78%, var(--color-ink));
   --story-glow: 18%;
+  --tint-a: var(--tint-a-light, var(--color-accent));
+  --tint-b: var(--tint-b-light, var(--color-accent));
+  --tint-mark-a: var(--tint-mark-a-light, var(--color-accent));
+  --tint-mark-b: var(--tint-mark-b-light, var(--color-accent));
+  --tint-wash: 24%;
+  --tint-dots: 0.36;
 }
 @container story (min-width: 380px) {
   .story-body { --story-gutter: 16px; }
@@ -34,26 +46,55 @@ html[data-theme-mode="light"] .story-pane {
 .story-accent { color: var(--story-accent); }
 .story-body { max-width: 640px; margin-inline: auto; padding-inline: var(--story-gutter); }
 
-/* Hero */
+/* Hero, tinted with the captain's own color */
 .story-glow { position: relative; isolation: isolate; }
-.story-glow::before {
-  content: "";
+.story-glow,
+.story-slim { --bubble-fill: color-mix(in srgb, var(--color-canvas) 55%, transparent); --bubble-hover: color-mix(in srgb, var(--color-canvas) 80%, transparent); }
+html[data-theme-mode="light"] .story-glow,
+html[data-theme-mode="light"] .story-slim { --bubble-fill: color-mix(in srgb, var(--color-panel) 70%, transparent); --bubble-hover: var(--color-panel); }
+.story-glow .channel-pill:not([data-solid]),
+.story-slim .channel-pill:not([data-solid]) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint-mark-a) 28%, transparent); }
+.story-backdrop {
+  position: absolute;
+  inset: 0 0 -10px 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(#000 55%, transparent);
+  mask-image: linear-gradient(#000 55%, transparent);
+}
+.story-backdrop > i { position: absolute; inset: 0; }
+.story-wash {
+  background:
+    radial-gradient(min(260px, 70%) 150px at 36px 30px, color-mix(in srgb, var(--tint-a) calc(var(--tint-wash) * 0.6), transparent), transparent 80%),
+    linear-gradient(110deg, color-mix(in srgb, var(--tint-a) var(--tint-wash), transparent), color-mix(in srgb, var(--tint-b) calc(var(--tint-wash) * 0.75), transparent));
+}
+/* The dots thin out behind the name. */
+.story-dots {
+  -webkit-mask-image: linear-gradient(100deg, rgb(0 0 0 / 0.55), #000 70%);
+  mask-image: linear-gradient(100deg, rgb(0 0 0 / 0.55), #000 70%);
+}
+.story-dots > i {
   position: absolute;
   inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(#000 45%, transparent);
-  mask-image: linear-gradient(#000 45%, transparent);
-  background:
-    radial-gradient(min(340px, 90%) 170px at 30px 10px, color-mix(in srgb, var(--color-accent) var(--story-glow), transparent), transparent 75%),
-    radial-gradient(min(280px, 70%) 150px at 100% 0, color-mix(in srgb, var(--story-tint, var(--color-accent)) calc(var(--story-glow) * 0.55), transparent), transparent 75%);
+  background: linear-gradient(110deg, var(--tint-a), var(--tint-b));
+  opacity: var(--tint-dots);
+  image-rendering: pixelated;
+  -webkit-mask-repeat: repeat-x;
+  mask-repeat: repeat-x;
+  -webkit-mask-position: right top;
+  mask-position: right top;
+  animation: story-fade 500ms ease backwards;
 }
+@keyframes story-fade { from { opacity: 0; } }
+.story-face { border-radius: 50%; box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-canvas) 45%, transparent), 0 4px 14px -2px color-mix(in srgb, var(--tint-a) 60%, transparent); }
 .story-hero { transition: opacity 240ms ease, transform 320ms var(--story-ease); transform-origin: 20px 0; }
 .story-hero[data-away] { opacity: 0; transform: translateY(10px) scale(0.97); }
 .story-slim {
   position: absolute;
   inset: 0 0 auto 0;
   z-index: 5;
+  isolation: isolate;
   background: color-mix(in srgb, var(--color-canvas) 86%, transparent);
   -webkit-backdrop-filter: blur(12px) saturate(140%);
   backdrop-filter: blur(12px) saturate(140%);
@@ -66,20 +107,22 @@ html[data-theme-mode="light"] .story-pane {
 .story-slim[data-on] { opacity: 1; visibility: visible; transform: none; transition: opacity 200ms ease, transform 300ms var(--story-ease); }
 .story-slim canvas { transform: scale(1.5); transform-origin: 0 0; transition: transform 320ms var(--story-ease); }
 .story-slim[data-on] canvas { transform: none; }
+.story-slim .story-backdrop { inset: 0; -webkit-mask-image: linear-gradient(#000, rgb(0 0 0 / 0.6)); mask-image: linear-gradient(#000, rgb(0 0 0 / 0.6)); }
 
 .story-bar {
   width: 60%;
   max-width: 28px;
   min-height: 3px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--color-ink) 16%, transparent);
+  background: color-mix(in srgb, color-mix(in srgb, var(--tint-mark-a) 60%, var(--color-ink)) 38%, transparent);
   transform-origin: bottom;
   transition: height 400ms var(--story-ease), background-color 150ms ease;
   animation: story-grow 500ms var(--story-ease) backwards;
 }
-.story-day:hover:not(:disabled) .story-bar { background: color-mix(in srgb, var(--color-ink) 34%, transparent); }
+.story-day:disabled .story-bar { background: color-mix(in srgb, var(--color-ink) 16%, transparent); }
+.story-day:hover:not(:disabled) .story-bar { background: color-mix(in srgb, color-mix(in srgb, var(--tint-mark-a) 70%, var(--color-ink)) 65%, transparent); }
 .story-day[data-on] .story-bar,
-.story-day[data-on]:hover:not(:disabled) .story-bar { background: linear-gradient(var(--color-accent), var(--story-tint, var(--color-accent))); }
+.story-day[data-on]:hover:not(:disabled) .story-bar { background: linear-gradient(var(--tint-mark-a), var(--tint-mark-b)); }
 @keyframes story-grow { from { transform: scaleY(0); } }
 
 /* Timeline */

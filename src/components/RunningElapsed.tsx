@@ -1,5 +1,20 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { formatElapsed } from "../lib/relative-time";
+
+/** One timer for every clock on screen, so they tick in a single commit. */
+const clocks = new Set<() => void>();
+let timer = 0;
+
+function subscribe(clock: () => void) {
+  clocks.add(clock);
+  if (clocks.size === 1) timer = window.setInterval(() => clocks.forEach((tick) => tick()), 1000);
+  return () => {
+    clocks.delete(clock);
+    if (!clocks.size) window.clearInterval(timer);
+  };
+}
+
+const still = () => () => undefined;
 
 /** Live turn length. Same clock as the transcript status line: `12s`, then `1:05`. */
 export const RunningElapsed = memo(function RunningElapsed({
@@ -12,17 +27,12 @@ export const RunningElapsed = memo(function RunningElapsed({
   className?: string;
   suffix?: string;
 }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!startedAt) return;
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [startedAt]);
+  const read = () => (startedAt ? formatElapsed(Math.max(0, Date.now() - startedAt)) : "");
+  const shown = useSyncExternalStore(startedAt ? subscribe : still, read, read);
   if (!startedAt) return null;
   return (
     <span className={className}>
-      {formatElapsed(Math.max(0, now - startedAt))}
+      {shown}
       {suffix}
     </span>
   );

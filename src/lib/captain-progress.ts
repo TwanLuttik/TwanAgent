@@ -40,8 +40,17 @@ export const STEP_NOTE: Partial<Record<StepState, string>> = {
   paused: "Paused",
 };
 
-function latestRuns(items: readonly FeedItem[]): { run: MemberRun; row: number }[] {
-  const out = new Map<string, { run: MemberRun; row: number }>();
+type Latest = { run: MemberRun; row: number };
+type Runs = { find: (name: string) => Latest | undefined };
+
+const indexed = new WeakMap<readonly FeedItem[], Runs>();
+const fold = (name: string) => name.trim().toLowerCase();
+
+/** Each member's latest run, found by id or name. Every plan of a feed shares one index. */
+function latestRuns(items: readonly FeedItem[]): Runs {
+  const known = indexed.get(items);
+  if (known) return known;
+  const out = new Map<string, Latest>();
   for (const item of items) {
     if (item.kind !== "team") continue;
     for (const run of item.runs) {
@@ -50,7 +59,24 @@ function latestRuns(items: readonly FeedItem[]): { run: MemberRun; row: number }
       out.set(id, { run, row: item.last });
     }
   }
-  return [...out.values()].reverse();
+  // The newest match wins, whether by id or by name.
+  const byId = new Map<string, number>();
+  const byName = new Map<string, number>();
+  const list = [...out.values()].reverse();
+  list.forEach(({ run }, i) => {
+    if (!byId.has(run.id)) byId.set(run.id, i);
+    const name = fold(run.name);
+    if (!byName.has(name)) byName.set(name, i);
+  });
+  const runs: Runs = {
+    find: (name) => {
+      const a = byId.get(name) ?? Infinity;
+      const b = byName.get(fold(name)) ?? Infinity;
+      return list[Math.min(a, b)];
+    },
+  };
+  indexed.set(items, runs);
+  return runs;
 }
 
 /** The plan updated last, while it has open steps. Mirrors `captain_plan::current`. */
@@ -69,7 +95,7 @@ export function planInPlay(items: readonly FeedItem[], plan: PlanItem, live: rea
   return plan.plan.steps.some((step) => {
     if (!isOpen(step) || !step.member) return false;
     if (live.some((row) => row.id === step.member || same(row.name, step.member))) return true;
-    const hit = runs.find(({ run }) => run.id === step.member || same(run.name, step.member));
+    const hit = runs.find(step.member);
     return Boolean(hit && hit.row >= from);
   });
 }
@@ -77,7 +103,7 @@ export function planInPlay(items: readonly FeedItem[], plan: PlanItem, live: rea
 export function planView(items: readonly FeedItem[], item: PlanItem, now: WorkNow, current = true): PlanView {
   const runs = latestRuns(items);
   const moving = current && !item.plan.finished && (now.busy || now.live.length > 0);
-  const find = (name: string) => (name ? runs.find(({ run }) => run.id === name || same(run.name, name)) : undefined);
+  const find = (name: string) => (name ? runs.find(name) : undefined);
   const steps = item.plan.steps.map((step): StepView => {
     const hit = find(step.member);
     const run = hit?.run ?? null;

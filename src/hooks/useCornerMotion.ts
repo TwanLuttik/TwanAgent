@@ -1,7 +1,7 @@
 import { animate } from "motion/react";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { CORNER_EASE, CORNER_LEAVE_MS, CORNER_MOVE, cornerWidth, swapDue, type CornerShape } from "../lib/captain-corner-motion";
-import { barWidth, type CornerLink } from "./useCornerCard";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
+import { CORNER_EASE, CORNER_EASE_CSS, CORNER_LEAVE_MS, CORNER_MOVE, cornerWidth, presenceRows, swapDue, type CornerShape, type PresenceRow } from "../lib/captain-corner-motion";
+import { barWidth, reducedMotion, type CornerLink } from "./useCornerCard";
 
 /** Eases one length of an element toward a target. */
 function follower(write: (value: number) => void) {
@@ -132,6 +132,75 @@ export function useLeaving(on: boolean, moves: () => boolean): boolean {
     return () => window.clearTimeout(id);
   }, [on, held, keep]);
   return on || keep;
+}
+
+/** Keeps removed children for as long as they take to fold away. */
+export function usePresence<T>(next: readonly { key: string; node: T }[]): PresenceRow<T>[] {
+  const held = useRef<PresenceRow<T>[] | null>(null);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const gone = useRef(new Map<string, number>());
+  const before = held.current;
+  const missing = Boolean(before?.some((row) => !next.some((n) => n.key === row.key)));
+  const rows = presenceRows(before, next, missing && !reducedMotion());
+  held.current = rows;
+  const leaving = missing ? rows.filter((row) => row.leaving).map((row) => row.key).join("\0") : "";
+  useEffect(() => {
+    const timers = gone.current;
+    const keys = new Set(leaving ? leaving.split("\0") : []);
+    for (const [key, id] of timers) {
+      if (keys.has(key)) continue;
+      window.clearTimeout(id);
+      timers.delete(key);
+    }
+    for (const key of keys) {
+      if (timers.has(key)) continue;
+      timers.set(key, window.setTimeout(() => {
+        timers.delete(key);
+        held.current = held.current?.filter((row) => row.key !== key || !row.leaving) ?? null;
+        redraw();
+      }, CORNER_MOVE * 1000));
+    }
+  }, [leaving]);
+  useEffect(() => {
+    const timers = gone.current;
+    return () => {
+      for (const id of timers.values()) window.clearTimeout(id);
+      timers.clear();
+    };
+  }, []);
+  return rows;
+}
+
+/** Eases a row's height open on arrival and shut on leaving. Clips only while moving. */
+export function useFoldMotion(box: RefObject<HTMLElement | null>, enters: boolean, leaving: boolean) {
+  const run = useRef<Animation | null>(null);
+  const arrived = useRef(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || typeof el.animate !== "function") return;
+    const first = !arrived.current;
+    arrived.current = true;
+    if (first && !enters && !leaving) return;
+    if (!first && !leaving && !run.current) return;
+    const from = run.current ? el.getBoundingClientRect().height : leaving ? el.getBoundingClientRect().height : 0;
+    const fade = run.current ? Number(getComputedStyle(el).opacity) : leaving ? 1 : 0;
+    run.current?.cancel();
+    const to = leaving ? 0 : el.getBoundingClientRect().height;
+    markFlow(el);
+    el.style.overflow = "hidden";
+    const mine = el.animate(
+      [{ height: `${from}px`, opacity: fade }, { height: `${to}px`, opacity: leaving ? 0 : 1 }],
+      { duration: CORNER_MOVE * 1000, easing: CORNER_EASE_CSS, fill: leaving ? "forwards" : "none" },
+    );
+    run.current = mine;
+    if (!leaving) {
+      mine.onfinish = () => {
+        if (run.current !== mine) return;
+        run.current = null;
+        el.style.overflow = "";
+      };
+    }
+  }, [box, enters, leaving]);
 }
 
 /** Counts the changes of `value` worth animating. Zero until the first one. */

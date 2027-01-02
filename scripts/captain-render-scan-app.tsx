@@ -5,7 +5,7 @@ import { captainOverview, refreshCaptains } from "../src/lib/captain-store";
 import { peekComposerDraft } from "../src/lib/composer-draft";
 import { AppProvider } from "../src/state/app-state";
 import { MainView } from "../src/views/MainView";
-import { CAPTAIN, LIVE_MEMBERS, OTHER_CAPTAIN } from "./captain-render-scan-backend.mjs";
+import { CAPTAIN, LIVE_MEMBERS, LONG_CAPTAIN, LONG_LIVE, OTHER_CAPTAIN } from "./captain-render-scan-backend.mjs";
 
 const g = globalThis as any;
 const B = g.__captainBench;
@@ -34,6 +34,14 @@ async function open(id: string) {
   void model().openSidebarChat(B.owners.get(id), id);
   await until(() => model().activeId === id && !model().openingId && model().messages?.length, id);
   await advance(600);
+}
+
+/** Opens the long captain and waits until its feed, its team, and the settle timers are done. */
+async function openLong() {
+  void model().openSidebarChat(B.owners.get(LONG_CAPTAIN), LONG_CAPTAIN);
+  await until(() => model().activeId === LONG_CAPTAIN && feedText().includes("The team is on the archive"), "the long captain feed");
+  await until(() => document.querySelector(".story-event[data-active]"), "the long captain's team");
+  await advance(3000);
 }
 
 export async function mount(root: HTMLElement) {
@@ -191,6 +199,72 @@ export const scenarios: Record<string, Scenario> = {
     async after() {
       model().setSidebarCollapsed(false);
       await advance(500);
+    },
+  },
+
+  "open-cold": {
+    async setup() {
+      await open("chat-1");
+      await advance(3000);
+    },
+    run: openLong,
+  },
+
+  "open-back": {
+    async setup() {
+      if (model().activeId !== LONG_CAPTAIN) await openLong();
+      await open("chat-1");
+      await advance(3000);
+    },
+    run: openLong,
+  },
+
+  "long-live": {
+    async setup() {
+      if (model().activeId !== LONG_CAPTAIN) await openLong();
+    },
+    async run() {
+      for (let i = 0; i < 6; i++) {
+        const id = LONG_LIVE[i % 2];
+        liveRow(id).status = statuses(i);
+        if (i % 3 === 0) B.push(id, ...B.round([B.work(i, 1)], stamp()));
+        await refreshCaptains();
+        await advance(600);
+      }
+      // One member finishes and the captain answers.
+      const id = LONG_LIVE[0];
+      B.members.splice(B.members.indexOf(liveRow(id)), 1);
+      B.push(id, { role: "assistant", content: B.report(7), finishedAt: stamp() });
+      B.find(LONG_CAPTAIN).busy = true;
+      B.push(LONG_CAPTAIN, B.post(id, "Builder Long", B.report(7), stamp()), B.user("[Wake]\n\nYour team reported.", stamp(), { author_kind: "wake" }));
+      B.follow(LONG_CAPTAIN);
+      B.changed(LONG_CAPTAIN);
+      await advance(800);
+      for (let r = 0; r < 3; r++) {
+        const [call, out] = B.round([["read_file", { path: `src/api/item${r}.ts` }, "export const a = 1;"]], stamp());
+        B.turn(LONG_CAPTAIN, "tool", { text: "read_file", tool_calls: call.tool_calls });
+        await advance(150);
+        B.channel(LONG_CAPTAIN, call, out);
+        await advance(250);
+      }
+      const text = B.reply(98) + "\n\nlong-finished";
+      for (let i = 0; i < 10; i++) {
+        const size = Math.ceil(text.length / 10);
+        B.turn(LONG_CAPTAIN, "delta", { text: text.slice(i * size, (i + 1) * size) });
+        await advance(50);
+      }
+      B.push(LONG_CAPTAIN, B.say(text, stamp()));
+      B.turn(LONG_CAPTAIN, "reply", { text });
+      await advance(300);
+      B.find(LONG_CAPTAIN).busy = false;
+      B.end(LONG_CAPTAIN);
+      B.changed(LONG_CAPTAIN);
+      await advance(1500);
+      if (!feedText().includes("long-finished")) throw new Error("reply missing");
+    },
+    async after() {
+      await open(CAPTAIN);
+      await advance(3000);
     },
   },
 

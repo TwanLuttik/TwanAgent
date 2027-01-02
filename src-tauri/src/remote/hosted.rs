@@ -131,7 +131,8 @@ pub async fn hosted_turn(
     context_window: Option<u64>,
     service_tier: Option<String>,
     models_used: Option<Vec<String>>,
-) -> Result<()> {
+    stream: Option<bool>,
+) -> Result<bool> {
     let root = state.require_workspace(&workspace)?;
     let project = crate::remote::project_for_workspace(&state, &root)?
         .ok_or_else(|| Error::Other("this project is not on a server".into()))?;
@@ -186,6 +187,14 @@ pub async fn hosted_turn(
             remote_path: remote_path.clone(),
         },
     );
+    if stream == Some(true) {
+        let place = place_for(&state, &workspace, &project, &server.id, &machine, &secret, &token);
+        let probe = place.target.clone();
+        if crate::state::run_blocking(move || Ok(super::turn_feed::supported(&probe))).await? {
+            super::turn_feed::follow(app, place, stream_id, chat_id, Some(frame));
+            return Ok(true);
+        }
+    }
     if !already {
         // This window opened the chat but has not joined yet. Join as the sender so tokens
         // are not stuck behind the SSH command. A chat that is already open keeps its own join.
@@ -249,7 +258,129 @@ pub async fn hosted_turn(
             emit_hosted(&feed_app, &feed_sid, "error", Some(detail), None);
         }
     });
-    Ok(())
+    Ok(false)
+}
+
+fn place_for(
+    state: &AppState,
+    workspace: &str,
+    project: &crate::remote::RemoteProject,
+    server: &str,
+    machine: &crate::remote::config::Machine,
+    secret: &Option<String>,
+    token: &str,
+) -> super::turn_feed::Place {
+    super::turn_feed::Place {
+        data_dir: state.data_dir.clone(),
+        workspace: workspace.to_string(),
+        scope: super::conv_cache::Scope {
+            server: server.to_string(),
+            machine: machine.id.clone(),
+            project: project.remote_path.clone(),
+            mount: project.mount_path.clone(),
+        },
+        target: crate::remote::socket::Target {
+            machine: machine.clone(),
+            secret: secret.clone(),
+            token: token.to_string(),
+        },
+    }
+}
+
+/// Discover and follow server turns. `supported: false` tells the window to use the older follow.
+/// `op` is `watch` (list running turns and hear of new ones), `attach`, or `detach`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hosted_stream(
+    app: AppHandle,
+    op: String,
+    stream_id: String,
+    workspace: Option<String>,
+    conversation_id: Option<String>,
+) -> Result<serde_json::Value> {
+    use super::turn_feed;
+    if op == "detach" {
+        turn_feed::stop(&stream_id);
+        turn_feed::unwatch(&stream_id);
+        return Ok(serde_json::json!({ "supported": true }));
+    }
+    if op == "cancel" {
+        return crate::state::run_blocking(move || {
+            if let Some(chat) = turn_feed::cancel(&stream_id) {
+                hosted_cancel(app, chat);
+            }
+            Ok(serde_json::json!({ "supported": true }))
+        })
+        .await;
+    }
+    let workspace = workspace.unwrap_or_default();
+    let handle = app.clone();
+    crate::state::run_with_state(app, move |state| {
+        let conn = crate::appdb::open(&state.data_dir)?;
+        let project = crate::remote::config::remote_project_by_mount(&conn, std::path::Path::new(&workspace))?
+            .ok_or_else(|| Error::Other("this project is not on a server".into()))?;
+        let machine = crate::remote::config::machine_by_id(&conn, &project.machine_id)?
+            .ok_or_else(|| Error::NotFound("machine not found".into()))?;
+        let server = crate::remote::agent_server::server_by_host(&conn, &machine.host, machine.port)?
+            .filter(|server| server.paired)
+            .ok_or_else(|| Error::Other("Pair this server before opening its chats.".into()))?;
+        let token = server_token(&conn, &server.id)?;
+        drop(conn);
+        let secret = machine.secret_account.as_deref().and_then(crate::secrets::get_ssh_secret);
+        let place = place_for(state, &workspace, &project, &server.id, &machine, &secret, &token);
+        match super::sync_link::supports(
+            &place.target,
+            twanagent_service::turn_stream::FEATURE_STREAM,
+            std::time::Duration::from_secs(15),
+        ) {
+            Some(true) => {}
+            Some(false) => return Ok(serde_json::json!({ "supported": false })),
+            None => return Err(Error::Other("the server did not answer".into())),
+        }
+        if op == "watch" {
+            let turns = turn_feed::watch(handle, place, stream_id)?;
+            return Ok(serde_json::json!({ "supported": true, "turns": turns }));
+        }
+        let chat = conversation_id.unwrap_or_default().trim().to_string();
+        if chat.is_empty() {
+            return Err(Error::Other("conversation id is empty".into()));
+        }
+        // Stop and approvals reach the server after a relaunch too.
+        remember_hosted_job(
+            &chat,
+            HostedJob {
+                pool: state.ssh_pool.clone(),
+                machine,
+                secret,
+                token,
+                remote_path: project.remote_path,
+            },
+        );
+        turn_feed::follow(handle, place, stream_id, chat, None);
+        Ok(serde_json::json!({ "supported": true }))
+    })
+    .await
+}
+
+/// The window may trust this copy over an older one it painted.
+fn synced_text(row: &crate::workspace::Conversation) -> Result<String> {
+    let mut out = serde_json::to_string(row)?;
+    // A conversation always serializes as an object with fields.
+    out.pop();
+    out.push_str(",\"synced\":true}");
+    Ok(out)
+}
+
+/// The bounded cache now holds this chat. Captains keep their older copy for moves.
+pub(crate) fn after_sync(
+    data_dir: &std::path::Path,
+    scope: &super::conv_cache::Scope,
+    row: &twanagent_service::Conversation,
+) {
+    if row.kind == "captain" {
+        keep_legacy_copy(data_dir, &scope.mount, row, false);
+    } else if let Ok(conn) = crate::appdb::open(data_dir) {
+        super::conv_cache::drop_legacy_row(&conn, scope, &row.id);
+    }
 }
 
 /// Hand one frame to the resident process. Its stdin is a fifo, because an exec channel
@@ -280,6 +411,12 @@ fn server_token_from(stored: Option<&str>, keychain: Option<&str>) -> Option<Str
 }
 
 fn server_token(conn: &rusqlite::Connection, server_id: &str) -> Result<String> {
+    let token = read_server_token(conn, server_id)?;
+    super::conv_cache::note_secret(&token);
+    Ok(token)
+}
+
+fn read_server_token(conn: &rusqlite::Connection, server_id: &str) -> Result<String> {
     let keychain = if cfg!(test) {
         None
     } else {
@@ -489,6 +626,7 @@ pub(crate) fn exec_resident_frame(
     frame: &ClientFrame,
     timeout_secs: u64,
 ) -> Result<ServerFrame> {
+    super::conv_cache::note_secret(secret.unwrap_or(""));
     exec_oneshot(pool, machine, secret, token, project, frame, timeout_secs)
 }
 
@@ -1014,12 +1152,22 @@ fn remember_hosted_conversation(
     workspace: &str,
     row: &twanagent_service::Conversation,
 ) {
+    keep_legacy_copy(data_dir, workspace, row, true);
+}
+
+/// `newer` is false when the same read just filled the bounded cache.
+fn keep_legacy_copy(
+    data_dir: &std::path::Path,
+    workspace: &str,
+    row: &twanagent_service::Conversation,
+    newer: bool,
+) {
     let Ok(conn) = crate::appdb::open(data_dir) else {
         return;
     };
     let mut row = conversation_from_hosted(row);
     mark_captain(data_dir, &mut row);
-    let _ = crate::appdb::save_sidebar_transcript(&conn, workspace, &row);
+    super::conv_cache::keep_copy(&conn, workspace, &row, newer);
 }
 
 /// The last server list. Transcript bodies are read one chat at a time.
@@ -1190,7 +1338,10 @@ pub async fn hosted_conversation_cached(
     let data_dir = state.data_dir.clone();
     crate::state::run_blocking(move || {
         let conn = crate::appdb::open(&data_dir)?;
-        let row = crate::appdb::sidebar_transcript(&conn, &workspace, &id)?;
+        let row = match super::conv_cache::for_mount(&conn, &workspace, &id) {
+            Some(row) => Some(row),
+            None => crate::appdb::sidebar_transcript(&conn, &workspace, &id)?,
+        };
         Ok(cached_captain(&data_dir, &id, row))
     })
     .await
@@ -1236,7 +1387,37 @@ pub async fn hosted_call(
     let host = machine.host.clone();
     let data_dir = state.data_dir.clone();
     let remember_workspace = workspace.clone();
+    let scope = super::conv_cache::Scope {
+        server: server.id.clone(),
+        machine: machine.id.clone(),
+        project: project.remote_path.clone(),
+        mount: project.mount_path.clone(),
+    };
+    let asked = frame.clone();
+    super::conv_cache::note_secret(secret.as_deref().unwrap_or(""));
     crate::state::run_blocking(move || {
+        use super::conv_cache::{self, Loaded};
+        if let ClientFrame::GetConversation { id } = &asked {
+            let target = crate::remote::socket::Target {
+                machine: machine.clone(),
+                secret: secret.clone(),
+                token: token.clone(),
+            };
+            match conv_cache::load(&data_dir, &scope, &target, id, std::time::Duration::from_secs(60)) {
+                Ok(Loaded::Found(row)) => {
+                    let mut row = *row;
+                    if row.kind.is_empty() {
+                        row.kind = "chat".into();
+                    }
+                    after_sync(&data_dir, &scope, &row);
+                    mark_captain(&data_dir, &mut row);
+                    return synced_text(&row);
+                }
+                Ok(Loaded::Missing) => return Err(Error::Other("conversation not found".into())),
+                // Older server, or the socket failed. The one-shot call still works.
+                Ok(Loaded::Unsupported) | Err(_) => {}
+            }
+        }
         let session = pool.session(&machine, secret.as_deref())?;
         let result = crate::remote::platform::either(
             session.as_ref(),
@@ -1256,6 +1437,21 @@ pub async fn hosted_call(
             }));
         }
         let (frame, _) = decode_server_reply(&result.stdout_bytes, &result.stderr)?;
+        if !matches!(frame, ServerFrame::Error { .. }) {
+            match (&asked, &frame) {
+                (ClientFrame::DeleteConversation { id }, _) => {
+                    if let Ok(conn) = crate::appdb::open(&data_dir) {
+                        conv_cache::forget(&conn, &scope, id);
+                    }
+                }
+                (ClientFrame::ListConversations, ServerFrame::Conversations { rows }) => {
+                    if let Ok(conn) = crate::appdb::open(&data_dir) {
+                        conv_cache::retain(&conn, &scope, &rows.iter().map(|row| row.id.as_str()).collect());
+                    }
+                }
+                _ => {}
+            }
+        }
         match frame {
             ServerFrame::Error { message } => Err(Error::Other(message)),
             ServerFrame::Conversations { mut rows } => {
@@ -1287,6 +1483,17 @@ mod tests {
             mount_path: mount.into(),
             created_at: "2026-10-01T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn a_synced_copy_is_marked() {
+        let row = serde_json::from_value(serde_json::json!({
+            "id": "c", "title": "t", "created_at": "1", "updated_at": "1", "messages": [{ "role": "user" }],
+        }))
+        .unwrap();
+        let mut out: serde_json::Value = serde_json::from_str(&synced_text(&row).unwrap()).unwrap();
+        assert_eq!(out.as_object_mut().unwrap().remove("synced"), Some(true.into()));
+        assert_eq!(out, serde_json::to_value(&row).unwrap());
     }
 
     #[test]

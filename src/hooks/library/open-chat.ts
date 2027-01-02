@@ -14,10 +14,12 @@ import { hostedCaptainTranscript, isHostedCaptain } from "../../lib/hosted-capta
 import { clearLiveStream, clearSecondaryLiveStream, getLiveStream, setLiveStream, setSecondaryLiveStream } from "../../lib/live-stream";
 import { focusedSplitMessages, rememberSplitPane, splitGroupForChat, splitPaneCache } from "../../lib/split-pane";
 import { rejoinLocalTurn } from "../useChatSession";
+import { rememberTurnClock } from "../../lib/turn-clock";
 import { NEW_THREAD_DRAFT, chatHasRunningTurn, clearUnseenFinished, rememberComposerChipChat, mergeHostedTranscript, patchRunningTurn, refreshTranscript, transcriptEndsWith, transcriptKeepingLiveTurn, type RunningTurn } from "../../lib/turn";
 import { emptyGrokPlan, grokPlanFromPayload, planModeEngaged } from "../../lib/plan";
 import { providerProfile } from "../../lib/provider";
 import { saveConversation } from "../../lib/prefs";
+import { isStreamed, isSynced, readPredatesSettle, serverTranscript } from "../../lib/hosted-stream";
 import * as api from "../../lib/tauri";
 import type { LibraryScope } from "./scope";
 
@@ -168,6 +170,12 @@ export function bindOpenChat(scope: LibraryScope) {
    * its live entry is gone.
    */
   function transcriptAfterDiskRead(id: string, disk: ChatMessage[], kind?: string | null): ChatMessage[] | null {
+    const streaming = isStreamed(id) ? liveByChatRef.current.get(id)?.messages : undefined;
+    if (streaming?.length) return streaming;
+    if (hostedChatsRef.current && isSynced(id) && disk.length && !turnsRef.current.has(id) && !liveTurnHasRows(id)) {
+      // The server's exact copy. An edit or truncation made elsewhere wins over the longer one here.
+      return serverTranscript(shownMessages.current.get(id) ?? [], disk);
+    }
     if (hostedChatsRef.current) {
       const live = liveByChatRef.current.get(id)?.messages ?? [];
       const stored = shownMessages.current.get(id) ?? [];
@@ -200,8 +208,21 @@ export function bindOpenChat(scope: LibraryScope) {
    */
   async function refreshHostedTranscript(path: string, id: string, painted: ChatMessage[], generation: number) {
     try {
+      const asked = Date.now();
       const full = await api.getHostedConversation(path, id);
       if (!openedTranscriptIsCurrent(generation, openGeneration.current, activeIdRef.current, id)) return;
+      if (isStreamed(id) || readPredatesSettle(id, asked, full)) return;
+      if (full.synced && !turnsRef.current.has(id) && !liveTurnHasRows(id)) {
+        const rows = (full.messages as ChatMessage[]) ?? [];
+        if (!rows.length) return;
+        const held = shownMessages.current.get(id) ?? painted;
+        const next = serverTranscript(held, rows);
+        if (next === held) return;
+        shownMessages.current.set(id, next);
+        setMessages(next);
+        setUsageByChat((prev) => putChatUsage(prev, id, full.context_usage));
+        return;
+      }
       scope.noteHostedTranscript(id, painted, full.created_at);
       const raw = (full.messages as ChatMessage[]) ?? [];
       if (isHostedCaptain(full.kind, Boolean(captainRecord(id)), painted, raw)) {
@@ -382,6 +403,7 @@ export function bindOpenChat(scope: LibraryScope) {
       saveConversation(path, id);
       paintedChatsRef.current.add(id);
       scope.finishOpen(generation, id);
+      if (isStreamed(id)) return;
       // Members keep posting on the server after a captain's turn ends.
       if (hostedChatsRef.current && isHostedCaptain(scope.rowForOpenedChat(id, path)?.kind, Boolean(captainRecord(id)), openLive.messages)) {
         void refreshHostedTranscript(path, id, openLive.messages, generation);
@@ -471,6 +493,7 @@ export function bindOpenChat(scope: LibraryScope) {
       : null;
     // A local chat reads the tail first. Starting the full read now would hold the
     // database lock, and the tail would wait behind every message in the chat.
+    const asked = Date.now();
     const serverLookup = hostedChatsRef.current
       ? api.getHostedConversation(path, id)
           .catch(async (error: unknown) => {
@@ -555,7 +578,8 @@ export function bindOpenChat(scope: LibraryScope) {
       // spinning and the previous chat on screen after this one is already loaded.
       // A turn that started during the fetch has already painted its prompt.
       // Store and paint only the merge, or the raw disk copy replaces it.
-      const shown = transcriptAfterDiskRead(id, noticed, full.kind || known?.kind);
+      const settled = hostedChatsRef.current && readPredatesSettle(id, asked, full) ? shownMessages.current.get(id) : undefined;
+      const shown = settled?.length ? settled : transcriptAfterDiskRead(id, noticed, full.kind || known?.kind);
       const serverCaptain = hostedChatsRef.current && isHostedCaptain(full.kind || known?.kind, Boolean(captainRecord(id)), raw);
       if (shown) shownMessages.current.set(id, shown);
       if (shown && !hostedChatsRef.current) confirmTranscript(id, shown);
@@ -584,6 +608,14 @@ export function bindOpenChat(scope: LibraryScope) {
         setOpeningId("");
         setMessages(shown);
         finishLoad?.(shown);
+        const joined = isStreamed(id) ? liveByChatRef.current.get(id) : undefined;
+        if (joined) {
+          runningIdRef.current = id;
+          setRunningId(id);
+          abortRef.current = turnsRef.current.get(id) ?? null;
+          setLiveStream({ streamText: joined.streamText, streamReasoning: joined.streamReasoning, liveTools: joined.liveTools, runningActivity: joined.activity });
+          setTurnStartedAt(rememberTurnClock(id, 0));
+        }
       } else if (stillOpen) {
         finishLoad?.(null);
       }
@@ -615,6 +647,15 @@ export function bindOpenChat(scope: LibraryScope) {
             ? insertCompactionEvent(loaded, full.compaction.through)
             : loaded;
         if (loaded === raw) return;
+        if (isStreamed(id) || readPredatesSettle(id, asked, full)) return;
+        if (full.synced && shown && !turnsRef.current.has(id)) {
+          const current = shownMessages.current.get(id);
+          if (current !== shown) return;
+          const stamped = serverTranscript(loaded, current);
+          shownMessages.current.set(id, stamped);
+          setMessages(stamped);
+          return;
+        }
         const stored = shownMessages.current.get(id) ?? [];
         const liveRows = liveByChatRef.current.get(id)?.messages ?? [];
         const onScreen = shownId.current === id ? shownList.current : [];

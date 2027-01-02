@@ -18,6 +18,8 @@ import { hasDeferredTranscript, previewOnScreen } from "./transcript-open.ts";
 export const CHAT_TURN_ATTR = "data-chat-turn";
 /** Wraps a finished turn whose off-screen height is only guessed. */
 export const CHAT_SETTLED_ATTR = "data-chat-settled";
+/** On each row of a captain feed, which anchors on whole rows. */
+const FEED_ROW_ATTR = "data-feed";
 /** On the scroller: how many rows of the transcript are mounted. */
 const CHAT_LIMIT_ATTR = "data-chat-limit";
 /** On the scroller while older turns exist that are not mounted. */
@@ -61,14 +63,15 @@ export function noteChatLimit(el: HTMLElement, limit: number, more: boolean) {
 }
 
 function turnsIn(el: HTMLElement): HTMLElement[] {
-  return [...el.querySelectorAll<HTMLElement>(`[${CHAT_TURN_ATTR}]`)];
+  return [...el.querySelectorAll<HTMLElement>(`[${CHAT_TURN_ATTR}], [${FEED_ROW_ATTR}]`)];
 }
 
 function promptOf(turn: HTMLElement): string {
-  return turn.getAttribute(CHAT_TURN_ATTR) ?? "";
+  return turn.getAttribute(CHAT_TURN_ATTR) ?? turn.getAttribute(FEED_ROW_ATTR) ?? "";
 }
 
 function rowsIn(turn: HTMLElement): Element[] {
+  if (turn.hasAttribute(FEED_ROW_ATTR)) return [];
   return [...turn.children].filter((row) => !row.hasAttribute("aria-hidden"));
 }
 
@@ -179,6 +182,11 @@ export class ChatScroller {
     if (this.place.kind === "free" && !this.stick.current && !chatScrollNearBottom(id)) this.remember(false);
   }
 
+  /** This chat has not been placed yet, so nobody is reading partway up. */
+  unplaced(id: string): boolean {
+    return this.id !== id || this.place.kind === "waiting";
+  }
+
   /** The restored place is in turns that are not mounted yet. */
   anchorMissing(): boolean {
     return this.place.kind === "held" && !this.place.found;
@@ -216,6 +224,8 @@ export class ChatScroller {
   reveal(row: Element, gap: number) {
     this.letGo();
     this.leaveEnd();
+    // A smooth scroll would fight rows that just mounted above.
+    if (this.place.kind === "free") this.place.shift = null;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.el.scrollTo({ top: Math.max(0, this.contentTop(row) - gap), behavior: reduce ? "auto" : "smooth" });
   }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { calmMotion } from "../lib/captain-link";
+import { ditherMask, knownDitherMask, type DitherShape } from "../lib/captain-tint";
 
 /** Puts the scroll position back after the pane was hidden behind a member's page. */
 export function useKeptScroll(scroller: RefObject<HTMLElement | null>, key: string) {
@@ -70,6 +71,24 @@ export function useMore(step: number, reset: string) {
     return () => watch.disconnect();
   }, [end, more, count]);
   return { count, more, end: setEnd };
+}
+
+/** The header's dither, drawn after the pane has painted. */
+export function useDitherMask(seed: number, shape: DitherShape): string {
+  const key = `${shape}:${seed}`;
+  const [drawn, setDrawn] = useState({ key: "", mask: "" });
+  const known = knownDitherMask(seed, shape);
+  useEffect(() => {
+    if (knownDitherMask(seed, shape) !== undefined) return;
+    let gone = false;
+    void ditherMask(seed, shape).then((mask) => {
+      if (!gone && mask) setDrawn({ key, mask });
+    });
+    return () => {
+      gone = true;
+    };
+  }, [key, seed, shape]);
+  return known ?? (drawn.key === key ? drawn.mask : "");
 }
 
 /** The time, refreshed every `ms`. */

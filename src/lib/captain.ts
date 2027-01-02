@@ -374,6 +374,17 @@ export function channelShell(
   return waits.find((wait) => children.has(wait.chatId)) ?? null;
 }
 
+/** `channelShell` straight from a captain's transcript. Skips reading it while nothing waits. */
+export function transcriptShell(
+  messages: ChatMessage[],
+  waits: { chatId: string; command: string }[],
+  rows: readonly { id: string; parent_id?: string | null }[],
+  captainId: string,
+): { chatId: string; command: string } | null {
+  if (!waits?.length) return null;
+  return channelShell(channelItems(messages), waits, rows.filter((row) => row.parent_id === captainId).map((row) => row.id));
+}
+
 function messageAt(message: ChatMessage): string {
   return String(message.finishedAt ?? "").trim();
 }
@@ -486,6 +497,10 @@ export function memberStatus(id: string, posts: readonly ChannelItem[], running:
       break;
     }
   }
+  return settledStatus(status, running);
+}
+
+function settledStatus(status: ChannelStatus | "", running: boolean): TeamMemberStatus {
   if (status === "needs you" || status === "stopped") return status;
   if (running) return "working";
   return status || "waiting";
@@ -501,6 +516,9 @@ export function teamMembers(
   const parent = parentId.trim();
   if (!parent) return [];
   const members: TeamMember[] = [];
+  const latest = new Map<string, ChannelStatus>();
+  for (const post of posts) if (post?.kind === "teammate") latest.set(post.id, post.status);
+  const statusOf = (id: string) => settledStatus(latest.get(id) ?? "", runningIds.has(id));
   for (const row of rows) {
     if (row.kind !== "teammate" || String(row.parent_id ?? "").trim() !== parent) continue;
     const id = String(row.id ?? "").trim();
@@ -515,7 +533,7 @@ export function teamMembers(
       model: String(row.model ?? "").trim(),
       createdAt: String(row.created_at ?? "").trim(),
       updatedAt: String(row.updated_at ?? "").trim(),
-      status: memberStatus(id, posts, runningIds.has(id)),
+      status: statusOf(id),
     });
   }
   const seen = new Set(members.map((member) => member.id));
@@ -532,7 +550,7 @@ export function teamMembers(
       model: "",
       createdAt: post.at ?? "",
       updatedAt: post.at ?? "",
-      status: memberStatus(post.id, posts, runningIds.has(post.id)),
+      status: statusOf(post.id),
     });
   }
   members.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name));

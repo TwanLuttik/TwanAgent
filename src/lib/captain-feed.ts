@@ -1,5 +1,5 @@
 import type { ChannelItem } from "./captain.ts";
-import { formatMessageTime } from "./relative-time.ts";
+import { formatDay, formatMessageTime, formatWeekday } from "./relative-time.ts";
 
 /** A pause this long starts a new stretch of conversation under its own time. */
 const BREAK_MS = 30 * 60_000;
@@ -76,12 +76,7 @@ export function feedTimeLabel(iso: string, nowMs = Date.now()): { day: string; t
   let day: string;
   if (days === 0) day = "Today";
   else if (days === 1) day = "Yesterday";
-  else if (days > 1 && days < 7) day = then.toLocaleDateString([], { weekday: "long" });
-  else
-    day = then.toLocaleDateString([], {
-      month: "short",
-      day: "numeric",
-      ...(then.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
-    });
+  else if (days > 1 && days < 7) day = formatWeekday(then);
+  else day = formatDay(then, then.getFullYear() !== now.getFullYear());
   return { day, time };
 }

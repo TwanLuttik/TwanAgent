@@ -2,12 +2,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { dialogSurfaceClass } from "../ui/styles";
+import { holdHostWatch } from "../../lib/host-watch";
 import { historyFromSamples, keepLiveNumbers, pushHostHistory, withHostSample } from "../../lib/machine-card";
 import {
   listAgentServers,
   machineCard,
   onServerHost,
   serverHost,
+  watchServerHost,
   type MachineCard as MachineCardData,
 } from "../../lib/tauri";
 import { MachineCard } from "./MachineCard";
@@ -47,6 +49,7 @@ export function MachineHover({
     let sawLive = false;
     let timer = 0;
     let unlisten: (() => void) | undefined;
+    let release: (() => void) | undefined;
     const pull = () => {
       if (busy || sawLive) return;
       busy = true;
@@ -80,6 +83,7 @@ export function MachineHover({
           return;
         }
         const machineId = server.machine_id;
+        release = holdHostWatch([server.id], watchServerHost);
         const stored = await serverHost(server.id).catch(() => null);
         if (stop) return;
         if (stored?.latest) {
@@ -102,6 +106,7 @@ export function MachineHover({
       stop = true;
       window.clearInterval(timer);
       unlisten?.();
+      release?.();
     };
   }, [open, host, port, name]);
   useEffect(() => () => window.clearTimeout(closeTimer.current), []);

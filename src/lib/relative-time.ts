@@ -17,6 +17,31 @@ export function formatMessageTime(iso: string): string {
   return clockFormat.format(then);
 }
 
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+
+function dateFormat(name: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  let format = dateFormats.get(name);
+  if (!format) dateFormats.set(name, (format = new Intl.DateTimeFormat([], options)));
+  return format;
+}
+
+/** `Date#toLocaleString`, without building a formatter each time. */
+export function formatFullStamp(at: string | number): string {
+  const then = typeof at === "number" ? at : Date.parse(at);
+  if (!Number.isFinite(then)) return new Date(then).toLocaleString();
+  return dateFormat("full", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).format(then);
+}
+
+/** `Monday`, or `M` when narrow. */
+export function formatWeekday(at: Date | number, narrow = false): string {
+  return dateFormat(narrow ? "narrow" : "weekday", { weekday: narrow ? "narrow" : "long" }).format(at);
+}
+
+/** `Mar 4`, with the year when asked. */
+export function formatDay(at: Date | number, year = false): string {
+  return dateFormat(year ? "day-year" : "day", year ? { month: "short", day: "numeric", year: "numeric" } : { month: "short", day: "numeric" }).format(at);
+}
+
 const stamps = new Map<string, number>();
 
 /** `Date.parse` for lists that sort the same timestamps again and again. */

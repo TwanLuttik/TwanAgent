@@ -469,8 +469,13 @@ pub fn cloud_usage(data_dir: &Path) -> Result<Vec<CloudUsageProject>> {
             )
         })
         .collect();
+    crate::remote::conv_cache::ensure(&conn)?;
     let mut stmt = conn.prepare(
-        "SELECT project_path, id, body FROM sidebar_transcripts ORDER BY project_path ASC, id ASC",
+        "SELECT project_path, id, body FROM sidebar_transcripts s
+         WHERE NOT EXISTS (SELECT 1 FROM remote_conv_cache c WHERE c.mount = s.project_path AND c.id = s.id AND c.superseded = 0)
+         UNION ALL SELECT mount, id, body FROM remote_conv_cache c
+         WHERE c.superseded = 0 OR NOT EXISTS (SELECT 1 FROM sidebar_transcripts s WHERE s.project_path = c.mount AND s.id = c.id)
+         ORDER BY 1 ASC, 2 ASC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((

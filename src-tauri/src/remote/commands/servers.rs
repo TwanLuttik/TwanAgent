@@ -1061,8 +1061,8 @@ pub async fn server_storage(
     .await
 }
 
-/// Read the samples the server process already stored, and keep the live socket.
-/// Later samples arrive as `dev-server-host` events. This does not measure the machine.
+/// Read the samples the server process already stored. This does not measure the machine.
+/// Later samples arrive as `dev-server-host` events while `watch_server_host` holds a watch.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn server_host(
     app: AppHandle,
@@ -1089,7 +1089,7 @@ fn query_server_host(app: &AppHandle, work: &ServerWork, id: &str) -> Result<sup
     };
     drop(conn);
     let secret = super::machine_secret(&machine);
-    spawn_host_watch(app.clone(), machine.clone(), secret.clone(), token.clone());
+    know_host(app.clone(), id, machine.clone(), secret.clone(), token.clone());
     match read_host(work, &machine, secret.as_deref(), &token) {
         Ok(host) => Ok(host),
         Err(err) if process_lacks_host_stats(&err.to_string()) => {
@@ -1150,59 +1150,47 @@ struct ServerHostPush {
     machine_id: String,
     sample: twanagent_service::host::HostSample,
     details: Option<twanagent_service::host::HostDetails>,
+    /// Names one unbroken change stream. Absent for servers that push whole readings.
+    feed: Option<u64>,
 }
 
-/// One watcher per machine. It stays up while the app does, and forwards each pushed sample.
-fn spawn_host_watch(app: AppHandle, machine: Machine, secret: Option<String>, token: String) {
-    static WATCHING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    let watching = WATCHING.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-    {
-        let mut guard = watching.lock().unwrap_or_else(|err| err.into_inner());
-        if !guard.insert(machine.id.clone()) {
-            return;
+/// Start, renew, or end one screen's interest in a server's live readings.
+/// Not async, so calls apply in the order they were made.
+#[tauri::command(rename_all = "snake_case")]
+pub fn watch_server_host(watcher: String, id: String, on: bool) {
+    crate::remote::host_feed::watch(&watcher, &id, on);
+}
+
+/// Tell the feed how to reach this server. Readings flow only while a screen watches.
+fn know_host(app: AppHandle, id: &str, machine: Machine, secret: Option<String>, token: String) {
+    let target = crate::remote::socket::Target {
+        machine,
+        secret,
+        token,
+    };
+    crate::remote::host_feed::know(id, target, move |reading| {
+        let _ = app.emit(
+            "dev-server-host",
+            ServerHostPush {
+                machine_id: reading.machine_id.clone(),
+                sample: reading.sample,
+                details: reading.details,
+                feed: reading.feed,
+            },
+        );
+        if let Some(text) = reading.wire {
+            let _ = app.emit(
+                "dev-live-socket",
+                crate::workspace::types::DevLiveSocketEvent {
+                    stream_id: reading.machine_id,
+                    conversation_id: "host".into(),
+                    port: reading.port,
+                    direction: "in".into(),
+                    text,
+                },
+            );
         }
-    }
-    let _ = std::thread::Builder::new()
-        .name("twanagent-host-watch".into())
-        .spawn(move || {
-            let target = crate::remote::socket::Target {
-                machine: machine.clone(),
-                secret,
-                token,
-            };
-            let listen = crate::remote::socket::listen_host(&target);
-            loop {
-                match listen.recv_timeout(std::time::Duration::from_secs(30)) {
-                    Ok(incoming) => {
-                        let Some(sample) = crate::remote::socket::parse_host_push(&incoming.text)
-                        else {
-                            continue;
-                        };
-                        let _ = app.emit(
-                            "dev-server-host",
-                            ServerHostPush {
-                                machine_id: machine.id.clone(),
-                                sample,
-                                details: crate::remote::socket::parse_host_details(&incoming.text),
-                            },
-                        );
-                        let _ = app.emit(
-                            "dev-live-socket",
-                            crate::workspace::types::DevLiveSocketEvent {
-                                stream_id: machine.id.clone(),
-                                conversation_id: "host".into(),
-                                port: incoming.port,
-                                direction: "in".into(),
-                                text: incoming.text,
-                            },
-                        );
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        });
+    });
 }
 
 /// The running process was started before this frame existed. The file may already be newer.

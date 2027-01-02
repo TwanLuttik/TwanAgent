@@ -351,7 +351,10 @@ pub async fn get_conversation(
     crate::workspace::commands::off_main(move || {
         if remote {
             let conn = crate::appdb::open(&data_dir)?;
-            let row = crate::appdb::sidebar_transcript_by_id(&conn, &id)?;
+            let row = match crate::remote::conv_cache::by_id(&conn, &id) {
+                Some(row) => Some(row),
+                None => crate::appdb::sidebar_transcript_by_id(&conn, &id)?,
+            };
             return super::local_turn::captains::cached_captain(&data_dir, &id, row)
                 .ok_or_else(|| Error::NotFound("conversation not found".into()));
         }
@@ -442,8 +445,12 @@ pub async fn conversation_todos(
         if remote {
             let conn = crate::appdb::open(&data_dir)?;
             for id in ids {
-                let Ok(row) = crate::appdb::sidebar_transcript_by_id(&conn, &id) else {
-                    continue;
+                let row = match crate::remote::conv_cache::by_id(&conn, &id) {
+                    Some(row) => Some(row),
+                    None => match crate::appdb::sidebar_transcript_by_id(&conn, &id) {
+                        Ok(row) => row,
+                        Err(_) => continue,
+                    },
                 };
                 let Some(row) = super::local_turn::captains::cached_captain(&data_dir, &id, row)
                 else {
@@ -556,6 +563,9 @@ pub fn delete_conversation(
 ) -> Result<()> {
     let dir = conv_store_dir(&state.data_dir, &workspace);
     store::with_conn(&dir, |conn| store::delete_conversation(conn, &id))?;
+    if let Ok(conn) = crate::appdb::open(&state.data_dir) {
+        crate::remote::conv_cache::forget_at(&conn, &workspace, &id);
+    }
     remember_sidebar(&state, &workspace);
     Ok(())
 }

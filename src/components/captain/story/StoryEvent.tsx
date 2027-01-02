@@ -1,4 +1,5 @@
-import { memo, useContext, useMemo, useRef, type CSSProperties } from "react";
+import { memo, useMemo, useRef, type CSSProperties } from "react";
+import { useBriefs } from "../../../hooks/useTeamSummary";
 import { useFold } from "../../../hooks/useStoryPane";
 import { plainPreview } from "../../../lib/captain-member";
 import { continuePlanText } from "../../../lib/captain-progress";
@@ -13,7 +14,7 @@ import { LineChangeCounts } from "../../ToolBody";
 import { focusRing } from "../../ui/styles";
 import { Quiet, useLatch } from "../FeedBits";
 import { PlanBar } from "../PlanCard";
-import { BriefCtx, FoldBox, MarkStack, stagger, toneClass, useStory } from "./StoryBits";
+import { FoldBox, MarkStack, stagger, toneClass, useStory } from "./StoryBits";
 import { ChildRow, MacroRow, MemberRow, StepRow } from "./StoryRows";
 
 const SOURCE: Partial<Record<StorySource, [string, string]>> = {
@@ -27,8 +28,7 @@ export function storyTotals(entries: readonly EntryView[], briefs: ReadonlyMap<s
 }
 
 const Summary = memo(function Summary({ view }: { view: StoryView }) {
-  const briefs = useContext(BriefCtx);
-  const sum = useMemo(() => storyTotals(view.entries, briefs), [view.entries, briefs]);
+  const sum = useBriefs((briefs) => storyTotals(view.entries, briefs));
   const fact = headline(sum);
   const meta = storyMeta(view);
   const only = view.source === "loose" ? view.entries[0] : null;

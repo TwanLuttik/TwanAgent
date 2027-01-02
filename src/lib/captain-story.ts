@@ -351,3 +351,8 @@ export function buildStories(
 }
 
 const isOutside = (s: Story) => s.source === "loose" && !s.card;
+
+/** While only the end of a transcript is loaded, work it doesn't mention is most likely further up. */
+export function withoutOutside(stories: Story[]): Story[] {
+  return stories.filter((s) => !isOutside(s));
+}

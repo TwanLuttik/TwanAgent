@@ -152,6 +152,7 @@ pub use capabilities::{
 };
 
 pub use servers::{
+    __cmd__watch_server_host, __tauri_command_name_watch_server_host, watch_server_host,
     __cmd__server_github_token, __tauri_command_name_server_github_token, server_github_token,
     __cmd__agent_server_online, __cmd__agent_server_status, __cmd__copy_server_provider_keys,
     __cmd__install_agent_binary, __cmd__install_agent_server, __cmd__install_server_git,

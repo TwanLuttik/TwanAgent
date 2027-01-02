@@ -2,9 +2,10 @@ import { createContext, memo, useContext, type ComponentProps, type CSSPropertie
 import type { MacroScope } from "../../../lib/macro-store";
 import type { StepState } from "../../../lib/captain-progress";
 import type { EntryState, EntryView } from "../../../lib/captain-story-view";
-import type { Fact, MemberBrief } from "../../../lib/captain-summary";
+import type { Fact } from "../../../lib/captain-summary";
 import { cn } from "../../../lib/cn";
 import { useCaptainSelect } from "../../../hooks/useCaptainSelect";
+import { useBriefs } from "../../../hooks/useTeamSummary";
 import type { Fold } from "../../../hooks/useStoryPane";
 import { Symbol } from "../../Symbol";
 import { ChildFace } from "../ChildBits";
@@ -31,7 +32,6 @@ export type StoryActions = {
 export const StoryCtx = createContext<StoryActions | null>(null);
 /** A command waiting for approval. Each row reads its own live status from the store. */
 export const StoryShellCtx = createContext<{ chatId: string; command: string } | null>(null);
-export const BriefCtx = createContext<ReadonlyMap<string, MemberBrief>>(new Map());
 
 export function useStory(): StoryActions {
   const value = useContext(StoryCtx);
@@ -39,9 +39,9 @@ export function useStory(): StoryActions {
   return value;
 }
 
-export function DayHead({ children, className }: { children: ReactNode; className?: string }) {
+export const DayHead = memo(function DayHead({ children, className }: { children: ReactNode; className?: string }) {
   return <h3 className={cn("story-head", className)}>{children}</h3>;
-}
+});
 
 export const RoleMark = memo(function RoleMark({ role, name }: { role: string; name: string }) {
   return (
@@ -59,8 +59,9 @@ const KidMark = ({ id, name }: { id: string; name: string }) => {
   return <ChildFace face={face} name={name} className="size-[18px]" />;
 };
 
+const UnknownMark = ({ id, name }: { id: string; name: string }) => <RoleMark role={useBriefs((briefs) => briefs.get(id)?.role || "")} name={name} />;
+
 export function EntryMark({ entry }: { entry: EntryView }) {
-  const briefs = useContext(BriefCtx);
   if (entry.kind === "child") return <KidMark id={entry.id} name={entry.name} />;
   if (entry.kind === "macro")
     return (
@@ -68,7 +69,7 @@ export function EntryMark({ entry }: { entry: EntryView }) {
         <Symbol name={MACRO_ICON} className="size-2.5" />
       </span>
     );
-  return <RoleMark role={entry.role || briefs.get(entry.id)?.role || ""} name={entry.name} />;
+  return entry.role ? <RoleMark role={entry.role} name={entry.name} /> : <UnknownMark id={entry.id} name={entry.name} />;
 }
 
 export const MarkStack = memo(function MarkStack({ entries }: { entries: EntryView[] }) {

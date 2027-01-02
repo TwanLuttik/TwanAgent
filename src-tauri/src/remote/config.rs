@@ -429,6 +429,7 @@ pub fn delete_machine(conn: &Connection, id: &str) -> Result<Vec<String>> {
     if let Some(account) = machine.secret_account {
         secrets.push(account);
     }
+    super::conv_cache::clear_machine(conn, id);
     conn.execute("DELETE FROM remote_projects WHERE machine_id = ?1", [id])?;
     conn.execute("DELETE FROM machines WHERE id = ?1", [id])?;
     Ok(secrets)
@@ -507,7 +508,8 @@ pub fn remote_project_by_mount(conn: &Connection, mount: &Path) -> Result<Option
 
 pub fn delete_remote_project(conn: &Connection, id: &str) -> Result<Option<RemoteProject>> {
     let existing = remote_project_by_id(conn, id)?;
-    if existing.is_some() {
+    if let Some(project) = &existing {
+        super::conv_cache::clear_project(conn, &project.machine_id, &project.remote_path);
         conn.execute("DELETE FROM remote_projects WHERE id = ?1", [id])?;
     }
     Ok(existing)

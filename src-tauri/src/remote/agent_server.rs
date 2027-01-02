@@ -928,6 +928,7 @@ pub fn delete_server(conn: &Connection, id: &str) -> Result<Option<String>> {
     let Some(id) = existing else {
         return Ok(None);
     };
+    super::conv_cache::clear_server(conn, &id);
     conn.execute("DELETE FROM agent_servers WHERE id = ?1", [&id])?;
     conn.execute("DELETE FROM agent_server_identity WHERE server_id = ?1", [&id])?;
     Ok(Some(token_account(&id)))

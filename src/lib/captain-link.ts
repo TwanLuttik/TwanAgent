@@ -30,11 +30,31 @@ export function subscribeCaptainLink(listener: () => void): () => void {
 
 export const calmMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+const mounters = new WeakMap<HTMLElement, (key: string) => void>();
+
+/** Lets jumps mount feed rows that are still off the page. */
+export function onMountFeedRow(root: HTMLElement, mount: (key: string) => void): () => void {
+  mounters.set(root, mount);
+  return () => void mounters.delete(root);
+}
+
+/** The element of one feed row, mounted first when it was further up. */
+export function feedRow(root: HTMLElement | null | undefined, key: string): HTMLElement | null {
+  if (!root || !key) return null;
+  const find = () => root.querySelector<HTMLElement>(`[data-feed="${CSS.escape(key)}"]`);
+  const row = find();
+  if (row) return row;
+  const mount = mounters.get(root);
+  if (!mount) return null;
+  mount(key);
+  return find();
+}
+
 /** Scrolls the chat to one of its rows. False when that row isn't on the page. */
 export function revealInChat(id: string, key: string): boolean {
   const root = links.get(id)?.root();
   if (!root || !key) return false;
-  const row = root.querySelector<HTMLElement>(`[data-feed="${CSS.escape(key)}"]`);
+  const row = feedRow(root, key);
   const scroller = root.closest<HTMLElement>(".chat-scroll");
   if (!row || !scroller) return false;
   const calm = calmMotion();

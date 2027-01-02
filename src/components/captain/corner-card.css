@@ -71,7 +71,39 @@ html[data-theme-mode="light"] .corner-card {
 .corner-seg[data-done]::after {
   transform: scaleX(1);
 }
+/* Lines that changed ease in. Timing matches captain-corner-motion.ts. */
+.corner-swap {
+  animation: corner-swap 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.corner-pop {
+  animation: corner-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.corner-fade {
+  animation: corner-fade 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes corner-swap {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+@keyframes corner-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes corner-fade {
+  from {
+    opacity: 0;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
+  .corner-swap,
+  .corner-pop,
+  .corner-fade {
+    animation: none;
+  }
   .corner-seg,
   .corner-seg::after {
     transition: none;

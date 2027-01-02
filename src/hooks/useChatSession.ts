@@ -25,6 +25,7 @@ import { captainOverview, captainRecord, onCaptainActivity, serverCaptainTranscr
 import { hostedCaptainTranscript } from "../lib/hosted-captain";
 import { bindFollowedQueue, releaseFollowedQueue } from "../lib/followed-queue";
 import { chatKeptAfterReload, clearUnseenFinished, composerSettingsForChat, liveTurnMessages, localTurnsToRejoin, patchRunningTurn, rememberComposerChipChat, type RunningTurn } from "../lib/turn";
+import { isStreamed, readPredatesSettle, serverTranscript, streamDriver } from "../lib/hosted-stream";
 import * as api from "../lib/tauri";
 
 type Update<T> = Dispatch<SetStateAction<T>>;
@@ -209,6 +210,11 @@ export function useChatSession(input: SessionInput) {
           const store = libraryRef.current?.shownMessages.current;
           const live = liveByChatRef.current.get(id);
           const held = live?.messages.length ? live.messages : (store?.get(id) ?? []);
+          // The stream owns the channel while its turn runs. It adds new member reports itself.
+          if (isStreamed(id)) {
+            streamDriver()?.posts(id, rows);
+            continue;
+          }
           const next = hostedCaptainTranscript(held, rows);
           if (next === held) continue;
           if (turnsRef.current.has(id)) {
@@ -539,6 +545,7 @@ export function useChatSession(input: SessionInput) {
       const generation = openGeneration?.current ?? 0;
       // Start this chat before the background downloads. The list call used to
       // queue every transcript first, so the window waited behind chats nobody opened.
+      const asked = Date.now();
       const fullPromise = openingHere
         ? hostedChats
           ? api.getHostedConversation(ws, want).catch(async (error: unknown) => {
@@ -561,6 +568,8 @@ export function useChatSession(input: SessionInput) {
       };
       if (keepCurrent) {
         setOpeningId?.("");
+        // The chat on screen may have moved on while this project was away.
+        if (hostedChats && currentId && listed.has(currentId)) streamDriver()?.refresh(ws, currentId);
         warmLater();
         return;
       }
@@ -613,10 +622,14 @@ export function useChatSession(input: SessionInput) {
       setActiveId(found.id);
       setUnseenFinished((prev) => clearUnseenFinished(prev, found.id));
       const transcript = (full.messages as ChatMessage[]) ?? [];
-      const withNotice =
-        full.compaction?.summary && full.compaction.through > 0
-          ? insertCompactionEvent(transcript, full.compaction.through)
-          : transcript;
+      const held = hostedChats ? libraryRef.current?.shownMessages.current?.get(found.id) : undefined;
+      const withNotice = held?.length && readPredatesSettle(found.id, asked, full)
+        ? held
+        : full.synced && held?.length && transcript.length
+          ? serverTranscript(held, transcript)
+          : full.compaction?.summary && full.compaction.through > 0
+            ? insertCompactionEvent(transcript, full.compaction.through)
+            : transcript;
       if (hostedChats) {
         libraryRef.current?.noteHostedTranscript?.(found.id, withNotice, found.created_at || full.created_at);
       }
@@ -632,7 +645,7 @@ export function useChatSession(input: SessionInput) {
       finishLoad?.(live ?? withNotice);
       if (!hostedChats && !live) confirmTranscript(found.id, withNotice);
       setOpeningId?.("");
-      if (!live && withNotice !== transcript) {
+      if (!live && withNotice !== transcript && !full.synced) {
         // The notice is not a reply. Touching the clock is what makes the thread say "now".
         void libraryRef.current?.persist(
           withNotice,
@@ -662,8 +675,14 @@ export function useChatSession(input: SessionInput) {
         setCompactionByChat((prev) => ({ ...prev, [found.id]: full.compaction! }));
       }
       saveConversation(ws, found.id);
-      if (hostedChats) libraryRef.current?.watchHosted?.(ws, found.id);
-      else {
+      if (hostedChats) {
+        if (isStreamed(found.id)) {
+          runningIdRef.current = found.id;
+          input.setRunningId(found.id);
+          input.setTurnStartedAt(rememberTurnClock(found.id, 0));
+        }
+        libraryRef.current?.watchHosted?.(ws, found.id);
+      } else {
         void rejoinLocalTurn({
           workspace: ws,
           chatId: found.id,

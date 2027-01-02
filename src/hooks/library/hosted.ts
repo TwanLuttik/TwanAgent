@@ -4,8 +4,81 @@ import { hostedCaptainTranscript, isHostedCaptain } from "../../lib/hosted-capta
 import { acceptHostedFrame, appendHostedThought, cutHostedTail, hostedFollowSignal, hostedRejoinView, hostedRunningStartedAt, hostedStatusIsTool, hostedTurnStopped, hostedTurnWasReplaced, type HostedTailFrame } from "../../lib/hosted";
 import { endTurnClock, rememberTurnClock, setTurnClock } from "../../lib/turn-clock";
 import { commitPartialReply, mergeHostedTranscript, messagesShowStream, patchRunningTurn } from "../../lib/turn";
+import { isStreamed, isSynced, noteStreamHome, serverTranscript, streamDriver, type HostedTurnInfo } from "../../lib/hosted-stream";
+import { projectKey } from "../../lib/project-rows";
 import * as api from "../../lib/tauri";
 import type { LibraryScope } from "./scope";
+
+type StreamWatch = { ws: string; streamId: string; ready: Promise<boolean>; stop: () => void };
+const streamWatches = new Map<string, StreamWatch>();
+
+function dropStreamWatch(key: string) {
+  const watch = streamWatches.get(key);
+  if (!watch) return;
+  streamWatches.delete(key);
+  watch.stop();
+}
+
+/** Ask the server which turns run in this project. False means an older server. */
+function streamWatch(ws: string): Promise<boolean> {
+  const key = projectKey(ws);
+  const open = streamWatches.get(key);
+  if (open) return open.ready;
+  const streamId = crypto.randomUUID();
+  let unlisten: (() => void) | undefined;
+  let gone = false;
+  const join = (info: HostedTurnInfo | undefined) => {
+    if (!gone && info) streamDriver()?.join(ws, info);
+  };
+  const watch: StreamWatch = {
+    ws,
+    streamId,
+    ready: Promise.resolve(false),
+    stop: () => {
+      gone = true;
+      unlisten?.();
+      void api.hostedStream("detach", streamId).catch(() => undefined);
+    },
+  };
+  const attempt = async (): Promise<boolean> => {
+    unlisten = await api.onHostedStream(streamId, (frame) => {
+      if (gone) return;
+      if (frame.kind === "started") join(frame.info);
+      else if (frame.kind === "ended") streamDriver()?.refresh(ws, frame.conversation_id);
+      else if (frame.kind === "online") refreshOpen?.(ws);
+    });
+    for (let tries = 0; !gone; tries++) {
+      try {
+        const reply = await api.hostedStream("watch", streamId, ws);
+        if (gone) {
+          void api.hostedStream("detach", streamId).catch(() => undefined);
+          return true;
+        }
+        noteStreamHome(ws, reply.supported);
+        if (!reply.supported) {
+          unlisten();
+          return false;
+        }
+        for (const info of reply.turns ?? []) join(info);
+        return true;
+      } catch (error) {
+        if (/not on a server|Pair this server|not found/.test(String(error))) {
+          unlisten();
+          if (streamWatches.get(key) === watch) streamWatches.delete(key);
+          return false;
+        }
+        // The link is still coming up. Keep trying while this project is open.
+        await new Promise((r) => window.setTimeout(r, Math.min(15000, 1000 * 2 ** Math.min(tries, 4))));
+      }
+    }
+    return true;
+  };
+  watch.ready = attempt().catch(() => false);
+  streamWatches.set(key, watch);
+  return watch.ready;
+}
+
+let refreshOpen: ((ws: string) => void) | null = null;
 
 export function bindHosted(scope: LibraryScope) {
   const {
@@ -47,7 +120,13 @@ export function bindHosted(scope: LibraryScope) {
     void api.hostedUnfollow(row.streamId);
   }
 
+  refreshOpen = (ws) => {
+    const id = scope.activeIdRef.current;
+    if (id) streamDriver()?.refresh(ws, id);
+  };
+
   function stopHostedFollow() {
+    for (const key of [...streamWatches.keys()]) dropStreamWatch(key);
     for (const id of [...hostedWatchesRef.current.keys()]) stopHostedWatch(id);
   }
   stopAllHostedRef.current = stopHostedFollow;
@@ -101,6 +180,11 @@ export function bindHosted(scope: LibraryScope) {
     if (createdAt) hostedCreatedRef.current.set(id, createdAt);
     const prev = shownMessages.current.get(id) ?? [];
     const live = liveByChatRef.current.get(id);
+    if (isStreamed(id)) return;
+    if (isSynced(id) && !turnsRef.current.has(id) && !live && messages.length) {
+      shownMessages.current.set(id, serverTranscript(prev, messages));
+      return;
+    }
     if (isHostedCaptain(conversationsRef.current.find((row) => row.id === id)?.kind, Boolean(captainRecord(id)), prev, messages)) {
       const kept = hostedCaptainTranscript(prev, messages);
       if (kept.length) shownMessages.current.set(id, kept);
@@ -407,11 +491,24 @@ export function bindHosted(scope: LibraryScope) {
 
   /** The open cloud chat. Frames paint here, including a turn that was already running. */
   function watchHosted(ws: string, id: string) {
-    void ensureHostedWatch(ws, id);
+    if (!ws || !id) return;
+    void streamWatch(ws).then((on) => {
+      if (!on) void ensureHostedWatch(ws, id);
+    });
   }
 
   /** Every cloud chat in this project. A relaunch joins them so a quiet tool still counts as running. */
   function armHostedRuns(ws: string, ids: readonly string[]) {
+    const key = projectKey(ws);
+    // Turns already joined keep their own stream. Only discovery moves with the project.
+    for (const other of [...streamWatches.keys()]) if (other !== key) dropStreamWatch(other);
+    void streamWatch(ws).then((on) => {
+      if (on) for (const id of [...hostedWatchesRef.current.keys()]) stopHostedWatch(id);
+      else armLegacyRuns(ws, ids);
+    });
+  }
+
+  function armLegacyRuns(ws: string, ids: readonly string[]) {
     const want = new Set(ids.filter(Boolean));
     for (const [id, row] of hostedWatchesRef.current) {
       if (row.ws !== ws || !want.has(id)) stopHostedWatch(id);
@@ -439,7 +536,7 @@ export function bindHosted(scope: LibraryScope) {
   }
   scope.noteHostedTranscript = noteHostedTranscript;
   scope.watchHosted = watchHosted;
-  scope.ensureHostedWatch = ensureHostedWatch;
+  scope.ensureHostedWatch = async (ws, id) => watchHosted(ws, id);
   scope.withBackfilledTimes = withBackfilledTimes;
   return {
     watchHosted,
