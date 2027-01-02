@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TwanAgent: the desktop coding agent with a crew</title>
+<meta name="description" content="TwanAgent is a desktop coding agent for macOS and Windows. Give a captain a job and it plans the work, hands it to a team of agents, and reports back.">
+<link rel="canonical" href="https://twanluttik.github.io/TwanAgent/">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TwanAgent">
+<meta property="og:url" content="https://twanluttik.github.io/TwanAgent/">
+<meta property="og:title" content="TwanAgent: command a crew">
+<meta property="og:description" content="The desktop coding agent with a team behind every captain. For macOS and Windows.">
+<meta property="og:image" content="https://twanluttik.github.io/TwanAgent/assets/og.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="TwanAgent. Command a crew. The app window rises over a glowing horizon.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="TwanAgent: command a crew">
+<meta name="twitter:description" content="The desktop coding agent with a team behind every captain. For macOS and Windows.">
+<meta name="twitter:image" content="https://twanluttik.github.io/TwanAgent/assets/og.jpg">
+<meta name="twitter:image:alt" content="TwanAgent. Command a crew. The app window rises over a glowing horizon.">
+
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+<link rel="icon" type="image/png" sizes="64x64" href="assets/favicon-64.png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" as="image" href="assets/app.webp" imagesrcset="assets/app-1200.webp 1200w, assets/app.webp 2400w" imagesizes="(max-width: 900px) 760px, (max-width: 1340px) 88vw, 1180px" fetchpriority="high">
+
+<!-- Turn on scroll scenes before the first paint. main.js keeps the same query. -->
+<script>
+  if (matchMedia("(prefers-reduced-motion: no-preference) and (min-height: 560px)").matches && "IntersectionObserver" in window) {
+    document.documentElement.classList.add("motion");
+    setTimeout(function () { if (!window.scenesReady) document.documentElement.classList.remove("motion"); }, 5000);
+  }
+</script>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="TwanAgent, back to top"><img src="assets/icon-64.webp" alt="" width="24" height="24">TwanAgent</a>
+    <nav aria-label="Sections">
+      <a href="#captains">Captains</a>
+      <a href="#inside">Inside</a>
+      <a href="#macros">Macros</a>
+      <a href="#servers">Servers</a>
+      <a href="#mobile">iPhone</a>
+    </nav>
+    <a class="btn sm" href="#download">Download</a>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+<section class="opening" aria-labelledby="hero-title">
+  <div class="pin">
+    <div class="horizon" aria-hidden="true"></div>
+    <div class="o-copy">
+      <h1 id="hero-title"><span class="o-name">TwanAgent<span class="sr">: </span></span> <span class="o-head"><span class="metal">Command</span> <span class="metal">a crew.</span></span></h1>
+      <p class="o-sub">The desktop coding agent with a team behind every captain.</p>
+    </div>
+    <div class="o-stage">
+      <div class="win o-win">
+        <img src="assets/app.webp" srcset="assets/app-1200.webp 1200w, assets/app.webp 2400w" sizes="(max-width: 900px) 760px, (max-width: 1340px) 88vw, 1180px" width="2400" height="1500" fetchpriority="high" alt="The TwanAgent window. A list of captains on the left, a conversation with the captain Juno in the middle, where five agents work on a faster checkout, and a timeline of the team's work on the right.">
+      </div>
+    </div>
+    <p class="o-after"><b>One window.</b> Your projects, your captains, and every agent at work.</p>
+  </div>
+</section>
+
+<section class="manifesto wrap" aria-label="What a captain does">
+  <p data-words>Give a captain a job. It plans the work, <span class="hl">assembles a team</span>, keeps going while you're away, and comes back with answers.</p>
+</section>
+
+<section id="captains" class="flow" aria-labelledby="captains-title">
+  <div class="pin">
+    <div class="glow" aria-hidden="true"></div>
+    <div class="wrap flow-in">
+      <div class="flow-copy">
+        <h2 id="captains-title" class="kicker grad">Captains</h2>
+        <ol class="caps">
+          <li data-at="0" class="on"><h3>You ask.</h3><p>Describe what you want in one plain message. Your captain takes it from there.</p></li>
+          <li data-at="1"><h3>It delegates.</h3><p>Your captain writes a plan and hands each part to the right specialist.</p></li>
+          <li data-at="2"><h3>They run in parallel.</h3><p>Scouts explore. Builders build. Testers verify. Reviewers inspect.</p></li>
+          <li data-at="3"><h3>You decide.</h3><p>Results come back as cards. Pick the review findings worth fixing and send them on.</p></li>
+        </ol>
+        <div class="ticks" role="group" aria-label="Captain steps">
+          <button type="button" data-at="0" class="on" aria-label="Step 1: You ask" aria-current="step"></button>
+          <button type="button" data-at="1" aria-label="Step 2: It delegates"></button>
+          <button type="button" data-at="2" aria-label="Step 3: They run in parallel"></button>
+          <button type="button" data-at="3" aria-label="Step 4: You decide"></button>
+        </div>
+      </div>
+      <div class="stage">
+      <div class="graph" role="img" aria-label="Illustration: you ask the captain Juno to get checkout under a second. Juno hands the work to a scout, a builder, a tester, and a reviewer, who work in parallel.">
+        <svg viewBox="0 0 600 600" preserveAspectRatio="none" aria-hidden="true">
+          <path stroke="#34c759" pathLength="1" d="M300 150 C300 230 70 220 70 320"/>
+          <path stroke="#ff9f0a" pathLength="1" d="M300 150 C300 240 222 230 222 320"/>
+          <path stroke="#c070b8" pathLength="1" d="M300 150 C300 240 378 230 378 320"/>
+          <path stroke="#4d7ff5" pathLength="1" d="M300 150 C300 230 530 220 530 320"/>
+        </svg>
+        <div class="ask">Checkout feels sluggish. Get it under a second.</div>
+        <div class="core"><canvas width="32" height="32"></canvas><b>Juno</b></div>
+        <ul class="nodes">
+          <li style="--c:#34c759;--d:0"><i class="role">S</i><b>Scout</b><span class="bar"><u></u></span></li>
+          <li style="--c:#ff9f0a;--d:1"><i class="role">B</i><b>Builder</b><span class="bar"><u></u></span></li>
+          <li style="--c:#c070b8;--d:2"><i class="role">T</i><b>Tester</b><span class="bar"><u></u></span></li>
+          <li style="--c:#4d7ff5;--d:3"><i class="role">R</i><b>Reviewer</b><span class="bar"><u></u></span></li>
+        </ul>
+      </div>
+      <div class="result">
+        <img src="assets/stats.webp" width="1040" height="302" loading="lazy" decoding="async" alt="Sample results card for checkout performance: p95 latency 0.8 seconds, down 62 percent; bundle size 240 KB, down 43 percent; 94 percent cache hits.">
+        <img src="assets/findings.webp" width="1040" height="356" loading="lazy" decoding="async" alt="Sample review findings card with two selectable items: clear cached quotes when prices change, and add an alert for slow shipping quotes.">
+      </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="inside" class="rail" aria-labelledby="inside-title">
+  <div class="pin">
+    <div class="wrap rail-head">
+      <h2 id="inside-title">Nothing happens <span class="grad">out of sight.</span></h2>
+      <div class="rail-nav">
+        <button type="button" data-rail="-1" aria-label="Previous screens" aria-controls="rail-track"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button type="button" data-rail="1" aria-label="Next screens" aria-controls="rail-track"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <ul id="rail-track" class="rail-track" tabindex="0" aria-label="Screens from the app">
+      <li><div class="shot"><img src="assets/story.webp" width="600" height="1011" loading="lazy" decoding="async" alt="The team pane of the captain Juno, showing a timeline of requests and the agents assigned to each."></div><h3>The whole story.</h3><p>Every request and its team, on one timeline.</p></li>
+      <li><div class="shot"><img src="assets/member.webp" width="600" height="1011" loading="lazy" decoding="async" alt="The page of a builder agent, with its checklist of steps and live activity."></div><h3>Step inside.</h3><p>Follow any member live, redirect it, or plan what's next.</p></li>
+      <li><div class="shot"><img src="assets/files.webp" width="600" height="1011" loading="lazy" decoding="async" alt="A list of changed files with added and removed line counts, and an open diff."></div><h3>Every line.</h3><p>See which files changed and read the diff in place.</p></li>
+      <li><div class="shot"><img src="assets/memory.webp" width="600" height="1011" loading="lazy" decoding="async" alt="A captain's memory, with remembered rules such as shipping checkout changes behind a feature flag."></div><h3>A long memory.</h3><p>Captains hold on to your rules and preferences.</p></li>
+      <li><div class="shot"><img src="assets/routines.webp" width="600" height="1011" loading="lazy" decoding="async" alt="A captain's routines: a nightly load test, a morning briefing, and watchers for failed CI and new pull requests."></div><h3>The night shift.</h3><p>Routines run on a schedule, on failed CI, or on new pull requests.</p></li>
+      <li class="broad"><div class="shot"><img src="assets/chat.webp" width="1800" height="1069" loading="lazy" decoding="async" alt="A regular chat in TwanAgent, where an agent edits files and reports passing tests, with the project's file tree beside it."></div><h3>Or take the wheel.</h3><p>Regular chats keep an agent, an editor, git, and a terminal in one app, with the permissions you choose.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="macros" class="macro" aria-labelledby="macros-title">
+  <div class="pin wrap macro-in">
+    <div>
+      <p class="kicker grad">Macros</p>
+      <h2 id="macros-title">Ship it the<br> same way.<br> <span class="dim">Every time.</span></h2>
+      <p class="body">Fixed sequences of shell commands, scripts, edits, commits, and AI steps. One click runs them in order, and you watch each one land.</p>
+    </div>
+    <figure class="run" aria-label="Example release macro with six steps">
+      <div class="run-h"><b>Release</b><span class="mono">macro</span></div>
+      <ol>
+        <li data-at="0"><i aria-hidden="true"></i><b>Check working tree</b><span class="mono">shell</span></li>
+        <li data-at="1"><i aria-hidden="true"></i><b>Run tests</b><span class="mono">shell</span></li>
+        <li data-at="2"><i aria-hidden="true"></i><b>Bump version</b><span class="mono">edit</span></li>
+        <li data-at="3"><i aria-hidden="true"></i><b>Write release notes</b><span class="mono ai">ai</span></li>
+        <li data-at="4"><i aria-hidden="true"></i><b>Commit release</b><span class="mono">commit</span></li>
+        <li data-at="5"><i aria-hidden="true"></i><b>Deploy</b><span class="mono">script</span></li>
+      </ol>
+      <div class="run-f" aria-hidden="true"><span class="going">Running…</span><span class="fin">All steps finished</span></div>
+    </figure>
+  </div>
+</section>
+
+<section id="servers" class="servers" aria-labelledby="servers-title">
+  <div class="wrap center">
+    <p class="kicker grad" data-reveal>twanagent-server</p>
+    <h2 id="servers-title" class="huge" data-reveal>Your machines.<br> <span class="metal">Always on.</span></h2>
+    <p class="body" data-reveal>Point TwanAgent at a machine over SSH. It installs the server, and your agents keep working after you close the app.</p>
+    <ul class="os" data-stagger aria-label="Supported server systems"><li>macOS</li><li>Linux</li><li>Windows</li></ul>
+  </div>
+  <div class="srv"><img src="assets/servers.webp" width="1160" height="588" loading="lazy" decoding="async" alt="Two connected sample servers, build-server and home-lab, each showing live CPU, memory, and disk use."></div>
+</section>
+
+<section class="models" aria-labelledby="models-title">
+  <div class="wrap center">
+    <h2 id="models-title" data-reveal>Bring the model<br> you trust.</h2>
+    <p class="body" data-reveal>Choose per chat and per captain. Keys live in your system keychain.</p>
+  </div>
+  <div class="marquee" role="img" aria-label="Supported model providers: Claude, Grok, OpenAI, DeepSeek, and MiniMax">
+    <div aria-hidden="true"><span>Claude</span><i>✦</i><span>Grok</span><i>✦</i><span>OpenAI</span><i>✦</i><span>DeepSeek</span><i>✦</i><span>MiniMax</span></div>
+    <div aria-hidden="true" class="hollow"><span>MiniMax</span><i>✦</i><span>DeepSeek</span><i>✦</i><span>OpenAI</span><i>✦</i><span>Grok</span><i>✦</i><span>Claude</span></div>
+  </div>
+  <ul class="wrap specs" data-stagger>
+    <li><b>MCP and skills</b> Plug in the tools you already have.</li>
+    <li><b>Permissions</b> Ask first, run freely, or stay read-only.</li>
+    <li><b>Dictation</b> Speak your next message.</li>
+    <li><b>Usage</b> See estimated cost and plan limits.</li>
+  </ul>
+</section>
+
+<section id="mobile" class="mobile" aria-labelledby="mobile-title">
+  <div class="wrap mob-in">
+    <div class="mob-copy" data-reveal>
+      <p class="kicker grad">iPhone companion</p>
+      <h2 id="mobile-title">Away from<br> the desk.<br> <span class="grad">In the loop.</span></h2>
+      <dl>
+        <div><dt>Approve on the go</dt><dd>Answer questions and green-light commands.</dd></div>
+        <div><dt>Live Activity</dt><dd>Progress on the Lock Screen and in the Dynamic Island.</dd></div>
+        <div><dt>Notifications</dt><dd>Know when a captain needs you or finishes.</dd></div>
+        <div><dt>Encrypted pairing</dt><dd>Scan a QR code to connect to your own computer.</dd></div>
+      </dl>
+      <a class="link" href="https://github.com/TwanLuttik/TwanAgent/tree/main/mobile">Build the companion from source</a>
+      <p class="note">You build and install it yourself. It isn't on the App Store.</p>
+    </div>
+    <div class="mob-art">
+      <div class="phone p2"><img src="assets/phone-team.webp" width="580" height="1261" loading="lazy" decoding="async" alt="The iPhone companion showing a captain's plan and the agents in progress and finished."></div>
+      <div class="phone p1"><img src="assets/phone-live.webp" width="580" height="1261" loading="lazy" decoding="async" alt="An iPhone Lock Screen with a Live Activity showing a captain two steps into a four-step plan."></div>
+    </div>
+  </div>
+</section>
+
+<section id="download" class="end" aria-labelledby="download-title">
+  <div class="horizon low" aria-hidden="true"></div>
+  <div class="wrap center">
+    <img class="appicon" data-reveal="zoom" src="assets/icon.webp" width="120" height="120" loading="lazy" decoding="async" alt="">
+    <h2 id="download-title" class="huge" data-reveal><span class="metal">Take command.</span></h2>
+    <div class="ctas" data-reveal>
+      <a class="btn" data-download="macos" href="https://github.com/TwanLuttik/TwanAgent/releases">Download for macOS</a>
+      <a class="btn ghost" data-download="windows" href="https://github.com/TwanLuttik/TwanAgent/releases">Download for Windows</a>
+    </div>
+    <p class="small" data-reveal><span data-version>Now in beta.</span> <a class="link" href="https://github.com/TwanLuttik/TwanAgent">Source on GitHub</a></p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>On macOS, unpack the download and move TwanAgent to Applications. The Windows installer is unsigned, so Windows may ask you to confirm it.</p>
+    <p>Screens show sample projects and data. The iPhone companion is built locally and is not available on the App Store. Its notifications arrive while iOS allows the app to run. Linux servers need glibc 2.39 or newer.</p>
+    <div class="foot">
+      <span>TwanAgent</span>
+      <nav aria-label="Footer">
+        <a href="https://github.com/TwanLuttik/TwanAgent">GitHub</a>
+        <a href="https://github.com/TwanLuttik/TwanAgent/releases">Releases</a>
+        <a href="https://github.com/TwanLuttik/TwanAgent/blob/main/docs/twanagent-server.md">Server docs</a>
+      </nav>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

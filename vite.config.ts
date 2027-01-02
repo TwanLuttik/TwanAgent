@@ -23,7 +23,7 @@ function appVersionLabel(): string {
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
   optimizeDeps: {
-    // Don't crawl mobile/, which has its own dependencies.
+    // Don't crawl mobile/, which has its own dependencies, or website/.
     entries: ["index.html"],
     include: ["pdfjs-dist"],
   },
@@ -43,7 +43,7 @@ export default defineConfig(() => ({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**", "**/mobile/**"],
+      ignored: ["**/src-tauri/**", "**/mobile/**", "**/website/**"],
     },
   },
 }));

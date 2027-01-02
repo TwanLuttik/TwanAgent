@@ -149,11 +149,20 @@ twanagent-server-<server>-x86_64-pc-windows-msvc.exe
 
 The app installs a server from a local Cargo build when that build is at least the service crate version. Otherwise it downloads the newest matching asset up to that version from GitHub, checks its SHA-256, architecture, and baked version, and keeps it in `server-builds` in the app data folder (`src-tauri/src/remote/server_release.rs`). Keep the asset names as they are, because the app looks for them. A server-only fix bumps the service crate, and also bumps the desktop version, then pushes to `main` so the binaries are rebuilt and attached.
 
+## Website
+
+`website/` is the landing page, plain HTML, CSS, and JavaScript with no build step. `.github/workflows/pages.yml` deploys it to GitHub Pages when a push to `main` touches it, or when run by hand. The repository's Pages source has to be GitHub Actions. Asset paths are relative, so the site works under `/TwanAgent/`.
+
+`website/downloads.js` asks the GitHub API for recent releases and links each download button to the newest installer for that platform, prereleases included. A release without that installer is skipped. If the lookup fails, the buttons open the releases page. Keep the asset names in step with the release workflow.
+
+Check it with `node --test scripts/website.test.mjs`. Preview it with any static server, such as `python3 -m http.server -d website`. Tailwind, Vite, and `tsc` leave the folder out.
+
 ## Layout
 
 - `src/` React interface, chat client, and frontend tests in `src/lib/tests/`
 - `src-tauri/src/` Rust commands, store, providers, and tools
 - `scripts/` macOS debug wrapper, server build, build stamp, and icon script
+- `website/` Static landing page for GitHub Pages
 - App data holds conversations and project location. API keys use the keychain service `app.twanagent.desktop`
 - Projects default to `~/twanagent/projects`
 
