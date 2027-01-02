@@ -503,11 +503,60 @@ pub async fn all_claude_account_usage() -> Vec<AccountUsage> {
                 &data_dir,
                 &account.id,
                 (http, account.token, account.label),
+                false,
             )
             .await,
         );
     }
     rows
+}
+
+/// One login of `all_claude_account_usage`, to be read on its own.
+pub struct ClaudeLogin {
+    /// `default` for the CLI login.
+    pub id: String,
+    pub label: String,
+    token: Option<String>,
+}
+
+/// The same logins `all_claude_account_usage` reads, without a CLI login that isn't there.
+pub fn claude_logins(data_dir: &Path) -> Vec<ClaudeLogin> {
+    let home = home_dir();
+    let home_tokens = home.as_deref().map(claude_usage_tokens).unwrap_or_default();
+    let mut out = Vec::new();
+    let (login, email) = super::code::recent_login();
+    if !home_tokens.is_empty() || login != super::auth::ClaudeCliLogin::None {
+        let label = email.or_else(|| home.as_deref().and_then(cli_account_email)).unwrap_or_else(|| "Claude".into());
+        out.push(ClaudeLogin { id: "default".into(), label, token: None });
+    }
+    for account in super::accounts::stored_oauth_accounts(data_dir) {
+        if !home_tokens.iter().any(|token| token == &account.token) {
+            out.push(ClaudeLogin { id: account.id, label: account.label, token: Some(account.token) });
+        }
+    }
+    out
+}
+
+impl ClaudeLogin {
+    pub fn cached(&self, data_dir: &Path) -> Option<AccountUsage> {
+        read_claude_account_usage(data_dir, &self.id)
+    }
+
+    /// `force` skips the stored snapshot.
+    pub async fn read(&self, data_dir: &Path, force: bool) -> AccountUsage {
+        match &self.token {
+            Some(token) => claude_account_usage_row(data_dir, &self.id, (&oauth_client(), token.clone(), self.label.clone()), force).await,
+            None if force => {
+                let mut usage = live::fetch(data_dir).await;
+                if live::shared_is_cli(data_dir) {
+                    store_account_usage(data_dir, &usage);
+                }
+                usage.account_id = Some("default".into());
+                usage
+            }
+            None => cli_usage_row(data_dir).await,
+        }
+    }
 }
 
 /// Stored allowances for the provider list. This does not call Anthropic.
@@ -543,11 +592,12 @@ async fn claude_account_usage_row(
     data_dir: &Path,
     account_id: &str,
     (client, token, label): (&reqwest::Client, String, String),
+    force: bool,
 ) -> AccountUsage {
     // A disconnected snapshot is not kept. The next poll should notice a login
     // that was missing a moment ago, instead of hiding it for the cache window.
     if let Some(cached) = read_claude_account_usage(data_dir, account_id)
-        .filter(|row| row.connected && usage_cached_recently(row))
+        .filter(|row| !force && row.connected && usage_cached_recently(row))
     {
         return cached;
     }

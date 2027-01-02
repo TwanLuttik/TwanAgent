@@ -11,9 +11,12 @@ import { scopeClient } from "../lib/scoped-client";
 import { depthBack, entriesFor, follow, type Entry, type Route, type Routes } from "../lib/stack";
 import { haptic } from "../platform/native";
 import { CaptainScreen } from "../screens/CaptainScreen";
+import { DocScreen } from "../screens/DocScreen";
 import { ListScreen } from "../screens/ListScreen";
+import { UsageScreen } from "../screens/UsageScreen";
 import { MemberPage } from "../team/MemberPage";
 import { CoverAvatars } from "../ui/Avatar";
+import { OpenDocContext, type OpenDoc } from "../ui/DocLinks";
 import { C } from "../ui/theme";
 
 const Stack = createNativeStackNavigator<Routes>();
@@ -44,10 +47,57 @@ function ListRoute({ route, navigation }: NativeStackScreenProps<Routes, "List">
   const { open, left } = useContext(NavContext);
   const focused = useIsFocused();
   const covered = useCoveredLater(navigation, focused);
+  const usage = useCallback(() => {
+    if (!navigation.isFocused()) return;
+    haptic.tap();
+    navigation.push("Usage", {});
+  }, [navigation]);
   return (
     <CoverAvatars covered={covered}>
-      <ListScreen sheet={route.params?.sheet} onOpen={open} onLeft={left} />
+      <ListScreen sheet={route.params?.sheet} onOpen={open} onLeft={left} onUsage={usage} />
     </CoverAvatars>
+  );
+}
+
+function UsageRoute({ route, navigation }: NativeStackScreenProps<Routes, "Usage">) {
+  const back = useCallback(() => navigation.isFocused() && navigation.goBack(), [navigation]);
+  return <UsageScreen {...route.params} onBack={back} />;
+}
+
+// Dragging across the chart must not swipe back. The edge still does.
+const USAGE_OPTIONS: NativeStackNavigationOptions = { fullScreenGestureEnabled: false };
+
+/** Pushes a document above this screen. The chat underneath stays open. */
+function useOpenAbove(navigation: NativeStackScreenProps<Routes>["navigation"], target: CaptainRef, under?: string): OpenDoc {
+  return useCallback<OpenDoc>((doc, anchor) => {
+    if (!navigation.isFocused()) return;
+    haptic.tap();
+    Keyboard.dismiss();
+    const { id, name, path, member_id } = doc;
+    navigation.push("Doc", { target, under, anchor, doc: { id, name, path, member_id } });
+  }, [navigation, target, under]);
+}
+
+function DocRoute({ route, navigation }: NativeStackScreenProps<Routes, "Doc">) {
+  const { target, under, ...start } = route.params;
+  const scoped = useScoped(target.captain.id, under);
+  const open = useOpenAbove(navigation, target, under);
+  const back = useCallback(() => navigation.isFocused() && navigation.goBack(), [navigation]);
+  const [below] = useState(() => {
+    const stack = navigation.getState().routes as Entry[];
+    const prev = stack[stack.findIndex((r) => r.key === route.key) - 1];
+    if (prev?.name === "Doc") return prev.params?.doc.name;
+    if (prev?.name === "Member") return "team member";
+    return target.captain.name || scoped.getState().captains.find((r) => r.captain.id === target.captain.id)?.captain.name || "chat";
+  });
+  // Sideways scrolling through code and tables must not swipe back.
+  const sideways = useCallback((wide: boolean) => navigation.setOptions({ fullScreenGestureEnabled: !wide }), [navigation]);
+  return (
+    <ClientContext.Provider value={scoped}>
+      <OpenDocContext.Provider value={open}>
+        <DocScreen {...start} backTo={below} onBack={back} onWide={sideways} />
+      </OpenDocContext.Provider>
+    </ClientContext.Provider>
   );
 }
 
@@ -61,7 +111,7 @@ function CaptainRoute({ route, navigation }: NativeStackScreenProps<Routes, "Cap
   const [below] = useState(() => {
     const stack = navigation.getState().routes as Entry[];
     const prev = stack[stack.findIndex((r) => r.key === route.key) - 1];
-    return prev && prev.name !== "List" ? prev.params?.target.captain.name || "previous captain" : "";
+    return prev && (prev.name === "Captain" || prev.name === "Member") ? prev.params?.target.captain.name || "previous captain" : "";
   });
   const back = useCallback(() => navigation.isFocused() && navigation.goBack(), [navigation]);
   const home = useCallback(() => {
@@ -77,11 +127,14 @@ function CaptainRoute({ route, navigation }: NativeStackScreenProps<Routes, "Cap
     navigation.push("Member", params);
   }, [navigation, root, target]);
   const lock = useCallback((locked: boolean) => navigation.setOptions({ gestureEnabled: !locked }), [navigation]);
+  const openDoc = useOpenAbove(navigation, target);
   return (
     <ClientContext.Provider value={scoped}>
-      <CoverAvatars covered={covered}>
-        <CaptainScreen {...start} target={target} focused={focused} backTo={below || undefined} onBack={back} onHome={below ? home : undefined} onOpen={open} onMember={member} onLock={lock} />
-      </CoverAvatars>
+      <OpenDocContext.Provider value={openDoc}>
+        <CoverAvatars covered={covered}>
+          <CaptainScreen {...start} target={target} focused={focused} backTo={below || undefined} onBack={back} onHome={below ? home : undefined} onOpen={open} onMember={member} onLock={lock} />
+        </CoverAvatars>
+      </OpenDocContext.Provider>
     </ClientContext.Provider>
   );
 }
@@ -89,6 +142,7 @@ function CaptainRoute({ route, navigation }: NativeStackScreenProps<Routes, "Cap
 function MemberRoute({ route, navigation }: NativeStackScreenProps<Routes, "Member">) {
   const { target, memberId } = route.params;
   const scoped = useScoped(target.captain.id, memberId);
+  const openDoc = useOpenAbove(navigation, target, memberId);
   const back = useCallback(() => navigation.isFocused() && navigation.goBack(), [navigation]);
   const sent = useCallback(() => {
     const stack = navigation.getState().routes;
@@ -100,7 +154,9 @@ function MemberRoute({ route, navigation }: NativeStackScreenProps<Routes, "Memb
     <ClientContext.Provider value={scoped}>
       <ImageViewer>
         <MessageMenu>
-          <MemberPage memberId={memberId} onBack={back} onSent={sent} />
+          <OpenDocContext.Provider value={openDoc}>
+            <MemberPage memberId={memberId} onBack={back} onSent={sent} />
+          </OpenDocContext.Provider>
         </MessageMenu>
       </ImageViewer>
     </ClientContext.Provider>
@@ -182,6 +238,8 @@ export function Navigator({ route, onLeft }: { route: Route; onLeft: (told: bool
             <Stack.Screen name="List" component={ListRoute} />
             <Stack.Screen name="Captain" component={CaptainRoute} />
             <Stack.Screen name="Member" component={MemberRoute} />
+            <Stack.Screen name="Doc" component={DocRoute} />
+            <Stack.Screen name="Usage" component={UsageRoute} options={USAGE_OPTIONS} />
           </Stack.Navigator>
         </NavigationContainer>
       </NavContext.Provider>

@@ -1,8 +1,11 @@
 import type { EndpointKind } from "../protocol/link.ts";
 import type { Captain, Host, ImageRef, MemberDetail, ModelChange, ModelGroup, ModelSettings, Signed } from "../protocol/types.ts";
 import type { NetworkKind } from "./dial.ts";
+import type { DocRef } from "./docs.ts";
 import type { Picture } from "./images.ts";
 import type { ChatState } from "./chat-state.ts";
+import type { DocData, UsageAccounts, UsageHistory } from "../protocol/types.ts";
+import type { UsageCache, UsageSupport } from "./usage.ts";
 
 export type Credentials = {
   identity: string;
@@ -65,6 +68,8 @@ export type ClientState = {
   loaded: boolean;
   chat: ChatView | null;
   member: MemberView | null;
+  /** Whether the desktop serves usage. Remembered while it is offline. */
+  usageSupport: UsageSupport;
 };
 
 /** The one interface the UI talks to. */
@@ -98,6 +103,15 @@ export interface CaptainClient {
   /** A picture of the open captain. `held` answers at once when it was fetched before. */
   image(ref: ImageRef, full?: boolean): Promise<Picture>;
   heldImage(ref: ImageRef, full?: boolean): Picture | undefined;
+  /** A markdown file of the open captain, asked for anew each time. `heldDoc` is the copy read before. */
+  doc(ref: DocRef): Promise<DocData>;
+  heldDoc(ref: DocRef): DocData | undefined;
+  /** Plan limits of the desktop's logins. Always asks the desktop; the UI reads `usage`. */
+  usageAccounts(refresh?: boolean): Promise<UsageAccounts>;
+  /** Spend and tokens for every range. `utcOffset` is minutes east of UTC. */
+  usageHistory(refresh?: boolean, utcOffset?: number): Promise<UsageHistory>;
+  /** The same, kept on the phone and refreshed only when stale. */
+  readonly usage: UsageCache;
   openMember(memberId: string): void;
   closeMember(): void;
   /** Resolves false when no host could be told. */

@@ -11,7 +11,7 @@ mod auth;
 mod usage;
 
 pub use auth::{
-    forget_mmx_version, minimax_cli_info, mmx_bin, mmx_home, mmx_version,
+    forget_mmx_version, has_usage_login, minimax_cli_info, mmx_bin, mmx_home, mmx_version,
     resolve_minimax_auth_for_chat, resolve_minimax_auth_fresh, resolve_minimax_auth_fresh_in,
     MinimaxAuth, MinimaxCliInfo,
 };

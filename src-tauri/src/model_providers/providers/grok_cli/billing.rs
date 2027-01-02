@@ -104,6 +104,11 @@ pub async fn xai_account_usage(
     Ok(usage)
 }
 
+/// Whether a Grok CLI login is stored. Does not call xAI.
+pub fn has_usage_login() -> bool {
+    grok_home().is_some_and(|home| best_cli_login(&home).is_some())
+}
+
 fn json_f64(value: &serde_json::Value) -> Option<f64> {
     value
         .as_f64()

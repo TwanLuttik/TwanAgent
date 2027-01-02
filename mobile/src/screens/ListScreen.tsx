@@ -17,7 +17,7 @@ import { haptic } from "../platform/native";
 import { Avatar, Backdrop, CoverAvatars } from "../ui/Avatar";
 import { Banner } from "../ui/Banner";
 import { Breathing, Dot, Empty, Glyph, Pill, Press, Rise, RowPress, Section, T } from "../ui/controls";
-import { Glass, hasGlass } from "../ui/Header";
+import { Glass, hasGlass, RoundButton } from "../ui/Header";
 import { Icon } from "../ui/Icon";
 import { ListSkeleton } from "../ui/Motion";
 import { alpha, C, GUTTER } from "../ui/theme";
@@ -93,7 +93,7 @@ function Connection({ label, a11y, color, pulse, onPress }: { label: string; a11
   );
 }
 
-export function ListScreen({ onOpen, onLeft, sheet = false }: { onOpen: (r: CaptainRef) => void; onLeft: (told: boolean) => void; sheet?: boolean }) {
+export function ListScreen({ onOpen, onLeft, onUsage, sheet = false }: { onOpen: (r: CaptainRef) => void; onLeft: (told: boolean) => void; onUsage: () => void; sheet?: boolean }) {
   const client = useClient();
   const state = useClientState();
   const insets = useSafeAreaInsets();
@@ -144,7 +144,10 @@ export function ListScreen({ onOpen, onLeft, sheet = false }: { onOpen: (r: Capt
             <T accessibilityRole="header" style={{ fontSize: 30, lineHeight: 36, fontWeight: "700", letterSpacing: -0.6 }} numberOfLines={1}>Captains</T>
             <T style={{ fontSize: 13.5, lineHeight: 19, color: C.dim }} numberOfLines={1}>{summary}</T>
           </View>
-          <Connection onPress={showSheet} a11y={`Connection. ${up} of ${state.hosts.length} hosts connected`} color={up ? C.ok : down ? C.err : C.muted} pulse={!up && !down} label={many ? `${up}/${state.hosts.length}` : up ? "Online" : down ? "Offline" : "Connecting"} />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <RoundButton icon="chart" label="Usage" hint="Shows spending, tokens, and plan limits" size={40} onPress={onUsage} />
+            <Connection onPress={showSheet} a11y={`Connection. ${up} of ${state.hosts.length} hosts connected`} color={up ? C.ok : down ? C.err : C.muted} pulse={!up && !down} label={many ? `${up}/${state.hosts.length}` : up ? "Online" : down ? "Offline" : "Connecting"} />
+          </View>
         </View>
         {many ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: GUTTER, gap: 6, paddingTop: 12, paddingBottom: 6 }}>

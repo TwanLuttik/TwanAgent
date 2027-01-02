@@ -96,7 +96,7 @@ export function Pane({ on, side, children }: { on: boolean; side: -1 | 1; childr
 
 // ---------- Skeletons ----------
 
-function Shimmer({ children, label, style }: { children: ReactNode; label: string; style?: StyleProp<ViewStyle> }) {
+export function Shimmer({ children, label, style }: { children: ReactNode; label: string; style?: StyleProp<ViewStyle> }) {
   const v = useCycle(800, true, true);
   const fade = useAnimatedStyle(() => ({ opacity: 1 - 0.5 * v.value }));
   return (
@@ -106,7 +106,7 @@ function Shimmer({ children, label, style }: { children: ReactNode; label: strin
   );
 }
 
-const Bone = ({ w, h = 11, r = 6 }: { w: DimensionValue; h?: number; r?: number }) => <View style={{ width: w, height: h, borderRadius: r, backgroundColor: ink(0.09) }} />;
+export const Bone = ({ w, h = 11, r = 6 }: { w: DimensionValue; h?: number; r?: number }) => <View style={{ width: w, height: h, borderRadius: r, backgroundColor: ink(0.09) }} />;
 
 export function ListSkeleton({ label = "Loading", rows = 5, face = 38 }: { label?: string; rows?: number; face?: number }) {
   const widths: DimensionValue[] = ["46%", "34%", "52%", "40%", "30%"];

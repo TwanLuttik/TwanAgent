@@ -6,8 +6,10 @@ import { findingsRequest, planDone, type CardView, type Point } from "../lib/car
 import { haptic } from "../platform/native";
 import type { Plan } from "../protocol/types";
 import { Card, Dot, Glyph, Pill, T } from "../ui/controls";
+import { anchorOf, DocPath, Linked, useDocs, useOpenDoc } from "../ui/DocLinks";
+import { docsIn } from "../lib/markdown";
 import { Icon, type IconName } from "../ui/Icon";
-import { C, ink, mono } from "../ui/theme";
+import { alpha, C, ink, mono } from "../ui/theme";
 
 const ICONS: Record<CardView["kind"], IconName> = { stats: "bolt", chart: "chart", findings: "search", files: "file", plan: "plan" };
 
@@ -17,7 +19,7 @@ export function PlanSteps({ plan, onMember }: { plan: Plan; onMember?: (name: st
       {plan.steps.map((st, i) => (
         <Pressable key={i} disabled={!st.member || !onMember} onPress={() => st.member && onMember?.(st.member)} accessibilityRole={st.member && onMember ? "button" : undefined} style={({ pressed }) => [s.step, pressed && { opacity: 0.6 }]}>
           <View style={{ paddingTop: 2 }}><Glyph state={st.status} /></View>
-          <T style={[s.stepText, st.status === "done" && { color: C.dim }, st.status === "skipped" && { color: C.faint, textDecorationLine: "line-through" }, st.status === "active" && { color: C.ink, fontWeight: "600" }]}>{st.text}</T>
+          <T style={[s.stepText, st.status === "done" && { color: C.dim }, st.status === "skipped" && { color: C.faint, textDecorationLine: "line-through" }, st.status === "active" && { color: C.ink, fontWeight: "600" }]}><Linked text={st.text} /></T>
           {st.member ? <T style={[s.meta, onMember ? { color: C.dim } : null]} numberOfLines={1}>{st.member}</T> : null}
         </Pressable>
       ))}
@@ -90,6 +92,8 @@ function Chart({ points, kind, unit, color }: { points: Point[]; kind: "bar" | "
 const SEV: Record<string, string> = { high: C.err, medium: C.warn, low: C.accentSoft, info: C.muted };
 
 function Findings({ card, onSend: post, from }: { card: Extract<CardView, { kind: "findings" }>; onSend?: (t: string) => void; from: string }) {
+  const docs = useDocs();
+  const openDoc = useOpenDoc();
   const [picked, setPicked] = useState<number[]>([]);
   const [all, setAll] = useState(false);
   const [now, setSent] = useState<string[] | null>(null);
@@ -114,12 +118,16 @@ function Findings({ card, onSend: post, from }: { card: Extract<CardView, { kind
       {shown.map((f, i) => {
         const on = picked.includes(i);
         const done = !!sent?.includes(f.title);
+        const doc = f.path ? docs?.get(f.path) : undefined;
         return (
           <Pressable
             key={i}
             disabled={!choosing}
             accessibilityRole={choosing ? "checkbox" : undefined}
             accessibilityState={choosing ? { checked: on } : undefined}
+            // Keeps the path reachable for screen readers.
+            accessibilityActions={doc ? [{ name: "open", label: `Open ${doc.name}` }] : undefined}
+            onAccessibilityAction={doc ? () => openDoc?.(doc) : undefined}
             onPress={() => {
               haptic.tap();
               setPicked((p) => (on ? p.filter((x) => x !== i) : [...p, i]));
@@ -128,9 +136,10 @@ function Findings({ card, onSend: post, from }: { card: Extract<CardView, { kind
           >
             <View style={{ paddingTop: done ? 3 : 6, width: 12, alignItems: "center" }}>{done ? <Icon name="check" size={13} color={C.ok} weight={2.6} /> : <Dot color={SEV[f.severity] ?? C.muted} />}</View>
             <View style={{ flex: 1 }}>
-              <T style={s.rowTitle}>{f.title}</T>
-              {f.detail ? <T style={s.detail}>{f.detail.replace(/`|\*\*/g, "")}</T> : null}
-              {f.path ? <T style={[s.detail, { fontFamily: mono, fontSize: 11.5 }]} numberOfLines={1}>{f.path}</T> : null}
+              <T style={s.rowTitle}><Linked text={f.title} /></T>
+              {f.detail ? <T style={s.detail}><Linked text={f.detail} strip /></T> : null}
+              {/* Its own press target, so opening the file leaves the finding as it was. */}
+              {doc ? <DocPath doc={doc} path={f.path} size={11.5} style={{ marginTop: 5 }} /> : f.path ? <T style={[s.detail, { fontFamily: mono, fontSize: 11.5 }]} numberOfLines={1}>{f.path}</T> : null}
             </View>
             {choosing ? <View style={[s.box, on && { backgroundColor: C.ink, borderColor: C.ink }]}>{on ? <Icon name="check" size={12} color={C.canvas} weight={3} /> : null}</View> : null}
           </Pressable>
@@ -166,11 +175,13 @@ function Findings({ card, onSend: post, from }: { card: Extract<CardView, { kind
 
 export const ResultCard = memo(function ResultCard({ card, color, onSend, from = "", nested }: { card: CardView; color: string; onSend?: (t: string) => void; from?: string; nested?: boolean }) {
   const copy = useCopy();
+  const docs = useDocs();
+  const openDoc = useOpenDoc();
   return (
     <Card style={[{ gap: 10, borderColor: C.hair }, nested && { backgroundColor: "rgba(0,0,0,0.25)", borderRadius: 11, padding: 10 }]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
         <Icon name={ICONS[card.kind]} size={14} color={color} />
-        <T style={{ flex: 1, fontSize: 13.5, lineHeight: 18, fontWeight: "600" }} numberOfLines={2}>{card.title}</T>
+        <T style={{ flex: 1, fontSize: 13.5, lineHeight: 18, fontWeight: "600" }} numberOfLines={2}>{card.kind === "plan" ? <Linked text={card.title} /> : card.title}</T>
         {card.kind === "plan" ? <T style={s.meta}>{planDone(card.plan)}/{card.plan.steps.length}</T> : null}
       </View>
       {card.kind === "stats" ? (
@@ -191,6 +202,29 @@ export const ResultCard = memo(function ResultCard({ card, color, onSend, from =
         <View>
           {card.files.map((f, i) => {
             const cut = f.path.lastIndexOf("/");
+            const doc = openDoc ? docs?.get(f.path) : undefined;
+            if (doc) {
+              // The row opens its own file; a note naming another one keeps that link.
+              const other = docsIn(f.note, docs).some((d) => d.id !== doc.id);
+              return (
+                <Pressable
+                  key={i}
+                  style={({ pressed }) => [s.row, { alignItems: "center" }, pressed && { backgroundColor: ink(0.08) }]}
+                  accessibilityRole="link"
+                  accessibilityHint="Opens the file. Hold to copy its path"
+                  onPress={() => openDoc?.(doc, anchorOf(doc.ref))}
+                  onLongPress={() => copy(f.path, "Path copied")}
+                >
+                  <View style={s.docMark}><Icon name="doc" size={15} color={C.accentSoft} /></View>
+                  <View style={{ flex: 1 }}>
+                    <T style={s.rowTitle} numberOfLines={1}>{f.path.slice(cut + 1)}</T>
+                    {cut > 0 ? <T style={[s.detail, { fontFamily: mono, fontSize: 11.5 }]} numberOfLines={1} ellipsizeMode="head">{f.path.slice(0, cut)}</T> : null}
+                    {f.note ? <T style={[s.detail, { color: C.dim }]}>{other ? <Linked text={f.note} /> : f.note}</T> : null}
+                  </View>
+                  <Icon name="right" size={14} color={C.accentSoft} weight={2.3} />
+                </Pressable>
+              );
+            }
             return (
               <Pressable
                 key={i}
@@ -203,7 +237,7 @@ export const ResultCard = memo(function ResultCard({ card, color, onSend, from =
                 <View style={{ flex: 1 }}>
                   <T style={s.rowTitle} numberOfLines={1}>{f.path.slice(cut + 1)}</T>
                   {cut > 0 ? <T style={[s.detail, { fontFamily: mono, fontSize: 11.5 }]} numberOfLines={1} ellipsizeMode="head">{f.path.slice(0, cut)}</T> : null}
-                  {f.note ? <T style={[s.detail, { color: C.dim }]}>{f.note}</T> : null}
+                  {f.note ? <T style={[s.detail, { color: C.dim }]}><Linked text={f.note} /></T> : null}
                 </View>
                 <Icon name="copy" size={14} color={C.faint} />
               </Pressable>
@@ -216,7 +250,7 @@ export const ResultCard = memo(function ResultCard({ card, color, onSend, from =
           <PlanSteps plan={card.plan} />
         </>
       )}
-      {card.note ? <T style={[s.detail, { color: C.dim }]}>{card.note}</T> : null}
+      {card.note ? <T style={[s.detail, { color: C.dim }]}><Linked text={card.note} /></T> : null}
     </Card>
   );
 });
@@ -227,6 +261,7 @@ const s = StyleSheet.create({
   meta: { fontSize: 12, lineHeight: 20, color: C.muted, maxWidth: 130, fontVariant: ["tabular-nums"] },
   detail: { fontSize: 12.5, lineHeight: 17, color: C.muted },
   row: { flexDirection: "row", gap: 9, paddingVertical: 8, minHeight: 40, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: 9, alignItems: "flex-start" },
+  docMark: { width: 30, height: 30, borderRadius: 8, backgroundColor: alpha(C.accent, 0.16), alignItems: "center", justifyContent: "center" },
   rowTitle: { fontSize: 14, lineHeight: 19, fontWeight: "500" },
   box: { width: 18, height: 18, borderRadius: 5, borderWidth: 1.5, borderColor: C.faint, alignItems: "center", justifyContent: "center", marginTop: 1 },
 });

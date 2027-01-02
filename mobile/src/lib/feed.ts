@@ -2,7 +2,8 @@
 // captain-member.ts, and TeamCard.tsx on the desktop.
 import type { Approval, Captain, Choice, FeedItem, Member, Message, Plan, PlanStep, Run, StepState } from "../protocol/types.ts";
 import { sameDay } from "./format.ts";
-import { plain } from "./markdown.ts";
+import type { DocIndex } from "./docs.ts";
+import { cutMarked, isMarked, markedPlain, plain, unmarked } from "./markdown.ts";
 
 const BREAK_MS = 30 * 60_000;
 /** A member just assigned may not be listed as live yet. */
@@ -108,8 +109,40 @@ const preview = (t: string, max: number) => {
   return p.length > max ? `${p.slice(0, max).replace(/\s+\S*$/, "")}…` : p;
 };
 
-/** The opening of a report, and whether there is more. */
-export function reportLead(report: string): { lead: string; more: boolean } {
+/** The opening of a report, and whether there is more. With `docs`, a flattened lead keeps its links marked. */
+export function reportLead(report: string, docs: DocIndex | null = null): { lead: string; more: boolean; marked?: boolean } {
+  const out = leadOf(report);
+  if (!docs || !out.more) return out;
+  if (report.includes(out.lead)) {
+    // A flattened lead can still read like the source, minus the markup at its ends.
+    const body = report.trim();
+    const block = body.split(/\n\s*\n/).map((b) => b.trim()).find((b) => !/^#{1,6}\s[^\n]*$/.test(b) && !/^\*\*[^*\n]{1,40}\*\*:?$/.test(b)) ?? body;
+    const listed = /^(\s*([-*+]|\d+\.)\s|```|\||>)/.test(block);
+    const kept = block.replace(/^#{1,6}\s[^\n]*\n/, "").trim();
+    if (!listed && kept.length <= LEAD) return out;
+  }
+  return linkedLead(report, docs) ?? out;
+}
+
+function linkedLead(report: string, docs: DocIndex): { lead: string; more: boolean; marked: boolean } | null {
+  const body = report.trim();
+  const blocks = body.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+  const block = blocks.find((b) => !/^#{1,6}\s[^\n]*$/.test(b) && !/^\*\*[^*\n]{1,40}\*\*:?$/.test(b)) ?? blocks[0] ?? body;
+  const listed = /^(\s*([-*+]|\d+\.)\s|```|\||>)/.test(block);
+  let lead = markedPlain(listed ? block : block.replace(/^#{1,6}\s[^\n]*\n/, "").trim(), docs);
+  const p = unmarked(lead);
+  if (p.length > LEAD) {
+    const sentence = /^(.{60,}?[.!?])\s/.exec(p)?.[1];
+    if (sentence && sentence.length <= LEAD) lead = cutMarked(lead, sentence.length);
+    else {
+      const cut = p.slice(0, LEAD).replace(/\s+\S*$/, "");
+      lead = `${cutMarked(lead, cut.length).trimEnd()}…`;
+    }
+  }
+  return isMarked(lead) ? { lead, more: true, marked: true } : null;
+}
+
+function leadOf(report: string): { lead: string; more: boolean } {
   const body = report.trim();
   if (body.length <= 320 && body.split("\n").length <= 4) return { lead: body, more: false };
   const blocks = body.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);

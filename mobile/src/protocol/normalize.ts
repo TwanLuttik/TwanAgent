@@ -2,7 +2,7 @@
 // and unknown enum values fall back, so a newer host can't break the app.
 import { guardApproval } from "./approval.ts";
 import type { ModelGroup, ModelList, ModelOption, ModelSettings } from "./types.ts";
-import type { FeedItem, ImageData, Outcome, ImageRef, PlanStep, Run, StepState } from "./types.ts";
+import type { Doc, DocData, FeedItem, ImageData, Outcome, ImageRef, PlanStep, Run, StepState } from "./types.ts";
 import type { Approval, Captain, CaptainUpdate, Card, Choice, Cursor, Host, Live, Member, MemberDetail, Message, Plan, Snapshot, Tool } from "./types.ts";
 
 type Obj = Record<string, unknown>;
@@ -81,6 +81,8 @@ export function message(v: unknown): Message {
   if (pics.length) m.images = pics;
   const f = o.feed ? feed(o.feed) : undefined;
   if (f) m.feed = f;
+  const d = docs(o.docs);
+  if (d.length) m.docs = d;
   return m;
 }
 export const messages = (v: unknown) => arr(v).map(message);
@@ -101,6 +103,7 @@ function images(v: unknown): ImageRef[] {
       if (str(o.member_id)) i.member_id = str(o.member_id);
       if (/^https?:\/\//i.test(str(o.url))) i.url = str(o.url);
       if (bool(o.file)) i.file = true;
+      if (i.file && text(o.doc_id)) i.doc_id = text(o.doc_id);
       return i;
     })
     .filter((i) => i.id);
@@ -113,6 +116,46 @@ export function imageData(v: unknown): ImageData | null {
   const data = typeof o.data === "string" ? o.data : "";
   if (!MIMES.includes(str(o.mime)) || !data || /[^A-Za-z0-9+/=]/.test(data)) return null;
   return { mime: str(o.mime), data, width: num(o.width), height: num(o.height) };
+}
+
+const text = (v: unknown) => (typeof v === "string" ? v : "");
+const fileName = (p: string) => p.replace(/[#?].*$/, "").split(/[\\/]/).filter(Boolean).pop() ?? "";
+
+/** One entry per distinct `ref`. Refs are kept exactly as sent, since they match literally. */
+export function docs(v: unknown): Doc[] {
+  const seen = new Set<string>();
+  const out: Doc[] = [];
+  for (const x of arr(v).slice(0, 400)) {
+    const o = obj(x);
+    const id = text(o.id);
+    const ref = text(o.ref);
+    if (!id || !ref.trim() || ref.length > 2048 || seen.has(ref)) continue;
+    seen.add(ref);
+    const path = text(o.path);
+    const d: Doc = { id, ref, name: text(o.name) || fileName(path) || fileName(ref) || "Document" };
+    if (path) d.path = path;
+    if (text(o.member_id)) d.member_id = text(o.member_id);
+    out.push(d);
+  }
+  return out;
+}
+
+/** Hosts send at most 256 KiB. This only guards against one that doesn't. */
+const MAX_DOC = 512 * 1024;
+
+export function docData(v: unknown, id = ""): DocData | null {
+  const o = obj(v);
+  if (typeof o.text !== "string") return null;
+  const cut = o.text.length > MAX_DOC;
+  const body = cut ? o.text.slice(0, MAX_DOC) : o.text;
+  const path = text(o.path);
+  const d: DocData = { id: text(o.id) || id, name: text(o.name) || fileName(path) || "Document", text: body, bytes: Math.max(0, num(o.bytes)) || o.text.length };
+  if (path) d.path = path;
+  if (num(o.modified_at) > 0) d.modified_at = num(o.modified_at);
+  if (cut || bool(o.truncated)) d.truncated = true;
+  const refs = docs(o.docs);
+  if (refs.length) d.docs = refs;
+  return d;
 }
 
 const list = (v: unknown, max = 60) => arr(v).slice(0, max).map(obj);

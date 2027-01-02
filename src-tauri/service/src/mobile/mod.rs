@@ -7,6 +7,12 @@ pub mod crypto;
 pub mod demo;
 #[cfg(debug_assertions)]
 mod demo_real;
+#[cfg(any(test, debug_assertions))]
+mod demo_usage;
+#[cfg(any(test, debug_assertions))]
+mod demo_docs;
+mod doc_refs;
+mod docs;
 mod feed;
 pub mod gateway;
 mod images;
@@ -18,6 +24,7 @@ pub mod proto;
 pub mod server;
 #[cfg(test)]
 mod tests;
+pub mod usage;
 #[cfg(test)]
 mod vectors;
 mod window;

@@ -15,6 +15,10 @@ function block(b: Block): string {
       return `${"  ".repeat(b.depth)}${b.marker} ${spans(b.spans)}`;
     case "table":
       return b.rows.map((r) => r.map(spans).join("\t")).join("\n");
+    case "image":
+      return b.alt;
+    case "meta":
+      return b.fields.map((f) => `${f.key}: ${f.value}`).join("\n");
     case "hr":
       return "———";
   }

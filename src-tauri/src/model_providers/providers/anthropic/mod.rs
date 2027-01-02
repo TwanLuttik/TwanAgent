@@ -30,6 +30,7 @@ pub use usage::{
     parse_api_org,
     parse_prepaid_balance, refresh_account_usage, AccountUsage, AccountUsageWindow,
     CLAUDE_ACCOUNT_URL, CLAUDE_USAGE_URL,
+    claude_logins, ClaudeLogin,
 };
 
 pub const PROVIDER_ANTHROPIC: &str = "anthropic";

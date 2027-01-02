@@ -7,11 +7,15 @@ import { connect, ConnectError, RpcError, type DialGate, type JoinAsk, type Sess
 import { fingerprint, type Random } from "../protocol/crypto.ts";
 import { endpointUrl, MAX_LINK_ENDPOINTS } from "../protocol/link.ts";
 import * as norm from "../protocol/normalize.ts";
-import type { Captain, Host, ImageRef, Method, Methods, ModelChange, ModelGroup, ModelSettings, PairingLink, Push } from "../protocol/types.ts";
+import type { Captain, DocData, Host, ImageRef, Method, Methods, ModelChange, ModelGroup, ModelSettings, PairingLink, Push } from "../protocol/types.ts";
 import { dedupeCaptains } from "./captains.ts";
 import { applySnapshot, applyUpdate, prependHistory, upsertMember, type ChatState } from "./chat-state.ts";
-import { dialAny, dialOrder, unreachableText, type NetworkKind } from "./dial.ts";
+import { dialAny, dialOrder, onPort, unreachableText, withAltPort, type NetworkKind } from "./dial.ts";
+import { UsageCache, utcOffset, type UsageDisk, type UsageSupport } from "./usage.ts";
+import type { UsageAccounts, UsageHistory } from "../protocol/types.ts";
+import { usageAccounts, usageHistory } from "../protocol/usage.ts";
 import { Pictures, type Picture } from "./images.ts";
+import { Docs, type DocRef } from "./docs.ts";
 import type { CaptainClient, ChatView, ClientState, Credentials, CredentialStore, HostAddress, HostPhase, MemberView, PendingSend } from "./types.ts";
 
 export type Dialer = (host: Host, url: string, creds: Credentials, gate?: DialGate) => Promise<Session>;
@@ -28,6 +32,10 @@ export type ManagerOptions = {
   /** The session left over from pairing. */
   initial?: Session;
   onRevoked?: (message: string) => void;
+  /** Where usage is kept between launches. Memory only when left out. */
+  usageDisk?: UsageDisk;
+  /** Another port to try the pinned desktop on. For dev builds. */
+  altPort?: number;
   timing?: Partial<typeof TIMING>;
 };
 
@@ -51,7 +59,9 @@ const TIMING = {
 const MAX_MANUAL = 4;
 const PAGE = 40;
 /** Calls whose reply can run to megabytes. A socket shows nothing of a frame until all of it arrived. */
-const BULKY = new Set<Method>(["captain.open", "captain.history", "member.open", "captain.image"]);
+const BULKY = new Set<Method>(["captain.open", "captain.history", "member.open", "captain.image", "captain.doc", "usage.history"]);
+/** The desktop waits up to 8 seconds for providers, and may total months of usage. */
+const USAGE_WAIT = 60000;
 
 export function backoff(attempt: number, min = TIMING.backoffMin, max = TIMING.backoffMax, jitter = Math.random()) {
   const base = Math.min(max, min * 2 ** attempt);
@@ -212,11 +222,13 @@ export class Manager implements CaptainClient {
   private seenTimer: ReturnType<typeof setTimeout> | null = null;
   private outbox = new Map<string, PendingSend[]>();
   private pictures = new Pictures();
+  private docs = new Docs();
   private network: NetworkKind = "other";
   private watched = 0;
   private followUp: ReturnType<typeof setTimeout> | null = null;
   /** Unanswered bulky calls per session, with when each went out. */
   private bulk = new Map<Session, { at: number }[]>();
+  readonly usage: UsageCache;
 
   constructor(o: ManagerOptions) {
     this.o = o;
@@ -225,6 +237,13 @@ export class Manager implements CaptainClient {
     // Stored servers without a pinned key are left out until the desktop lists them.
     const desk = o.creds.hosts.find((h) => h.kind === "desktop");
     if (desk) for (const h of [desk, ...servers(o.creds.hosts, desk.id)]) this.addLink(h);
+    this.usage = new UsageCache({
+      identity: o.creds.identity,
+      deviceId: o.creds.device_id,
+      disk: o.usageDisk,
+      fetch: { accounts: (refresh) => this.usageAccounts(refresh), history: (refresh, offset) => this.usageHistory(refresh, offset) },
+      reachable: () => this.usage.support === "supported" && !!this.desktop(),
+    });
     this.state = this.build();
   }
 
@@ -259,6 +278,7 @@ export class Manager implements CaptainClient {
       loaded: this.loaded,
       chat: this.chat,
       member: this.member,
+      usageSupport: this.usage.support,
     };
   }
 
@@ -543,7 +563,8 @@ export class Manager implements CaptainClient {
   }
 
   private order(l: Link) {
-    return dialOrder(l.host.endpoints, l.manual, l.lastUrl, !!this.creds.prefer_tailscale);
+    const order = dialOrder(l.host.endpoints, l.manual, l.lastUrl, !!this.creds.prefer_tailscale);
+    return this.o.altPort && l.host.kind === "desktop" ? withAltPort(order, this.o.altPort) : order;
   }
 
   private halt(l: Link) {
@@ -614,6 +635,8 @@ export class Manager implements CaptainClient {
       if (!this.running || this.links.get(l.host.id) !== l) return;
       if (l.host.kind === "desktop" && err instanceof ConnectError && err.kind === "denied" && err.authenticated && err.code === "revoked") {
         this.stop();
+        this.docs.clear();
+        this.usage.wipe();
         await this.o.store.clear().catch(() => {});
         this.o.onRevoked?.(err.message);
         return;
@@ -642,6 +665,8 @@ export class Manager implements CaptainClient {
     if (l.host.kind === "desktop") {
       l.host = this.remember(l, s.host, s.url);
       this.creds = { ...this.creds, device_name: s.device.name || this.creds.device_name };
+      this.usage.learn(s.features.includes("usage") ? "supported" : "unsupported");
+      this.usage.reconnected();
     }
     s.onClose(() => this.detach(l, s));
     this.learn(l, s.hosts);
@@ -688,7 +713,9 @@ export class Manager implements CaptainClient {
   /** Only the desktop's directory counts. Whatever it leaves out is dropped. */
   /** The desktop's addresses, keeping ones it listed before. The user's own stay separate. */
   private remember(l: Link, now: Host, url: string): Host {
-    const own = (e: string) => !l.manual.includes(endpointUrl(e) ?? "");
+    const alt = this.o.altPort;
+    const mine = alt ? [...l.manual, ...l.manual.map((u) => onPort(u, alt))] : l.manual;
+    const own = (e: string) => !mine.includes(endpointUrl(e) ?? "");
     const listed = now.endpoints.filter(own);
     return withEndpoint({ ...now, endpoints: listed, kind: "desktop", key: l.host.key }, own(url) ? url : "", l.host.endpoints.filter(own));
   }
@@ -1106,6 +1133,66 @@ export class Manager implements CaptainClient {
     });
   }
 
+  // ---------- documents ----------
+
+  private docKey(ref: DocRef) {
+    return JSON.stringify([this.chat?.hostId, this.chat?.captainId, ref.member_id ?? "", ref.id]);
+  }
+
+  heldDoc(ref: DocRef) {
+    return this.chat ? this.docs.peek(this.docKey(ref)) : undefined;
+  }
+
+  async doc(ref: DocRef): Promise<DocData> {
+    const c = this.chat;
+    if (!c) throw new RpcError("unavailable", "No captain is open.", true);
+    const params: Methods["captain.doc"][0] = { captain_id: c.captainId, doc_id: ref.id };
+    if (ref.member_id) params.member_id = ref.member_id;
+    return this.docs.get(this.docKey(ref), async () => {
+      const d = norm.docData(await this.call(c.hostId, "captain.doc", params, 30000), ref.id);
+      if (!d) throw new RpcError("internal", "This file can't be shown.");
+      return d;
+    });
+  }
+
+  // ---------- usage ----------
+
+  /** Only the paired desktop itself serves usage, never through a relay. */
+  private desktop(): Session | null {
+    for (const l of this.links.values()) if (l.host.kind === "desktop") return l.session;
+    return null;
+  }
+
+  private async askUsage<M extends "usage.accounts" | "usage.history", T>(method: M, params: Methods[M][0], read: (v: unknown) => T | null): Promise<T> {
+    const s = this.desktop();
+    if (!s) throw new RpcError("unavailable", "Not connected. Try again in a moment.", true);
+    const old = () => new RpcError("forbidden", "Update TwanAgent on your computer to see usage.");
+    if (!s.features.includes("usage")) throw old();
+    let raw: unknown;
+    try {
+      raw = await this.ask({ session: s }, method, params, USAGE_WAIT);
+    } catch (e) {
+      if (!(e instanceof RpcError) || e.code !== "forbidden") throw e;
+      const was: UsageSupport = this.usage.support;
+      if (this.desktop() === s && was !== "unsupported") {
+        this.usage.learn("unsupported");
+        this.emit();
+      }
+      throw old();
+    }
+    const out = read(raw);
+    if (!out) throw new RpcError("internal", "Your computer sent usage this app can't read.");
+    return out;
+  }
+
+  usageAccounts(refresh = false): Promise<UsageAccounts> {
+    return this.askUsage("usage.accounts", refresh ? { refresh: true } : {}, usageAccounts);
+  }
+
+  usageHistory(refresh = false, offset = utcOffset()): Promise<UsageHistory> {
+    return this.askUsage("usage.history", { ...(refresh ? { refresh: true } : {}), utc_offset_minutes: offset }, usageHistory);
+  }
+
   // ---------- member ----------
 
   openMember(memberId: string) {
@@ -1159,6 +1246,8 @@ export class Manager implements CaptainClient {
     }
     this.stop();
     this.pictures.clear();
+    this.docs.clear();
+    this.usage.wipe();
     await this.o.store.clear();
     return told;
   }

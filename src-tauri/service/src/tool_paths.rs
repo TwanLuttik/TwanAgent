@@ -109,6 +109,22 @@ fn private_dir(dir: &Path) -> Result<()> {
     }
 }
 
+/// The folder holding every scratch folder, and the name of this chat's.
+pub(crate) fn scratch_place(conversation_id: &str) -> (PathBuf, String) {
+    let dir = scratch_dir(conversation_id);
+    (scratch_base(), dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+/// This chat's scratch folder when it exists and is really ours. Nothing is created.
+pub(crate) fn existing_scratch(conversation_id: &str) -> Option<PathBuf> {
+    let dir = scratch_dir(conversation_id);
+    for d in [scratch_base(), dir.clone()] {
+        fs::symlink_metadata(&d).ok()?;
+        private_dir(&d).ok()?;
+    }
+    fs::canonicalize(dir).ok()
+}
+
 /// Create this chat's scratch folder if needed.
 pub fn ensure_scratch(conversation_id: &str) -> Result<PathBuf> {
     let base = scratch_base();

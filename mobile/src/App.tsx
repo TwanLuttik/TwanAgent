@@ -5,8 +5,9 @@ import { useNetworkChanges } from "./connect";
 import type { CaptainClient, Credentials } from "./client/types";
 import { demo, demoAddressPairing } from "./demo";
 import type { Route } from "./lib/stack";
-import { demoRoute } from "./nav/demo";
+import { demoRoute, demoUsage } from "./nav/demo";
 import { Main, Shell } from "./nav/Shell";
+import { clearUsageDisk, usageDisk } from "./platform/cache";
 import { platform, random, secureStore } from "./platform/native";
 import type { Session } from "./protocol/connection";
 import { isPairingLink } from "./protocol/link";
@@ -15,6 +16,9 @@ import { PairScreen, type Incoming } from "./screens/PairScreen";
 
 // The dev app has its own scheme, twanagent-dev.
 const DEMO_LINK = /^twanagent(?:-dev)?:\/\/demo\/?([a-z]*)/i;
+
+// Debug builds of the desktop listen one port up, beside an installed release.
+const ALT_PORT = __DEV__ ? 8743 : undefined;
 
 type App = { k: "boot" } | { k: "pair"; notice?: string; preview?: boolean } | { k: "main"; client: CaptainClient; demo: boolean; route: Route; repairing?: boolean };
 
@@ -46,7 +50,7 @@ function App() {
     setApp({ k: "pair", notice });
   }, []);
 
-  const real = useCallback((creds: Credentials, initial?: Session) => new Manager({ creds, initial, store: secureStore, random, onRevoked: () => exit("This phone's access was removed. Pair again to reconnect.") }), [exit]);
+  const real = useCallback((creds: Credentials, initial?: Session) => new Manager({ creds, initial, store: secureStore, usageDisk, altPort: ALT_PORT, random, onRevoked: () => exit("This phone's access was removed. Pair again to reconnect.") }), [exit]);
 
   useEffect(() => {
     let booted = false;
@@ -59,7 +63,7 @@ function App() {
           exit();
           setApp({ k: "pair", preview: true });
         }
-        else enter(demo(random), true, demoRoute(d[1]));
+        else enter(demo(random, demoUsage(d[1]), d[1] === "doccards" ? "cards" : "normal"), true, demoRoute(d[1]));
         return true;
       }
       if (isPairingLink(url)) {
@@ -77,7 +81,10 @@ function App() {
       booted = true;
       if (url && DEMO_LINK.test(url) && handle(url)) return;
       if (creds) enter(real(creds), false);
-      else setApp({ k: "pair" });
+      else {
+        clearUsageDisk();
+        setApp({ k: "pair" });
+      }
       handle(url);
     })();
     const sub = Linking.addEventListener("url", (e) => booted && handle(e.url));
@@ -103,6 +110,9 @@ function App() {
       session.close();
       throw new Error("Couldn't save the pairing securely on this phone.");
     }
+    // Whatever was kept belongs to the pairing this one replaces.
+    current.current?.usage.wipe();
+    clearUsageDisk();
     enter(real(creds, session), false);
   };
 

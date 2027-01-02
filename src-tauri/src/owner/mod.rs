@@ -3,6 +3,8 @@
 mod identity;
 mod models;
 mod servers;
+mod usage;
+mod usage_accounts;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,13 @@ pub use servers::Removal;
 
 const EVENT: &str = "dev-mobile";
 const MAX_DEVICES: usize = 20;
+/// Debug builds listen one port up, so they run beside an installed release.
+const PORT: u16 = if cfg!(debug_assertions) { DEFAULT_PORT + 1 } else { DEFAULT_PORT };
+
+/// What to type on a phone. The default port is left out.
+fn typed(ip: std::net::IpAddr) -> String {
+    if PORT == DEFAULT_PORT { ip.to_string() } else { std::net::SocketAddr::new(ip, PORT).to_string() }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -41,6 +50,7 @@ struct Owner {
     record: Mutex<Record>,
     cert: Signed,
     gateway: OnceLock<Gateway>,
+    usage: OnceLock<Arc<usage::DesktopUsage>>,
     servers: Mutex<HashMap<String, servers::Link>>,
     /// Retry state of releases still owed.
     leaving: Mutex<HashMap<String, servers::Link>>,
@@ -97,6 +107,7 @@ fn load(app: &AppHandle, dir: PathBuf) -> std::result::Result<Arc<Owner>, String
     let owner = Owner::new(dir, keys, record, &host_name(), Box::new(move || {
         let _ = handle.emit(EVENT, ());
     }));
+    let _ = owner.usage.set(Arc::new(usage::DesktopUsage::new(app.clone(), owner.dir.clone(), owner.keys.owner.public().to_vec())));
     owner.attach(Arc::new(Captains::new(Box::new(Desktop))));
     *slot() = Slot { owner: Some(owner.clone()), error: String::new() };
     (owner.notify)();
@@ -137,7 +148,7 @@ impl Platform for Desktop {
 impl Owner {
     fn new(dir: PathBuf, keys: Keys, record: Record, name: &str, notify: Box<dyn Fn() + Send + Sync>) -> Arc<Self> {
         let cert = certify(&keys, &record.host_id, name, "desktop", &keys.host().public_b64());
-        Arc::new_cyclic(|me| Self { me_ref: me.clone(), eager: AtomicBool::new(false), dir, keys, record: Mutex::new(record), cert, gateway: OnceLock::new(), servers: Mutex::default(), leaving: Mutex::default(), wake: Default::default(), notify })
+        Arc::new_cyclic(|me| Self { me_ref: me.clone(), eager: AtomicBool::new(false), dir, keys, record: Mutex::new(record), cert, gateway: OnceLock::new(), usage: OnceLock::new(), servers: Mutex::default(), leaving: Mutex::default(), wake: Default::default(), notify })
     }
 
     fn attach(self: &Arc<Self>, backend: Arc<dyn Backend>) {
@@ -165,7 +176,7 @@ impl Owner {
             (r.enabled, r.lan)
         };
         if on {
-            self.gateway().start(Bind::Auto { lan }, DEFAULT_PORT);
+            self.gateway().start(Bind::Auto { lan }, PORT);
         } else {
             self.gateway().stop();
         }
@@ -225,7 +236,7 @@ impl Owner {
             "endpoints": g.endpoints(),
             "gateway_error": g.error(),
             "pairing": g.offering(),
-            "tailscale": twanagent_service::mobile::net::tailscale().iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "tailscale": twanagent_service::mobile::net::tailscale().into_iter().map(typed).collect::<Vec<_>>(),
             "request": g.join_request(),
             "devices": devices,
             "servers": servers::view(self),
@@ -374,6 +385,10 @@ impl Authority for Owner {
         servers::relay(self, host, device)
     }
 
+    fn usage(&self) -> Option<Arc<dyn twanagent_service::mobile::usage::Usage>> {
+        self.usage.get().map(|u| u.clone() as Arc<dyn twanagent_service::mobile::usage::Usage>)
+    }
+
     fn endpoints_changed(&self) {
         self.kick();
         (self.notify)();
@@ -472,6 +487,12 @@ mod tests {
     pub(super) fn owner(dir: &std::path::Path) -> Arc<Owner> {
         let (keys, record) = identity::ensure(dir, &identity::tests::Memory::default()).unwrap();
         Owner::new(dir.into(), keys, record, "Desk", Box::new(|| {}))
+    }
+
+    #[test]
+    fn debug_builds_listen_beside_the_release() {
+        assert_eq!(PORT, if cfg!(debug_assertions) { 8743 } else { 8742 });
+        assert_eq!(typed([100, 64, 0, 1].into()), if cfg!(debug_assertions) { "100.64.0.1:8743" } else { "100.64.0.1" });
     }
 
     #[test]

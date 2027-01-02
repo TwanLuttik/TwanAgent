@@ -44,6 +44,10 @@ Metro runs. Signing it needs a profile that covers that id, such as a wildcard p
 `twanagent://pair` links open the release app, so pair the dev app by scanning, pasting, or address,
 or open the link with the `twanagent-dev://` scheme.
 
+Debug builds of the desktop listen on port 8743. When reconnecting, the dev app tries that port on
+the desktop's known addresses before the usual one, with the same identity checks. To pair by
+address, include the port, as in `100.101.102.103:8743`.
+
 Both variants share the generated `ios/` folder. Switching between them regenerates it, and the
 scripts refuse to install an app whose id or scheme doesn't match.
 
@@ -63,11 +67,11 @@ the existing build back on the phone. Changes to `metro.config.js` need `restart
 | `src/protocol/` | Encoding, crypto, pairing links, handshake, and the RPC session |
 | `src/client/` | Connection manager: reconnects, relay fallback, dedupe, chat sync |
 | `src/demo/` | In-memory backend with fake captains |
-| `src/platform/` | Secure storage, randomness, haptics |
+| `src/platform/` | Secure storage, cache files, randomness, haptics |
 | `src/connect/` | Pairing by address, host addresses, and network changes |
 | `src/dictation/` | Speech engine interface, dictation flow, languages, and transcript cleanup |
 | `src/nav/` | Native stack, providers, and demo deep links |
-| `src/screens/`, `src/chat/`, `src/team/`, `src/ui/` | Interface |
+| `src/screens/`, `src/chat/`, `src/team/`, `src/usage/`, `src/ui/` | Interface |
 | `src/lib/` | Markdown, cards, avatar and tint helpers |
 | `modules/`, `plugins/` | Local native module and config plugin |
 | `scripts/` | Local build, signing, install, and screenshot scripts |
@@ -104,6 +108,23 @@ Unicode property escapes. Captain names are passed to the recognizer as hints.
 
 Leaving the chat, switching apps, or an interruption keeps what was said in that chat's draft and
 never sends it. To use another recognizer, implement `SpeechEngine` in `src/dictation/engine.ts`.
+
+## Usage
+
+The chart button on the captain list opens usage history and plan limits. Only the paired desktop
+serves them, and its numbers include servers. The run-out forecast is computed on the phone in
+`src/lib/forecast.ts`, with the desktop's pace logic.
+
+`src/client/usage.ts` keeps the last answers in the app's cache folder, per pairing. They show at
+once and are fetched again only after 5 minutes (limits) or 15 minutes (history), or on pull to
+refresh. Switching ranges never uses the network. Leaving or revocation deletes them.
+
+## Documents
+
+Markdown files that a host lists in a message's `docs`, or marks with `doc_id` on an attachment,
+open in a read-only viewer. The app only ever sends the opaque id. `src/lib/docs.ts` matches
+references, `parseDocument` in `src/lib/markdown.ts` reads whole files, and `src/client/docs.ts`
+keeps recently read ones in memory until you unpair. Images inside documents are never fetched.
 
 ## Local builds
 
@@ -162,7 +183,9 @@ it out.
 Open it from the pairing screen or with `twanagent://demo/<screen>`, where screen is `list`, `chat`,
 `team`, `member`, `model`, `image`, `child`, `plain`, `choice`, `cards`, `replies`, `connection`,
 `address`, or `pair`. `dictate`, `dictateidle`, `dictatedone`, `languages`, and `dictatedenied` show
-dictation with simulated speech. The dev app uses `twanagent-dev://demo/<screen>`. On iOS you can also launch with `-demoScreen <screen>`.
+dictation with simulated speech. `usage`, `limits`, `credits`, `usageday`, `usageweek`, `usagemodels`,
+`usageprojects`, `usageoffline`, `usageempty`, `usageloading`, and `usageold` show usage. `docchat`, `doccards`, `docmember`, `doc`, `docmore`, `docsource`, `doclong`,
+`docempty`, `docerror`, and `docloading` show documents. The dev app uses `twanagent-dev://demo/<screen>`. On iOS you can also launch with `-demoScreen <screen>`.
 
 ## Networking and storage
 

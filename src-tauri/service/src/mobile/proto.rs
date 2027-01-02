@@ -102,6 +102,41 @@ pub struct Message {
     /// How the desktop captain chat draws this item. `kind` names the shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed: Option<Value>,
+    /// Markdown files this message refers to that `captain.doc` serves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub docs: Vec<Doc>,
+}
+
+/// A markdown file a phone may read. `id` is opaque and only resolves inside its conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Doc {
+    pub id: String,
+    /// The reference exactly as the text around it shows it.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub name: String,
+    /// Relative to the project. Empty for attachments and scratch files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub member_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocData {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    pub text: String,
+    /// Size on disk.
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub docs: Vec<Doc>,
 }
 
 /// A picture in a transcript. `id` is opaque and only resolves inside its captain.
@@ -117,9 +152,12 @@ pub struct Image {
     /// Address of a page screenshot.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
-    /// An attached file that isn't a picture. It can't be fetched.
+    /// An attached file that isn't a picture. It can't be fetched as one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub file: bool,
+    /// The document an attached markdown file opens.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doc_id: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,6 +325,7 @@ pub enum Call {
     Seen { captain_id: String },
     Member { captain_id: String, member_id: String },
     Image { captain_id: String, image_id: String, member_id: Option<String>, full: bool },
+    Doc { captain_id: String, doc_id: String, member_id: Option<String> },
     Models { captain_id: String },
     SetModel { captain_id: String, model: String, effort: Option<String>, context_window: Option<u64> },
 }
@@ -301,6 +340,7 @@ pub enum Reply {
     Done,
     Member(Box<MemberView>),
     Image(ImageData),
+    Doc(Box<DocData>),
     Models(Box<Models>),
     Model(ModelSettings),
 }
@@ -399,11 +439,36 @@ pub(crate) struct GetImage {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct GetDoc {
+    pub captain_id: String,
+    pub doc_id: String,
+    pub member_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SetModel {
     pub captain_id: String,
     pub model: String,
     pub effort: Option<String>,
     pub context_window: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UsageAccounts {
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UsageHistory {
+    pub refresh: Option<bool>,
+    pub utc_offset_minutes: Option<i64>,
+}
+
+pub(crate) fn is_usage(name: &str) -> bool {
+    matches!(name, "usage.accounts" | "usage.history")
 }
 
 /// The allowlist. A method missing here is refused.
@@ -423,8 +488,11 @@ pub(crate) enum Method {
     Seen(Target),
     Member(OpenMember),
     Image(GetImage),
+    Doc(GetDoc),
     Models(Target),
     SetModel(SetModel),
+    UsageAccounts(UsageAccounts),
+    UsageHistory(UsageHistory),
 }
 
 fn params<T: serde::de::DeserializeOwned>(value: Value) -> RpcResult<T> {
@@ -471,12 +539,20 @@ impl Method {
             "captain.seen" => Method::Seen(params(p)?),
             "member.open" => Method::Member(params(p)?),
             "captain.image" => Method::Image(params(p)?),
+            "captain.doc" => Method::Doc(params(p)?),
             "captain.models" => Method::Models(params(p)?),
             "captain.set_model" => Method::SetModel(params(p)?),
+            "usage.accounts" => Method::UsageAccounts(params(p)?),
+            "usage.history" => Method::UsageHistory(params(p)?),
             _ => return Err(RpcError::forbidden("This method is not available on mobile.")),
         };
         match &method {
-            Method::Ping | Method::Hosts | Method::Leave | Method::Captains => {}
+            Method::Ping | Method::Hosts | Method::Leave | Method::Captains | Method::UsageAccounts(_) => {}
+            Method::UsageHistory(h) => {
+                if h.utc_offset_minutes.is_some_and(|m| !(-840..=840).contains(&m)) {
+                    return Err(RpcError::invalid("utc_offset_minutes must be between -840 and 840."));
+                }
+            }
             Method::Open(o) => {
                 id_ok(&o.captain_id)?;
                 if o.cursor.as_ref().is_some_and(|c| c.len() > 16_384) {
@@ -527,6 +603,13 @@ impl Method {
                     return Err(RpcError::invalid("Invalid context size."));
                 }
             }
+            Method::Doc(d) => {
+                id_ok(&d.captain_id)?;
+                id_ok(&d.doc_id)?;
+                if let Some(m) = &d.member_id {
+                    id_ok(m)?;
+                }
+            }
             Method::Image(i) => {
                 id_ok(&i.captain_id)?;
                 id_ok(&i.image_id)?;
@@ -542,7 +625,7 @@ impl Method {
     }
 
     pub fn routable(&self) -> bool {
-        !matches!(self, Method::Ping | Method::Hosts | Method::Leave)
+        !matches!(self, Method::Ping | Method::Hosts | Method::Leave | Method::UsageAccounts(_) | Method::UsageHistory(_))
     }
 }
 

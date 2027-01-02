@@ -1222,6 +1222,39 @@ pub async fn usage_sync(state: State<'_, AppState>) -> Result<usize> {
     Ok(added)
 }
 
+/// `usage_sync` for a paired phone. Only servers already connected are asked, so this
+/// never starts a server or reads an SSH secret.
+pub fn usage_sync_quietly(data_dir: &std::path::Path) -> Result<usize> {
+    let conn = crate::appdb::open(data_dir)?;
+    let projects = crate::remote::config::list_remote_projects(&conn)?;
+    let saved = saved_project_mounts(&conn)?;
+    drop(conn);
+    let mut added = 0usize;
+    for project in remote_projects_to_sync(projects, &saved) {
+        if !crate::remote::socket::is_up(&project.machine_id) {
+            continue;
+        }
+        let key = crate::appdb::project_key_public(&project.mount_path);
+        let since_id = {
+            let conn = crate::appdb::open(data_dir)?;
+            usage_cursor(&conn, &key)?
+        };
+        let frame = ClientFrame::UsageSince { since_id };
+        match crate::remote::socket::call_if_up(&project.machine_id, &project.remote_path, &frame, std::time::Duration::from_secs(15)) {
+            Ok(reply) => added += keep_synced(data_dir, &key, since_id, &project.mount_path, &project.name, reply)?,
+            Err(err) => eprintln!("usage sync skipped {}: {err}", project.name),
+        }
+    }
+    Ok(added)
+}
+
+fn usage_cursor(conn: &rusqlite::Connection, key: &str) -> Result<i64> {
+    Ok(crate::appdb::get_setting(conn, &usage_cursor_key(key))?
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(0)
+        .max(0))
+}
+
 fn saved_project_mounts(conn: &rusqlite::Connection) -> Result<std::collections::HashSet<String>> {
     Ok(crate::appdb::list_projects(conn)?
         .into_iter()
@@ -1262,10 +1295,7 @@ async fn sync_one_project(
     }
     let token = server_token(&conn, &server.id)?;
     let key = crate::appdb::project_key_public(&project.mount_path);
-    let since_id = crate::appdb::get_setting(&conn, &usage_cursor_key(&key))?
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(0)
-        .max(0);
+    let since_id = usage_cursor(&conn, &key)?;
     drop(conn);
     let frame = ClientFrame::UsageSince { since_id };
     // A live session does not need the password again. Reading it asks the keychain.
@@ -1293,35 +1323,39 @@ async fn sync_one_project(
             std::time::Duration::from_secs(60),
         )
         .map_err(|err| Error::Other(format!("could not read the usage log for {name}: {err}")))?;
-        let rows = match frame {
-            ServerFrame::Usage { rows } => rows,
-            ServerFrame::Error { message } => return Err(Error::Other(message)),
-            _ => return Ok(0),
-        };
-        let cursor = rows.iter().map(|row| row.id).max().unwrap_or(since_id);
-        let synced: Vec<crate::usage::SyncedUsage> = rows
-            .iter()
-            .map(|row| crate::usage::SyncedUsage {
-                source: format!("server:{key}:{}", row.id),
-                recorded_at: row.recorded_at.clone(),
-                workspace_path: mount.clone(),
-                workspace_name: name.clone(),
-                conversation_id: row.conversation_id.clone(),
-                conversation_title: row.conversation_title.clone(),
-                model: row.model.clone(),
-                prompt_tokens: row.prompt_tokens,
-                completion_tokens: row.completion_tokens,
-                cache_read_tokens: row.cache_read_tokens,
-            })
-            .collect();
-        let added = crate::usage::merge_synced(&data, &synced)?;
-        if cursor > since_id {
-            let conn = crate::appdb::open(&data)?;
-            crate::appdb::set_setting(&conn, &usage_cursor_key(&key), &cursor.to_string())?;
-        }
-        Ok(added)
+        keep_synced(&data, &key, since_id, &mount, &name, frame)
     })
     .await
+}
+
+fn keep_synced(data: &std::path::Path, key: &str, since_id: i64, mount: &str, name: &str, frame: ServerFrame) -> Result<usize> {
+    let rows = match frame {
+        ServerFrame::Usage { rows } => rows,
+        ServerFrame::Error { message } => return Err(Error::Other(message)),
+        _ => return Ok(0),
+    };
+    let cursor = rows.iter().map(|row| row.id).max().unwrap_or(since_id);
+    let synced: Vec<crate::usage::SyncedUsage> = rows
+        .iter()
+        .map(|row| crate::usage::SyncedUsage {
+            source: format!("server:{key}:{}", row.id),
+            recorded_at: row.recorded_at.clone(),
+            workspace_path: mount.to_string(),
+            workspace_name: name.to_string(),
+            conversation_id: row.conversation_id.clone(),
+            conversation_title: row.conversation_title.clone(),
+            model: row.model.clone(),
+            prompt_tokens: row.prompt_tokens,
+            completion_tokens: row.completion_tokens,
+            cache_read_tokens: row.cache_read_tokens,
+        })
+        .collect();
+    let added = crate::usage::merge_synced(data, &synced)?;
+    if cursor > since_id {
+        let conn = crate::appdb::open(data)?;
+        crate::appdb::set_setting(&conn, &usage_cursor_key(key), &cursor.to_string())?;
+    }
+    Ok(added)
 }
 
 fn usage_cursor_key(project_key: &str) -> String {

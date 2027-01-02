@@ -79,7 +79,7 @@ export function JoinPrompt({ request, busy, onAnswer }: { request: MobileRequest
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           <p className="m-0 min-w-48 flex-1 text-[12px] leading-relaxed text-muted">
-            Approve only if your phone shows this same code. It will be able to see and control your captains.
+            Approve only if your phone shows this same code. It will be able to see and control your captains, read Markdown files their chats mention, and view your usage.
           </p>
           <div className="flex shrink-0 gap-2">
             <Button size="sm" disabled={busy} onClick={() => onAnswer(false)}>

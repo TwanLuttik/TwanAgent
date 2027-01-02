@@ -3,11 +3,12 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { readCard } from "../lib/cards";
 import { CHILD_WORD, childState, MACRO_WORD, readRequest, reportLead, shortSpan, type Request } from "../lib/feed";
 import { capital, clock, count, dayLabel } from "../lib/format";
-import { plain } from "../lib/markdown";
+import { docsIn, plain, rawSpans } from "../lib/markdown";
 import { haptic } from "../platform/native";
 import type { FeedItem, Live, Message } from "../protocol/types";
 import { Avatar } from "../ui/Avatar";
 import { Breathing, Glyph, Pill, Rise, T, type GlyphState } from "../ui/controls";
+import { DocChips, DocPath, DocScope, Linked, Preview, useDocs } from "../ui/DocLinks";
 import { Icon, type IconName } from "../ui/Icon";
 import { Markdown } from "../ui/Markdown";
 import { Fold } from "../ui/Motion";
@@ -32,6 +33,7 @@ export function Mark({ at }: { at: number }) {
 
 function RequestCard({ r }: { r: Request }) {
   const [all, toggle] = useFold();
+  const docs = useDocs();
   const folds = r.items.length > 4;
   return (
     <Panel style={{ maxWidth: "90%", minWidth: 220 }}>
@@ -44,8 +46,8 @@ function RequestCard({ r }: { r: Request }) {
       </View>
       {(folds && !all ? r.items.slice(0, 3) : r.items).map((it, i) => (
         <View key={i} style={s.reqRow}>
-          <T style={{ fontSize: 13.5, lineHeight: 19, color: C.soft }}>{it.title}</T>
-          {it.path ? <T style={{ fontFamily: mono, fontSize: 11.5, lineHeight: 16, color: C.muted }} numberOfLines={1}>{it.path}</T> : null}
+          <T style={{ fontSize: 13.5, lineHeight: 19, color: C.soft }}><Linked text={it.title} /></T>
+          {it.path && docs?.get(it.path) ? <DocPath doc={docs.get(it.path)!} path={it.path} size={11.5} style={{ marginTop: 4 }} /> : it.path ? <T style={{ fontFamily: mono, fontSize: 11.5, lineHeight: 16, color: C.muted }} numberOfLines={1}>{it.path}</T> : null}
         </View>
       ))}
       {folds ? <View style={{ paddingHorizontal: 6, paddingBottom: 4, alignItems: "flex-start" }}><Chip fold={all} label={all ? "Show less" : `Show ${r.items.length - 3} more`} onPress={toggle} /></View> : null}
@@ -77,7 +79,7 @@ function Post({ m, prev, next }: { m: Message; prev: boolean; next: boolean }) {
           {quote ? (
             <View style={s.quote}>
               <T style={{ fontSize: 12.5, lineHeight: 17, fontWeight: "600", color: "#fff" }}>{quote.who}</T>
-              <T style={{ fontSize: 12.5, lineHeight: 17, color: "rgba(255,255,255,0.85)" }} numberOfLines={2}>{quote.text}</T>
+              <T style={{ fontSize: 12.5, lineHeight: 17, color: "rgba(255,255,255,0.85)" }} numberOfLines={2}><Linked text={quote.text} light /></T>
             </View>
           ) : null}
           {m.text ? <Body text={m.text} light={mine} /> : null}
@@ -117,7 +119,7 @@ function Failed({ m, f }: { m: Message; f: Of<"captain"> }) {
     <Panel tone={C.err} style={{ padding: 12, gap: 10 }}>
       <View style={{ flexDirection: "row", gap: 9 }}>
         <View style={{ paddingTop: 2 }}><Icon name="alert" size={15} color={C.err} /></View>
-        <Holdable text={m.text} who={m.author} at={m.at} style={{ flex: 1 }}><T style={{ fontSize: 14, lineHeight: 20, color: C.soft }}>{m.text}</T></Holdable>
+        <Holdable text={m.text} who={m.author} at={m.at} style={{ flex: 1 }}><T style={{ fontSize: 14, lineHeight: 20, color: C.soft }}><Linked text={m.text} /></T></Holdable>
       </View>
       {f.retry && send && !busy ? <View style={{ alignItems: "flex-start" }}><Pill icon="refresh" label="Try again" disabled={sent} onPress={() => { latch(); haptic.light(); send(f.retry!); }} /></View> : null}
     </Panel>
@@ -147,12 +149,19 @@ function StepsRow({ m, f }: { m: Message; f: Of<"steps"> }) {
     <View style={{ marginTop: 10, gap: 6 }}>
       <Pressable onPress={toggle} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: open }} style={({ pressed }) => [bits.row, { gap: 6, alignSelf: "flex-start", maxWidth: "100%", minHeight: 28 }, pressed && { opacity: 0.6 }]}>
         <Chevron open={open} />
-        <T style={[bits.line, { flexShrink: 1 }]} numberOfLines={open ? 3 : 1}>{m.text}</T>
+        <T style={[bits.line, { flexShrink: 1 }]} numberOfLines={open ? 3 : 1}><Linked text={m.text} /></T>
       </Pressable>
       <Fold open={open} gap={6}><StepsBody m={m} f={f} /></Fold>
       {m.images ? <Images images={m.images} /> : null}
     </View>
   );
+}
+
+function Detail({ text }: { text: string }) {
+  const docs = useDocs();
+  // iOS drops taps on links inside selectable text.
+  const linked = useMemo(() => !!docs && rawSpans(text, docs).some((x) => x.doc), [docs, text]);
+  return <T selectable={!linked} style={[bits.line, { color: C.dim }]}><Linked text={text} /></T>;
 }
 
 function Note({ m, f }: { m: Message; f: Of<"note"> }) {
@@ -161,10 +170,10 @@ function Note({ m, f }: { m: Message; f: Of<"note"> }) {
     <View style={{ marginTop: 16 }}>
       <Pressable disabled={!f.detail} onPress={toggle} hitSlop={6} accessibilityRole={f.detail ? "button" : undefined} style={[bits.row, { gap: 6, maxWidth: "94%", alignSelf: "center" }]}>
         <Icon name="clock" size={12} color={C.muted} />
-        <T style={[bits.line, { fontSize: 12.5, flexShrink: 1, textAlign: "center" }]}>{m.text}</T>
+        <T style={[bits.line, { fontSize: 12.5, flexShrink: 1, textAlign: "center" }]}><Linked text={m.text} /></T>
         {f.detail ? <Chevron open={open} size={11} /> : null}
       </Pressable>
-      <Fold open={open && !!f.detail} style={{ paddingTop: 6 }}><View style={bits.drawer}><T selectable style={[bits.line, { color: C.dim }]}>{f.detail}</T></View></Fold>
+      <Fold open={open && !!f.detail} style={{ paddingTop: 6 }}><View style={bits.drawer}><Detail text={f.detail} /></View></Fold>
     </View>
   );
 }
@@ -175,7 +184,8 @@ function Event({ f }: { f: Of<"event"> }) {
   const { find, openCaptain } = useActions();
   const [open, toggle] = useFold();
   const subject = f.type === "job" ? plain(f.subject) : f.subject;
-  const more = !!f.detail || subject.length > 40;
+  const docs = useDocs();
+  const more = !!f.detail || subject.length > (docs ? 20 : 40);
   const other = f.type === "handoff" ? find("", f.subject) : undefined;
   return (
     <View style={{ marginTop: 8, gap: 4 }}>
@@ -184,12 +194,12 @@ function Event({ f }: { f: Of<"event"> }) {
           <View style={s.eventIcon}><Icon name={EVENT[f.type] ?? "bolt"} size={12} color={C.dim} /></View>
           <T style={[bits.line, { flex: 1, paddingTop: 3 }]} numberOfLines={open ? undefined : 1}>
             {[f.label, f.trigger].filter(Boolean).join(" · ")}{f.trigger ? " ·" : ""}
-            {subject ? <T style={[bits.line, { color: C.soft }]}>  {subject}</T> : null}
+            {subject ? <T style={[bits.line, { color: C.soft }]}>  {f.type === "job" ? <Preview text={f.subject} /> : <Linked text={subject} />}</T> : null}
           </T>
         </Pressable>
         {other ? <Chip label="Open" onPress={() => openCaptain(other)} /> : null}
       </View>
-      <Fold open={open && !!f.detail} gap={4} style={{ paddingLeft: 32 }}><T selectable style={[bits.line, { color: C.dim }]}>{f.detail}</T></Fold>
+      <Fold open={open && !!f.detail} gap={4} style={{ paddingLeft: 32 }}><Detail text={f.detail} /></Fold>
     </View>
   );
 }
@@ -201,11 +211,12 @@ function DataCard({ m }: { m: Message }) {
 }
 
 function Folded({ text, label, who, at }: { text: string; label: string; who: string; at: number }) {
-  const { lead, more } = useMemo(() => reportLead(text), [text]);
+  const docs = useDocs();
+  const { lead, more, marked } = useMemo(() => reportLead(text, docs), [text, docs]);
   const [open, toggle] = useFold();
   return (
     <View>
-      <Holdable text={text} who={who} at={at}><Markdown text={open ? text : lead} size={14} /></Holdable>
+      <Holdable text={text} who={who} at={at}><Markdown text={open ? text : lead} marked={!open && marked} size={14} /></Holdable>
       {more ? <View style={bits.chips}><Chip fold={open} label={open ? "Show less" : label} onPress={toggle} /></View> : null}
     </View>
   );
@@ -220,6 +231,13 @@ function Child({ m, f }: { m: Message; f: Of<"child"> }) {
   const name = who?.captain.name || m.author;
   const open = who ? () => openCaptain(who) : undefined;
   const faded = state === "closed" || state === "deleted";
+  const docs = useDocs();
+  // The task is cut to two lines, or gives way to the summary. Files it alone shows stay in reach.
+  const hidden = useMemo(() => {
+    if (!docs || !f.task || (!f.summary && f.task.length <= 70)) return [];
+    const shown = new Set(docsIn(f.summary, docs).map((d) => d.id));
+    return docsIn(f.task, docs).filter((d) => !shown.has(d.id));
+  }, [docs, f.task, f.summary]);
   return (
     <Panel tone={state === "needs_you" ? C.warn : undefined} style={s.pad}>
       <Pressable disabled={!open} onPress={open} accessibilityRole="button" accessibilityLabel={`Open ${name}`} style={({ pressed }) => [bits.row, { minHeight: 36 }, pressed && { opacity: 0.6 }]}>
@@ -232,7 +250,8 @@ function Child({ m, f }: { m: Message; f: Of<"child"> }) {
         <Glyph state={CHILD_GLYPH[state]} size={15} />
         {open ? <Icon name="right" size={13} color={C.faint} /> : null}
       </Pressable>
-      {f.summary ? <Folded text={f.summary} label="Full summary" who={name} at={m.at} /> : f.task ? <T style={bits.line} numberOfLines={2} onPress={open}>{plain(f.task.slice(0, 600))}</T> : null}
+      {f.summary ? <Folded text={f.summary} label="Full summary" who={name} at={m.at} /> : f.task ? <T style={bits.line} numberOfLines={2} onPress={open}><Preview text={f.task.slice(0, 600)} /></T> : null}
+      <DocChips docs={hidden} />
       {state === "needs_you" && open ? <View style={{ alignItems: "flex-start" }}><Pill tone="solid" label="Open to answer" onPress={open} /></View> : null}
     </Panel>
   );
@@ -251,7 +270,7 @@ function Brief({ m, f }: { m: Message; f: Of<"brief"> }) {
         <T style={[bits.line, { flexShrink: 1 }]} numberOfLines={1}>Started by <T style={[bits.line, { color: C.ink, fontWeight: "600" }]}>{name}</T></T>
         {who ? <Icon name="right" size={11} color={C.faint} /> : null}
       </Pressable>
-      {m.text ? <Holdable text={m.text} who={name} at={m.at}>{long && !open ? <T style={[bits.line, { fontSize: 14, lineHeight: 20, color: C.soft }]} numberOfLines={5}>{plain(m.text.slice(0, 900))}</T> : <Markdown text={m.text} size={14} />}</Holdable> : null}
+      {m.text ? <Holdable text={m.text} who={name} at={m.at}>{long && !open ? <T style={[bits.line, { fontSize: 14, lineHeight: 20, color: C.soft }]} numberOfLines={5}><Preview text={m.text.slice(0, 900)} /></T> : <Markdown text={m.text} size={14} />}</Holdable> : null}
       {long ? <View style={bits.chips}><Chip fold={open} label={open ? "Show less" : "Show full brief"} onPress={toggle} /></View> : null}
     </Panel>
   );
@@ -279,8 +298,8 @@ function Macro({ f }: { f: Of<"macro"> }) {
         {f.status ? <Glyph state={MACRO_GLYPH[f.status] ?? "todo"} size={15} /> : null}
         {f.steps.length ? <Chevron open={open} /> : null}
       </Pressable>
-      {f.description ? <T style={[bits.line, { color: C.soft }]}>{f.description}</T> : null}
-      {f.reason ? <T style={bits.line}>{f.reason}</T> : null}
+      {f.description ? <T style={[bits.line, { color: C.soft }]}><Linked text={f.description} /></T> : null}
+      {f.reason ? <T style={bits.line}><Linked text={f.reason} /></T> : null}
       {ask ? <ApprovalCard a={ask} inline /> : null}
       <Fold open={open && f.steps.length > 0} gap={8} style={{ gap: 5 }}>
           {f.steps.map((x, i) => (
@@ -300,7 +319,13 @@ function Macro({ f }: { f: Of<"macro"> }) {
   );
 }
 
-export const FeedRow = memo(function FeedRow({ m, prev, next }: { m: Message; prev: boolean; next: boolean }) {
+type RowProps = { m: Message; prev: boolean; next: boolean };
+
+export const FeedRow = memo(function FeedRow(p: RowProps) {
+  return <DocScope docs={p.m.docs}><Row {...p} /></DocScope>;
+});
+
+function Row({ m, prev, next }: RowProps) {
   const f = m.feed!;
   switch (f.kind) {
     case "user":
@@ -329,7 +354,7 @@ export const FeedRow = memo(function FeedRow({ m, prev, next }: { m: Message; pr
     case "macro":
       return <View style={s.block}><Macro f={f} /></View>;
   }
-});
+}
 
 /** What the captain is doing. A reply shows once it is saved, as on the desktop. */
 export function Working({ live, steps, seed }: { live: Live; steps: Message | null; seed: number }) {
@@ -344,7 +369,7 @@ export function Working({ live, steps, seed }: { live: Live; steps: Message | nu
         {f?.count ? <T style={bits.meta}>{count(f.count, "step")}</T> : null}
         {f ? <Chevron open={open} size={12} /> : null}
       </Pressable>
-      <Fold open={open && !!steps && !!f} gap={6}>{steps && f ? <StepsBody m={steps} f={f} /> : null}</Fold>
+      <Fold open={open && !!steps && !!f} gap={6}>{steps && f ? <DocScope docs={steps.docs}><StepsBody m={steps} f={f} /></DocScope> : null}</Fold>
       {steps?.images ? <Images images={steps.images} /> : null}
     </Rise>
   );

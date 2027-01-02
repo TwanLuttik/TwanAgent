@@ -88,6 +88,7 @@ pub(crate) fn list(c: &Cleaner, row: &Value, member: &str, files: bool) -> Vec<I
             member_id: member.into(),
             url: url.clone(),
             file: is_file(i),
+            doc_id: String::new(),
         })
         .collect()
 }
@@ -95,6 +96,19 @@ pub(crate) fn list(c: &Cleaner, row: &Value, member: &str, files: bool) -> Vec<I
 /// The stored picture `id` names among `rows`.
 pub(crate) fn find<'a>(rows: impl IntoIterator<Item = &'a Value>, id: &str) -> Option<&'a Value> {
     rows.into_iter().flat_map(stored).find(|i| !is_file(i) && has_source(i) && id_of(i) == id)
+}
+
+/// Attached files of a prompt row: (image id, name, stored path).
+pub(crate) fn attached(row: &Value) -> Vec<(String, &str, &str)> {
+    if field(row, "role") != "user" {
+        return Vec::new();
+    }
+    stored(row).iter().filter(|i| is_file(i)).map(|i| (id_of(i), field(i, "name"), field(i, "path"))).collect()
+}
+
+/// The stored copy of an attachment, under the same rules as pictures.
+pub(crate) fn attachment(data: &Path, path: &str, owners: &[&str]) -> Option<PathBuf> {
+    locate(data, path, owners)
 }
 
 /// Mirrors `folder_name` in src-tauri/src/image.rs.

@@ -852,7 +852,7 @@ impl Relay {
             body["key"] = json!(key);
         }
         let again = match call {
-            Call::Captains | Call::View { .. } | Call::Live { .. } | Call::Member { .. } | Call::Seen { .. } | Call::Models { .. } => true,
+            Call::Captains | Call::View { .. } | Call::Live { .. } | Call::Member { .. } | Call::Seen { .. } | Call::Models { .. } | Call::Doc { .. } => true,
             Call::Send { .. } => !key.is_empty(),
             _ => false,
         };

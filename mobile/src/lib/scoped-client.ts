@@ -47,6 +47,8 @@ export function scopeClient(client: CaptainClient, captainId: string, memberId?:
     setModel: act((c) => client.setModel(c)),
     image: act((ref, full?: boolean) => client.image(ref, full)),
     heldImage: (ref, full) => (mine() ? client.heldImage(ref, full) : undefined),
+    doc: act((ref) => client.doc(ref)),
+    heldDoc: (ref) => (mine() ? client.heldDoc(ref) : undefined),
     openMember: (id) => void (mine() && client.openMember(id)),
   };
   // Everything else, including methods added later, goes straight through.

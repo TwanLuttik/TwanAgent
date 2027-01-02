@@ -145,6 +145,15 @@ fn pairing_rpc_relay_and_revocation() {
         assert_eq!(c.rpc("captain.image", json!({"captain_id":"demo-juno","image_id":"demo-shot"}), None).await["error"]["code"], "not_found");
         assert_eq!(c.rpc("captain.image", json!({"captain_id":"demo-nova","image_id":"demo-shot","path":"/etc/passwd"}), None).await["error"]["code"], "invalid");
 
+        for host in [None, Some("demo-relay")] {
+            let doc = c.rpc("captain.doc", json!({"captain_id":"demo-atlas","doc_id":"demo-doc-checkout"}), host).await;
+            assert_eq!(doc["result"]["path"], "docs/checkout.md");
+            assert_eq!(doc["result"]["docs"][0]["ref"], "plans/index.md#rollout");
+            assert_eq!(doc["result"]["docs"].as_array().unwrap().len(), 1);
+        }
+        assert_eq!(c.rpc("captain.doc", json!({"captain_id":"demo-juno","doc_id":"demo-doc-checkout"}), None).await["error"]["code"], "not_found");
+        assert_eq!(c.rpc("captain.doc", json!({"captain_id":"demo-atlas","doc_id":"x","path":"README.md"}), None).await["error"]["code"], "invalid");
+
         c.rpc("captain.open", json!({"captain_id":"demo-juno"}), Some("demo-relay")).await;
         let send = json!({"captain_id":"demo-juno","text":"hello","client_id":"k1"});
         assert_eq!(c.rpc("captain.send", send.clone(), Some("demo-relay")).await["result"]["queued"], false);
@@ -322,6 +331,103 @@ fn servers_refuse_pairing_and_relays_and_bad_frames_close() {
         let mut c = Client::connect(&url, &owner).await;
         let a = c.auth(&key, &grant);
         assert_eq!(c.first(a).await["code"], "unknown");
+    });
+    g.stop();
+}
+
+/// Holds account readings until released.
+struct Slow(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+impl super::usage::Usage for Slow {
+    fn accounts(&self, _: bool) -> super::proto::RpcResult<super::usage::Accounts> {
+        let _ = lock(&self.0).recv_timeout(Duration::from_secs(8));
+        Ok(Default::default())
+    }
+    fn history(&self, _: bool, _: i32) -> super::proto::RpcResult<super::usage::History> {
+        Err(super::proto::RpcError::unavailable("Later."))
+    }
+}
+
+#[test]
+fn usage_is_served_by_the_desktop_only() {
+    let (trust, g, url) = gateway(true);
+    let key = SigningKey::from_seed(&[4; 32]).unwrap();
+    let s = secret(&g);
+    runtime().block_on(async {
+        let mut c = Client::connect(&url, &trust.owner.public()).await;
+        let good = c.pair(&key, &s);
+        let ready = c.first(good).await;
+        assert!(ready["features"].as_array().unwrap().contains(&json!("usage")));
+
+        let got = c.rpc("usage.accounts", json!({}), None).await["result"].clone();
+        assert!(got["fetched_at"].is_i64());
+        let accounts = got["accounts"].as_array().unwrap();
+        assert_eq!(accounts[0]["name"], "Grok");
+        assert!(accounts.iter().any(|a| a["connected"] == false));
+        assert!(!got.to_string().contains("null"));
+
+        let got = c.rpc("usage.history", json!({"refresh":true,"utc_offset_minutes":-300}), None).await["result"].clone();
+        let reports = got["reports"].as_array().unwrap();
+        assert_eq!(reports.iter().map(|r| r["range"].as_str().unwrap()).collect::<Vec<_>>(), ["24h", "7d", "30d", "90d"]);
+        for r in reports {
+            assert!(r["tokens"].as_u64().unwrap() > 0 && r["avg_turn_ms"].is_u64());
+            assert_eq!(r["buckets"].as_array().unwrap().iter().map(|b| b["tokens"].as_u64().unwrap()).sum::<u64>(), r["tokens"].as_u64().unwrap());
+        }
+        assert_eq!((reports[1]["buckets"][0]["at"].as_i64().unwrap() - 300 * 60_000) % 86_400_000, 0);
+        assert!(c.rpc("usage.history", Value::Null, None).await["result"]["generated_at"].is_i64());
+
+        for bad in [json!({"utc_offset_minutes":841}), json!({"utc_offset_minutes":-841}), json!({"refresh":"yes"}), json!({"workspace":"/x"})] {
+            assert_eq!(c.rpc("usage.history", bad, None).await["error"]["code"], "invalid");
+        }
+        for m in ["usage.accounts", "usage.history"] {
+            assert_eq!(c.rpc(m, json!({}), Some("demo-relay")).await["error"]["code"], "invalid");
+        }
+    });
+    g.stop();
+
+    let (trust, g, url) = gateway(false);
+    let grant = json!(trust.issue(&key.public_b64(), "Phone"));
+    runtime().block_on(async {
+        let mut c = Client::connect(&url, &trust.owner.public()).await;
+        let a = c.auth(&key, &grant);
+        let ready = c.first(a).await;
+        assert!(!ready["features"].as_array().unwrap().contains(&json!("usage")));
+        for m in ["usage.accounts", "usage.history"] {
+            assert_eq!(c.rpc(m, json!({}), None).await["error"]["code"], "forbidden");
+            assert_eq!(c.rpc(m, json!({"x":1}), None).await["error"]["code"], "forbidden");
+        }
+    });
+    g.stop();
+}
+
+#[test]
+fn slow_usage_does_not_hold_up_captains() {
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut trust = MemoryTrust::new(true, None);
+    trust.usage = Some(Arc::new(Slow(std::sync::Mutex::new(wait))));
+    let trust = Arc::new(trust);
+    let g = Gateway::new(trust.clone(), Arc::new(Demo::new(Duration::from_millis(5))));
+    let _ = trust.gateway.set(g.clone());
+    g.start(Bind::Fixed([127, 0, 0, 1].into()), 0);
+    let url = g.endpoints()[0].clone();
+    let key = SigningKey::from_seed(&[3; 32]).unwrap();
+    let s = secret(&g);
+    runtime().block_on(async {
+        let mut c = Client::connect(&url, &trust.owner.public()).await;
+        let good = c.pair(&key, &s);
+        c.first(good).await;
+        let started = std::time::Instant::now();
+        for id in 100..106 {
+            c.send(json!({"id":id,"method":"usage.accounts","params":{}})).await;
+        }
+        assert_eq!(c.rpc("usage.accounts", json!({}), None).await["error"]["code"], "rate_limited");
+        assert!(c.rpc("captains.list", json!({}), None).await["result"]["captains"].is_array());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(release);
+        for id in 100..106 {
+            c.until(|e| e["id"] == id && e["result"]["accounts"] == json!([])).await;
+        }
+        assert_eq!(c.rpc("usage.history", json!({}), None).await["error"]["code"], "unavailable");
     });
     g.stop();
 }

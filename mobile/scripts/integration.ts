@@ -10,9 +10,14 @@ import { connect as tcp, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import * as p from "../src/client/index.ts";
 import { readCard } from "../src/lib/cards.ts";
-import { latestRuns, layout } from "../src/lib/feed.ts";
+import { docIndex, memberDocs, type DocIndex } from "../src/lib/docs.ts";
+import { latestRuns, layout, reportLead } from "../src/lib/feed.ts";
+import { accountViews, headline } from "../src/lib/forecast.ts";
+import { docsIn, markedPlain, parseDocument, parseMarkdown, rawSpans, unmark, type Block } from "../src/lib/markdown.ts";
 import { preview } from "../src/lib/models.ts";
+import { chunk, findAnchor } from "../src/lib/reading.ts";
 import { tintOf } from "../src/lib/tint.ts";
+import { axisMarks, mixParts } from "../src/lib/usage.ts";
 import * as norm from "../src/protocol/normalize.ts";
 
 const random = (n: number) => new Uint8Array(randomBytes(n));
@@ -61,7 +66,7 @@ async function control(cmd: string) {
   await until(cmd, () => output.slice(before).includes(`ok ${cmd}`));
 }
 
-const METHODS: p.Method[] = ["ping", "hosts.list", "captains.list", "captain.open", "captain.history", "captain.close", "captain.send", "captain.stop", "captain.approve", "captain.choose", "captain.seen", "member.open", "captain.image", "captain.models", "captain.set_model", "device.leave"];
+const METHODS: p.Method[] = ["ping", "hosts.list", "captains.list", "captain.open", "captain.history", "captain.close", "captain.send", "captain.stop", "captain.approve", "captain.choose", "captain.seen", "member.open", "captain.image", "captain.doc", "captain.models", "captain.set_model", "usage.accounts", "usage.history", "device.leave"];
 const EVENTS: (keyof p.Events)[] = ["captains.changed", "hosts.changed", "captain.live", "captain.update", "member.update"];
 const calls: { method: string; params: any; host?: string; result: any }[] = [];
 const events: (p.Push & { data: any })[] = [];
@@ -92,14 +97,15 @@ const dial = (c: p.Credentials, host = c.hosts[0], url = host.endpoints[0], gate
 function client(creds: p.Credentials, initial?: p.Session) {
   const box = { creds: creds as p.Credentials | null, revoked: "" };
   const store: p.CredentialStore = { load: async () => box.creds, save: async (c) => void (box.creds = c), clear: async () => void (box.creds = null) };
+  const disk = p.memoryDisk();
   const m = new p.Manager({
-    creds, store, random, initial: initial && tap(initial),
+    creds, store, random, usageDisk: disk, initial: initial && tap(initial),
     dial: async (h, url, c, gate) => tap(await dial(c, h, url, gate), h.kind === "desktop"),
     onRevoked: (r) => (box.revoked = r),
     timing: { backoffMin: 400, backoffMax: 800, ping: 1000, memberPoll: 500 },
   });
   m.start();
-  return { m, box };
+  return { m, box, disk };
 }
 
 const step = async (name: string, fn: () => Promise<void> | void) => {
@@ -125,6 +131,123 @@ function checkMessage(m: any) {
   if (m.card) assert.equal(readCard(m.card)?.kind, m.card.kind, `card ${m.card.kind} is readable`);
   assert.ok(m.text || m.tools?.length || m.card || m.images?.length);
   if (m.feed) assert.ok(norm.feed(m.feed.kind === "plan" && m.feed.plan ? { ...m.feed, ...m.feed.plan } : m.feed), `feed kind ${m.feed.kind} is known`);
+  if (m.docs) checkDocs(m);
+}
+
+const spansIn = (blocks: Block[]): { doc?: p.Doc }[] =>
+  blocks.flatMap((b): { doc?: p.Doc }[] => (b.t === "quote" ? spansIn(b.blocks) : b.t === "table" ? b.rows.flat(2) : b.t === "image" ? [b] : "spans" in b ? b.spans : []));
+const refsIn = (spans: { doc?: p.Doc }[]) => spans.flatMap((s) => (s.doc ? [s.doc.ref] : []));
+const tappable = (text: string, docs: DocIndex | null) => refsIn(spansIn(parseMarkdown(text, docs)));
+
+/** Every ref a message lists is tappable where the app draws that message. */
+function checkDocs(m: p.Message) {
+  const docs = docIndex(m.docs)!;
+  const seen = new Set<string>();
+  const md = (t: string) => {
+    const found = tappable(t, docs);
+    assert.deepEqual(new Set(refsIn(unmark(markedPlain(t, docs), docs))), new Set(found), `preview of ${t}`);
+    found.forEach((r) => seen.add(r));
+  };
+  const raw = (t: string) => refsIn(rawSpans(t, docs)).forEach((r) => seen.add(r));
+  const whole = (t: string) => void (docs.get(t) && seen.add(t));
+  const plan = (pl: p.Plan | null) => pl && [pl.title, ...pl.steps.map((s) => s.text)].forEach(raw);
+  const card = (c: p.Card | undefined) => {
+    const k = readCard(c);
+    if (!k) return;
+    if (k.kind === "plan") return plan(k.plan);
+    raw(k.note);
+    if (k.kind === "files") k.files.forEach((f) => (whole(f.path), raw(f.note)));
+    if (k.kind === "findings") k.findings.forEach((f) => (whole(f.path), raw(f.title), raw(f.detail)));
+  };
+  const f = m.feed;
+  if (!f) {
+    md(m.text);
+    card(m.card);
+  } else if (f.kind === "captain" || f.kind === "brief") md(m.text);
+  else if (f.kind === "steps") f.notes.forEach((n) => md(n.text));
+  else if (f.kind === "card") card(m.card);
+  else if (f.kind === "plan") plan(f.plan);
+  else if (f.kind === "event") raw(f.type === "handoff" ? f.detail : f.subject);
+  else if (f.kind === "child") [f.summary, f.task].forEach(md);
+  else if (f.kind === "team")
+    for (const r of f.runs) {
+      r.work.paths.forEach(whole);
+      r.cards.forEach(card);
+      plan(r.plan);
+      [r.report, r.task, ...r.notes.map((n) => n.text)].forEach(md);
+    }
+  for (const d of m.docs!) {
+    assert.ok(d.id && d.name);
+    assert.ok(seen.has(d.ref), `${d.ref} is tappable in ${JSON.stringify(m)}`);
+  }
+}
+
+/** Reads a document through the client and checks that nothing sent was lost. */
+async function readDoc(m: p.Manager, ref: p.DocRef, host?: string) {
+  const got = await m.doc(ref);
+  const sent = lastCall("captain.doc");
+  assert.equal(sent.host, host);
+  assert.deepEqual(Object.keys(sent.params).sort(), ref.member_id ? ["captain_id", "doc_id", "member_id"] : ["captain_id", "doc_id"]);
+  assert.deepEqual(got, sent.result, "every field the gateway sends is read as is");
+  assert.equal(got.id, ref.id);
+  assert.ok(got.name && got.text && got.bytes >= Buffer.byteLength(got.text));
+  recent(got.modified_at);
+  const inside = new Set(refsIn(spansIn(parseDocument(got.text, docIndex(got.docs)))));
+  for (const d of got.docs ?? []) {
+    assert.ok(inside.has(d.ref), `${d.ref} is tappable in ${got.name}`);
+    assert.equal(d.member_id, ref.member_id);
+  }
+  assert.equal(m.heldDoc(ref), got);
+  return got;
+}
+
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+const PROVIDERS = ["xai", "anthropic", "minimax", "openai", "deepseek", "other"];
+const lastCall = (method: p.Method) => calls.findLast((c) => c.method === method)!;
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+function checkAmount(a: any) {
+  assert.ok(Number.isInteger(a.tokens) && a.tokens >= 0, `tokens ${a.tokens}`);
+  assert.ok(Number.isFinite(a.usd) && a.usd >= 0, `usd ${a.usd}`);
+}
+function checkGroups(gs: any[]) {
+  gs.forEach((g, i) => {
+    checkAmount(g);
+    assert.ok(g.id && g.name && PROVIDERS.includes(g.provider));
+    assert.ok(Number.isInteger(g.server_tokens) && g.server_tokens <= g.tokens);
+    assert.equal(typeof g.priced, "boolean");
+    if (i) assert.ok(gs[i - 1].tokens >= g.tokens, "groups are sorted by tokens");
+  });
+}
+function checkReport(r: p.UsageReport, made: number, offset: number) {
+  checkAmount(r);
+  const hourly = r.range === "24h";
+  assert.equal(r.buckets.length, hourly ? 24 : parseInt(r.range, 10));
+  const span = hourly ? HOUR : DAY;
+  r.buckets.forEach((b, i) => {
+    checkAmount(b);
+    assert.equal(b.at, r.buckets[0].at + i * span);
+    for (const [id, part] of Object.entries(b.by_provider)) {
+      assert.ok(PROVIDERS.includes(id));
+      checkAmount(part);
+    }
+    assert.equal(sum(Object.values(b.by_provider).map((x) => x!.tokens)), b.tokens);
+  });
+  const last = r.buckets.at(-1)!.at;
+  if (hourly) assert.equal(last + span, made, "hours end at generated_at");
+  else assert.ok(last <= made && made < last + span, "the last bucket is today");
+  if (!hourly) assert.equal((last + offset * 60000) % DAY, 0, "days start at midnight in the asked offset");
+  checkGroups(r.providers);
+  checkGroups(r.projects);
+  for (const g of r.providers) {
+    checkGroups(g.models);
+    assert.ok(g.models.every((x) => x.provider === g.provider));
+  }
+  assert.equal(sum(r.buckets.map((b) => b.tokens)), r.tokens);
+  assert.equal(sum(r.providers.map((g) => g.tokens)), r.tokens);
+  assert.equal(mixParts(r).total, r.tokens);
+  assert.ok(Number.isInteger(r.chats) && Number.isInteger(r.unpriced_tokens) && r.mix.saved_usd >= 0);
 }
 
 async function run() {
@@ -142,13 +265,14 @@ async function run() {
     assert.ok(session.features.includes("relay"));
     assert.equal(session.device.scope, "captains");
     assert.ok(output.includes(p.fingerprint(p.unb64(creds.identity))));
-    await assert.rejects(p.pair(link, opts), { kind: "denied", code: "expired", authenticated: true });
+    // The demo opens a new offer right away, so a used code may also read as invalid.
+    await assert.rejects(p.pair(link, opts), (e: any) => e.kind === "denied" && e.authenticated === true && ["expired", "invalid"].includes(e.code));
   });
 
   // A second session of the same device plays the desktop and makes raw calls.
   const side = tap(await dial(creds), false);
   side.onEvent(() => {});
-  const { m, box } = client(creds, session);
+  const { m, box, disk } = client(creds, session);
   const state = () => m.getState();
   const chat = () => state().chat!.chat!;
   const open = async (host: string, id: string) => {
@@ -187,6 +311,89 @@ async function run() {
     await assert.rejects(raw("member.open", { captain_id: "real-vega", member_id: "real-m1" }, "demo-relay"), { code: "not_found" });
   });
 
+  await step("usage accounts", async () => {
+    assert.ok(session.features.includes("usage"));
+    assert.equal(state().usageSupport, "supported");
+    const got = await m.usageAccounts();
+    const sent = lastCall("usage.accounts");
+    assert.deepEqual([sent.params, sent.host], [{}, undefined]);
+    assert.deepEqual(got, sent.result, "every field the gateway sends is read as is");
+    recent(got.fetched_at);
+    assert.ok(got.accounts.length > 0);
+    assert.equal(new Set(got.accounts.map((a) => a.id)).size, got.accounts.length);
+    for (const a of got.accounts) {
+      assert.ok(a.id && a.name && PROVIDERS.includes(a.provider));
+      assert.equal(typeof a.connected, "boolean");
+      if (a.connected) recent(a.fetched_at);
+      else assert.deepEqual([a.windows, a.balance_cents, a.fetched_at], [[], undefined, undefined]);
+      for (const w of a.windows) {
+        assert.ok(w.id && w.label && w.used_percent >= 0 && w.used_percent <= 100);
+        if (w.resets_at !== undefined) assert.ok(w.resets_at > Date.now() && w.resets_at < Date.now() + 40 * DAY, "resets_at is unix ms ahead");
+        if (w.window_ms !== undefined) assert.ok(w.window_ms >= HOUR && w.window_ms <= 40 * DAY);
+      }
+    }
+    const now = Date.now();
+    const views = accountViews(got.accounts, now, got.fetched_at);
+    const kinds = new Set(views.map((v) => v.kind));
+    for (const k of ["plan", "credits", "reconnect"] as const) assert.ok(kinds.has(k), `an account of kind ${k}`);
+    assert.ok(!kinds.has("unknown"));
+    assert.ok(headline(views, now).count > 0, "the seeded limits include one that runs out");
+
+    const again = await m.usageAccounts(true);
+    assert.deepEqual(lastCall("usage.accounts").params, { refresh: true });
+    assert.ok(again.fetched_at >= got.fetched_at);
+    assert.deepEqual(again.accounts.map((a) => a.id), got.accounts.map((a) => a.id));
+  });
+
+  await step("usage history", async () => {
+    const got = await m.usageHistory();
+    const sent = lastCall("usage.history");
+    assert.deepEqual([sent.params, sent.host], [{ utc_offset_minutes: p.utcOffset() }, undefined]);
+    assert.deepEqual(got, sent.result, "every field the gateway sends is read as is");
+    recent(got.generated_at);
+    assert.deepEqual(got.reports.map((r) => r.range), ["24h", "7d", "30d", "90d"]);
+    got.reports.forEach((r, i) => {
+      checkReport(r, got.generated_at, p.utcOffset());
+      assert.ok(r.tokens > 0 && r.usd > 0 && r.chats > 0 && r.avg_turn_ms! > 0);
+      if (i) assert.ok(r.tokens >= got.reports[i - 1].tokens || i === 1);
+    });
+    const all = got.reports[3];
+    assert.ok(all.providers.some((g) => g.server_tokens > 0));
+    assert.ok(all.projects.every((g) => g.provider === "other" && !g.name.includes("/")));
+    assert.equal(axisMarks("7d", got.reports[1].buckets, Date.now()).at(-1), "Today");
+
+    for (const offset of [-300, 330]) {
+      const moved = await m.usageHistory(true, offset);
+      assert.deepEqual(lastCall("usage.history").params, { refresh: true, utc_offset_minutes: offset });
+      moved.reports.forEach((r) => checkReport(r, moved.generated_at, offset));
+    }
+  });
+
+  await step("usage cache and scope", async () => {
+    const raw = side.call.bind(side) as (m: string, p: any, h?: string) => Promise<any>;
+    await assert.rejects(raw("usage.accounts", {}, "demo-relay"), { code: "invalid" });
+    await assert.rejects(raw("usage.history", {}, "demo-relay"), { code: "invalid" });
+    await assert.rejects(raw("usage.history", { utc_offset_minutes: 900 }), { code: "invalid" });
+
+    const asked = () => calls.filter((c) => c.method.startsWith("usage.")).length;
+    const before = asked();
+    // Usage is answered beside other requests; both kinds arrive intact together.
+    await Promise.all([m.usage.ensure(), m.usage.ensure(), current!.call("captains.list", {})]);
+    assert.equal(asked(), before + 2);
+    await m.usage.ensure();
+    assert.equal(asked(), before + 2, "fresh usage comes from the cache");
+    const held = m.usage.getState();
+    assert.ok(held.accounts.data && held.history.data && !held.accounts.error && !held.history.error);
+
+    const store: p.CredentialStore = { load: async () => creds, save: async () => {}, clear: async () => {} };
+    const later = new p.Manager({ creds, store, random, usageDisk: disk });
+    assert.equal(later.getState().usageSupport, "supported");
+    assert.deepEqual(later.usage.getState(), held, "restored without a connection");
+
+    await m.usage.refresh(["accounts"]);
+    assert.deepEqual(lastCall("usage.accounts").params, { refresh: true });
+  });
+
   await step("open, seen, history", async () => {
     assert.ok(listed("demo-atlas")?.unread);
     const c = await open(desk, "demo-atlas");
@@ -198,6 +405,42 @@ async function run() {
     await m.loadOlder();
     assert.ok(chat().paged > 0 && !chat().hasMore);
     assert.equal(texts()[0], "Earlier note 1");
+  });
+
+  await step("documents", async () => {
+    const wire = calls.find((c) => c.method === "captain.open")!.result.messages as p.Message[];
+    for (const w of wire) if (w.docs) assert.deepEqual(chat().messages.find((x) => x.id === w.id)?.docs, w.docs);
+    const said = chat().messages.find((x) => x.docs && x.text)!;
+    const idx = docIndex(said.docs)!;
+    assert.deepEqual(tappable(said.text, idx), ["docs/checkout.md", "docs/plans/index.md#rollout"]);
+    const listed = chat().messages.find((x) => x.docs && x.card?.kind === "files")!;
+    assert.deepEqual(listed.docs!.map((d) => [d.ref, d.id]), [["README.md", "demo-doc-readme"], ["docs/checkout.md", "demo-doc-checkout"]]);
+
+    const ref = idx.get("docs/checkout.md")!;
+    assert.deepEqual(ref, { id: "demo-doc-checkout", ref: "docs/checkout.md", name: "checkout.md", path: "docs/checkout.md" });
+    assert.equal(m.heldDoc(ref), undefined);
+    const checkout = await readDoc(m, ref);
+    assert.deepEqual(checkout.docs!.map((d) => [d.ref, d.id]), [["plans/index.md#rollout", "demo-doc-index"]]);
+    const index = await readDoc(m, checkout.docs![0]);
+    assert.ok(findAnchor(chunk(parseDocument(index.text)), "rollout") >= 0);
+    assert.equal(index.docs?.[0].id, "demo-doc-checkout");
+
+    const file = chat().messages.flatMap((x) => x.images ?? []).find((i) => i.id === "demo-brief")!;
+    assert.deepEqual([file.file, file.doc_id], [true, "demo-doc-brief"]);
+    const brief = await readDoc(m, { id: file.doc_id!, name: file.name });
+    assert.deepEqual([brief.name, brief.path], ["brief.md", undefined]);
+
+    m.openMember("mem-1");
+    const theirs = (await until("member", () => state().member?.detail)).messages;
+    theirs.forEach(checkMessage);
+    const own = theirs.flatMap((x) => x.docs ?? [])[0];
+    assert.deepEqual([own.id, own.member_id], ["demo-doc-checkout", "mem-1"]);
+    assert.equal((await readDoc(m, own)).text, checkout.text);
+    m.closeMember();
+
+    await assert.rejects(m.doc({ id: "nope", name: "nope.md" }), (e) => p.docGone(e) && (e as p.RpcError).code === "not_found");
+    await assert.rejects(m.doc({ ...ref, id: "demo-doc-readme", member_id: "mem-1" }), { code: "not_found" });
+    await assert.rejects(side.call("captain.doc", { captain_id: "demo-juno", doc_id: ref.id }), { code: "not_found" });
   });
 
   await step("member and approve", async () => {
@@ -341,6 +584,41 @@ async function run() {
     recent(c.approvals[0].at);
   });
 
+  await step("real documents over relay", async () => {
+    const all = chat().messages;
+    const team = all.find((x) => x.feed?.kind === "team" && x.docs)!;
+    const listed = all.find((x) => x.card?.kind === "files")!;
+    const ref = docIndex(team.docs)!.get("docs/changes.md")!;
+    assert.deepEqual([ref.name, ref.path, ref.member_id], ["changes.md", "docs/changes.md", undefined]);
+    assert.ok(!ref.id.includes("changes"), "ids are opaque");
+    assert.equal(docIndex(listed.docs)!.get("docs/changes.md")?.id, ref.id);
+    const run = latestRuns(all).get("real-m1")!;
+    assert.deepEqual(tappable(reportLead(run.report, docIndex(team.docs)).lead, docIndex(team.docs)), ["docs/changes.md"]);
+
+    const changes = await readDoc(m, ref, R);
+    assert.equal(changes.path, "docs/changes.md");
+    assert.match(changes.text, /^# Changes/);
+    assert.equal(await m.doc(ref), changes, "an unchanged file keeps its copy");
+    assert.equal(changes.docs, undefined, "a file the chat never names stays out of reach");
+
+    const file = all.flatMap((x) => x.images ?? []).find((i) => i.file)!;
+    assert.equal(file.name, "brief.md");
+    const brief = await readDoc(m, { id: file.doc_id!, name: file.name }, R);
+    assert.deepEqual([brief.name, brief.path], ["brief.md", undefined]);
+
+    m.openMember("real-m1");
+    const theirs = (await until("member", () => state().member?.memberId === "real-m1" && state().member?.detail)).messages;
+    theirs.forEach(checkMessage);
+    const own = theirs.flatMap((x) => x.docs ?? [])[0];
+    assert.deepEqual([own.ref, own.member_id], ["docs/changes.md", "real-m1"]);
+    assert.equal((await readDoc(m, own, R)).text, changes.text);
+    assert.equal(docsIn("See docs/changes.md", docIndex(memberDocs("real-m1", theirs, all)))[0].id, own.id);
+    m.closeMember();
+
+    await assert.rejects(m.doc({ id: "docs/changes.md", name: "changes.md" }), { code: "not_found" });
+    await assert.rejects(side.call("captain.doc", { captain_id: "real-vega", doc_id: ref.id }, R), { code: "not_found" });
+  });
+
   await step("real approve and member stop over relay", async () => {
     m.openMember("real-m2");
     const d = await until("member", () => state().member?.detail);
@@ -411,6 +689,17 @@ async function run() {
     await control("direct");
     await until("direct online", () => direct()?.phase === "online");
     const host = direct()!.host;
+    const server = await dial(creds, host);
+    assert.ok(!server.features.includes("usage"));
+    await assert.rejects(server.call("usage.accounts", {}), { code: "forbidden" });
+    const remote = norm.snapshot(await server.call("captain.open", { captain_id: "demo-orion" })).messages[0];
+    checkMessage(remote);
+    assert.deepEqual(remote.docs?.map((d) => [d.ref, d.id]), [["docs/nightly.md", "demo-doc-nightly"]]);
+    const nightly = await server.call("captain.doc", { captain_id: "demo-orion", doc_id: "demo-doc-nightly" });
+    assert.deepEqual(norm.docData(nightly), nightly);
+    assert.equal(nightly.path, "docs/nightly.md");
+    await server.call("captain.close", { captain_id: "demo-orion" });
+    server.close();
     await control("refuse");
     await assert.rejects(dial(creds, host), { code: "unknown", authenticated: true });
     await until("refusal shown", () => direct()?.error?.includes("desktop"));
@@ -438,6 +727,7 @@ async function run() {
     await until("ping", () => calls.filter((c) => c.method === "ping").length > 1);
     assert.equal(await m.leave(), true);
     assert.equal(box.creds, null);
+    assert.equal(disk.files.size, 0, "leaving deletes cached usage");
     await until("other session closed", () => side.closed);
     await assert.rejects(dial(creds), { code: "revoked", authenticated: true });
   });

@@ -100,7 +100,7 @@ test("demo feed survives the wire", async (t) => {
     for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 20));
     assert.ok(ok());
   };
-  await until(() => c.getState().captains.length === fixtures().length);
+  await until(() => c.getState().captains.length === fixtures().length + 1);
   c.open("desk", "juno");
   await until(() => c.getState().chat?.phase === "live");
   const chat = c.getState().chat!.chat!;

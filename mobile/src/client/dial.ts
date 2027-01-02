@@ -1,7 +1,7 @@
 // Racing several addresses of one host, and choosing their order.
 import { overTailscale } from "../protocol/address.ts";
 import { ConnectError, type DialGate, type Session } from "../protocol/connection.ts";
-import { endpointUrl } from "../protocol/link.ts";
+import { endpointUrl, WS_PATH } from "../protocol/link.ts";
 
 export type RaceOptions = {
   /** Delay before the next address starts alongside the ones still trying. */
@@ -113,6 +113,29 @@ export function dialOrder(listed: string[], manual: string[], last: string, pref
   if (!preferTailscale) return { urls: recent(all), head: 0 };
   const tail = recent(all.filter(overTailscale));
   return { urls: [...tail, ...recent(all.filter((x) => !overTailscale(x)))], head: tail.length };
+}
+
+/** The same address on another port. Null for anything but a plain gateway address. */
+export function onPort(url: string, port: number): string | null {
+  const m = /^ws:\/\/(\[[^\]]+\]|[^:/]+):\d+(\/.*)$/.exec(url);
+  return m && m[2] === WS_PATH ? `ws://${m[1]}:${port}${WS_PATH}` : null;
+}
+
+/**
+ * Adds every address again on `port`, ahead of the originals in its group.
+ * Debug desktops listen there, beside a release that may hold the usual port.
+ */
+export function withAltPort(order: { urls: string[]; head: number }, port: number): { urls: string[]; head: number } {
+  const lead = (xs: string[]) => {
+    const alt = [...new Set(xs.map((u) => onPort(u, port)).filter((u): u is string => !!u))];
+    return { urls: [...alt, ...xs.filter((u) => !alt.includes(u))], alt: alt.length };
+  };
+  if (order.head) {
+    const front = lead(order.urls.slice(0, order.head));
+    return { urls: [...front.urls, ...lead(order.urls.slice(order.head)).urls], head: front.urls.length };
+  }
+  const all = lead(order.urls);
+  return { urls: all.urls, head: all.alt < all.urls.length ? all.alt : 0 };
 }
 
 export type NetworkKind = "wifi" | "cellular" | "vpn" | "none" | "other";

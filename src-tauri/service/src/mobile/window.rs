@@ -19,7 +19,7 @@ pub(crate) fn limit(asked: Option<u32>) -> usize {
 }
 
 fn weight(m: &Message) -> usize {
-    m.text.len() + m.tools.len() * 80 + m.images.len() * 120 + m.card.as_ref().map_or(0, |c| c.data.to_string().len()) + m.feed.as_ref().map_or(0, |f| f.to_string().len()) + 120
+    m.text.len() + m.tools.len() * 80 + m.images.len() * 120 + m.docs.iter().map(|d| d.reference.len() + d.path.len() + d.name.len() + 80).sum::<usize>() + m.card.as_ref().map_or(0, |c| c.data.to_string().len()) + m.feed.as_ref().map_or(0, |f| f.to_string().len()) + 120
 }
 
 /// Start of the latest `limit` messages before `end` that fit the budget.

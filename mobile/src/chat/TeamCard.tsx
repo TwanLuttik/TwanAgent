@@ -6,10 +6,11 @@ import { useNow } from "../hooks/useMotion";
 import { planDone, readCard } from "../lib/cards";
 import { continuePlanText, GRACE_MS, planFinished, reportLead, runActive, runActivity, runNow, shortSpan, STEP_NOTE, stepState, teamFacts, type RunNow, type RunState } from "../lib/feed";
 import { capital, count, span } from "../lib/format";
-import { plain } from "../lib/markdown";
+import { docsIn, plain, unmarked } from "../lib/markdown";
 import { haptic } from "../platform/native";
 import type { FeedItem, Plan, Run, StepState } from "../protocol/types";
 import { Breathing, Glyph, RoleMark, T, type GlyphState } from "../ui/controls";
+import { DocChips, DocPath, Linked, Marked, Preview, useDocs, useDocsIn } from "../ui/DocLinks";
 import { Icon } from "../ui/Icon";
 import { Markdown } from "../ui/Markdown";
 import { Fold } from "../ui/Motion";
@@ -49,7 +50,7 @@ function Steps({ plan, moving, live }: { plan: Plan; moving: boolean; live?: boo
           <View key={i} style={s.step}>
             <View style={{ paddingTop: 3 }}><Glyph state={GLYPH[state]} size={14} /></View>
             <View style={{ flex: 1 }}>
-              <T style={[s.stepText, lead && { color: C.ink, fontWeight: "600" }, (state === "done" || state === "skipped") && { color: C.muted }, state === "skipped" && { textDecorationLine: "line-through" }]}>{st.text}</T>
+              <T style={[s.stepText, lead && { color: C.ink, fontWeight: "600" }, (state === "done" || state === "skipped") && { color: C.muted }, state === "skipped" && { textDecorationLine: "line-through" }]}><Linked text={st.text} /></T>
               {note ? <T style={[bits.meta, state === "waiting" && { color: C.warn }, state === "failed" && { color: C.err }]} numberOfLines={1}>{note}</T> : null}
             </View>
             {st.member ? (
@@ -70,6 +71,7 @@ export function PlanCard({ f }: { f: Extract<FeedItem, { kind: "plan" }> }) {
   const [open, toggle] = useFold(f.current && !done);
   const [sent, latch] = useLatch();
   const paused = f.current && !f.moving && !done;
+  const titled = useDocsIn(f.plan.title);
   return (
     <Panel style={!open && { alignSelf: "flex-start", maxWidth: "100%" }}>
       <Pressable onPress={toggle} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={`Plan: ${f.plan.title}`} style={({ pressed }) => [s.planHead, pressed && { backgroundColor: ink(0.05) }]}>
@@ -81,6 +83,8 @@ export function PlanCard({ f }: { f: Extract<FeedItem, { kind: "plan" }> }) {
         <Chevron open={open} />
       </Pressable>
       <Fold open={open} style={{ paddingHorizontal: 12, paddingBottom: 9 }}>
+          {/* The header folds the plan, so files named in its title open from here. */}
+          <DocChips docs={titled} style={{ marginBottom: 6 }} />
           <Steps plan={f.plan} moving={f.moving} live />
           {paused && send ? (
             <View style={[bits.chips, { justifyContent: "flex-end" }]}>
@@ -150,11 +154,17 @@ function Stop({ id, name }: { id: string; name: string }) {
 }
 
 function NoteLine({ from, text }: { from: string; text: string }) {
+  const [open, toggle] = useFold();
+  // Only a note that may hide a document past its fourth line unfolds.
+  const clips = useDocsIn(text).length > 0 && text.length > 120;
   return (
-    <T style={bits.line} numberOfLines={4}>
-      <T style={[bits.line, { color: C.soft, fontWeight: "600" }]}>{from || "You"} </T>
-      {plain(text)}
-    </T>
+    <View>
+      <T style={bits.line} numberOfLines={open ? undefined : 4}>
+        <T style={[bits.line, { color: C.soft, fontWeight: "600" }]}>{from || "You"} </T>
+        <Preview text={text} />
+      </T>
+      {clips ? <View style={bits.chips}><Chip fold={open} label={open ? "Show less" : "Full note"} onPress={toggle} /></View> : null}
+    </View>
   );
 }
 
@@ -174,13 +184,16 @@ function RunRow({ run, now, grouped }: { run: Run; now: RunNow; grouped: boolean
 
   const full = run.report.trim();
   const bare = /^(stopped|done|failed)\.?$/i.test(full);
-  const { lead, more } = useMemo(() => reportLead(full), [full]);
+  const docs = useDocs();
+  const { lead, more, marked } = useMemo(() => reportLead(full, docs), [full, docs]);
   const reporting = !on && !!full && !bare;
   const outcome = OUTCOME[state];
   const took = run.started_at && run.ended_at ? run.ended_at - run.started_at : 0;
   const label = capital(role);
   const tag = run.by_user ? "Continued by you" : run.resumed ? "Continued" : label && label !== run.name ? label : "";
-  const plan = on ? run.plan : null;
+  const planDocs = useMemo(() => (run.plan ? docsIn([run.plan.title, ...run.plan.steps.map((x) => x.text)].join("\n\n"), docs) : []), [run.plan, docs]);
+  const titled = useDocsIn(run.plan?.title ?? "");
+  const plan = on || planDocs.length ? run.plan : null;
   const current = plan?.steps.find((x) => x.status === "active");
   const w = run.work;
   const files = w.files || w.paths.length;
@@ -200,7 +213,7 @@ function RunRow({ run, now, grouped }: { run: Run; now: RunNow; grouped: boolean
             {state === "working" ? <Breathing style={bits.line} lines={1}>{runActivity(run, now)}</Breathing>
               : state === "queued" ? <T style={bits.line} numberOfLines={1}>{runActivity(run, now)}</T>
               : state === "waiting" ? <T style={[bits.line, { color: C.warn, fontWeight: "500" }]}>Needs your approval</T>
-              : !body ? <T style={bits.line} numberOfLines={1}>{bare || !full ? outcome?.[0] : plain(lead)}</T> : null}
+              : !body ? <T style={bits.line} numberOfLines={1}>{bare || !full ? outcome?.[0] : marked ? unmarked(lead) : plain(lead)}</T> : null}
           </View>
           {on ? (
             <>
@@ -239,14 +252,14 @@ function RunRow({ run, now, grouped }: { run: Run; now: RunNow; grouped: boolean
                 </View>
               ) : (
                 <Pressable onPress={() => toggle("task")} accessibilityHint="Shows the whole task">
-                  <T style={bits.line} numberOfLines={2}>{plain(run.task.slice(0, 600))}</T>
+                  <T style={bits.line} numberOfLines={2}><Preview text={run.task.slice(0, 600)} /></T>
                 </Pressable>
               )
             ) : null
           ) : (
             <Holdable text={full} who={run.name} at={run.ended_at} style={{ gap: 6 }}>
               {run.by_user && run.task ? <NoteLine from="" text={run.task} /> : null}
-              {state === "failed" ? <T style={{ fontSize: 14, lineHeight: 20, color: C.soft }}>{showAll || !more ? full : plain(lead)}</T> : <Markdown text={showAll ? full : lead} size={14} />}
+              {state === "failed" ? <T style={{ fontSize: 14, lineHeight: 20, color: C.soft }}>{showAll || !more ? <Linked text={full} /> : marked ? <Marked text={lead} /> : <Preview text={lead} />}</T> : <Markdown text={showAll ? full : lead} marked={!showAll && marked} size={14} />}
             </Holdable>
           )}
 
@@ -261,7 +274,7 @@ function RunRow({ run, now, grouped }: { run: Run; now: RunNow; grouped: boolean
                 <T style={bits.meta}>{planDone(plan)}/{plan.steps.length}</T>
                 <Chevron open={drawer === "plan"} size={12} />
               </Pressable>
-              <Fold open={drawer === "plan"} style={{ paddingBottom: 8 }}><Steps plan={plan} moving /></Fold>
+              <Fold open={drawer === "plan"} style={{ paddingBottom: 8 }}><DocChips docs={titled} style={{ marginBottom: 6 }} /><Steps plan={plan} moving={on} /></Fold>
             </View>
           ) : null}
 
@@ -283,7 +296,7 @@ function RunRow({ run, now, grouped }: { run: Run; now: RunNow; grouped: boolean
           </View>
           <Fold open={drawer === "task" && reporting} gap={8} style={bits.drawer}><Holdable text={run.task} who={run.name} at={run.started_at}><Markdown text={run.task} size={13} /></Holdable></Fold>
           <Fold open={drawer === "files"} gap={8} style={[bits.drawer, { gap: 4 }]}>
-              {w.paths.map((p) => <T key={p} selectable numberOfLines={1} ellipsizeMode="head" style={{ fontFamily: mono, fontSize: 12, lineHeight: 17, color: C.soft }}>{p}</T>)}
+              {w.paths.map((p) => docs?.get(p) ? <DocPath key={p} doc={docs.get(p)!} path={p} style={{ marginVertical: 2 }} /> : <T key={p} selectable numberOfLines={1} ellipsizeMode="head" style={{ fontFamily: mono, fontSize: 12, lineHeight: 17, color: C.soft }}>{p}</T>)}
           </Fold>
       </Fold>
     </View>

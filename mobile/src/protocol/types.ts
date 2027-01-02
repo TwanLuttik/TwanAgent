@@ -35,11 +35,15 @@ export type ToolStatus = "running" | "done" | "error";
 export type Tool = { name: string; label: string; status: ToolStatus };
 export type Card = { kind: string; title: string; data: unknown };
 export type Role = "user" | "captain" | "member" | "system";
-/** A picture in a transcript. `id` is opaque; `file` marks an attachment that can't be fetched. */
-export type ImageRef = { id: string; name: string; width: number; height: number; member_id?: string; url?: string; file?: boolean };
+/** A picture in a transcript. `id` is opaque; `file` marks an attachment that can't be fetched, unless `doc_id` opens it. */
+export type ImageRef = { id: string; name: string; width: number; height: number; member_id?: string; url?: string; file?: boolean; doc_id?: string };
 export type ImageData = { mime: string; data: string; width: number; height: number };
-/** `feed` is how the desktop chat draws this item. Older hosts leave it out. */
-export type Message = { id: string; role: Role; author: string; text: string; at: number; tools?: Tool[]; card?: Card; suggestions?: string[]; images?: ImageRef[]; feed?: FeedItem };
+/** A markdown file that can be read here. `ref` is the exact text that mentions it; `id` is opaque. */
+export type Doc = { id: string; ref: string; name: string; path?: string; member_id?: string };
+/** `bytes` is the whole file's size; `truncated` means `text` holds only its start. */
+export type DocData = { id: string; name: string; path?: string; text: string; bytes: number; modified_at?: number; truncated?: true; docs?: Doc[] };
+/** `feed` is how the desktop chat draws this item. Older hosts leave it out, and `docs` too. */
+export type Message = { id: string; role: Role; author: string; text: string; at: number; tools?: Tool[]; card?: Card; suggestions?: string[]; images?: ImageRef[]; feed?: FeedItem; docs?: Doc[] };
 /** `activity` is the desktop status line. Hosts that send it don't expect `text` to be drawn. */
 export type Live = { running: boolean; status: string; text: string; tools: Tool[]; activity?: string };
 
@@ -143,6 +147,45 @@ export type CaptainUpdate = {
 
 export type MemberDetail = { member: Member; messages: Message[]; live: Live };
 
+export type UsageProvider = "xai" | "anthropic" | "minimax" | "openai" | "deepseek" | "other";
+/** `used_percent` is 0–100 of the allowance spent. */
+export type UsageWindow = { id: string; label: string; used_percent: number; resets_at?: number; window_ms?: number };
+export type CreditStatus = "available" | "exhausted" | "api";
+/** One login on the desktop. `connected: false` needs signing in again there. */
+export type UsageAccount = {
+  id: string;
+  provider: UsageProvider;
+  name: string;
+  detail?: string;
+  connected: boolean;
+  windows: UsageWindow[];
+  balance_cents?: number;
+  balance_currency?: string;
+  credit_status?: CreditStatus;
+  fetched_at?: number;
+};
+export type UsageAccounts = { fetched_at: number; accounts: UsageAccount[] };
+
+export type UsageRange = "24h" | "7d" | "30d" | "90d";
+/** `usd` is the estimated API list price. */
+export type UsageAmount = { tokens: number; usd: number };
+export type UsageBucket = UsageAmount & { at: number; by_provider: Partial<Record<UsageProvider, UsageAmount>> };
+export type UsageGroup = UsageAmount & { id: string; name: string; provider: UsageProvider; server_tokens: number; priced: boolean };
+export type UsageProviderGroup = UsageGroup & { models: UsageGroup[] };
+export type UsageMix = { input: number; cached: number; output: number; saved_usd: number };
+export type UsageReport = UsageAmount & {
+  range: UsageRange;
+  /** Oldest first: hours for 24h, otherwise days ending today. */
+  buckets: UsageBucket[];
+  providers: UsageProviderGroup[];
+  projects: UsageGroup[];
+  mix: UsageMix;
+  unpriced_tokens: number;
+  chats: number;
+  avg_turn_ms?: number;
+};
+export type UsageHistory = { generated_at: number; reports: UsageReport[] };
+
 type C = { captain_id: string };
 export type Methods = {
   ping: [{}, { at: number }];
@@ -158,8 +201,11 @@ export type Methods = {
   "captain.seen": [C, {}];
   "member.open": [C & { member_id: string }, MemberDetail];
   "captain.image": [C & { image_id: string; member_id?: string; size?: "thumb" | "full" }, ImageData];
+  "captain.doc": [C & { doc_id: string; member_id?: string }, DocData];
   "captain.models": [C, ModelList];
   "captain.set_model": [C & ModelChange, ModelSettings];
+  "usage.accounts": [{ refresh?: boolean }, UsageAccounts];
+  "usage.history": [{ refresh?: boolean; utc_offset_minutes?: number }, UsageHistory];
   "device.leave": [{}, {}];
 };
 export type Method = keyof Methods;

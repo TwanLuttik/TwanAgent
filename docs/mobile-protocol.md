@@ -1,7 +1,7 @@
 # TwanAgent mobile protocol v1
 
-The phone talks to a captain-only gateway. The desktop runs one for local captains and each
-`twanagent-server` runs one for its own captains. Deterministic test vectors are in
+The phone talks to a gateway limited to captains and read-only usage. The desktop runs one for local
+captains and usage, and each `twanagent-server` runs one for its own captains. Deterministic test vectors are in
 [`mobile-protocol-vectors.json`](mobile-protocol-vectors.json).
 
 ## Conventions
@@ -12,6 +12,7 @@ The phone talks to a captain-only gateway. The desktop runs one for local captai
 - Receivers ignore unknown fields.
 - WebSocket at `ws://host:8742/mobile/v1`. Default port 8742. IPv6 hosts are bracketed:
   `ws://[fd7a:115c:a1e0::1]:8742/mobile/v1`. Every entry in an `endpoints` list is a full URL like this.
+  Debug builds of the desktop listen on 8743, so they can run beside a release build.
 - Confidentiality and authentication come from the handshake below, not from TLS.
 
 ## Signed envelopes
@@ -83,7 +84,7 @@ devsig = Ed25519(device key, UTF8("twanagent-mobile-v1:dev-hs:") || T)
 4. S→C `{ t:"ready", grant:Signed, host:Host, hosts:Host[], features:string[] }`
    or `{ t:"denied", code, message }` followed by close.
 
-`features` currently contains `"captains"` and `"liveness"`, plus `"relay"` on the desktop. With
+`features` currently contains `"captains"` and `"liveness"`, plus `"relay"` and `"usage"` on the desktop. With
 `"liveness"` the host answers `ping` at once, ahead of requests still running, so a client can use a
 short timeout to notice a dead connection. Without it `ping` queues behind earlier requests. On reconnect the client
 keeps the grant it already holds.
@@ -160,7 +161,8 @@ S→C  { id, result } | { id, error:{ code, message } }
 push { event, data, host? }
 ```
 
-`id` is a non-negative integer chosen by the client. Requests on one connection are handled in order.
+`id` is a non-negative integer chosen by the client. Requests on one connection are handled in order,
+except the `usage.*` methods, which are answered beside the others and may arrive later.
 A reply to `captain.open` arrives before any event for that subscription.
 
 Error codes: `forbidden`, `not_found`, `invalid`, `conflict`, `unavailable`, `rate_limited`, `internal`.
@@ -170,7 +172,7 @@ Unknown methods return `forbidden`. Unknown or mistyped params return `invalid`.
 
 `host` is accepted only by the desktop gateway, to relay to a server whose `Host.relay` is `true`.
 Omit it to talk to the host on the other end of the socket. Events for a relayed host carry the same
-`host`. `ping`, `hosts.list`, and `device.leave` are never relayed; sending them with
+`host`. `ping`, `hosts.list`, `device.leave`, `usage.accounts`, and `usage.history` are never relayed; sending them with
 `host` returns `invalid`. A `host` on a server connection, or one that is not relayable, returns `forbidden`.
 
 The desktop marks every server it owns `relay: true`, including servers that also have
@@ -195,9 +197,10 @@ Captain  { id, name, project, avatar, color, seed, status:"idle"|"working"|"need
            parent_id?, child_phase?, color_id? }
 Tool     { name, label, status:"running"|"done"|"error" }
 Message  { id, role:"user"|"captain"|"member"|"system", author, text, at, tools?:Tool[],
-           card?:{kind,title,data}, suggestions?:string[], images?:Image[], feed?:Feed }
+           card?:{kind,title,data}, suggestions?:string[], images?:Image[], feed?:Feed, docs?:Doc[] }
 Live     { running:boolean, status, text, tools:Tool[], activity? }
-Image    { id, name, width, height, member_id?, url?, file?:true }
+Image    { id, name, width, height, member_id?, url?, file?:true, doc_id? }
+Doc      { id, ref, name, path?, member_id? }
 Member   { id, name, role, status:"queued"|"working"|"done"|"failed"|"stopped", goal, activity,
            started_at, ended_at? }
 Plan     { title, steps:{text,status:"todo"|"active"|"done"|"skipped",member?}[] }
@@ -237,7 +240,8 @@ ModelOption   { id, name, efforts:{id,label}[], default_effort, context_window:n
 the control without it. `model` is empty when none was chosen, and may name a model the host no longer
 lists. `provider` and `ModelGroup.id` are `xai`, `anthropic`, `minimax`, `openai`, or `deepseek`; groups
 come in the desktop picker's order. `available` is false when the host has no access to that provider.
-`context_windows` is empty when there is nothing to choose. No credentials or accounts are exposed.
+`context_windows` is empty when there is nothing to choose. No credentials or accounts are exposed here. Account limits
+and labels appear only in the read-only [usage](#usage) view.
 
 ### Cards
 
@@ -298,7 +302,41 @@ Run      { key, id, name, role?, task?, resumed?, by_user?, later?, started?, st
 
 `Image.id` is opaque. It resolves only among the images in that captain's transcript, or in the
 transcript of its member named by `member_id`. `url` is the page a screenshot shows. `file` marks an
-attachment that isn't a picture and can't be fetched.
+attachment that isn't a picture and can't be fetched with `captain.image`. When it is a readable
+markdown file, `doc_id` opens it with `captain.doc`, passing the image's `member_id`.
+
+### Documents
+
+`Message.docs` lists the markdown files (`.md`, `.markdown`, any case) that message refers to and that
+`captain.doc` will serve. It appears on captain messages from `captain.open`, `captain.history`, and
+`captain.update`, and on `member.open` messages. Desktop and server gateways both serve documents, also
+through `host`, under the usual `captains` grant. There is no feature flag: older hosts omit `docs`.
+
+- `id` is opaque and stable for one file in one conversation. The phone never sends a path.
+- `ref` is the reference exactly as it stands in a string of that same message, for literal matching:
+  - inline code: the trimmed content between the backticks, with any `:12` or `#L12` suffix;
+  - a link `[x](target)`: the target as written, without `<>` or a title, with any `#anchor` or `?query`;
+  - a bare mention: the path without surrounding punctuation;
+  - `files[].path`, `findings[].path`, and `Run.work.paths[]`: the whole string.
+- Each `ref` appears once per message and several may share an `id`. One list of at most 40 covers the
+  whole message, including nested feed text, runs, and cards.
+- `name` is the file name. `path` is relative to the project (`alias/rest` in a project group) and is
+  absent for attachments and scratch files.
+- `member_id` is set on documents listed by `member.open`. Pass it back to `captain.doc`.
+
+The host recognizes these forms, `file://` links, and `scratch://` files, and skips fenced code, web
+links, and globs. Absolute paths inside the project arrive already shortened to project paths, and
+absolute scratch paths as `scratch://<folder>/<file>`. A short name such as `plan.md` that isn't at the
+project root matches the one file of that name the conversation's tools read or wrote, or an attachment.
+
+Only text written by the captain or its team counts. User messages, `quote`, `retry`, `suggestions`,
+tool labels, failures, notes, macros, incoming handoffs, and tasks or notes the user gave a member never
+add documents. Attachments on user messages do, since a phone can't attach files.
+
+`captain.doc` works out the allowed set again from that conversation on every call. It reads only
+regular markdown files inside the captain's project, the scratch folders of the captain and its members,
+or their attachment folders. Links are resolved first and the target must itself be a markdown file
+inside the same folder. `.git` and app data are refused.
 
 ### Applying messages
 
@@ -327,8 +365,11 @@ attachment that isn't a picture and can't be fetched.
 | `captain.seen` | `{ captain_id }` | `{}` |
 | `member.open` | `{ captain_id, member_id }` | `{ member, messages, live }` |
 | `captain.image` | `{ captain_id, image_id, member_id?, size?:"thumb"\|"full" }` | `{ mime, data, width, height }` |
+| `captain.doc` | `{ captain_id, doc_id, member_id? }` | `{ id, name, path?, text, bytes, modified_at?, truncated?:true, docs?:Doc[] }` |
 | `captain.models` | `{ captain_id }` | `{ groups:ModelGroup[], current:ModelSettings }` |
 | `captain.set_model` | `{ captain_id, model, effort?, context_window? }` | `ModelSettings` |
+| `usage.accounts` | `{ refresh?:boolean }` | `{ fetched_at, accounts:UsageAccount[] }` |
+| `usage.history` | `{ refresh?:boolean, utc_offset_minutes?:number }` | `{ generated_at, reports:UsageReport[] }` |
 | `device.leave` | `{}` | `{}` |
 
 - `captain.open` subscribes. One captain is open per connection; opening another (on any host) replaces it.
@@ -350,11 +391,78 @@ attachment that isn't a picture and can't be fetched.
   `member.update` to refresh.
 - `captain.image` returns standard base64 `data` as PNG, JPEG, or GIF. `thumb` (default) fits 800 px
   and about 160 KiB, `full` 2048 px and about 1.2 MiB. An id outside that conversation is `not_found`.
+- `captain.doc` returns the markdown source in `text`, scrubbed like chat text. `bytes` is the size on
+  disk. At most 256 KiB is sent, cut at a line or character boundary with `truncated`. `docs` lists
+  references inside `text`, resolved against the document's folder first, and only those already
+  reachable from the same conversation. An unknown or out-of-scope id is `not_found`; an unreadable or
+  non-text file is `unavailable`. The reply may arrive after replies to later requests.
 - `captain.set_model` stores the choice through the same path as the desktop composer. An unlisted
   model is `not_found`, an unavailable provider `unavailable`, and an `effort` or `context_window` the
   model doesn't offer `invalid`. Omitted values carry over when the model offers them, else fall back to
   its defaults. During a turn the change applies from the next one.
 - `device.leave` revokes this device, replies, and closes.
+
+## Usage
+
+Read-only plan limits and token history. Only a desktop that lists `"usage"` in `features` offers it.
+It already copies server usage into its own log, so it is the single source. Servers answer
+`forbidden`, and the desktop answers `invalid` when `host` is set. Existing `captains` grants cover it.
+
+```
+UsageAccount { id, provider, name, detail?, connected:boolean, windows:UsageWindow[],
+               balance_cents?, balance_currency?, credit_status?:"available"|"exhausted"|"api", fetched_at? }
+UsageWindow  { id, label, used_percent:number, resets_at?, window_ms? }
+UsageReport  { range:"24h"|"7d"|"30d"|"90d", tokens, usd, buckets:UsageBucket[],
+               providers:UsageProviderGroup[], projects:UsageGroup[],
+               mix:{ input, cached, output, saved_usd }, unpriced_tokens, chats:number, avg_turn_ms? }
+UsageBucket  { at, tokens, usd, by_provider:{ [provider]: { tokens, usd } } }
+UsageGroup   { id, name, provider, tokens, usd, server_tokens, priced:boolean }
+UsageProviderGroup = UsageGroup & { models:UsageGroup[] }
+```
+
+`provider` is `xai`, `anthropic`, `minimax`, `openai`, `deepseek`, or `other`. Credentials, workspace
+paths, conversation ids, chat titles, raw log rows, and provider errors are never sent.
+
+### Accounts
+
+- One entry per saved Claude login and one per other provider, in the order Grok, Claude, MiniMax,
+  OpenAI. Providers without a login on the desktop are left out.
+- `id` is opaque and stable for a login. `name` is the provider's display name. `detail` is the label
+  the desktop shows under it, such as a plan, an email address, or the name given to a saved login.
+- `connected: false` means the login exists but can't be read. It has no windows, balance, or `fetched_at`.
+- `used_percent` is 0–100 spent for every provider. `windows` are the ones the desktop's limits view
+  shows, in its order: all of Claude's, MiniMax's session and weekly ones, and the single most relevant
+  one elsewhere. Labels are short, such as `5h`, `Week`, `Opus week`, `Extra usage`. `id` is unique
+  within the account. A Claude window that has reset since the reading comes back empty without `resets_at`.
+- `window_ms` is the length of the allowance. For an unrecognized window it is only the time left
+  until the reset. The phone computes any forecast itself.
+- `fetched_at` on an account is when that reading was taken. The top-level one is the newest of them,
+  or the current time when there are none.
+- The desktop reuses readings for 2 minutes, or 30 seconds with `refresh`. Saved Claude logins keep
+  their 15-minute cache unless `refresh` is set. Providers are asked concurrently and the reply waits
+  at most 8 seconds. A slower provider is answered from its last reading and keeps loading. A failed
+  read keeps the last good reading for up to a day.
+
+### History
+
+- `reports` always holds `24h`, `7d`, `30d`, and `90d`, in that order. Numbers match the desktop's
+  usage overview over the same 90 days. Prices and model names come from `src/lib/model-rates.json`.
+- `utc_offset_minutes` is whole minutes east of UTC, from -840 to 840, and defaults to the desktop's
+  offset. It fixes day boundaries for the whole report.
+- Buckets are oldest first and `at` is the start. `24h` has 24 one-hour buckets ending at
+  `generated_at`, so they don't sit on clock hours. Other ranges have one bucket per day ending today.
+  `by_provider` lists only providers with usage in that bucket.
+- `usd` is an estimate at list prices. `unpriced_tokens` had no price. `priced` is false when nothing
+  in a group had one. `server_tokens` is the part recorded on servers.
+- `mix.input` is uncached input, `mix.cached` cached input, `mix.output` generated tokens, and
+  `mix.saved_usd` what caching saved. `chats` counts chats in the range. `avg_turn_ms` is rounded.
+- Groups are sorted by tokens, largest first. `projects` holds at most 30, with `provider: "other"`,
+  an opaque `id`, and a display name. A provider lists at most 60 models.
+- Reports are reused for 30 seconds, or 5 with `refresh`. New server usage is copied in the background
+  from servers already connected, at most every 5 minutes. With `refresh` that is once a minute and
+  the reply waits up to 2 seconds for it. `unavailable` means the log couldn't be read.
+
+One connection may have 6 usage requests under way. More return `rate_limited`.
 
 ## Events
 
@@ -378,7 +486,8 @@ are only for the open captain.
 - 16 unauthenticated connections, 4 per source address (per /64 for LAN IPv6; loopback has no separate
   cap). When either is full the oldest unauthenticated one is closed to make room.
 - Requests: burst of 40, refilling 10 per second. `captain.send` and `captain.choose`: burst of 10,
-  refilling 1 every 3 seconds per device.
+  refilling 1 every 3 seconds per device. `captain.doc`: burst of 20, refilling 1 per second per device,
+  with 3 under way per connection and 8 per gateway.
 - A client that falls 256 frames behind is disconnected.
 - The gateway sends a WebSocket ping every 25 seconds and closes after 90 seconds of silence.
 
@@ -418,7 +527,7 @@ private LAN addresses when the user opts in. It rechecks interfaces every 10 sec
 
 ## Demo gateway
 
-Debug builds include a demo gateway with seeded captains and a scripted model:
+Debug builds include a demo gateway with seeded captains, usage, and a scripted model:
 
 ```
 cd src-tauri/service && cargo run --target-dir ../target/mobile-demo --bin twanagent-server -- mobile-demo [--port 8742] [--bind 127.0.0.1] [--pace 120] [--control]
@@ -436,3 +545,11 @@ a request to pair by address, whose code is printed as `Join code 123456`, and `
 to the desktop's own entry. Closing stdin stops it. Without `--control` the demo prints the code and
 approves by itself after 3 seconds.
 `npm run integration` in `mobile/` builds this and exercises every method and event.
+
+Sample documents in `demo-atlas`: `demo-doc-checkout` (ref `docs/checkout.md`, inline code and card),
+`demo-doc-index` (ref `docs/plans/index.md#rollout`, a link), `demo-doc-readme` (ref `README.md`, a files
+card), and `demo-doc-brief` (the `doc_id` of attachment `demo-brief`). `demo-doc-checkout` links to
+`demo-doc-index` as `plans/index.md#rollout`. Members of `demo-atlas` list `demo-doc-checkout` with their
+`member_id`. The relayed `demo-orion` has `demo-doc-nightly` (ref `docs/nightly.md`). With `--control`,
+`real-orion` lists `docs/changes.md` in a member report, a files card, and `member.open` of `real-m1`,
+and has an attached `brief.md`. Its ids are generated, so read them from the messages.

@@ -130,7 +130,15 @@ impl Bench {
         let dir = &self.service.data_dir;
         let root = self.service.project.to_string_lossy().to_string();
         let mut m: Vec<Value> = (0..50).map(|i| if i % 2 == 0 { user(&format!("Old question {i}"), 500 - i) } else { said(&format!("Old answer {i}"), 500 - i) }).collect();
-        m.push(user("Ship the release.", 40));
+        std::fs::create_dir_all(self.service.project.join("docs"))?;
+        std::fs::write(self.service.project.join("docs/changes.md"), "# Changes\n\n- Faster search\n- Fixed the login redirect\n\nSee [rollback](rollback.md).\n")?;
+        std::fs::write(self.service.project.join("docs/rollback.md"), "# Rollback\n\nDeploy the previous tag.\n")?;
+        let folder = dir.join("attachments/real-orion");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("brief.md"), "# Release brief\n\nShip before Friday.\n")?;
+        let mut asked = user("Ship the release.", 40);
+        asked["images"] = json!([{"id":"brief","path":folder.join("brief.md"),"name":"brief.md","kind":"file"}]);
+        m.push(asked);
         m.extend(call("c1", "assign", json!({"name":"Changelog","role":"scout","task":"Please do the Changelog work.","goal":"Ship the release"}), "Changelog started.\nMember id: real-m1"));
         m.extend(call("c2", "set_plan", plan("active"), "Plan shown: 1 of 2 steps done."));
         m.push(json!({"role":"assistant","content":"Working.","author_kind":"teammate","author_name":"Changelog","author_id":"real-m1","finishedAt":stamp(30)}));
@@ -147,8 +155,6 @@ impl Bench {
             m.extend(call(&format!("k{i}"), "show_card", card, "Card shown."));
         }
         m.extend(call("c3", "run_command", json!({"command":"make","description":"Build the release"}), "ok"));
-        let folder = dir.join("attachments/real-orion");
-        std::fs::create_dir_all(&folder)?;
         std::fs::write(folder.join("shot.png"), super::images::sample(1200, 750))?;
         let mut shot = call("c5", "browser_screenshot", json!({"url":"http://localhost:5173/"}), "Captured http://localhost:5173/ (1200×750).");
         shot[1]["images"] = json!([{"id":"shot","path":folder.join("shot.png"),"name":"localhost.png","width":1200,"height":750}]);
@@ -159,7 +165,7 @@ impl Bench {
         m.push(said("Ready to tag.", 10));
         self.captain("real-orion", "Orion", "tide", m)?;
         db::log(dir, "real-orion", "done", "Ready", true)?;
-        self.member("real-m1", "Changelog", "scout", Some("Collected 12 changes."))?;
+        self.member("real-m1", "Changelog", "scout", Some("Collected 12 changes in `docs/changes.md`."))?;
         self.working("real-m2", "Tagger", Some("git tag v2"))?;
         self.working("real-m3", "Watcher", None)?;
 

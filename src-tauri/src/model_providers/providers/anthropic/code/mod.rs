@@ -30,7 +30,7 @@ use crate::model_providers::event::StreamPiece;
 use crate::model_providers::runner::{until_stopped, StreamSession, COALESCE_INTERVAL};
 
 pub use super::usage::live::watch as watch_limits;
-pub use login::{current_login, signed_in_bin};
+pub use login::{current_login, recent_login, signed_in_bin};
 pub use search::{web_search, Found};
 
 /// Idle chats kept warm. Each is a whole Claude Code process.

@@ -1,33 +1,44 @@
+import type { DocRef } from "../client/docs.ts";
 import type { CaptainClient, CaptainRef } from "../client/types.ts";
+import type { UsageRange } from "../protocol/types.ts";
 
 /** A simulated dictation, for demo screenshots. */
 export type DictationPreview = "talk" | "idle" | "finishing" | "languages" | "denied";
 export type CaptainParams = { target: CaptainRef; tab?: "chat" | "team"; picking?: boolean; image?: boolean; dictate?: DictationPreview; toChat?: number };
 export type MemberParams = { target: CaptainRef; memberId: string };
-export type Routes = { List: { sheet?: boolean } | undefined; Captain: CaptainParams; Member: MemberParams };
+export type UsageTab = "history" | "limits";
+/** Where the usage screen opens. `scrub` and `end` are for demo screenshots. */
+export type UsageParams = { tab?: UsageTab; range?: UsageRange; metric?: "usd" | "tokens"; by?: "models" | "projects"; scrub?: boolean; end?: boolean };
+export type DocStart = { doc: DocRef; anchor?: string; /** For demo screenshots. */ source?: boolean };
+/** `under` is the member page the document was opened from, which stays loaded. */
+export type DocParams = DocStart & { target: CaptainRef; under?: string };
+export type Routes = { List: { sheet?: boolean } | undefined; Captain: CaptainParams; Member: MemberParams; Usage: UsageParams | undefined; Doc: DocParams };
 export type Entry = { [K in keyof Routes]: { name: K; params?: Routes[K]; key?: string } }[keyof Routes];
 
 /** Where the app starts. */
-export type Route = { k: "list"; sheet?: boolean } | { k: "captain"; target: CaptainRef; tab?: "chat" | "team"; member?: string; picking?: boolean; image?: boolean; dictate?: DictationPreview };
+export type Route = { k: "list"; sheet?: boolean } | { k: "usage"; start?: UsageParams } | { k: "captain"; target: CaptainRef; tab?: "chat" | "team"; member?: string; picking?: boolean; image?: boolean; dictate?: DictationPreview; doc?: DocStart };
 
 export function entriesFor(r: Route): Entry[] {
   if (r.k === "list") return [{ name: "List", params: { sheet: r.sheet } }];
+  if (r.k === "usage") return [{ name: "List" }, { name: "Usage", params: r.start ?? {} }];
   const out: Entry[] = [{ name: "List" }, { name: "Captain", params: { target: r.target, tab: r.tab, picking: r.picking, image: r.image, dictate: r.dictate } }];
   if (r.member) out.push({ name: "Member", params: { target: r.target, memberId: r.member } });
+  if (r.doc) out.push({ name: "Doc", params: { ...r.doc, target: r.target, under: r.member } });
   return out;
 }
 
 /** Points the client's single open chat at the screen on top. Safe to call repeatedly. */
 export function follow(client: CaptainClient, top: Entry | undefined) {
-  if (!top || top.name === "List" || !top.params) return client.close();
+  if (!top || top.name === "List" || top.name === "Usage" || !top.params) return client.close();
   const { target } = top.params;
   const id = target.captain.id;
   // Follow the captain if dedupe moves it to another host.
   const hostId = client.getState().captains.find((r) => r.captain.id === id)?.hostId ?? target.hostId;
   client.open(hostId, id);
   const member = client.getState().member;
-  if (top.name === "Member" && top.params) {
-    if (member?.memberId !== top.params.memberId) client.openMember(top.params.memberId);
+  const wanted = top.name === "Member" ? top.params?.memberId : top.name === "Doc" ? top.params?.under : undefined;
+  if (wanted) {
+    if (member?.memberId !== wanted) client.openMember(wanted);
   } else if (member) client.closeMember();
 }
 

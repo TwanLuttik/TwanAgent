@@ -22,7 +22,7 @@ export function MobilePane() {
   return (
     <Page
       title="Mobile"
-      text="Follow your captains, reply, and approve from your phone. Phones only reach captains, never your other chats, files, or terminals."
+      text="Follow your captains, reply, approve, and view read-only usage from your phone. Phones reach your captains, the Markdown files their chats mention, and usage totals, never your other chats, files, or terminals."
       action={
         status?.ready && !offer && !status.request ? (
           <Button size="sm" variant="primary" disabled={busy === "pair"} onClick={() => void pair()}>

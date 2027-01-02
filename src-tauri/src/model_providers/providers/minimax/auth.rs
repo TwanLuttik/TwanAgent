@@ -369,6 +369,12 @@ pub fn forget_mmx_version() {
     }
 }
 
+/// Whether a login that can report usage is stored. Does not refresh it.
+pub fn has_usage_login(data_dir: &Path) -> bool {
+    crate::secrets::resolve_minimax_key_on_disk(data_dir).is_some()
+        || mmx_home().and_then(|home| read_config(&home)).is_some_and(|config| config.oauth.is_some())
+}
+
 pub fn minimax_cli_info() -> MinimaxCliInfo {
     let bin = mmx_bin();
     let version = cached_mmx_version(bin.as_deref());

@@ -130,6 +130,11 @@ fn from_files() -> (ClaudeCliLogin, Option<String>) {
     home_dir().map(|home| claude_cli_login(&home)).unwrap_or_default()
 }
 
+/// Like `current_login`, reusing a recent answer.
+pub fn recent_login() -> (ClaudeCliLogin, Option<String>) {
+    combine(from_files(), known(false).1)
+}
+
 /// The login shown in Settings. Always asks again.
 pub fn current_login() -> (ClaudeCliLogin, Option<String>) {
     combine(from_files(), known(true).1)

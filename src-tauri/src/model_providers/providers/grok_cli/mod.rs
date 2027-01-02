@@ -15,7 +15,7 @@ mod plan;
 pub use billing::{
     __cmd__xai_account_usage, __cmd__xai_account_usage_cached,
     __tauri_command_name_xai_account_usage, __tauri_command_name_xai_account_usage_cached,
-    account_usage, cached_account_usage, parse_billing, parse_subscription_tier, xai_account_usage,
+    account_usage, cached_account_usage, has_usage_login, parse_billing, parse_subscription_tier, xai_account_usage,
     xai_account_usage_cached, AccountUsage, AccountUsageWindow, BILLING_URL, PROVIDER_XAI,
     SETTINGS_URL, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_TOKEN_URL,
 };

@@ -12,12 +12,14 @@ import { motionReduced } from "../hooks/useMotion";
 import { useRefresh } from "../hooks/useRefresh";
 import { hashSeed } from "../protocol/normalize";
 import { capital, clock } from "../lib/format";
+import { memberDocs } from "../lib/docs";
 import { plain } from "../lib/markdown";
 import { fitLuminance, mix, tintOf } from "../lib/tint";
 import { haptic } from "../platform/native";
 import { Backdrop, Fade } from "../ui/Avatar";
 import { Banner } from "../ui/Banner";
 import { Breathing, Card, Empty, Glyph, Pill, RoleMark, Section, StopPill, T } from "../ui/controls";
+import { DocScope, Preview } from "../ui/DocLinks";
 import { BackButton, Header, RoundButton } from "../ui/Header";
 import { Markdown } from "../ui/Markdown";
 import { LinesSkeleton } from "../ui/Motion";
@@ -43,6 +45,9 @@ export function MemberPage({ memberId, onBack, onSent }: { memberId: string; onB
   const m = chat?.members.find((x) => x.id === memberId) ?? view?.detail?.member;
   const goal = m?.goal ?? "";
   const long = useMemo(() => goal.length > 480 || goal.split("\n").length > 8, [goal]);
+  const own = view?.detail?.messages;
+  const feed = chat?.messages;
+  const docs = useMemo(() => memberDocs(memberId, own ?? [], feed ?? []), [memberId, own, feed]);
   const host = hosts.find((h) => h.host.id === cv?.hostId);
   const down = host?.phase === "offline";
   const stale = useLinger(!!chat && cv?.phase === "stale", 1200);
@@ -119,9 +124,11 @@ export function MemberPage({ memberId, onBack, onSent }: { memberId: string; onB
           {goal ? (
             <View style={{ marginBottom: 14 }}>
               <Section title="Task" />
-              <Holdable text={goal} who={m.name} at={m.started_at}>
-                {long && !full ? <T style={{ fontSize: 14, lineHeight: 20, color: C.soft }} numberOfLines={6}>{plain(goal.slice(0, 1200))}</T> : <Markdown text={goal} size={14} />}
-              </Holdable>
+              <DocScope docs={docs}>
+                <Holdable text={goal} who={m.name} at={m.started_at}>
+                  {long && !full ? <T style={{ fontSize: 14, lineHeight: 20, color: C.soft }} numberOfLines={6}><Preview text={goal.slice(0, 1200)} /></T> : <Markdown text={goal} size={14} />}
+                </Holdable>
+              </DocScope>
               {long ? <View style={{ alignItems: "flex-start", marginLeft: -7, marginTop: 4 }}><Chip fold={full} label={full ? "Show less" : "Show full task"} onPress={() => { haptic.tap(); setFull(!full); }} /></View> : null}
             </View>
           ) : null}

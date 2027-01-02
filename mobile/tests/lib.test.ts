@@ -33,7 +33,7 @@ test("demo backend runs through the manager", async (t) => {
   const c = demoClient(random);
   t.after(() => c.stop());
   c.start();
-  await until(() => c.getState().hosts.some((h) => h.phase === "relayed") && c.getState().captains.length === 7);
+  await until(() => c.getState().hosts.some((h) => h.phase === "relayed") && c.getState().captains.length === 8);
   c.open("desk", "juno");
   await until(() => c.getState().chat?.phase === "live");
   await c.loadOlder();

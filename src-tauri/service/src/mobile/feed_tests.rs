@@ -10,7 +10,7 @@ fn idle(_: &str) -> Option<Arc<MemberWork>> {
 }
 
 fn around() -> Around<'static> {
-    Around { captain: "Cap", created: 1, busy: false, live: &[], approvals: &[], macros: &[], proposals: &[], reports_stand: false, child: &none, work: &idle }
+    Around { captain: "Cap", created: 1, busy: false, live: &[], approvals: &[], macros: &[], proposals: &[], reports_stand: false, child: &none, work: &idle, foreign: None }
 }
 
 fn feed(all: &[Value]) -> Vec<Message> {

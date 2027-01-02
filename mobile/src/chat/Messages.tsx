@@ -5,11 +5,11 @@ import { Pressable, StyleSheet, View } from "react-native";
 import type { PendingSend } from "../client/types";
 import { readCard } from "../lib/cards";
 import { clock, count } from "../lib/format";
-import { plain } from "../lib/markdown";
 import type { Tint } from "../lib/tint";
 import { haptic } from "../platform/native";
 import type { Live, Message, Tool } from "../protocol/types";
 import { Breathing, Glyph, Pill, Rise, RoleMark, T } from "../ui/controls";
+import { DocScope, Preview } from "../ui/DocLinks";
 import { Icon } from "../ui/Icon";
 import { Markdown } from "../ui/Markdown";
 import { Fold, Turn } from "../ui/Motion";
@@ -86,7 +86,7 @@ function SystemRow({ text, at }: { text: string; at: number }) {
     );
   return (
     <Pressable onPress={() => setOpen(!open)} style={[s.system, { alignSelf: "stretch", maxWidth: "100%", padding: 11, gap: 4 }]} accessibilityRole="button" accessibilityState={{ expanded: open }}>
-      {open ? <Markdown text={text} size={13} /> : <T style={{ fontSize: 13, lineHeight: 18, color: C.dim }} numberOfLines={3}>{plain(text)}</T>}
+      {open ? <Markdown text={text} size={13} /> : <T style={{ fontSize: 13, lineHeight: 18, color: C.dim }} numberOfLines={3}><Preview text={text} /></T>}
       <T style={[s.time, { color: C.accentSoft }]}>{open ? "Show less" : "Show more"}</T>
     </Pressable>
   );
@@ -94,7 +94,11 @@ function SystemRow({ text, at }: { text: string; at: number }) {
 
 type Props = { m: Message; tint: Tint; grouped: boolean; role?: string; onSend?: (t: string) => void; suggest?: boolean; onAuthor?: (name: string) => void; flat?: boolean };
 
-export const MessageRow = memo(function MessageRow({ m, tint, grouped, role, onSend, suggest, onAuthor, flat }: Props) {
+export const MessageRow = memo(function MessageRow(p: Props) {
+  return <DocScope docs={p.m.docs}><Row {...p} /></DocScope>;
+});
+
+function Row({ m, tint, grouped, role, onSend, suggest, onAuthor, flat }: Props) {
   const card = useMemo(() => readCard(m.card), [m.card]);
   const text = m.text.trim();
   if (!text && !card && !m.tools?.length && !m.images?.length) return null;
@@ -155,7 +159,7 @@ export const MessageRow = memo(function MessageRow({ m, tint, grouped, role, onS
       {body}
     </View>
   );
-});
+}
 
 export function PendingRow({ p, tint, onRetry, onDrop, draft }: { p: PendingSend; tint: Tint; onRetry: () => void; onDrop: () => void; draft?: string }) {
   const failed = p.state === "failed";

@@ -9,7 +9,7 @@ SCREENS=()
 for arg in ${REST[@]+"${REST[@]}"}; do
   if [ "$arg" = --rebuild ]; then rm -rf "$APP"; else SCREENS+=("$arg"); fi
 done
-[ ${#SCREENS[@]} -gt 0 ] || SCREENS=(list chat model image team member choice cards replies connection pair address dictate)
+[ ${#SCREENS[@]} -gt 0 ] || SCREENS=(list chat model image team member choice cards replies connection pair address dictate usage limits usagemodels docchat doc)
 # Rebuild when the app or its sources are newer than the last build.
 if [ -d "$APP" ] && [ -n "$(find src assets plugins modules app.config.js package-lock.json -newer "$APP/main.jsbundle" -print -quit)" ]; then rm -rf "$APP"; fi
 [ -d "$APP" ] || bash "$ROOT/scripts/build-sim.sh" --demo

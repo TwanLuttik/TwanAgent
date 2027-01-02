@@ -65,7 +65,7 @@ export function BackButton({ onPress, onLongPress, to, badge }: { onPress: () =>
 }
 
 /** The bar atop a pushed screen: back, who it is about, and one action. */
-export function Header({ back, backdrop, lead, title, sub, subColor, subLines = 1, right, children }: { back: ReactNode; backdrop?: ReactNode; lead?: ReactNode; title: string; sub?: string; subColor?: string; subLines?: number; right?: ReactNode; children?: ReactNode }) {
+export function Header({ back, backdrop, lead, title, sub, subColor, subLines = 1, path, right, children }: { back: ReactNode; backdrop?: ReactNode; lead?: ReactNode; title: string; sub?: string; /** Keeps the end of a long file name and folder in view. */ path?: boolean; subColor?: string; subLines?: number; right?: ReactNode; children?: ReactNode }) {
   const insets = useSafeAreaInsets();
   return (
     <View style={{ paddingTop: insets.top + 4, paddingHorizontal: GUTTER - 2, paddingBottom: 10 }}>
@@ -75,8 +75,8 @@ export function Header({ back, backdrop, lead, title, sub, subColor, subLines = 
         <View style={s.who} accessible accessibilityRole="header" accessibilityLabel={sub ? `${title}. ${sub}` : title}>
           {lead}
           <View style={{ flex: 1 }}>
-            <T style={s.title} numberOfLines={1} maxFontSizeMultiplier={1.25}>{title}</T>
-            {sub ? <T style={[s.sub, subColor ? { color: subColor } : null]} numberOfLines={subLines} maxFontSizeMultiplier={1.25}>{sub}</T> : null}
+            <T style={s.title} numberOfLines={1} ellipsizeMode={path ? "middle" : undefined} maxFontSizeMultiplier={1.25}>{title}</T>
+            {sub ? <T style={[s.sub, subColor ? { color: subColor } : null]} numberOfLines={subLines} ellipsizeMode={path ? "head" : undefined} maxFontSizeMultiplier={1.25}>{sub}</T> : null}
           </View>
         </View>
         {right}

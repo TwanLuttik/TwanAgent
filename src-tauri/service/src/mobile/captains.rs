@@ -1,12 +1,14 @@
 //! The backend over this process's captain runtime, on the desktop and on servers.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
 use super::clean::{base_name, Cleaner};
+use super::docs::{self, Grounds, Shelf};
 use super::feed::{self, Around, MemberWork};
 use super::gateway::lock;
 use super::images;
@@ -149,7 +151,8 @@ impl Captains {
     }
 
     fn cleaner(&self, f: &Found) -> Cleaner {
-        let c = self.platform.cleaner(Cleaner::new(&f.service.project.to_string_lossy()));
+        let group = f.host.group_members(&f.service.project).unwrap_or_default();
+        let c = self.platform.cleaner(Grounds::teach(Cleaner::new(&f.service.project.to_string_lossy()), &f.service.project, &group));
         lock(&self.cleaners).insert(f.owner.id.clone(), c.clone());
         c
     }
@@ -410,10 +413,7 @@ impl Captains {
             }
         }
         let created = map::time(&row.created_at).unwrap_or(f.owner.created_at);
-        let mut messages = self.feed(&f, &c, &row.messages, &name, created, live.running, &members, &approvals);
-        if messages.len() > KEPT {
-            messages.drain(..messages.len() - KEPT);
-        }
+        let (mut messages, _) = self.feed(&f, &c, &row.messages, &name, created, live.running, &members, &approvals);
         let shown = messages.iter().rev().take(3).any(|m| m.role == "system" && m.text.contains("on your desktop"));
         if !shown {
             let at = messages.last().map_or(created, |m| m.at);
@@ -459,7 +459,7 @@ impl Captains {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn feed(&self, f: &Found, c: &Cleaner, all: &[Value], name: &str, created: i64, busy: bool, live: &[LiveMember], approvals: &[db::Approval]) -> Vec<Message> {
+    fn feed(&self, f: &Found, c: &Cleaner, all: &[Value], name: &str, created: i64, busy: bool, live: &[LiveMember], approvals: &[db::Approval]) -> (Vec<Message>, Option<Shelf>) {
         let id = f.owner.id.as_str();
         let mine: Vec<db::Approval> = approvals.iter().filter(|a| a.captain_id == id).cloned().collect();
         let macros = db::macro_runs(&f.dir, "", id, 30).unwrap_or_default();
@@ -500,7 +500,14 @@ impl Captains {
             let k = db::get(&f.dir, kid).ok()??.child?;
             (k.parent_captain_id == id).then_some((k.phase, k.summary))
         };
-        feed::build(c, all, &Around {
+        let foreign = RefCell::new(HashSet::new());
+        let used: RefCell<Vec<Arc<MemberWork>>> = RefCell::default();
+        let noted = |member: &str| {
+            let w = work(member)?;
+            used.borrow_mut().push(w.clone());
+            Some(w)
+        };
+        let mut messages = feed::build(c, all, &Around {
             captain: name,
             created,
             busy,
@@ -510,8 +517,67 @@ impl Captains {
             proposals: &proposals,
             reports_stand: f.owner.settings.max_followups == Some(0),
             child: &child,
-            work: &work,
-        })
+            work: &noted,
+            foreign: Some(&foreign),
+        });
+        if messages.len() > KEPT {
+            messages.drain(..messages.len() - KEPT);
+        }
+        let foreign = foreign.into_inner();
+        if !docs::wanted(&messages, &foreign) {
+            return (messages, None);
+        }
+        let family = std::iter::once(id.to_string()).chain(marks.keys().cloned()).collect();
+        let mut shelf = Shelf::new(Self::grounds(f), c, id, "", family);
+        shelf.attach(all);
+        shelf.touch(&docs::touched(all));
+        for w in used.into_inner() {
+            shelf.touch(&w.touched);
+        }
+        shelf.fill(&mut messages, &foreign);
+        (messages, Some(shelf))
+    }
+
+    fn grounds(f: &Found) -> Arc<Grounds> {
+        Arc::new(Grounds::new(&f.service.project, &f.dir, &f.service.store_dir, f.host.group_members(&f.service.project)))
+    }
+
+    /// The latest messages of a member's own transcript.
+    fn member_messages(f: &Found, c: &Cleaner, row: &Conversation, name: &str, running: bool) -> (Vec<Message>, Option<Shelf>) {
+        let created = map::time(&row.created_at).unwrap_or(0);
+        let mut messages = map::messages(c, &row.messages, &Voice { captain: name, member: &row.title, member_id: &row.id, created, running });
+        let cut = messages.len().saturating_sub(100);
+        messages.drain(..cut);
+        let none = HashSet::new();
+        if !docs::wanted(&messages, &none) {
+            return (messages, None);
+        }
+        let mut shelf = Shelf::new(Self::grounds(f), c, &f.owner.id, &row.id, vec![f.owner.id.clone(), row.id.clone()]);
+        shelf.attach(&row.messages);
+        shelf.touch(&docs::touched(&row.messages));
+        shelf.fill(&mut messages, &none);
+        (messages, Some(shelf))
+    }
+
+    /// Serves a document only if this conversation lists it right now.
+    fn doc(&self, id: &str, doc: &str, member: Option<&str>) -> RpcResult<DocData> {
+        let f = self.find(id)?;
+        let c = self.cleaner(&f);
+        let row = f.service.get_conversation(id)?;
+        let name = name_of(&f.owner, &row);
+        let members = db::members(&f.dir, id);
+        let shelf = match member {
+            Some(m) => {
+                let theirs = self.owned_member(&f, m).ok_or_else(docs::missing)?;
+                Self::member_messages(&f, &c, &theirs, &name, members.iter().any(|l| l.id == m)).1
+            }
+            None => {
+                let approvals = db::approvals(&f.dir)?;
+                let created = map::time(&row.created_at).unwrap_or(f.owner.created_at);
+                self.feed(&f, &c, &row.messages, &name, created, f.host.busy(id), &members, &approvals).1
+            }
+        };
+        shelf.ok_or_else(docs::missing)?.open(doc)
     }
 
     fn image(&self, id: &str, image: &str, member: Option<&str>, full: bool) -> RpcResult<ImageData> {
@@ -601,6 +667,7 @@ impl Backend for Captains {
                 return Ok(Reply::Live(self.live(host.as_ref(), &c, &captain_id)));
             }
             Call::Image { captain_id, image_id, member_id, full } => return Ok(Reply::Image(self.image(&captain_id, &image_id, member_id.as_deref(), full)?)),
+            Call::Doc { captain_id, doc_id, member_id } => return Ok(Reply::Doc(Box::new(self.doc(&captain_id, &doc_id, member_id.as_deref())?))),
             Call::Models { captain_id } => {
                 let f = self.find(&captain_id)?;
                 let catalog = self.catalog()?;
@@ -678,10 +745,7 @@ impl Backend for Captains {
                 let goal = goals(&parent.messages).remove(&member_id).unwrap_or_default();
                 let member = self.member(&c, &row, live.as_ref(), &goal);
                 let name = name_of(&f.owner, &parent);
-                let created = map::time(&row.created_at).unwrap_or(0);
-                let mut messages = map::messages(&c, &row.messages, &Voice { captain: &name, member: &row.title, member_id: &member_id, created, running: live.is_some() });
-                let cut = messages.len().saturating_sub(100);
-                messages.drain(..cut);
+                let (messages, _) = Self::member_messages(&f, &c, &row, &name, live.is_some());
                 let live = match live {
                     Some(_) => Live { running: true, status: member.activity.clone(), ..Default::default() },
                     None => Live::default(),
@@ -765,6 +829,55 @@ mod tests {
         let Reply::Models(list) = b.call(Call::Models { captain_id: "mob-m".into() }).unwrap() else { panic!() };
         assert_eq!((list.current.model.as_str(), list.current.effort.as_str()), ("claude-opus-4-8", "max"));
         assert_eq!(list.groups[0].label, "Grok");
+    }
+
+    #[test]
+    fn documents_open_only_where_the_chat_lists_them() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Arc::new(Fake { dir: root.path().join("data"), busy: AtomicBool::new(false), started: Mutex::default() });
+        let s = crate::open_server(&root.path().join("proj"), &host.dir).unwrap();
+        let home = s.project.to_string_lossy().to_string();
+        for n in ["a", "b", "c", "typed", "note"] {
+            std::fs::write(s.project.join(format!("{n}.md")), format!("# {n}")).unwrap();
+        }
+        let call = crate::captain_plan::tests::call;
+        let mut rows = vec![json!({"role":"user","content":"Open typed.md","author_kind":"user"})];
+        rows.extend(call("1", "assign", json!({"name":"Bo","role":"builder","task":"Write it"}), "Bo started.\nMember id: doc-mem"));
+        rows.extend(call("2", "show_card", json!({"kind":"files","title":"Files","files":[{"path":"b.md"}]}), "Card shown."));
+        rows.push(json!({"role":"assistant","content":"Wrote it.","author_kind":"teammate","author_name":"Bo","author_id":"doc-mem"}));
+        rows.push(json!({"role":"assistant","content":"See `a.md`."}));
+        s.save_conversation(&conv(json!({"id":"doc-a","messages":rows}))).unwrap();
+        s.save_conversation(&conv(json!({"id":"doc-b","messages":[{"role":"assistant","content":"See `a.md`."}]}))).unwrap();
+        for id in ["doc-a", "doc-b"] {
+            db::ensure(&host.dir, id, id, &home).unwrap();
+        }
+        let mut work = vec![json!({"role":"user","content":"Write it","author_kind":"captain"})];
+        work.extend(call("w", "write_file", json!({"path":"c.md","contents":"x"}), "Wrote c.md"));
+        work.push(json!({"role":"assistant","content":"Wrote it."}));
+        work.push(json!({"role":"user","content":"Now note.md","author_kind":"steer_user"}));
+        work.push(json!({"role":"assistant","content":"Only here: a.md"}));
+        s.save_conversation(&conv(json!({"id":"doc-mem","title":"Bo","kind":"teammate","parent_id":"doc-a","instructions":"role:builder","messages":work}))).unwrap();
+
+        let b = Captains::over(host.clone(), Box::new(P));
+        let view = |id: &str| match b.call(Call::View { captain_id: id.into() }).unwrap() { Reply::View(v) => v, _ => panic!() };
+        let open = |cap: &str, doc: &str, m: Option<&str>| b.call(Call::Doc { captain_id: cap.into(), doc_id: doc.into(), member_id: m.map(Into::into) });
+        let docs: Vec<Doc> = view("doc-a").messages.into_iter().flat_map(|m| m.docs).collect();
+        let mut names: Vec<&str> = docs.iter().map(|d| d.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["a.md", "b.md", "c.md"]);
+        let a = docs.iter().find(|d| d.name == "a.md").unwrap();
+        assert!(matches!(open("doc-a", &a.id, None).unwrap(), Reply::Doc(d) if d.text == "# a"));
+        assert_eq!(open("doc-b", &a.id, None).unwrap_err().code, "not_found");
+        assert_eq!(open("doc-a", "typed.md", None).unwrap_err().code, "not_found");
+        assert_eq!(open("doc-a", &a.id, Some("doc-mem")).unwrap_err().code, "not_found");
+
+        let Reply::Member(m) = b.call(Call::Member { captain_id: "doc-a".into(), member_id: "doc-mem".into() }).unwrap() else { panic!() };
+        let theirs: Vec<Doc> = m.messages.into_iter().flat_map(|m| m.docs).collect();
+        assert_eq!(theirs.len(), 1);
+        assert_eq!(theirs[0].member_id, "doc-mem");
+        assert!(open("doc-a", &theirs[0].id, Some("doc-mem")).is_ok());
+        assert_eq!(open("doc-a", &theirs[0].id, None).unwrap_err().code, "not_found");
+        assert_eq!(open("doc-b", &theirs[0].id, Some("doc-mem")).unwrap_err().code, "not_found");
     }
 
     #[test]

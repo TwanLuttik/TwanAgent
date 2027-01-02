@@ -468,6 +468,8 @@ impl After {
 pub(crate) struct Work {
     task: String,
     by_user: bool,
+    /// The captain wrote `task`.
+    briefed: bool,
     notes: Vec<(String, String)>,
     sum: crate::captain_summary::Run,
     files: Vec<String>,
@@ -481,6 +483,8 @@ pub(crate) struct Work {
 pub(crate) struct MemberWork {
     role: String,
     runs: Vec<Work>,
+    /// Markdown files its tools used.
+    pub touched: Vec<String>,
 }
 
 fn steer_text(r: &Value) -> &str {
@@ -521,6 +525,7 @@ pub(crate) fn member_work(c: &Cleaner, id: &str, kind: &str, all: &[Value]) -> M
         if let Some(i) = first {
             work.task = steer_text(&part[i]).to_string();
             work.by_user = resumed && steer_from(&part[i]).is_empty();
+            work.briefed = matches!(author(&part[i]), "captain" | captain::STEER);
         }
         for (i, r) in part.iter().enumerate() {
             if crate::captain_context::is_steer(r) && !(resumed && first == Some(i)) {
@@ -551,7 +556,7 @@ pub(crate) fn member_work(c: &Cleaner, id: &str, kind: &str, all: &[Value]) -> M
         carried = work.plan.clone().filter(plan::Plan::open);
         runs.push(work);
     }
-    MemberWork { role: kind.into(), runs }
+    MemberWork { role: kind.into(), runs, touched: super::docs::touched(all) }
 }
 
 fn flat(text: &str) -> String {
@@ -912,6 +917,9 @@ pub(crate) struct Around<'a> {
     /// (phase, summary) of a child captain.
     pub child: &'a dyn Fn(&str) -> Option<(String, String)>,
     pub work: &'a dyn Fn(&str) -> Option<Arc<MemberWork>>,
+    /// Collects the keys of runs whose shown task the captain didn't write, and
+    /// ids of child items whose summary isn't the one stored for that child.
+    pub foreign: Option<&'a std::cell::RefCell<HashSet<String>>>,
 }
 
 pub(crate) fn build(c: &Cleaner, all: &[Value], now: &Around) -> Vec<Message> {
@@ -1434,6 +1442,11 @@ fn run_view(c: &Cleaner, run: &Run, work: Option<&MemberWork>, after: &After, no
     let mut v = json!({"key": run.key, "id": run.id, "name": name, "role": c.line(kind, 20)});
     let task = if run.task.is_empty() { w.map_or("", |w| w.task.as_str()) } else { &run.task };
     put(&mut v, "task", c.cut(task, TASK_CHARS));
+    if let Some(foreign) = now.foreign {
+        if run.task.is_empty() && !w.is_some_and(|w| w.briefed) {
+            foreign.borrow_mut().insert(run.key.clone());
+        }
+    }
     flag(&mut v, "resumed", run.resumed);
     flag(&mut v, "by_user", run.resumed && run.task.is_empty() && w.is_some_and(|w| w.by_user));
     flag(&mut v, "later", run.later > 0);
@@ -1633,6 +1646,10 @@ fn render(c: &Cleaner, items: Vec<Item>, runs: &[Run], after: &After, now: &Arou
             Kind::Child { id, name, task, summary } => {
                 let known = if id.is_empty() { None } else { (now.child)(&id) };
                 let (phase, kept) = known.unwrap_or_default();
+                if let Some(foreign) = now.foreign.filter(|_| kept.trim().is_empty()) {
+                    // Text cut from a follow-up can carry notes the user wrote.
+                    foreign.borrow_mut().insert(m.id.clone());
+                }
                 let summary = if kept.trim().is_empty() { summary } else { kept };
                 m.role = "member".into();
                 m.author = c.line(&name, 80);

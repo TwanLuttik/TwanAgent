@@ -262,7 +262,25 @@ pub fn call(
     frame: &ClientFrame,
     timeout: Duration,
 ) -> Result<ServerFrame> {
-    let cmd = ensure_link(target);
+    ask(ensure_link(target), project, frame, timeout)
+}
+
+/// Whether this machine's link is connected right now.
+pub fn is_up(machine: &str) -> bool {
+    let map = links().lock().unwrap_or_else(|err| err.into_inner());
+    map.get(machine).is_some_and(|l| l.quiet.lock().up)
+}
+
+/// `call` over a link that is already connected. Never opens or promotes one.
+pub fn call_if_up(machine: &str, project: &str, frame: &ClientFrame, timeout: Duration) -> Result<ServerFrame> {
+    let cmd = {
+        let map = links().lock().unwrap_or_else(|err| err.into_inner());
+        map.get(machine).filter(|l| l.quiet.lock().up).map(|l| l.cmd.clone())
+    };
+    ask(cmd.ok_or_else(|| Error::Other("the server is not connected".into()))?, project, frame, timeout)
+}
+
+fn ask(cmd: async_mpsc::UnboundedSender<Cmd>, project: &str, frame: &ClientFrame, timeout: Duration) -> Result<ServerFrame> {
     let id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = mpsc::channel();
     cmd.send(Cmd::Call {

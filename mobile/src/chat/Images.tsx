@@ -8,8 +8,9 @@ import { fitImage } from "../lib/feed";
 import { haptic } from "../platform/native";
 import type { ImageRef } from "../protocol/types";
 import { Press, T } from "../ui/controls";
+import { useOpenDoc } from "../ui/DocLinks";
 import { Icon } from "../ui/Icon";
-import { C, ink } from "../ui/theme";
+import { alpha, C, ink } from "../ui/theme";
 import { hostOf, Lightbox } from "./Lightbox";
 
 type Open = (list: ImageRef[], at: number) => void;
@@ -81,6 +82,7 @@ const Thumb = memo(function Thumb({ img, max, tall, tile, onOpen }: { img: Image
 /** Pictures in the chat. Tap one to see it full screen. */
 export function Images({ images, right, small }: { images: ImageRef[]; right?: boolean; small?: boolean }) {
   const open = useContext(Viewer);
+  const openDoc = useOpenDoc();
   const win = useWindowDimensions();
   const [width, setWidth] = useState(0);
   const pics = useMemo(() => images.filter((i) => !i.file), [images]);
@@ -105,7 +107,16 @@ export function Images({ images, right, small }: { images: ImageRef[]; right?: b
           ))}
         </View>
       ) : null}
-      {files.map((f, i) => (
+      {files.map((f, i) => f.doc_id && openDoc ? (
+        <Press key={f.id + i} outer={{ maxWidth: "86%" }} style={[s.file, s.doc]} role="link" label={`Open ${f.name || "document"}`} onPress={() => openDoc({ id: f.doc_id!, name: f.name || "Document", ...(f.member_id ? { member_id: f.member_id } : {}) })}>
+          <View style={s.docMark}><Icon name="doc" size={15} color={C.accentSoft} /></View>
+          <View style={{ flexShrink: 1 }}>
+            <T style={{ fontSize: 13.5, lineHeight: 18, fontWeight: "500" }} numberOfLines={1} ellipsizeMode="middle">{f.name || "Document"}</T>
+            <T style={[s.small, { fontSize: 11.5, lineHeight: 15 }]}>Tap to read</T>
+          </View>
+          <Icon name="right" size={13} color={C.faint} weight={2.3} />
+        </Press>
+      ) : (
         <View key={f.id + i} style={s.file}>
           <Icon name="file" size={14} color={C.muted} />
           <T style={{ fontSize: 13, lineHeight: 18, color: C.soft, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="middle">{f.name || "File"}</T>
@@ -140,4 +151,6 @@ const s = StyleSheet.create({
   captionText: { fontSize: 11, lineHeight: 15, color: "#fff" },
   more: { borderRadius: 12, backgroundColor: "rgba(0,0,0,0.6)", alignItems: "center", justifyContent: "center" },
   file: { flexDirection: "row", alignItems: "center", gap: 7, maxWidth: "86%", paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, backgroundColor: C.fill, borderWidth: 1, borderColor: C.hair },
+  doc: { maxWidth: "100%", gap: 9, paddingLeft: 7, paddingRight: 10, borderRadius: 12, backgroundColor: ink(0.07), borderColor: ink(0.12) },
+  docMark: { width: 30, height: 30, borderRadius: 8, backgroundColor: alpha(C.accent, 0.18), alignItems: "center", justifyContent: "center" },
 });

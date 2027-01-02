@@ -43,6 +43,8 @@ fn rules() -> &'static Rules {
 #[derive(Clone, Default)]
 pub struct Cleaner {
     project: Vec<String>,
+    /// Other absolute folders and what stands in for them, longest first.
+    aliases: Vec<(String, String)>,
     home: Vec<String>,
     secrets: Vec<String>,
     extra: Option<fn(String) -> String>,
@@ -65,6 +67,24 @@ impl Cleaner {
     pub fn new(project: &str) -> Self {
         let home = crate::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
         Self { project: spellings(project), home: spellings(&home), ..Self::default() }
+    }
+
+    /// Show paths below `folder` as `with` followed by the rest.
+    pub fn with_alias(mut self, folder: &str, with: &str) -> Self {
+        let folder = folder.strip_prefix(r"\\?\").unwrap_or(folder);
+        let mut forms = spellings(folder);
+        for h in &self.home {
+            if let Some(rest) = folder.strip_prefix(h.as_str()).filter(|r| r.starts_with(['/', '\\'])) {
+                forms.extend(spellings(&format!("~{rest}")));
+            }
+        }
+        for f in forms {
+            if !self.aliases.iter().any(|(a, _)| *a == f) {
+                self.aliases.push((f, with.to_string()));
+            }
+        }
+        self.aliases.sort_by_key(|(a, _)| std::cmp::Reverse(a.len()));
+        self
     }
 
     pub fn with_secrets(mut self, secrets: impl IntoIterator<Item = String>) -> Self {
@@ -102,6 +122,11 @@ impl Cleaner {
         }
         let mut out = self.scrub(raw);
         let r = rules();
+        for (from, with) in &self.aliases {
+            if out.contains(from.as_str()) {
+                out = swap(&out, from, with);
+            }
+        }
         for p in &self.project {
             if out.contains(p.as_str()) {
                 out = out.replace(&format!("{p}/"), "").replace(&format!("{p}\\"), "").replace(p.as_str(), ".");
@@ -163,6 +188,28 @@ impl Cleaner {
         let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         self.cut(&flat, max)
     }
+}
+
+/// `with` in place of `from` and the separator after it, where `from` starts a path.
+fn swap(text: &str, from: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, _) in text.match_indices(from) {
+        let end = at + from.len();
+        if at < done || !text[end..].starts_with(['/', '\\']) {
+            continue;
+        }
+        let head = &text[done..at];
+        let head = head.strip_suffix("file:///").filter(|_| !from.starts_with('/')).or_else(|| head.strip_suffix("file://")).unwrap_or(head);
+        if head.chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '/' | '\\' | '.' | '-' | '_' | '~')) {
+            continue;
+        }
+        out.push_str(head);
+        out.push_str(with);
+        done = end + 1;
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
 /// Longest approval a phone may give.

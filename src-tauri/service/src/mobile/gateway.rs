@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc as sync_mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use tokio_tungstenite::WebSocketStream;
 use super::crypto::{self, Channel, DeviceGrant, Ephemeral, Signed, SigningKey};
 use super::net::{self, Bind};
 use super::proto::{self, Backend, Call, Captain, Host, Method, Reply, RpcError, RpcResult, View};
+use super::usage::{self, Usage};
 use super::window::{self, Held};
 
 #[path = "join.rs"]
@@ -34,6 +35,12 @@ const MAX_PENDING_EACH: usize = 4;
 /// Most addresses a pairing link carries. The phone refuses links with more.
 pub const MAX_LINK_ENDPOINTS: usize = 6;
 const MAX_PER_DEVICE: usize = 4;
+/// Usage requests one connection may have under way.
+const MAX_USAGE: usize = 6;
+/// Documents one connection, and the whole gateway, may be loading.
+const MAX_DOCS: usize = 3;
+const MAX_DOCS_ALL: usize = 8;
+static DOCS: AtomicUsize = AtomicUsize::new(0);
 const QUEUE: usize = 256;
 const PING_EVERY: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(90);
@@ -89,6 +96,10 @@ pub trait Authority: Send + Sync + 'static {
         false
     }
     fn relay(&self, _host: &str, _device: &str) -> Option<Arc<dyn Backend>> {
+        None
+    }
+    /// Read-only usage. Only the desktop offers it.
+    fn usage(&self) -> Option<Arc<dyn Usage>> {
         None
     }
     fn endpoints_changed(&self) {}
@@ -155,6 +166,7 @@ struct State {
     joins: Option<Bucket>,
     sent: VecDeque<(String, bool)>,
     sends: HashMap<String, Bucket>,
+    reads: HashMap<String, Bucket>,
     /// Cached captain lists, shared by every connection.
     lists: HashMap<String, (Instant, Option<u64>, Vec<Captain>)>,
 }
@@ -576,6 +588,9 @@ fn ready(inner: &Inner, (device, grant): (DeviceGrant, Signed)) -> Result<(Devic
     if inner.authority.pairs() {
         features.push("relay");
     }
+    if inner.authority.usage().is_some() {
+        features.push("usage");
+    }
     inner.authority.seen(&device);
     let frame = json!({ "t": "ready", "grant": grant, "host": host, "hosts": hosts, "features": features });
     Ok((device, frame, hosts))
@@ -748,6 +763,9 @@ async fn serve(inner: Arc<Inner>, stream: tokio::net::TcpStream, addr: SocketAdd
         stale: false,
         viewed: Instant::now(),
         revision: None,
+        usage: Arc::default(),
+        docs: Arc::default(),
+        deferred: false,
     };
     tokio::task::spawn_blocking(move || worker.run(in_rx));
 
@@ -851,6 +869,27 @@ struct Worker {
     viewed: Instant,
     stale: bool,
     revision: Option<u64>,
+    usage: Arc<AtomicUsize>,
+    docs: Arc<AtomicUsize>,
+    /// The request being handled is answered elsewhere.
+    deferred: bool,
+}
+
+fn push(out: &mpsc::Sender<Out>, kill: &watch::Sender<bool>, closed: &AtomicBool, value: &Value) {
+    if closed.load(Ordering::SeqCst) || *kill.borrow() {
+        return;
+    }
+    let bytes = value.to_string().into_bytes();
+    if bytes.len() > MAX_OUT || out.try_send(Out::Frame(bytes)).is_err() {
+        let _ = kill.send(true);
+    }
+}
+
+fn answer(id: u64, result: RpcResult<Value>) -> Value {
+    match result {
+        Ok(result) => json!({ "id": id, "result": result }),
+        Err(error) => json!({ "id": id, "error": error }),
+    }
 }
 
 fn view_of(backend: &dyn Backend, id: &str) -> RpcResult<View> {
@@ -873,13 +912,67 @@ impl Worker {
     }
 
     fn push(&self, value: &Value) {
-        if self.gone() {
-            return;
+        push(&self.out, &self.kill, &self.closed, value);
+    }
+
+    /// Answer beside the queue, so a slow provider never holds up captain control.
+    fn defer(&mut self, id: u64, work: impl FnOnce() -> RpcResult<Value> + Send + 'static) -> RpcResult<Value> {
+        if self.usage.load(Ordering::SeqCst) >= MAX_USAGE {
+            return Err(RpcError::new("rate_limited", "Usage is still loading. Try again shortly."));
         }
-        let bytes = value.to_string().into_bytes();
-        if bytes.len() > MAX_OUT || self.out.try_send(Out::Frame(bytes)).is_err() {
-            let _ = self.kill.send(true);
+        self.usage.fetch_add(1, Ordering::SeqCst);
+        let (out, kill, closed, busy) = (self.out.clone(), self.kill.clone(), self.closed.clone(), self.usage.clone());
+        let spawned = std::thread::Builder::new().name("twanagent-usage".into()).spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(RpcError::internal()));
+            busy.fetch_sub(1, Ordering::SeqCst);
+            push(&out, &kill, &closed, &answer(id, result));
+        });
+        if spawned.is_err() {
+            self.usage.fetch_sub(1, Ordering::SeqCst);
+            return Err(RpcError::internal());
         }
+        self.deferred = true;
+        Ok(Value::Null)
+    }
+
+    /// Load a document beside the queue, within limits per device and overall.
+    fn read_doc(&mut self, id: u64, backend: Arc<dyn Backend>, call: Call) -> RpcResult<Value> {
+        let busy = || RpcError::new("rate_limited", "Too many files are opening. Try again shortly.");
+        if self.docs.load(Ordering::SeqCst) >= MAX_DOCS {
+            return Err(busy());
+        }
+        {
+            let mut st = lock(&self.inner.state);
+            if st.reads.len() > 256 {
+                st.reads.clear();
+            }
+            if !st.reads.entry(self.device.clone()).or_insert_with(|| Bucket::new(20.0, 1.0)).take() {
+                return Err(busy());
+            }
+        }
+        if DOCS.fetch_add(1, Ordering::SeqCst) >= MAX_DOCS_ALL {
+            DOCS.fetch_sub(1, Ordering::SeqCst);
+            return Err(busy());
+        }
+        self.docs.fetch_add(1, Ordering::SeqCst);
+        let (out, kill, closed, mine) = (self.out.clone(), self.kill.clone(), self.closed.clone(), self.docs.clone());
+        let spawned = std::thread::Builder::new().name("twanagent-doc".into()).spawn(move || {
+            let work = || match backend.call(call)? {
+                Reply::Doc(d) => Ok(json!(d)),
+                _ => Err(RpcError::internal()),
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(RpcError::internal()));
+            mine.fetch_sub(1, Ordering::SeqCst);
+            DOCS.fetch_sub(1, Ordering::SeqCst);
+            push(&out, &kill, &closed, &answer(id, result));
+        });
+        if spawned.is_err() {
+            self.docs.fetch_sub(1, Ordering::SeqCst);
+            DOCS.fetch_sub(1, Ordering::SeqCst);
+            return Err(RpcError::internal());
+        }
+        self.deferred = true;
+        Ok(Value::Null)
     }
 
     fn event(&self, host: &str, event: &str, data: Value) {
@@ -951,10 +1044,10 @@ impl Worker {
         let id = req.id;
         let mut leave = false;
         let result = if self.rate.take() { self.handle(req, &mut leave) } else { Err(RpcError::new("rate_limited", "Too many requests. Try again shortly.")) };
-        match result {
-            Ok(result) => self.push(&json!({ "id": id, "result": result })),
-            Err(error) => self.push(&json!({ "id": id, "error": error })),
+        if std::mem::take(&mut self.deferred) {
+            return true;
         }
+        self.push(&answer(id, result));
         if leave {
             let _ = self.out.try_send(Out::Close);
             // This session ends after its reply; any other session of the device ends now.
@@ -990,6 +1083,15 @@ impl Worker {
     }
 
     fn handle(&mut self, req: Req, leave: &mut bool) -> RpcResult<Value> {
+        let source = if proto::is_usage(&req.method) {
+            let source = self.inner.authority.usage().ok_or_else(|| RpcError::forbidden("Usage is only available from the desktop."))?;
+            if req.host.is_some() {
+                return Err(RpcError::invalid("This method can't be relayed."));
+            }
+            Some(source)
+        } else {
+            None
+        };
         let method = Method::parse(&req.method, req.params)?;
         let host = match req.host {
             Some(h) if h.is_empty() || h.len() > 256 => return Err(RpcError::invalid("Invalid host.")),
@@ -1017,6 +1119,17 @@ impl Worker {
         };
         let result = match method {
             Method::Ping | Method::Hosts | Method::Leave => unreachable!(),
+            Method::UsageAccounts(u) => {
+                let source = source.ok_or_else(RpcError::internal)?;
+                return self.defer(req.id, move || Ok(json!(source.accounts(u.refresh.unwrap_or(false))?)));
+            }
+            Method::UsageHistory(u) => {
+                let source = source.ok_or_else(RpcError::internal)?;
+                return self.defer(req.id, move || {
+                    let offset = u.utc_offset_minutes.map_or_else(usage::host_offset, |m| m as i32);
+                    Ok(json!(source.history(u.refresh.unwrap_or(false), offset)?))
+                });
+            }
             Method::Captains => {
                 let list = captains_of(b)?;
                 if self.lists.len() < 32 || self.lists.contains_key(&host) {
@@ -1055,6 +1168,7 @@ impl Worker {
                     _ => Err(RpcError::internal()),
                 };
             }
+            Method::Doc(d) => return self.read_doc(req.id, backend, Call::Doc { captain_id: d.captain_id, doc_id: d.doc_id, member_id: d.member_id }),
             Method::Image(i) => {
                 let full = i.size.as_deref() == Some("full");
                 return match b.call(Call::Image { captain_id: i.captain_id, image_id: i.image_id, member_id: i.member_id, full })? {

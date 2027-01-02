@@ -85,13 +85,15 @@ impl Demo {
         };
         a.view.messages = (0..60).map(|i| msg(if i % 2 == 0 { "user" } else { "captain" }, if i % 2 == 0 { "You" } else { "Atlas" }, &format!("Earlier note {}", i + 1), ago(600 - i))).collect();
         a.view.messages.extend([
-            msg("user", "You", "Checkout feels slow. Can you look into it?", ago(20)),
-            Message { tools: vec![tool("run_command", "Check recent deploys", "done"), tool("assign", "Assign Scout", "done")], ..msg("captain", "Atlas", "I sent a scout to profile the checkout path.", ago(19)) },
+            Message { images: vec![Image { id: "demo-brief".into(), name: "brief.md".into(), file: true, doc_id: "demo-doc-brief".into(), ..Default::default() }], ..msg("user", "You", "Checkout feels slow. Can you look into it?", ago(20)) },
+            Message { tools: vec![tool("run_command", "Check recent deploys", "done"), tool("assign", "Assign Scout", "done")], ..msg("captain", "Atlas", "I sent a scout to profile the checkout path. Background is in `docs/checkout.md` and the [index plan](docs/plans/index.md#rollout).", ago(19)) },
             Message { card: Some(Card { kind: "plan".into(), title: plan.title.clone(), data: json!(plan) }), ..msg("captain", "Atlas", "", ago(18)) },
             msg("member", "Scout", "The orders lookup scans the whole table.\n\n- `orders.customer_id` has no index\n- p95 is **1.8s**", ago(12)),
             Message { card: Some(Card { kind: "stats".into(), title: "Checkout today".into(), data: json!({"kind":"stats","title":"Checkout today","stats":[{"label":"p95","value":"1.8s","change":"+40%","tone":"bad"},{"label":"Orders","value":"2,340","tone":"neutral"}]}) }), ..msg("captain", "Atlas", "", ago(11)) },
             Message { card: Some(Card { kind: "chart".into(), title: "p95 latency".into(), data: json!({"kind":"chart","title":"p95 latency","chart":"line","unit":"ms","points":[{"label":"Mon","value":900},{"label":"Tue","value":1100},{"label":"Wed","value":1500},{"label":"Thu","value":1800}]}) }), ..msg("captain", "Atlas", "", ago(11)) },
+            Message { card: Some(Card { kind: "files".into(), title: "Worth reading".into(), data: json!({"kind":"files","title":"Worth reading","files":[{"path":"README.md","note":"How to run the shop"},{"path":"docs/checkout.md"}]}) }), ..msg("captain", "Atlas", "", ago(10)) },
         ]);
+        super::demo_docs::fill("demo-atlas", "", &mut a.view.messages);
         a.view.plan = Some(plan);
         a.view.members = vec![
             Member { id: "mem-2".into(), name: "Index fix".into(), role: "builder".into(), status: "working".into(), goal: "Speed up checkout".into(), activity: "Waiting for approval".into(), started_at: ago(8), ended_at: None },
@@ -139,7 +141,8 @@ impl Demo {
     fn remote(pace: Duration) -> Self {
         let mut r = room("demo-orion", "Orion", "release", &super::map::color("aurora"), 3);
         r.view.captain.color_id = super::map::color_id("aurora");
-        r.view.messages = vec![msg("captain", "Orion", "The nightly build on the server is green.", now_ms() - 45 * 60_000)];
+        r.view.messages = vec![msg("captain", "Orion", "The nightly build on the server is green. Details are in `docs/nightly.md`.", now_ms() - 45 * 60_000)];
+        super::demo_docs::fill("demo-orion", "", &mut r.view.messages);
         settle(&mut r.view);
         Self { rooms: Arc::new(Mutex::new(vec![r])), pace, hold: 0 }
     }
@@ -228,7 +231,7 @@ impl Backend for Demo {
                 return Ok(Reply::Captains(list));
             }
             Call::View { captain_id } | Call::Live { captain_id } | Call::Send { captain_id, .. } | Call::Stop { captain_id, .. }
-            | Call::Approve { captain_id, .. } | Call::Choose { captain_id, .. } | Call::Seen { captain_id } | Call::Member { captain_id, .. } | Call::Image { captain_id, .. } | Call::Models { captain_id } | Call::SetModel { captain_id, .. } => captain_id.clone(),
+            | Call::Approve { captain_id, .. } | Call::Choose { captain_id, .. } | Call::Seen { captain_id } | Call::Member { captain_id, .. } | Call::Image { captain_id, .. } | Call::Doc { captain_id, .. } | Call::Models { captain_id } | Call::SetModel { captain_id, .. } => captain_id.clone(),
         };
         let r = all.iter_mut().find(|r| r.view.captain.id == id).ok_or_else(|| RpcError::not_found("Captain not found."))?;
         let reply = match call {
@@ -236,12 +239,19 @@ impl Backend for Demo {
             Call::View { .. } => Reply::View(Box::new(r.view.clone())),
             Call::Live { .. } => Reply::Live(r.view.live.clone()),
             Call::Image { image_id, full, .. } => {
-                if !r.view.messages.iter().any(|m| m.images.iter().any(|i| i.id == image_id)) {
+                if !r.view.messages.iter().any(|m| m.images.iter().any(|i| i.id == image_id && !i.file)) {
                     return Err(RpcError::not_found("This image is no longer available."));
                 }
                 use base64::Engine;
                 let data = base64::engine::general_purpose::STANDARD.encode(super::images::sample(960, 600));
                 return Ok(Reply::Image(super::images::load(std::path::Path::new(""), &json!({"dataUrl": format!("data:image/png;base64,{data}")}), &[], full)?));
+            }
+            Call::Doc { doc_id, member_id, .. } => {
+                let member = member_id.unwrap_or_default();
+                if !member.is_empty() && !r.view.members.iter().any(|m| m.id == member) {
+                    return Err(super::docs::missing());
+                }
+                return Ok(Reply::Doc(Box::new(super::demo_docs::open(&id, &doc_id, &member, now_ms() - 3_600_000)?)));
             }
             Call::Models { .. } => return Ok(Reply::Models(Box::new(models::listing(&Cleaner::default(), &models::demo(), &chosen(&r.view))))),
             Call::SetModel { model, effort, context_window, .. } => {
@@ -296,7 +306,8 @@ impl Backend for Demo {
             }
             Call::Member { member_id, .. } => {
                 let m = r.view.members.iter().find(|m| m.id == member_id).cloned().ok_or_else(|| RpcError::not_found("Member not found."))?;
-                let mut messages = vec![msg("captain", &r.view.captain.name, &format!("Please help with: {}", m.goal), m.started_at)];
+                let mut messages = vec![msg("captain", &r.view.captain.name, &format!("Please help with: {}. Start from `docs/checkout.md`.", m.goal), m.started_at)];
+                super::demo_docs::fill(&id, &member_id, &mut messages);
                 messages.push(Message { tools: vec![tool("read_file", "Read orders.sql", "done")], ..msg("member", &m.name, "", m.started_at) });
                 let live = match m.ended_at {
                     Some(end) => {
@@ -328,6 +339,7 @@ pub(crate) struct MemoryTrust {
     pub extra: Mutex<Vec<Host>>,
     /// Endpoints this host claims to have learned.
     learned: Mutex<Vec<String>>,
+    pub usage: Option<Arc<dyn super::usage::Usage>>,
 }
 
 impl MemoryTrust {
@@ -342,7 +354,7 @@ impl MemoryTrust {
         let id = crypto::random_id("host");
         let (kind, name) = if pairs { ("desktop", "Demo desktop") } else { ("server", "Direct server") };
         let cert = Signed::seal("host", &HostCert { v: 1, host_id: id.clone(), name: name.into(), kind: kind.into(), key: key.public_b64(), issued_at: now_ms() }, &owner);
-        Self { owner, owner_seed, seed, cert, id, pairs, revoked: Mutex::default(), gateway: OnceLock::new(), relay, devices: Mutex::default(), extra: Mutex::default(), learned: Mutex::default() }
+        Self { owner, owner_seed, seed, cert, id, pairs, revoked: Mutex::default(), gateway: OnceLock::new(), relay, devices: Mutex::default(), extra: Mutex::default(), learned: Mutex::default(), usage: pairs.then(|| Arc::new(super::demo_usage::DemoUsage::new()) as Arc<dyn super::usage::Usage>) }
     }
 
     /// A stand-in key for hosts that are only reached through the relay.
@@ -386,6 +398,9 @@ impl Authority for MemoryTrust {
     }
     fn pairs(&self) -> bool {
         self.pairs
+    }
+    fn usage(&self) -> Option<Arc<dyn super::usage::Usage>> {
+        self.usage.clone()
     }
     fn relay(&self, host: &str, _device: &str) -> Option<Arc<dyn Backend>> {
         self.relay.clone().filter(|_| host == "demo-relay")

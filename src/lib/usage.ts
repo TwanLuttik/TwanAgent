@@ -1,4 +1,5 @@
 import { folderName, projectKey } from "./core.ts";
+import shared from "./model-rates.json" with { type: "json" };
 import { customModel, providerFor } from "./provider.ts";
 
 export type UsageRange = "24h" | 7 | 30 | 90;
@@ -205,89 +206,26 @@ export type ModelRate = {
  * A request whose prompt reaches 200k (256k on Grok 5 Beta) is billed at the long-context rate
  * for every token in it.
  * https://docs.x.ai/docs/models
+ *
+ * The table lives in model-rates.json, which the Rust host also reads for the phone's usage view.
+ * - grok-5-beta: promotional beta price, half of the $2 / $0.20 / $6 list price.
+ *   https://docs.grok.com/developers/models/grok-5-beta
+ * - grok-build-0.1: retired 2026-11-19. Kept so older usage rows still price.
+ * - Anthropic: standard context. No cached or long-context tier in this slice.
+ * - MiniMax: pay-as-you-go. M3's long rate starts once the prompt is over 512k. The table uses >=,
+ *   so the threshold is 512,001. https://platform.minimax.io/docs/pricing/overview
+ *   minimax-m2.7 is the last list price for the retired family. Highspeed is a separate rate.
+ * - OpenAI: the long rate applies to the whole request once the prompt passes 272k. The table
+ *   uses >=, so the threshold is 272,001. Cache writes are not estimated.
+ * - DeepSeek: peak list prices. Off-peak is half and is not applied here.
+ *   https://api-docs.deepseek.com/quick_start/pricing
  */
-export const MODEL_RATES: Record<string, ModelRate> = {
-  // Promotional beta price, half of the $2 / $0.20 / $6 list price.
-  // https://docs.grok.com/developers/models/grok-5-beta
-  "grok-5-beta": { input: 1, cachedInput: 0.1, output: 3, longContextFrom: 256_000, longInput: 2, longCachedInput: 0.2, longOutput: 6 },
-  "grok-4.7": { input: 2, cachedInput: 0.5, output: 6, longContextFrom: 200_000, longInput: 4, longCachedInput: 1, longOutput: 12 },
-  "grok-4.6": { input: 2, cachedInput: 0.5, output: 6, longContextFrom: 200_000, longInput: 4, longCachedInput: 1, longOutput: 12 },
-  "grok-4.5": { input: 2, cachedInput: 0.3, output: 6, longContextFrom: 200_000, longInput: 4, longCachedInput: 0.6, longOutput: 12 },
-  "grok-4.3": { input: 1.25, cachedInput: 0.2, output: 2.5, longContextFrom: 200_000, longInput: 2.5, longCachedInput: 0.4, longOutput: 5 },
-  "grok-4.20-0309-reasoning": { input: 1.25, cachedInput: 0.2, output: 2.5, longContextFrom: 200_000, longInput: 2.5, longCachedInput: 0.4, longOutput: 5 },
-  "grok-4.20-0309-non-reasoning": { input: 1.25, cachedInput: 0.2, output: 2.5, longContextFrom: 200_000, longInput: 2.5, longCachedInput: 0.4, longOutput: 5 },
-  "grok-4.20-multi-agent-0309": { input: 1.25, cachedInput: 0.2, output: 2.5, longContextFrom: 200_000, longInput: 2.5, longCachedInput: 0.4, longOutput: 5 },
-  // Retired 2026-11-19. Kept so older usage rows still price.
-  "grok-build-0.1": { input: 1, cachedInput: 0.2, output: 2, longContextFrom: 200_000, longInput: 2, longCachedInput: 0.4, longOutput: 4 },
-  // Anthropic standard context, per million tokens. No cached or long-context tier in this slice.
-  "claude-fable-5-1": { input: 10, output: 50 },
-  "claude-opus-5-5": { input: 4, output: 20 },
-  "claude-sonnet-5-5": { input: 2, output: 10 },
-  "claude-opus-4-8": { input: 5, output: 25 },
-  "claude-opus-4-7": { input: 5, output: 25 },
-  "claude-opus-4-6": { input: 5, output: 25 },
-  "claude-sonnet-4-6": { input: 3, output: 15 },
-  "claude-sonnet-4-5": { input: 3, output: 15 },
-  "claude-haiku-4-5": { input: 1, output: 5 },
-  // MiniMax pay-as-you-go, per million tokens.
-  // M3's long rate starts once the prompt is over 512k. The table uses >=, so the threshold is 512,001.
-  // https://platform.minimax.io/docs/pricing/overview
-  "minimax-m4": { input: 0.8, cachedInput: 0.05, output: 3.1 },
-  "minimax-m3": {
-    input: 0.3,
-    cachedInput: 0.06,
-    output: 1.2,
-    longContextFrom: 512_001,
-    longInput: 0.6,
-    longCachedInput: 0.12,
-    longOutput: 2.4,
-  },
-  "minimax-m3.1-flash": { input: 0.15, cachedInput: 0.015, output: 0.6 },
-  // Last list price for the retired M2.7 family. Highspeed is a separate rate, not a dated M2.7.
-  "minimax-m2.7": { input: 0.3, cachedInput: 0.06, output: 1.2 },
-  "minimax-m2.7-highspeed": { input: 0.6, cachedInput: 0.06, output: 2.4 },
-  // OpenAI list prices, per million tokens. The long rate applies to the whole request
-  // once the prompt passes 272k. The table uses >=, so the threshold is 272,001.
-  // Cache writes are not estimated.
-  "gpt-6-astra": { input: 10, cachedInput: 1, output: 50, longContextFrom: 272_001, longInput: 20, longCachedInput: 2, longOutput: 75 },
-  "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10, longContextFrom: 272_001, longInput: 4, longCachedInput: 0.2, longOutput: 15 },
-  "gpt-6.1-terra": { input: 1, cachedInput: 0.05, output: 5, longContextFrom: 272_001, longInput: 2, longCachedInput: 0.1, longOutput: 7.5 },
-  "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5, longContextFrom: 272_001, longInput: 0.2, longCachedInput: 0.02, longOutput: 0.75 },
-  // DeepSeek peak list prices, per million tokens. Off-peak is half and is not applied here.
-  // https://api-docs.deepseek.com/quick_start/pricing
-  "deepseek-flash": { input: 0.3, cachedInput: 0.006, output: 1.2 },
-  "deepseek-v4-pro": { input: 1.32, cachedInput: 0.044, output: 3.96 },
-  "deepseek-v4-flash": { input: 0.3, cachedInput: 0.006, output: 1.2 },
-};
+export const MODEL_RATES: Record<string, ModelRate> = shared.rates;
 
 const PER_MILLION = 1_000_000;
 
-const MODEL_NAMES: Record<string, string> = {
-  "claude-fable-5-1": "Claude Fable 5.1",
-  "claude-opus-5-5": "Claude Opus 5.5",
-  "claude-sonnet-5-5": "Claude Sonnet 5.5",
-  "claude-haiku-5-5": "Claude Haiku 5.5",
-  "claude-opus-4-8": "Claude Opus 4.8",
-  "claude-opus-4-7": "Claude Opus 4.7",
-  "claude-opus-4-6": "Claude Opus 4.6",
-  "claude-sonnet-4-6": "Claude Sonnet 4.6",
-  "claude-sonnet-4-5": "Claude Sonnet 4.5",
-  "claude-haiku-4-5": "Claude Haiku 4.5",
-  "minimax-m4": "MiniMax M4",
-  "minimax-m3": "MiniMax M3",
-  "minimax-m3.1-flash": "MiniMax M3.1 Flash",
-  // The picker used to offer the preview id. Usage rows still carry it.
-  "minimax-m3.1-flash-preview": "MiniMax M3.1 Flash",
-  "minimax-m2.7": "MiniMax M2.7",
-  "minimax-m2.7-highspeed": "MiniMax M2.7 Highspeed",
-  "gpt-6-astra": "GPT-6 Astra",
-  "gpt-6.1-sol": "GPT-6.1 Sol",
-  "gpt-6.1-terra": "GPT-6.1 Terra",
-  "gpt-6-luna": "GPT-6 Luna",
-  "deepseek-flash": "DeepSeek Flash",
-  "deepseek-v4-pro": "DeepSeek V4 Pro",
-  "deepseek-v4-flash": "DeepSeek Flash",
-};
+/** minimax-m3.1-flash-preview is the id the picker used to offer. Usage rows still carry it. */
+const MODEL_NAMES: Record<string, string> = shared.names;
 
 /** Short name for a usage row. Unknown ids stay as stored, including an empty model. */
 export function formatModelName(model: string): string {
