@@ -193,6 +193,93 @@ pub(crate) fn resolve(c: &Cleaner, catalog: &Catalog, now: &ModelChoice, model: 
     Ok(ModelChoice { model: m.id.clone(), effort, context_window })
 }
 
+/// What a new captain starts on when the phone names no model. Mirrors
+/// `startingModel` in `src/hooks/library/captains.ts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Start {
+    /// Preferred models, best first.
+    pub models: Vec<String>,
+    pub effort: String,
+    pub context_window: Option<u64>,
+}
+
+/// The first preferred model this host can run, else the first it can run.
+pub(crate) fn default_model(groups: &[ModelGroup], start: &Start) -> String {
+    let open = || groups.iter().filter(|g| g.available).flat_map(|g| g.models.iter());
+    start
+        .models
+        .iter()
+        .map(|m| current_id(m.trim()))
+        .find(|m| !m.is_empty() && open().any(|o| o.id == *m))
+        .or_else(|| open().next().map(|o| o.id.as_str()))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The model a new captain gets.
+pub(crate) fn starting(c: &Cleaner, catalog: &Catalog, start: &Start, asked: &str) -> RpcResult<Option<ModelChoice>> {
+    let model = if asked.is_empty() { default_model(&groups(c, catalog), start) } else { asked.to_string() };
+    if model.is_empty() {
+        return Ok(None);
+    }
+    let from = ModelChoice { model: String::new(), effort: start.effort.clone(), context_window: start.context_window };
+    resolve(c, catalog, &from, &model, None, None).map(Some)
+}
+
+pub(crate) fn role_shown(c: &Cleaner, row: &crate::captain_db::RoleModel) -> (String, String) {
+    (c.line(current_id(&row.model), 120), c.line(&row.effort, 40))
+}
+
+/// One role's model, filled in like the desktop's team settings. None inherits.
+pub(crate) fn role(
+    c: &Cleaner,
+    catalog: &Catalog,
+    stored: Option<&crate::captain_db::RoleModel>,
+    base: &ModelChoice,
+    model: &str,
+    effort: &str,
+) -> RpcResult<Option<crate::captain_db::RoleModel>> {
+    use crate::captain_db::RoleModel;
+    let (model, effort) = (model.trim(), effort.trim());
+    if model.is_empty() && effort.is_empty() {
+        return Ok(None);
+    }
+    let was = stored.map(|s| role_shown(c, s));
+    let same = was.as_ref().is_some_and(|(m, _)| m == model);
+    if let (Some(s), Some((_, e))) = (stored, &was) {
+        if same && e == effort {
+            return Ok(Some(s.clone()));
+        }
+    }
+    let groups = groups(c, catalog);
+    let any = |e: &str| groups.iter().flat_map(|g| &g.models).any(|m| offers(m, e));
+    let bad = || RpcError::invalid("That thinking level isn't offered.");
+    if model.is_empty() {
+        let fits = match find(&groups, current_id(&base.model)) {
+            Some((_, m)) => offers(m, effort),
+            None => any(effort),
+        };
+        return if fits { Ok(Some(RoleModel { model: String::new(), effort: effort.into(), context_window: None })) } else { Err(bad()) };
+    }
+    let kept = stored.filter(|_| same);
+    let Some((group, m)) = find(&groups, model) else {
+        let Some(s) = kept else { return Err(RpcError::not_found("That model is no longer available.")) };
+        if !effort.is_empty() && !any(effort) {
+            return Err(bad());
+        }
+        return Ok(Some(RoleModel { effort: effort.into(), ..s.clone() }));
+    };
+    if !group.available && kept.is_none() {
+        return Err(RpcError::unavailable(&format!("{} isn't connected. Set it up on your desktop.", group.label)));
+    }
+    Ok(Some(RoleModel {
+        model: m.id.clone(),
+        effort: effort_for(m, if effort.is_empty() { &base.effort } else { effort }),
+        context_window: window_for(m, kept.and_then(|s| s.context_window)),
+    }))
+}
+
 fn label(id: &str) -> &'static str {
     match id {
         "none" => "None",

@@ -44,7 +44,7 @@ export function Press({ onPress, onLongPress, style, outer, children, disabled, 
 }
 
 /** A full-width row that lights up under the finger. */
-export function RowPress({ onPress, style, children, disabled, label, fill = "rgba(245,245,245,0)", lit = C.bubble, role = "button", state, hint }: { onPress?: () => void; style?: StyleProp<ViewStyle>; children: ReactNode; disabled?: boolean; label?: string; fill?: string; lit?: string; role?: AccessibilityRole; state?: AccessibilityState; hint?: string }) {
+export function RowPress({ onPress, onLongPress, longLabel, style, children, disabled, label, fill = "rgba(245,245,245,0)", lit = C.bubble, role = "button", state, hint }: { onPress?: () => void; onLongPress?: () => void; /** Names the long press for screen readers. */ longLabel?: string; style?: StyleProp<ViewStyle>; children: ReactNode; disabled?: boolean; label?: string; fill?: string; lit?: string; role?: AccessibilityRole; state?: AccessibilityState; hint?: string }) {
   const v = useSharedValue(0);
   const glow = useAnimatedStyle(() => ({ opacity: v.value }));
   return (
@@ -55,6 +55,9 @@ export function RowPress({ onPress, style, children, disabled, label, fill = "rg
       accessibilityState={{ disabled, ...state }}
       disabled={disabled}
       onPress={onPress}
+      onLongPress={onLongPress}
+      accessibilityActions={onLongPress && longLabel ? [{ name: "longpress", label: longLabel }] : undefined}
+      onAccessibilityAction={onLongPress && longLabel ? (e) => e.nativeEvent.actionName === "longpress" && onLongPress() : undefined}
       onPressIn={() => (v.value = tween(1, 60))}
       onPressOut={() => (v.value = tween(0, 220))}
       style={[{ backgroundColor: fill }, style]}

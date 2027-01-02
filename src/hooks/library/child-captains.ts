@@ -1,6 +1,7 @@
-import { expectSidebarChat, isSameProject, prependChatInGroups, prependProjectChat, renameConversationInGroups } from "../../lib/all-projects";
+import { expectSidebarChat, isSameProject, patchProjectConversations, prependChatInGroups, prependProjectChat, renameConversationInGroups } from "../../lib/all-projects";
 import { captainRemovalIds } from "../../lib/captain";
 import { childRow, childRowHeld, familyRemoval, freshChildren, holdChildRows, missingChildren, removeFamily } from "../../lib/captain-children";
+import { madeElsewhere } from "../../lib/captain-phone";
 import type { StoredCaptain } from "../../lib/captain-settings";
 import { captainError, captainOverview, captainRecord, deleteCaptainRecord, refreshCaptainsNow, removeServerCaptain, stopCaptain } from "../../lib/captain-store";
 import * as api from "../../lib/tauri";
@@ -11,9 +12,12 @@ import type { LibraryScope } from "./scope";
 const rows = new Map<string, ConversationSummary>();
 const reading = new Map<string, Promise<ConversationSummary>>();
 
+/** Empty projects being read for a captain a phone made there. */
+const filling = new Set<string>();
+
 function readRow(record: StoredCaptain): Promise<ConversationSummary> {
   const known = rows.get(record.id);
-  if (known) return Promise.resolve(known);
+  if (known) return Promise.resolve(record.phone?.look ? { ...known, title: record.name } : known);
   let run = reading.get(record.id);
   if (!run) {
     run = api
@@ -47,18 +51,41 @@ export function bindChildCaptains(scope: LibraryScope) {
     setConversations((list) => prependProjectChat(list, row));
   }
 
-  /** Brings in every child the lists don't have yet. */
+  /** An empty list may not have loaded, so read all of it before adding one row. */
+  function fillEmpty(record: StoredCaptain) {
+    const { home } = record;
+    if (filling.has(home)) return;
+    filling.add(home);
+    void Promise.all([api.listConversations(home).catch(() => [] as ConversationSummary[]), readRow(record)])
+      .then(([all, row]) => {
+        if (gone(record.id)) return;
+        setAllProjectGroups((prev) => {
+          const group = prev.find((item) => isSameProject(item.path, home));
+          if (!group) return prev;
+          const next = group.conversations?.length ? group.conversations : all;
+          return patchProjectConversations(prev, home, prependProjectChat(next, row));
+        });
+      })
+      .finally(() => filling.delete(home));
+  }
+
+  /** Brings in every child, and every captain a phone made, that the lists don't have yet. */
   function fillChildRows() {
     const view = captainOverview();
-    if (!view.captains.some((row) => row.child)) return;
+    if (!view.captains.some(madeElsewhere)) return;
     const missing = missingChildren(view, (record) => {
       if (deletedIdsRef.current.has(record.id)) return true;
       if (liveHere(record.home)) return has(conversationsRef.current, record.id);
       // A list that hasn't loaded will bring the row itself.
       const group = groupOf(record.home);
+      if (!record.child) return !group || isSameProject(record.home, workspaceRef.current) || has(group.conversations, record.id);
       return !group?.conversations?.length || has(group.conversations, record.id);
     });
     for (const record of missing) {
+      if (!record.child && !liveHere(record.home) && !groupOf(record.home)?.conversations?.length) {
+        fillEmpty(record);
+        continue;
+      }
       void readRow(record).then((row) => {
         if (!gone(record.id)) insert(record.home, row, liveHere(record.home));
       });
@@ -68,7 +95,7 @@ export function bindChildCaptains(scope: LibraryScope) {
   /** Puts a child's row in place before its chat opens. Call after any workspace switch. */
   function ensureChildRow(id: string, path: string): ConversationSummary | undefined {
     const record = captainRecord(id);
-    if (!record?.child || gone(id) || !isSameProject(record.home, path)) return undefined;
+    if (!record || !madeElsewhere(record) || gone(id) || !isSameProject(record.home, path)) return undefined;
     const listed = conversationsRef.current.find((row) => row.id === id);
     if (listed) return listed;
     const row = groupOf(path)?.conversations.find((item) => item.id === id) ?? rows.get(id) ?? childRow(record);

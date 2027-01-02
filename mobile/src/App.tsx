@@ -5,7 +5,7 @@ import { useNetworkChanges } from "./connect";
 import type { CaptainClient, Credentials } from "./client/types";
 import { demo, demoAddressPairing } from "./demo";
 import type { Route } from "./lib/stack";
-import { demoRoute, demoUsage } from "./nav/demo";
+import { demoRoute, demoSettings, demoUsage } from "./nav/demo";
 import { Main, Shell } from "./nav/Shell";
 import { clearUsageDisk, usageDisk } from "./platform/cache";
 import { platform, random, secureStore } from "./platform/native";
@@ -63,7 +63,7 @@ function App() {
           exit();
           setApp({ k: "pair", preview: true });
         }
-        else enter(demo(random, demoUsage(d[1]), d[1] === "doccards" ? "cards" : "normal"), true, demoRoute(d[1]));
+        else enter(demo(random, demoUsage(d[1]), d[1] === "doccards" ? "cards" : "normal", demoSettings(d[1])), true, demoRoute(d[1]));
         return true;
       }
       if (isPairingLink(url)) {

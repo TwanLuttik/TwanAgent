@@ -1,6 +1,7 @@
 # TwanAgent mobile protocol v1
 
-The phone talks to a gateway limited to captains and read-only usage. The desktop runs one for local
+The phone talks to a gateway limited to captains, creating them and editing their settings, and
+read-only usage. The desktop runs one for local
 captains and usage, and each `twanagent-server` runs one for its own captains. Deterministic test vectors are in
 [`mobile-protocol-vectors.json`](mobile-protocol-vectors.json).
 
@@ -8,7 +9,8 @@ captains and usage, and each `twanagent-server` runs one for its own captains. D
 
 - JSON with `snake_case` keys. All binary values are base64url without padding.
 - Times are Unix milliseconds. `?` marks an optional field. Optional fields are omitted, not `null`,
-  except where `null` is listed (`plan`, `choice`, `context_window`).
+  except where `null` is listed (`plan`, `choice`, `context_window`, and the fields marked so under
+  [Captain settings](#captain-settings)).
 - Receivers ignore unknown fields.
 - WebSocket at `ws://host:8742/mobile/v1`. Default port 8742. IPv6 hosts are bracketed:
   `ws://[fd7a:115c:a1e0::1]:8742/mobile/v1`. Every entry in an `endpoints` list is a full URL like this.
@@ -84,7 +86,7 @@ devsig = Ed25519(device key, UTF8("twanagent-mobile-v1:dev-hs:") || T)
 4. S→C `{ t:"ready", grant:Signed, host:Host, hosts:Host[], features:string[] }`
    or `{ t:"denied", code, message }` followed by close.
 
-`features` currently contains `"captains"` and `"liveness"`, plus `"relay"` and `"usage"` on the desktop. With
+`features` currently contains `"captains"`, `"liveness"`, and `"settings"`, plus `"relay"` and `"usage"` on the desktop. With
 `"liveness"` the host answers `ping` at once, ahead of requests still running, so a client can use a
 short timeout to notice a dead connection. Without it `ping` queues behind earlier requests. On reconnect the client
 keeps the grant it already holds.
@@ -368,6 +370,16 @@ inside the same folder. `.git` and app data are refused.
 | `captain.doc` | `{ captain_id, doc_id, member_id? }` | `{ id, name, path?, text, bytes, modified_at?, truncated?:true, docs?:Doc[] }` |
 | `captain.models` | `{ captain_id }` | `{ groups:ModelGroup[], current:ModelSettings }` |
 | `captain.set_model` | `{ captain_id, model, effort?, context_window? }` | `ModelSettings` |
+| `captain.setup` | `{}` | `{ projects:Project[], groups:ModelGroup[], default_model }` |
+| `captain.create` | `{ client_id, name, project_id, color_id?, seed?, job?, model?, routine?:NewRoutine, utc_offset_minutes? }` | `{ captain:Captain, warning? }` |
+| `captain.settings` | `{ captain_id }` | `CaptainConfig` |
+| `captain.tools` | `{ captain_id }` | `{ skills:string[], connectors:string[] }` |
+| `captain.update_settings` | `{ captain_id, patch:Patch, utc_offset_minutes? }` | `CaptainConfig` |
+| `captain.memory_save` | `{ captain_id, memory_id?, text }` | `{ memories:Memory[] }` |
+| `captain.memory_delete` | `{ captain_id, memory_id }` | `{ memories:Memory[] }` |
+| `captain.routine_save` | `{ captain_id, routine_id?, title?, prompt?, trigger?, enabled?, quiet?, utc_offset_minutes? }` | `{ routines:Routine[] }` |
+| `captain.routine_delete` | `{ captain_id, routine_id }` | `{ routines:Routine[] }` |
+| `captain.routine_run` | `{ captain_id, routine_id }` | `{ routines:Routine[] }` |
 | `usage.accounts` | `{ refresh?:boolean }` | `{ fetched_at, accounts:UsageAccount[] }` |
 | `usage.history` | `{ refresh?:boolean, utc_offset_minutes?:number }` | `{ generated_at, reports:UsageReport[] }` |
 | `device.leave` | `{}` | `{}` |
@@ -401,6 +413,102 @@ inside the same folder. `.git` and app data are refused.
   model doesn't offer `invalid`. Omitted values carry over when the model offers them, else fall back to
   its defaults. During a turn the change applies from the next one.
 - `device.leave` revokes this device, replies, and closes.
+
+## Captain settings
+
+Desktop and server gateways both serve these methods, also through the relay. Hosts that support them
+list `"settings"` in `features`. A relayed host sends no `ready`, so the client just calls: a relay to an
+older server answers `forbidden`. For `captain.setup`, `captain.settings`, and `captain.tools` that means
+the host is too old. On writes, `forbidden` means a locked field was sent.
+
+Here `null` appears only where written and means default, all, or inherit.
+
+```
+Project    { id, name }
+RuleValue  = "" | "allow" | "ask" | "deny"
+RuleKey    = "shell" | "edits" | "commit" | "mcp" | "routines" | "handoff"
+Rules      { shell, edits, commit, mcp, routines, handoff: RuleValue,
+             allow_commands:string[], ask_commands:string[] }
+RoleKey    = "scout" | "builder" | "tester" | "reviewer" | "small" | "wake"
+RoleModel  { model, effort }
+Memory     { id, text, updated_at, locked?:true }
+Routine    { id, title, prompt, trigger, utc_offset_minutes, enabled, quiet,
+             next_run?, last_run?, last_status?, locked?:("title"|"prompt")[] }
+NewRoutine { title?, prompt, trigger, quiet }
+Macro      { id, name, description, ask_first:boolean,
+             steps:{ title, type:"shell"|"script"|"edit"|"commit"|"ai" }[],
+             last_run?:{ status, at } }
+
+CaptainConfig {
+  captain:Captain, job:string, skills:string[]|null, connectors:string[]|null, rules:Rules,
+  max_followups:number|null, muted:boolean, max_members:number|null,
+  role_models:{ [RoleKey]?:RoleModel }, memories:Memory[], routines:Routine[], macros:Macro[],
+  locked?:("name"|"job"|"rules.allow_commands"|"rules.ask_commands")[]
+}
+
+Patch { name?, color_id?, seed?, job?, skills?:string[]|null, connectors?:string[]|null,
+        rules?:Partial<Rules>, max_followups?:number|null, muted?, max_members?:number|null,
+        role_models?:{ [RoleKey]?:RoleModel|null } }
+```
+
+- An empty `RuleValue` follows the chat's permissions. An empty `RoleModel` field inherits.
+- `skills` and `connectors` are `null` for everything enabled in the project.
+- `max_followups`: `null` is automatic (4), 0 is off, at most 12. `max_members`: `null` is the default
+  (2), otherwise 1 to 6. `role_models` is always present, `{}` when empty.
+- `macros` are read-only and list the macros this captain created. Commands, scripts, and output stay
+  on the host; a step named after its command gets a generic title. `last_run.status` is `waiting`,
+  `running`, `done`, `failed`, `stopped`, `interrupted`, or `declined`.
+- Lists come in the host's order.
+
+### Creating
+
+- `captain.setup` lists projects the user already has in TwanAgent on that host. On the desktop these
+  are the local projects in its sidebar that aren't missing. On a server they are the projects the
+  desktop has added there, sent along with each sync and kept while the desktop sleeps; a server that
+  never received that list offers the projects its captains use. `projects` may be empty.
+- `Project.id` is opaque and stays valid across reconnects to the same running host. The host never
+  accepts a path. `name` is for display; two projects with one name get a parent folder or a number.
+- `groups` is `[]` and `default_model` is `""` when the host offers no models. The default follows the
+  desktop's default for new captains.
+- `captain.create`: `client_id` (up to 128 characters) is idempotent per device, like `captain.send`,
+  and survives a restart. The host generates the id. `color_id` defaults to `blue`, `seed` to a random
+  one, and `model` to `default_model`. An unlisted model is `not_found`. `warning` is set when the
+  captain exists but its model or routine couldn't be saved. The captain can be opened at once and
+  starts with the host's default permissions.
+
+### Editing
+
+- The captain's own model stays on `captain.models` and `captain.set_model`.
+- `patch` holds only changed fields. `rules` and `role_models` merge per key, and a `null` role clears
+  it. Everything is checked before anything is written. Unknown keys are `invalid`.
+- A non-empty role `model` must be listed by the host unless it is unchanged. The host picks the context
+  window and a valid effort. An empty `model` with an `effort` keeps the captain's model at that effort.
+- `skills` and `connectors` entries must be available on the host or already stored for that captain,
+  at most 100 each. Names that scrubbing would alter are left out and kept when a list is saved.
+- `utc_offset_minutes` is minutes east of UTC, -840 to 840, and is stored as the captain's clock. For
+  routines it applies to new ones and whenever `trigger` is sent; otherwise the stored one stays.
+- `captain.routine_save` without `routine_id` creates one: `prompt` and `trigger` are required,
+  `enabled` defaults to true and `quiet` to false, and an empty title is taken from the prompt. With
+  `routine_id`, omitted fields keep their values, so `{ captain_id, routine_id, enabled }` just toggles.
+- Triggers: `every 30m`, `every 2h` (5 minutes to 7 days), `daily 09:00`, `weekdays 09:00`,
+  `weekly mon 09:00` (`mon` to `sun`), `once 2027-01-31 09:00`, `ci_failed`, `new_issue`, `new_pr`,
+  `new_commit`, and `once <event>`.
+- A locked field holds text that was scrubbed or cut. The client shows it read-only, and sending it is
+  `forbidden`. Locked memories and routines can still be deleted, and locked routines toggled,
+  rescheduled, and run. Text whose only change is the host user's home folder shown as `~` stays
+  editable, and the host restores the folder on save. A command list longer than 50 is locked too.
+- Changes to name, color, or seed also arrive through `captains.changed` and `captain.update`. The
+  desktop window follows them, for servers within about 15 seconds.
+
+### Bounds
+
+`name` 1 to 48 characters after trimming; `job` up to 6,000; a memory 1 to 1,000, 80 per captain; a
+routine title up to 80 and prompt 1 to 4,000, 20 per captain; each command list up to 50 entries of up
+to 200 characters; `color_id` one of `blue`, `violet`, `rose`, `amber`, `green`, `cyan`, `tide`, `dusk`,
+`flare`, `aurora`; `seed` an integer from 0 to 2147483647. Input over a limit is `invalid`, a full
+memory or routine list `conflict`, and an unknown id `not_found`. Error messages are safe to show.
+
+Deleting a captain, moving one to another project, and running or editing macros are not offered.
 
 ## Usage
 
@@ -485,7 +593,8 @@ are only for the open captain.
 - 32 authenticated connections per gateway, 4 per device.
 - 16 unauthenticated connections, 4 per source address (per /64 for LAN IPv6; loopback has no separate
   cap). When either is full the oldest unauthenticated one is closed to make room.
-- Requests: burst of 40, refilling 10 per second. `captain.send` and `captain.choose`: burst of 10,
+- Requests: burst of 40, refilling 10 per second. `captain.send`, `captain.choose`, `captain.create`, and
+  `captain.routine_run`: burst of 10,
   refilling 1 every 3 seconds per device. `captain.doc`: burst of 20, refilling 1 per second per device,
   with 3 under way per connection and 8 per gateway.
 - A client that falls 256 frames behind is disconnected.
@@ -527,7 +636,7 @@ private LAN addresses when the user opts in. It rechecks interfaces every 10 sec
 
 ## Demo gateway
 
-Debug builds include a demo gateway with seeded captains, usage, and a scripted model:
+Debug builds include a demo gateway with seeded captains, settings, usage, and a scripted model:
 
 ```
 cd src-tauri/service && cargo run --target-dir ../target/mobile-demo --bin twanagent-server -- mobile-demo [--port 8742] [--bind 127.0.0.1] [--pace 120] [--control]
@@ -553,3 +662,18 @@ card), and `demo-doc-brief` (the `doc_id` of attachment `demo-brief`). `demo-doc
 `member_id`. The relayed `demo-orion` has `demo-doc-nightly` (ref `docs/nightly.md`). With `--control`,
 `real-orion` lists `docs/changes.md` in a member report, a files card, and `member.open` of `real-m1`,
 and has an attached `brief.md`. Its ids are generated, so read them from the messages.
+
+Sample settings: the desktop offers projects `storefront`, `website`, and `api` (ids `prj_storefront`
+and so on), and the relayed server `release` and `infra`. New captains default to `grok-4.7`. Every
+captain can use the skills `code-review`, `release-notes`, and `test-driven-development` and the
+connectors `github` and `linear`. `demo-atlas`, `demo-orion`, and with `--control` `real-orion` each have:
+
+- a job, two chosen skills, `shell` and `commit` set to `ask`, command lists, `max_members` 3, and role
+  models for `scout` and `reviewer`;
+- three memories, the third locked (`demo-atlas-mem3`, `demo-orion-mem3`);
+- routines "Morning check" (`weekdays 09:00`), "Broken builds" (`ci_failed`, quiet), and "Weekly
+  summary" (`weekly fri 16:00`, off), with ids like `demo-atlas-rt1`;
+- the macro "Deploy to staging" (`macro-demo-atlas`) with three steps and a finished last run.
+
+Other demo captains start with empty settings. With `--control`, project, memory, and routine ids are
+generated.

@@ -584,7 +584,7 @@ enum Shaken {
 fn ready(inner: &Inner, (device, grant): (DeviceGrant, Signed)) -> Result<(DeviceGrant, Value, Vec<Host>), Denial> {
     let hosts = inner.authority.hosts();
     let host = hosts.first().cloned().ok_or(INVALID)?;
-    let mut features = vec!["captains", "liveness"];
+    let mut features = vec!["captains", "liveness", "settings"];
     if inner.authority.pairs() {
         features.push("relay");
     }
@@ -1218,6 +1218,27 @@ impl Worker {
                 Ok(_) => Err(RpcError::internal()),
                 Err(e) => Err(e),
             },
+            Method::Settings(mut ask) => {
+                use super::settings::Ask;
+                if let Ask::Create { key, captain } = ask.as_mut() {
+                    *key = crate::mobile::crypto::hex(&crate::mobile::crypto::sha256(&[b"create", &[0], self.device.as_bytes(), &[0], captain.client_id.as_bytes()]));
+                    captain.client_id.clear();
+                }
+                if ask.costly() {
+                    self.spend().map_err(|e| RpcError::new(&e.code, "You're doing that too quickly. Try again shortly."))?;
+                }
+                let reads = ask.reads();
+                let result = match b.call(Call::Settings { ask: *ask }) {
+                    Ok(Reply::Settings(a)) => Ok(a.body()),
+                    Ok(_) => Err(RpcError::internal()),
+                    Err(e) => Err(e),
+                };
+                if reads {
+                    return result;
+                }
+                lock(&self.inner.state).lists.remove(&host);
+                result
+            }
         };
         self.stale = true;
         result

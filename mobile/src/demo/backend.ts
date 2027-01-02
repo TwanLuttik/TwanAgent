@@ -13,6 +13,7 @@ import { DEMO_MODEL, DEMO_MODELS, demoChange } from "./models.ts";
 import { DEMO_HOSTS, demoId, fixtures, plainFeed, type DemoCaptain } from "./fixtures.ts";
 import { DEMO_PICTURE } from "./picture.ts";
 import { demoDoc, demoDocHangs, withDemoDocs, type DemoDocs } from "./docs.ts";
+import { DemoConfig, isSettingsMethod, type DemoSettings } from "./settings.ts";
 import { demoAccounts, demoHistory, type DemoUsage } from "./usage.ts";
 
 // Plans travel flat on the wire.
@@ -26,6 +27,22 @@ class World {
   runs = new Map<string, number>();
   models = new Map<string, ModelSettings>();
   usage: DemoUsage = "normal";
+  config = new DemoConfig({
+    add: (c) => void this.all.push(c),
+    get: (id) => this.get(id),
+    changed: (c) => {
+      this.emit(c, "captain.update", { captain_id: c.captain.id, captain: c.captain });
+      this.emit(c, "captains.changed", { captains: this.list(c.host) });
+    },
+    model: (id) => this.models.get(id) ?? DEMO_MODEL,
+    setModel: (id, model) => void this.models.set(id, demoChange(DEMO_MODEL, { model })),
+    work: (c, reply, done) => {
+      if (c.script || c.live.running) return this.later(2500, done);
+      c.captain.status_text = "Working on it";
+      this.stream(c, "Thinking", reply, [{ name: "read_file", label: "Reading the project", status: "running" }], false, done);
+      this.update(c, {});
+    },
+  });
 
   later(ms: number, fn: () => void) {
     const t = setTimeout(() => {
@@ -133,6 +150,7 @@ class World {
       if (!s.features.includes("usage") || host !== s.host.id) throw new RpcError("forbidden", "Unknown method.");
       return method === "usage.accounts" ? demoAccounts(Date.now(), this.usage === "empty") : demoHistory(Date.now(), this.usage === "empty");
     }
+    if (isSettingsMethod(method)) return this.config.handle(host, method, p);
     const c = this.get(p.captain_id);
     switch (method) {
       case "captain.open": {
@@ -247,6 +265,7 @@ class DemoSession implements Session {
     this.url = url;
     this.hosts = host.kind === "desktop" ? DEMO_HOSTS : DEMO_HOSTS.map((h) => ({ ...h, relay: false }));
     if (host.kind === "desktop" && world.usage !== "old") this.features.push("usage");
+    if (world.config.mode !== "old") this.features.push("settings");
     world.sessions.add(this);
   }
 
@@ -261,7 +280,9 @@ class DemoSession implements Session {
     const usage = method.startsWith("usage.");
     if (usage && this.world.usage === "loading") return new Promise<never>(() => {});
     if (method === "captain.doc" && demoDocHangs((params as Methods["captain.doc"][0]).doc_id)) return new Promise<never>(() => {});
-    await new Promise((r) => setTimeout(r, method === "captain.history" || usage ? 500 : method === "captain.doc" ? 250 : 60));
+    const config = isSettingsMethod(method);
+    if (config && this.world.config.mode === "loading") return new Promise<never>(() => {});
+    await new Promise((r) => setTimeout(r, method === "captain.create" ? 600 : config ? 200 : method === "captain.history" || usage ? 500 : method === "captain.doc" ? 250 : 60));
     return clone(this.world.handle(host ?? this.host.id, method, params, this)) as Methods[M][1];
   }
   onEvent(fn: (p: Push) => void) {
@@ -313,10 +334,11 @@ export function demoPairing(input: string, o: { onCode: (ask: Omit<JoinAsk, "con
   };
 }
 
-export function demoClient(random: Random, usage: DemoUsage = "normal", docs: DemoDocs = "normal"): CaptainClient {
+export function demoClient(random: Random, usage: DemoUsage = "normal", docs: DemoDocs = "normal", settings: DemoSettings = "normal"): CaptainClient {
   const world = new World();
   world.usage = usage;
-  world.all = withDemoDocs(world.all, docs);
+  world.config.mode = settings;
+  world.all = settings === "empty" ? [] : withDemoDocs(world.all, docs);
   for (const c of world.all) if (c.script) world.stream(c, c.script.status, c.script.text, c.script.tools, true);
   const creds: Credentials = { identity: b64(new Uint8Array(32).fill(7)), identity_name: "Demo workspace", seed: "", grant: { payload: "", sig: "" }, device_id: "demo", device_name: "This iPhone", hosts: DEMO_HOSTS };
   const m = new Manager({
@@ -325,7 +347,7 @@ export function demoClient(random: Random, usage: DemoUsage = "normal", docs: De
     store: { load: async () => null, save: async () => {}, clear: async () => {} },
     timing: { backoffMin: 20000, backoffMax: 60000 },
     dial: async (host, url) => {
-      if (host.id === "lab" || (usage === "offline" && host.kind === "desktop")) throw new ConnectError("unreachable", "Couldn't reach the host.");
+      if (host.id === "lab" || ((usage === "offline" || settings === "offline") && host.kind === "desktop")) throw new ConnectError("unreachable", "Couldn't reach the host.");
       return new DemoSession(world, host, url);
     },
   });

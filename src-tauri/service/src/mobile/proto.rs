@@ -328,6 +328,7 @@ pub enum Call {
     Doc { captain_id: String, doc_id: String, member_id: Option<String> },
     Models { captain_id: String },
     SetModel { captain_id: String, model: String, effort: Option<String>, context_window: Option<u64> },
+    Settings { ask: super::settings::Ask },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -343,6 +344,7 @@ pub enum Reply {
     Doc(Box<DocData>),
     Models(Box<Models>),
     Model(ModelSettings),
+    Settings(Box<super::settings::Answer>),
 }
 
 /// One host's captains. Calls block and run off the async threads.
@@ -493,9 +495,10 @@ pub(crate) enum Method {
     SetModel(SetModel),
     UsageAccounts(UsageAccounts),
     UsageHistory(UsageHistory),
+    Settings(Box<super::settings::Ask>),
 }
 
-fn params<T: serde::de::DeserializeOwned>(value: Value) -> RpcResult<T> {
+pub(crate) fn params<T: serde::de::DeserializeOwned>(value: Value) -> RpcResult<T> {
     let value = if value.is_null() { Value::Object(Default::default()) } else { value };
     if !value.is_object() {
         return Err(RpcError::invalid("params must be an object."));
@@ -503,7 +506,7 @@ fn params<T: serde::de::DeserializeOwned>(value: Value) -> RpcResult<T> {
     serde_json::from_value(value).map_err(|_| RpcError::invalid("Unexpected or missing parameters."))
 }
 
-fn id_ok(id: &str) -> RpcResult<()> {
+pub(crate) fn id_ok(id: &str) -> RpcResult<()> {
     if id.trim().is_empty() || id.len() > 256 || id != id.trim() {
         return Err(RpcError::invalid("Invalid id."));
     }
@@ -544,10 +547,11 @@ impl Method {
             "captain.set_model" => Method::SetModel(params(p)?),
             "usage.accounts" => Method::UsageAccounts(params(p)?),
             "usage.history" => Method::UsageHistory(params(p)?),
+            _ if super::settings::Ask::knows(name) => Method::Settings(Box::new(super::settings::Ask::parse(name, p)?)),
             _ => return Err(RpcError::forbidden("This method is not available on mobile.")),
         };
         match &method {
-            Method::Ping | Method::Hosts | Method::Leave | Method::Captains | Method::UsageAccounts(_) => {}
+            Method::Ping | Method::Hosts | Method::Leave | Method::Captains | Method::UsageAccounts(_) | Method::Settings(_) => {}
             Method::UsageHistory(h) => {
                 if h.utc_offset_minutes.is_some_and(|m| !(-840..=840).contains(&m)) {
                     return Err(RpcError::invalid("utc_offset_minutes must be between -840 and 840."));

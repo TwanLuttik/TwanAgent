@@ -17,6 +17,7 @@ use crate::error::{Error, Result};
 use crate::state::AppState;
 
 pub mod analytics;
+pub(crate) mod phone;
 
 const EVENT: &str = "dev-captains";
 const MACROS_EVENT: &str = "dev-macros";
@@ -280,8 +281,20 @@ fn introduce(remote: &Remote, row: &Captain) {
     if !confirmed().insert(row.id.clone()) {
         return;
     }
-    if remote.call(&identity(row), 10).is_err() {
-        confirmed().remove(&row.id);
+    let _saving = phone::InFlight::begin(&row.id);
+    let fresh = db::get(&remote.dir, &row.id).ok().flatten();
+    let row = fresh.as_ref().unwrap_or(row);
+    match remote.call(&phone::guarded(&remote.dir, identity(row)), 10) {
+        Ok(reply) => {
+            if let Ok(now) = phone::saved(&remote.dir, row.clone(), &reply) {
+                if now.name != row.name {
+                    phone::retitle(&remote.dir, &now, None);
+                }
+            }
+        }
+        Err(_) => {
+            confirmed().remove(&row.id);
+        }
     }
 }
 
@@ -504,6 +517,7 @@ fn relocate(state: &AppState, to: &str, req: &Value) -> Result<Value> {
     target.write(&row)?;
     // Keeps a poll from sending the profile back to the old server meanwhile.
     confirmed().insert(id.to_string());
+    let _saving = phone::InFlight::begin(id);
 
     // The server recreates a missing conversation while the profile points there,
     // so the profile leaves before the old conversation does.
@@ -564,6 +578,10 @@ fn relocate(state: &AppState, to: &str, req: &Value) -> Result<Value> {
         warning = format!("Memory and routines were not moved: {err}");
     }
     runtime::save_identity(dir, to, &without_settings(req), target.remote.is_some())?;
+    if !same {
+        // Marks belong to the machine the captain left.
+        let _ = db::put_phone_mark(dir, id, Default::default());
+    }
     if let Some(link) = link {
         mirror_child(dir, id, &json!({ "child": link }))?;
     }
@@ -615,6 +633,7 @@ fn outdated(err: &Error) -> bool {
 /// Delete a captain with its team, and its child captains with theirs.
 fn remove_family(dir: &Path, home: &str, id: &str, remote: Option<&dyn Removal>) -> Result<()> {
     let mut kids: Vec<(String, String)> = db::children(dir, id)?.into_iter().filter(|c| c.remote).map(|c| (c.id, c.home)).collect();
+    phone::forget(id);
     let delete = |remote: &dyn Removal, id: &str| match remote.control(&json!({ "op": "delete", "id": id })) {
         Err(err) if !outdated(&err) => Err(err),
         _ => Ok(()),
@@ -739,6 +758,13 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
             }
         }
     }
+    let known: Vec<&str> = servers.iter().map(|s| s.server.as_str()).collect();
+    for home in phone::edited_homes(dir, &known) {
+        if let Ok(Some(remote)) = remote_for(state, &home) {
+            servers.push(remote);
+        }
+    }
+    let before = phone::before_read();
     let replies: Vec<(String, Option<Value>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = servers
             .iter()
@@ -783,6 +809,10 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
             }
         }
         let here = |home: &str| remote_project(dir, home).ok().flatten().is_some_and(|p| p.machine_id == server);
+        let fetch = |home: &str, id: &str| remote_for(state, home).ok().flatten()?.conversation(id).ok().flatten();
+        if let Err(err) = phone::follow(dir, &server, &reply, &before, &mut captains, &mut homes, &fetch) {
+            eprintln!("captain changes from a phone were not read: {err}");
+        }
         merge_server(dir, &reply, &mut captains, &mut homes, &here)?;
         for key in ["approvals", "members", "activity"] {
             let extra: Vec<Value> = reply[key]
@@ -803,6 +833,7 @@ fn list_all(state: &AppState, req: &Value) -> Result<Value> {
             }
         }
     }
+    phone::stamp(dir, &mut captains);
     out["captains"] = Value::Array(captains);
     out["cursors"] = next;
     Ok(out)
@@ -971,6 +1002,7 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
     let is_remote = remote_project(dir, home)?.is_some();
     match text(req, "op") {
         "list" => list_all(state, req),
+        "phone_start" => phone::keep_start(dir, req),
         "relocate" => relocate(state, home, req),
         "remove" => remove_remote(state, home, id),
         "transcript" => remote_transcript(state, home, id, req),
@@ -1004,8 +1036,11 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
                 }
             }
             if !is_remote {
-                return local_call(state, home, req);
+                let reply = local_call(state, home, req)?;
+                phone::keep_title(dir, home, req, &reply);
+                return Ok(reply);
             }
+            let _saving = phone::InFlight::begin(id);
             let mut pointer = runtime::save_identity(dir, home, &without_settings(req), true)?;
             if let (None, Some(link)) = (&pointer.child, link) {
                 pointer.child = mirror_child(dir, id, &json!({ "child": link }))?;
@@ -1014,6 +1049,9 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
                 Some(r) => r.call(req, 30),
                 None => Err(Error::Other("server not found".into())),
             });
+            if let Ok(reply) = &sent {
+                pointer = phone::saved(dir, pointer, reply)?;
+            }
             let fetched = if sent.is_ok() {
                 remote_for(state, home).ok().flatten().and_then(|r| r.conversation(id).ok().flatten())
             } else {
@@ -1039,6 +1077,7 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
         }
         "delete" => {
             if is_remote {
+                phone::forget(id);
                 let _ = call_at(state, home, req);
             }
             local_call(state, home, req)

@@ -26,6 +26,55 @@ pub(crate) struct Demo {
     pace: Duration,
     /// Extra steps a turn spends on its command.
     hold: u32,
+    book: Arc<Mutex<super::demo_settings::Book>>,
+}
+
+struct Shelf<'a> {
+    demo: &'a Demo,
+    rooms: &'a mut Vec<Room>,
+}
+
+impl Shelf<'_> {
+    fn room(&mut self, id: &str) -> Option<&mut Room> {
+        self.rooms.iter_mut().find(|r| r.view.captain.id == id)
+    }
+}
+
+impl super::demo_settings::Rooms for Shelf<'_> {
+    fn get(&self, id: &str) -> Option<(Captain, ModelChoice)> {
+        self.rooms.iter().find(|r| r.view.captain.id == id).map(|r| (r.view.captain.clone(), chosen(&r.view)))
+    }
+    fn add(&mut self, captain: Captain, model: Option<ModelChoice>) {
+        let model = model.map(|m| models::shown(&Cleaner::default(), &m));
+        self.rooms.push(Room { view: View { captain, model, ..Default::default() }, turn: 0, queue: Vec::new() });
+    }
+    fn look(&mut self, id: &str, name: Option<String>, color: Option<String>, seed: Option<i64>) {
+        let Some(r) = self.room(id) else { return };
+        let c = &mut r.view.captain;
+        if let Some(n) = name {
+            c.name = n;
+        }
+        if let Some(k) = color {
+            c.color = super::map::color(&k);
+            c.color_id = super::map::color_id(&k);
+        }
+        if let Some(s) = seed {
+            c.seed = s;
+        }
+    }
+    fn run(&mut self, id: &str, title: &str, prompt: &str) {
+        let demo = self.demo;
+        let Some(r) = self.room(id) else { return };
+        if r.view.live.running {
+            r.queue.push(prompt.into());
+            return;
+        }
+        demo.start(r, prompt);
+        if let Some(m) = r.view.messages.last_mut() {
+            *m = msg("system", "TwanAgent", &format!("**Routine: {title}**\n\n{prompt}"), now_ms());
+        }
+        settle(&mut r.view);
+    }
 }
 
 fn msg(role: &str, author: &str, text: &str, at: i64) -> Message {
@@ -133,7 +182,8 @@ impl Demo {
         for r in &mut rooms {
             settle(&mut r.view);
         }
-        Self { rooms: Arc::new(Mutex::new(rooms)), pace, hold: 0 }
+        let book = super::demo_settings::Book::new(&["storefront", "website", "api"], "demo-atlas");
+        Self { rooms: Arc::new(Mutex::new(rooms)), pace, hold: 0, book: Arc::new(Mutex::new(book)) }
     }
 
     /// Other captains for the relayed server. The phone shows each id once.
@@ -144,7 +194,8 @@ impl Demo {
         r.view.messages = vec![msg("captain", "Orion", "The nightly build on the server is green. Details are in `docs/nightly.md`.", now_ms() - 45 * 60_000)];
         super::demo_docs::fill("demo-orion", "", &mut r.view.messages);
         settle(&mut r.view);
-        Self { rooms: Arc::new(Mutex::new(vec![r])), pace, hold: 0 }
+        let book = super::demo_settings::Book::new(&["release", "infra"], "demo-orion");
+        Self { rooms: Arc::new(Mutex::new(vec![r])), pace, hold: 0, book: Arc::new(Mutex::new(book)) }
     }
 
     /// Rewrite the oldest message, which forces a reset on open clients.
@@ -162,7 +213,7 @@ impl Demo {
         r.view.choice = None;
         r.view.messages.push(msg("user", "You", text, now_ms()));
         r.view.live = Live { running: true, status: "Thinking".into(), ..Default::default() };
-        let (rooms, id, turn, pace, hold) = (self.rooms.clone(), r.view.captain.id.clone(), r.turn, self.pace, self.hold);
+        let (rooms, id, turn, pace, hold, book) = (self.rooms.clone(), r.view.captain.id.clone(), r.turn, self.pace, self.hold, self.book.clone());
         let reply = format!("This is a scripted reply to **{}**.\n\nI checked the project and everything looks ready. Ask me anything else to see another live turn.", text.chars().take(80).collect::<String>());
         std::thread::spawn(move || {
             let step = |f: &mut dyn FnMut(&mut Room)| -> bool {
@@ -204,7 +255,7 @@ impl Demo {
                 next = std::mem::take(&mut r.queue).join("\n\n");
             });
             if !next.is_empty() {
-                let demo = Demo { rooms: rooms.clone(), pace, hold };
+                let demo = Demo { rooms: rooms.clone(), pace, hold, book };
                 let mut all = lock(&rooms);
                 if let Some(r) = all.iter_mut().find(|r| r.view.captain.id == id) {
                     demo.start(r, &next);
@@ -224,7 +275,13 @@ fn finish(m: &mut Member, status: &str, activity: &str) {
 impl Backend for Demo {
     fn call(&self, call: Call) -> RpcResult<Reply> {
         let mut all = lock(&self.rooms);
+        if let Call::Settings { ask } = call {
+            let mut book = lock(&self.book);
+            let mut shelf = Shelf { demo: self, rooms: &mut all };
+            return Ok(Reply::Settings(Box::new(super::settings::handle(&mut book.desk(&mut shelf), ask)?)));
+        }
         let id = match &call {
+            Call::Settings { .. } => unreachable!(),
             Call::Captains => {
                 let mut list: Vec<Captain> = all.iter().map(|r| r.view.captain.clone()).collect();
                 list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
@@ -235,7 +292,7 @@ impl Backend for Demo {
         };
         let r = all.iter_mut().find(|r| r.view.captain.id == id).ok_or_else(|| RpcError::not_found("Captain not found."))?;
         let reply = match call {
-            Call::Captains => unreachable!(),
+            Call::Captains | Call::Settings { .. } => unreachable!(),
             Call::View { .. } => Reply::View(Box::new(r.view.clone())),
             Call::Live { .. } => Reply::Live(r.view.live.clone()),
             Call::Image { image_id, full, .. } => {

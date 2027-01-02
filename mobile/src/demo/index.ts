@@ -1,11 +1,12 @@
 import type { demoPairing } from "./backend";
 import type { demoSpeech } from "./speech";
 import type { DemoDocs } from "./docs";
+import type { DemoSettings } from "./settings";
 import type { DemoUsage } from "./usage";
 import type { CaptainClient } from "../client/types";
 import type { Random } from "../protocol/crypto";
 
-type Factory = (random: Random, usage?: DemoUsage, docs?: DemoDocs) => CaptainClient;
+type Factory = (random: Random, usage?: DemoUsage, docs?: DemoDocs, settings?: DemoSettings) => CaptainClient;
 
 // Folded at bundle time, so a normal release build leaves the demo out.
 let factory: Factory | null = null;

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ListSkeleton } from "../../components/Skeleton";
 import { CaptainAvatar } from "../../components/CaptainAvatar";
 import { Failure, MemoryPanel, RoutinesPanel, Toggle, useCaptainDetail } from "../../components/CaptainSettingsPanels";
@@ -24,6 +24,8 @@ import { newCaptainSeed, type CaptainAvatarType } from "../../lib/captain-avatar
 import { CAPTAIN_TEMPLATES, captainCan, commandLines, emptySettings, readSettings, settingsPatch, triggerLabel, type CaptainSettings } from "../../lib/captain-settings";
 import { captainModelChoice, captainModelOf, captainModelOptions, captainModels, loadCaptainDefaultModel, pickCaptainModel, saveCaptainDefaultModel } from "../../lib/captain-model";
 import { isSameProject } from "../../lib/all-projects";
+import { rebaseLook, rebaseSettings } from "../../lib/captain-phone";
+import { profileFromStored } from "../../lib/captain-profile";
 import { moveBlocked } from "../../lib/captain-children";
 import { loadModel } from "../../lib/prefs";
 import { useServerProviders, useStoredCaptainModel } from "../../hooks/useCaptainModelChoice";
@@ -88,6 +90,8 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
   const [settings, setSettings] = useState<CaptainSettings>(emptySettings);
   const [base, setBase] = useState<CaptainSettings | null>(null);
   const [lists, setLists] = useState<RuleLists>(NO_LISTS);
+  // The look this form started from. A phone may move it while the form is open.
+  const [origin, setOrigin] = useState(() => ({ name: editing?.name ?? "", avatar: editing?.avatar ?? ("wave" as CaptainAvatarType), color: editing?.color ?? "blue", seed: editing?.seed ?? 0 }));
 
   const known = allProjectGroups.find((row) => row.path === project);
   const projectOptions = [
@@ -124,15 +128,31 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
   const model = picked && (editing?.project || usable.some((row) => row.id === picked)) ? picked : current;
   const modelChanged = Boolean(editing?.project && picked && picked !== current);
 
+  const seenLook = useRef(record?.phone?.look ?? 0);
+  const lookNow = record?.phone?.look ?? 0;
+  useEffect(() => {
+    if (!record || busy || lookNow <= seenLook.current) return;
+    seenLook.current = lookNow;
+    const next = profileFromStored(record);
+    if (!next) return;
+    const stored = { name: next.name, avatar: next.avatar, color: next.color, seed: next.seed };
+    const shown = rebaseLook(origin, { name, avatar, color, seed }, stored);
+    setOrigin(stored);
+    setName(shown.name);
+    setAvatar(shown.avatar);
+    setColor(shown.color);
+    setSeed(shown.seed);
+  }, [lookNow, busy]);
+
   const dirty = Boolean(
     editing &&
       (modelChanged ||
         shared !== sharedBase ||
-        name.trim() !== editing.name.trim() ||
+        name.trim() !== origin.name.trim() ||
         project !== editing.project ||
-        avatar !== editing.avatar ||
-        color !== editing.color ||
-        seed !== editing.seed ||
+        avatar !== origin.avatar ||
+        color !== origin.color ||
+        seed !== origin.seed ||
         Object.keys(patch).length > 0),
   );
 
@@ -141,13 +161,25 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     setSettings(next);
     setLists(listsOf(next));
   }
+  /** Takes in settings a phone changed, keeping the user's own edits. */
+  function follow(next: CaptainSettings) {
+    if (!base || busy || !Object.keys(settingsPatch(base, next)).length) return;
+    const merged = rebaseSettings(base, edited, next);
+    const lines = listsOf(merged);
+    setBase(next);
+    setSettings(merged);
+    setLists({
+      allow: commandLines(lists.allow).join("\n") === lines.allow ? lists.allow : lines.allow,
+      ask: commandLines(lists.ask).join("\n") === lines.ask ? lists.ask : lines.ask,
+    });
+  }
   function discard() {
     if (!editing) return;
-    setName(editing.name);
+    setName(origin.name);
     setProject(editing.project);
-    setAvatar(editing.avatar);
-    setColor(editing.color);
-    setSeed(editing.seed);
+    setAvatar(origin.avatar);
+    setColor(origin.color);
+    setSeed(origin.seed);
     setPicked("");
     setShared(sharedBase);
     if (base) load(base);
@@ -160,7 +192,7 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     try {
       const look = { name: title, project, avatar, color, seed };
       const saved = editing
-        ? await updateCaptain({ id: editing.id, ...look, from: editing.project, settings: base ? patch : undefined, model: modelChanged ? picked : undefined })
+        ? await updateCaptain({ id: editing.id, ...look, from: editing.project, base: origin, settings: base ? patch : undefined, model: modelChanged ? picked : undefined })
         : await createCaptain({ ...look, settings: settingsPatch(emptySettings(), edited), model, routine });
       if (!saved) return;
       if (shared !== sharedBase) {
@@ -184,7 +216,8 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
     settings,
     update: (next: Partial<CaptainSettings>) => setSettings((now) => ({ ...now, ...next })),
     loaded: Boolean(base),
-    load, discard, save, lists, setLists, dirty,
+    load, follow, discard, save,
+    phoneEdit: record?.phone?.rev ?? 0, lists, setLists, dirty,
     ready: name.trim().length > 0 && isCaptainProject(project) && !busy,
     projectOptions,
     pinned,
@@ -210,12 +243,19 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
 function CaptainSettingsDialog({ editing, motion }: { editing: CaptainSettingsTarget; motion: ScreenDialogMotion }) {
   const form = useCaptainForm(editing);
   const [tab, setTab] = useState<Tab>(editing.tab ?? "general");
-  const { detail, error } = useCaptainDetail(editing.id, editing.project, editing.name);
+  const { detail, error, reload } = useCaptainDetail(editing.id, editing.project, editing.name);
   // Take the stored settings once, so later refreshes don't undo edits.
   useEffect(() => {
-    if (!detail || form.loaded) return;
-    form.load(readSettings(detail.captain.settings));
+    if (!detail) return;
+    if (!form.loaded) form.load(readSettings(detail.captain.settings));
+    else if (form.phoneEdit) form.follow(readSettings(detail.captain.settings));
   }, [detail, form.loaded]);
+  const opened = useRef(form.phoneEdit);
+  useEffect(() => {
+    if (form.phoneEdit === opened.current) return;
+    opened.current = form.phoneEdit;
+    void reload();
+  }, [form.phoneEdit]);
 
   const macros = useCaptainMacroCount(editing.id, editing.project);
   const counts: Partial<Record<Tab, number>> = { routines: detail?.routines.length, macros: macros || undefined, memory: detail?.memories.length };

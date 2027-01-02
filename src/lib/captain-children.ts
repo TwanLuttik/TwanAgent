@@ -214,7 +214,7 @@ export function childRow(record: StoredCaptain, stored?: (Partial<ConversationSu
 
 /** Children whose conversation row is missing from the lists. */
 export function missingChildren(view: Pick<CaptainOverview, "captains">, listed: (row: StoredCaptain) => boolean): StoredCaptain[] {
-  return view.captains.filter((row) => row.child && row.home && !leaving.has(row.id) && !listed(row));
+  return view.captains.filter((row) => (row.child || row.phone?.made) && row.home && !leaving.has(row.id) && !listed(row));
 }
 
 /** Captains being deleted in this window. Their rows must not come back. */

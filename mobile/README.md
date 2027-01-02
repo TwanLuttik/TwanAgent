@@ -71,7 +71,7 @@ the existing build back on the phone. Changes to `metro.config.js` need `restart
 | `src/connect/` | Pairing by address, host addresses, and network changes |
 | `src/dictation/` | Speech engine interface, dictation flow, languages, and transcript cleanup |
 | `src/nav/` | Native stack, providers, and demo deep links |
-| `src/screens/`, `src/chat/`, `src/team/`, `src/usage/`, `src/ui/` | Interface |
+| `src/screens/`, `src/chat/`, `src/team/`, `src/usage/`, `src/settings/`, `src/ui/` | Interface |
 | `src/lib/` | Markdown, cards, avatar and tint helpers |
 | `modules/`, `plugins/` | Local native module and config plugin |
 | `scripts/` | Local build, signing, install, and screenshot scripts |
@@ -125,6 +125,21 @@ Markdown files that a host lists in a message's `docs`, or marks with `doc_id` o
 open in a read-only viewer. The app only ever sends the opaque id. `src/lib/docs.ts` matches
 references, `parseDocument` in `src/lib/markdown.ts` reads whole files, and `src/client/docs.ts`
 keeps recently read ones in memory until you unpair. Images inside documents are never fetched.
+
+## Settings and new captains
+
+The gear on the captain list opens app settings, which also hold the connection details. App
+preferences (haptics, avatar motion, default model for new captains) stay on the phone.
+
+Hosts that announce the `settings` feature let you create captains with **+** and change a captain's
+settings from its header or by long-pressing it in the list. Relayed hosts are probed on first use,
+and one that refuses is asked again after a reconnect, on returning to the app, or a few minutes later.
+`src/client/settings.ts` holds settings in memory only and sends changes one at a time per captain.
+Toggles and pickers apply at once and roll back if refused; text is saved explicitly. A new memory or
+routine whose reply got lost is looked up before it is sent again. Loosening an approval rule asks
+first. The captain's own model goes through `captain.models` and `captain.set_model`, so settings
+opened from the list don't open the chat. Labels and templates in `src/lib/settings.ts` follow the
+desktop's `captain-settings.ts`.
 
 ## Local builds
 
@@ -185,7 +200,11 @@ Open it from the pairing screen or with `twanagent://demo/<screen>`, where scree
 `address`, or `pair`. `dictate`, `dictateidle`, `dictatedone`, `languages`, and `dictatedenied` show
 dictation with simulated speech. `usage`, `limits`, `credits`, `usageday`, `usageweek`, `usagemodels`,
 `usageprojects`, `usageoffline`, `usageempty`, `usageloading`, and `usageold` show usage. `docchat`, `doccards`, `docmember`, `doc`, `docmore`, `docsource`, `doclong`,
-`docempty`, `docerror`, and `docloading` show documents. The dev app uses `twanagent-dev://demo/<screen>`. On iOS you can also launch with `-demoScreen <screen>`.
+`docempty`, `docerror`, and `docloading` show documents. `settings`, `settingsmore`, `listempty`,
+`create`, `createproject`, `createmodel`, `createempty`, `createold`, `created`, `config`, `profile`,
+`profilemodel`, `behavior`, `locked`, `roles`, `tools`, `approvals`, `commands`, `routines`, `routine`,
+`routinetime`, `routinezone`, `macros`, `memory`, `configold`, `configloading`, `configoffline`, and `configfailing`
+show settings and captain creation. The dev app uses `twanagent-dev://demo/<screen>`. On iOS you can also launch with `-demoScreen <screen>`.
 
 ## Networking and storage
 
@@ -194,7 +213,7 @@ dictation with simulated speech. `usage`, `limits`, `credits`, `usageday`, `usag
 - One connection per host. Its addresses are tried in a staggered race and the first that proves
   itself wins. Reconnects back off exponentially up to 30 seconds, and a network change
   (`expo-network`) retries at once.
-- The connection sheet shows each host's addresses, lets you add your own, and can prefer Tailscale.
+- The connection part of Settings shows each host's addresses, lets you add your own, and can prefer Tailscale.
 - A server that can't be reached directly is routed through a connected desktop when `relay` is true.
   Direct connections are retried in the background.
 - The open captain resyncs from its cursor after a reconnect and when the app returns to the foreground.

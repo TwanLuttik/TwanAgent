@@ -3,6 +3,7 @@ import { Animated, Image, PixelRatio, StyleSheet, View, type ViewInstance } from
 import Svg, { Defs, LinearGradient, Path, RadialGradient, Rect, Stop } from "react-native-svg";
 import { AvatarsCovered, currentFrame, stillSprite, useAvatarClock, useCovered, useOnScreen, useSpriteSheet } from "../hooks/useAvatarMotion";
 import { useReducedMotion } from "../hooks/useMotion";
+import { usePrefs } from "../hooks/usePrefs";
 import { CAPTAIN_AVATAR_SIZE, type CaptainAvatarColor } from "../lib/avatar";
 import { SHEET_COLS, SHEET_ROWS, spriteCell } from "../lib/avatar-sprite";
 import { avatarLayers, DITHER_VIEW, ditherPaths } from "../lib/pixels";
@@ -62,10 +63,11 @@ function Drawn({ color, seed, size, on }: { color: CaptainAvatarColor; seed: num
  */
 export const Avatar = memo(function Avatar({ tint, seed, size = 36, moving = false, glow = false }: { tint: Tint; seed: number; size?: number; moving?: boolean; glow?: boolean }) {
   const calm = useReducedMotion();
+  const held = usePrefs().stillAvatars;
   const ref = useRef<ViewInstance>(null);
   const color = tint.color;
   const cell = spriteCell(size, PixelRatio.get());
-  const plays = moving && !calm;
+  const plays = moving && !calm && !held;
   const [failed, setFailed] = useState(false);
   const on = useOnScreen(ref, plays);
   const sheet = useSpriteSheet(color, seed, cell, on && !failed);

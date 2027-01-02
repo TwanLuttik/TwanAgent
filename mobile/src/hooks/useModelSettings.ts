@@ -18,14 +18,22 @@ export type ModelControls = {
   change: (c: ModelChange) => void;
 };
 
-/** The open captain's model settings, or null when its host can't change them. */
-export function useModelSettings(key: string, stored: ModelSettings | undefined, live: boolean): ModelControls | null {
+/** Where a captain's model is read and changed outside its chat. Keep it stable. */
+export type ModelSource = { load: (force: boolean) => Promise<unknown>; set: (c: ModelChange) => Promise<unknown> };
+
+/**
+ * The open captain's model settings, or null when its host can't change them.
+ * With `source`, `held` carries the catalog and its load error.
+ */
+export function useModelSettings(key: string, stored: ModelSettings | undefined, live: boolean, source?: ModelSource, held?: { groups: ModelGroup[] | undefined; error: string }): ModelControls | null {
   const client = useClient();
   const toast = useToast();
   // A client kept across a dev reload may predate these methods.
-  const offered = !!stored && typeof client.models === "function";
-  const [groups, setGroups] = useState(() => (offered ? client.heldModels() : undefined));
-  const [loadError, setLoadError] = useState("");
+  const offered = !!stored && (!!source || typeof client.models === "function");
+  const [fetched, setGroups] = useState(() => (offered && !source ? client.heldModels() : undefined));
+  const [failed, setLoadError] = useState("");
+  const groups = source ? held?.groups : fetched;
+  const loadError = source ? (held?.error ?? "") : failed;
   const [error, setError] = useState("");
   const clearError = useCallback(() => setError(""), []);
   const [ahead, setAhead] = useState<ModelSettings | null>(null);
@@ -35,19 +43,24 @@ export function useModelSettings(key: string, stored: ModelSettings | undefined,
   latest.current = { key, stored, groups, ahead: latest.current.key === key ? latest.current.ahead : null };
 
   const reload = useCallback(() => {
+    if (source) return void source.load(true);
     setLoadError("");
     client.models().then(
       (g) => latest.current.key === key && setGroups(g),
       (e) => latest.current.key === key && setLoadError(explain(e)),
     );
-  }, [client, key]);
+  }, [client, key, source]);
 
   useEffect(() => {
+    if (source) {
+      if (live) void source.load(false);
+      return;
+    }
     setGroups(offered ? client.heldModels() : undefined);
     setAhead(null);
     setLoadError("");
     if (offered && live) reload();
-  }, [client, offered, live, reload]);
+  }, [client, offered, live, reload, source]);
 
   const change = useCallback(
     (c: ModelChange) => {
@@ -63,7 +76,8 @@ export function useModelSettings(key: string, stored: ModelSettings | undefined,
       waiting.current++;
       queue.current = queue.current.then(async () => {
         try {
-          if (latest.current.key === key) await client.setModel(ask);
+          if (source) await source.set(ask);
+          else if (latest.current.key === key) await client.setModel(ask);
         } catch (e) {
           haptic.error();
           toast(explain(e));
@@ -77,7 +91,7 @@ export function useModelSettings(key: string, stored: ModelSettings | undefined,
         }
       });
     },
-    [client, key, reload, toast],
+    [client, key, reload, toast, source],
   );
 
   if (!offered || !stored) return null;

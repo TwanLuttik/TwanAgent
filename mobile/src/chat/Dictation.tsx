@@ -5,7 +5,7 @@ import type { Problem } from "../dictation/controller";
 import { languageList, languageName, shortName } from "../dictation/languages";
 import { clockLabel, MAX_DICTATION_MS, previewTail } from "../dictation/text";
 import { press, spring, tween, useEnter, useFollow } from "../hooks/useAnimate";
-import type { DictationControls } from "../hooks/useDictation";
+import type { DictationControls, LanguageControls } from "../hooks/useDictation";
 import { useNow, useReducedMotion } from "../hooks/useMotion";
 import { css, fitLuminance, mix, type Tint } from "../lib/tint";
 import { Breathing, Dot, Glyph, Press, RowPress, T } from "../ui/controls";
@@ -171,7 +171,7 @@ export function DictationProblem({ problem, onDismiss, onRetry, onLanguages }: {
   );
 }
 
-export function LanguageSheet({ c, open, onClose, onPicked }: { c: DictationControls; open: boolean; onClose: () => void; onPicked?: () => void }) {
+export function LanguageSheet({ c, open, onClose, onPicked, bare }: { c: LanguageControls; open: boolean; onClose: () => void; onPicked?: () => void; /** Leaves out the filler switch. */ bare?: boolean }) {
   // Frozen while open, so rows don't move under the finger.
   const [first, setFirst] = useState(c.quick);
   useEffect(() => {
@@ -194,6 +194,7 @@ export function LanguageSheet({ c, open, onClose, onPicked }: { c: DictationCont
       <SheetScroll style={{ paddingHorizontal: 8 }}>
         {top.map(row)}
         <View style={s.rule} />
+        {bare ? null : (<>
         <View style={s.toggle}>
           <View style={{ flex: 1 }}>
             <T style={{ fontSize: 15 }}>Remove filler words</T>
@@ -202,6 +203,7 @@ export function LanguageSheet({ c, open, onClose, onPicked }: { c: DictationCont
           <Switch accessibilityLabel="Remove filler words" value={c.removeFillers} onValueChange={c.setRemoveFillers} trackColor={{ true: C.accent, false: C.node }} ios_backgroundColor={C.node} />
         </View>
         <View style={s.rule} />
+        </>)}
         {rest.map(row)}
       </SheetScroll>
     </Sheet>

@@ -16,6 +16,7 @@ import type { UsageAccounts, UsageHistory } from "../protocol/types.ts";
 import { usageAccounts, usageHistory } from "../protocol/usage.ts";
 import { Pictures, type Picture } from "./images.ts";
 import { Docs, type DocRef } from "./docs.ts";
+import { SettingsStore, type SettingsSupport } from "./settings.ts";
 import type { CaptainClient, ChatView, ClientState, Credentials, CredentialStore, HostAddress, HostPhase, MemberView, PendingSend } from "./types.ts";
 
 export type Dialer = (host: Host, url: string, creds: Credentials, gate?: DialGate) => Promise<Session>;
@@ -55,11 +56,13 @@ const TIMING = {
   stagger: 300,
   headStart: 1500,
   memberPoll: 3000,
+  /** How long a relayed host that refused settings counts as too old. */
+  settingsRetry: 300000,
 };
 const MAX_MANUAL = 4;
 const PAGE = 40;
 /** Calls whose reply can run to megabytes. A socket shows nothing of a frame until all of it arrived. */
-const BULKY = new Set<Method>(["captain.open", "captain.history", "member.open", "captain.image", "captain.doc", "usage.history"]);
+const BULKY = new Set<Method>(["captain.open", "captain.history", "member.open", "captain.image", "captain.doc", "usage.history", "captain.settings", "captain.update_settings"]);
 /** The desktop waits up to 8 seconds for providers, and may total months of usage. */
 const USAGE_WAIT = 60000;
 
@@ -198,6 +201,9 @@ type Link = {
   captains: Captain[];
   /** Host ids this desktop offered to relay. */
   offers: Set<string>;
+  settings: SettingsSupport;
+  /** When a relayed host refused settings. */
+  refusedAt?: number;
 };
 
 type Route = { session: Session; relay?: string };
@@ -229,6 +235,7 @@ export class Manager implements CaptainClient {
   /** Unanswered bulky calls per session, with when each went out. */
   private bulk = new Map<Session, { at: number }[]>();
   readonly usage: UsageCache;
+  readonly settings: SettingsStore;
 
   constructor(o: ManagerOptions) {
     this.o = o;
@@ -243,6 +250,25 @@ export class Manager implements CaptainClient {
       disk: o.usageDisk,
       fetch: { accounts: (refresh) => this.usageAccounts(refresh), history: (refresh, offset) => this.usageHistory(refresh, offset) },
       reachable: () => this.usage.support === "supported" && !!this.desktop(),
+    });
+    this.settings = new SettingsStore({
+      call: (hostId, method, params) => this.call(hostId, method, params),
+      hostOf: (id, fallback) => this.state.captains.find((r) => r.captain.id === id)?.hostId ?? fallback,
+      support: (hostId) => this.links.get(hostId)?.settings ?? "unknown",
+      learn: (hostId, s) => {
+        const l = this.links.get(hostId);
+        if (!l || l.settings === s) return;
+        l.settings = s;
+        l.refusedAt = s === "unsupported" ? Date.now() : undefined;
+        this.emit();
+      },
+      adopt: (hostId, c, created) => this.adopt(hostId, c, created),
+      catalog: (hostId) => this.catalogs.get(hostId),
+      modeled: (hostId, id, now, groups) => {
+        if (groups) this.catalogs.set(hostId, groups);
+        if (now) this.remodel(hostId, id, now);
+      },
+      random: o.random,
     });
     this.state = this.build();
   }
@@ -272,6 +298,7 @@ export class Manager implements CaptainClient {
         error: l.error || undefined,
         route: l.session ? describe(l.session.url, l.manual.includes(l.session.url)) : undefined,
         addresses: dialOrder(l.host.endpoints, l.manual, "", false).urls.map((u) => describe(u, l.manual.includes(u))),
+        settings: l.settings,
       })),
       preferTailscale: !!this.creds.prefer_tailscale,
       captains: dedupeCaptains(links.map((l) => ({ host: l.host, phase: this.phase(l), captains: l.captains }))),
@@ -335,6 +362,7 @@ export class Manager implements CaptainClient {
   resume() {
     if (!this.running) return;
     this.watched = Date.now();
+    this.reconsider();
     for (const l of this.links.values()) {
       if (l.session) {
         this.probe(l, true, true);
@@ -370,6 +398,7 @@ export class Manager implements CaptainClient {
 
   async refresh() {
     const jobs: Promise<unknown>[] = [];
+    this.reconsider();
     for (const l of this.links.values()) {
       if (l.session) this.probe(l, true, false);
       if (this.routeTo(l)) jobs.push(this.loadCaptains(l));
@@ -435,6 +464,7 @@ export class Manager implements CaptainClient {
     this.watched = now;
     // Timers stood still: the app was suspended.
     if (gap > Math.max(this.t.watch * 5, 15000)) return this.resume();
+    this.reconsider(now - this.t.settingsRetry);
     for (const l of this.links.values()) {
       const s = l.session;
       if (!s) continue;
@@ -550,7 +580,7 @@ export class Manager implements CaptainClient {
   // ---------- connections ----------
 
   private addLink(host: Host): Link {
-    const l: Link = { host, session: null, via: null, through: null, dialing: false, failed: false, error: "", attempt: 0, timer: null, lastUrl: "", captains: [], offers: new Set(), manual: manualOf(this.creds, host), abort: null, again: false, probing: null, holding: null, moving: null, moveAt: 0 };
+    const l: Link = { host, session: null, via: null, through: null, dialing: false, failed: false, error: "", attempt: 0, timer: null, lastUrl: "", captains: [], settings: "unknown", offers: new Set(), manual: manualOf(this.creds, host), abort: null, again: false, probing: null, holding: null, moving: null, moveAt: 0 };
     this.links.set(host.id, l);
     return l;
   }
@@ -636,6 +666,7 @@ export class Manager implements CaptainClient {
       if (l.host.kind === "desktop" && err instanceof ConnectError && err.kind === "denied" && err.authenticated && err.code === "revoked") {
         this.stop();
         this.docs.clear();
+        this.settings.clear();
         this.usage.wipe();
         await this.o.store.clear().catch(() => {});
         this.o.onRevoked?.(err.message);
@@ -662,6 +693,7 @@ export class Manager implements CaptainClient {
     l.error = "";
     l.attempt = 0;
     l.lastUrl = s.url;
+    l.settings = s.features.includes("settings") ? "supported" : "unsupported";
     if (l.host.kind === "desktop") {
       l.host = this.remember(l, s.host, s.url);
       this.creds = { ...this.creds, device_name: s.device.name || this.creds.device_name };
@@ -768,6 +800,8 @@ export class Manager implements CaptainClient {
     const changed = via !== l.via || through !== l.through;
     l.via = via;
     l.through = through;
+    // A relay says nothing about the server's version. An old desktop can't pass these on, though.
+    if (changed && through) l.settings = !through.features.includes("settings") ? "unsupported" : l.settings === "unsupported" ? "unknown" : l.settings;
     if (changed && via) void this.loadCaptains(l).catch(() => {});
     if (this.chat?.hostId === l.host.id && (changed || !via)) {
       if (via) void this.syncChat();
@@ -805,6 +839,7 @@ export class Manager implements CaptainClient {
   private async loadCaptains(l: Link) {
     const r = await this.call(l.host.id, "captains.list", {});
     l.captains = norm.captains(norm.obj(r).captains);
+    this.followLooks(l.captains);
     this.loaded = true;
     this.emit();
   }
@@ -819,6 +854,7 @@ export class Manager implements CaptainClient {
     const d = norm.obj(p.data);
     if (p.event === "captains.changed") {
       l.captains = norm.captains(d.captains);
+      this.followLooks(l.captains);
       this.loaded = true;
       return this.emit();
     }
@@ -924,6 +960,8 @@ export class Manager implements CaptainClient {
       if (!next) return void this.syncChat(true);
       this.setChat({ chat: next, pending: u.messages ? settle(this.chat.pending, prev, next) : this.chat.pending });
       if (u.reset && u.messages && u.has_more === undefined) void this.syncChat(true);
+      if (u.captain) this.settings.follow(u.captain);
+      if (u.model) this.settings.followModel(this.chat.captainId, u.model);
       if (u.messages?.length) this.markSeen(800);
     } else if (p.event === "member.update") {
       const m = norm.member(d.member);
@@ -1069,6 +1107,57 @@ export class Manager implements CaptainClient {
     }
   }
 
+  // ---------- settings ----------
+
+  /**
+   * Gives relayed hosts taken for too old another chance. Servers get updated,
+   * and a host that can't be relayed for a moment refuses the same way.
+   */
+  private reconsider(before = Infinity) {
+    let any = false;
+    for (const l of this.links.values()) {
+      if (l.session || l.settings !== "unsupported" || !l.through?.features.includes("settings")) continue;
+      if ((l.refusedAt ?? 0) > before) continue;
+      l.settings = "unknown";
+      l.refusedAt = undefined;
+      any = true;
+    }
+    if (any) this.emit();
+  }
+
+  private followLooks(list: Captain[]) {
+    for (const c of list) {
+      this.settings.follow(c);
+      this.relook(c);
+    }
+  }
+
+  /** Carries a new name or look into the open and cached chats. */
+  private relook(c: Captain) {
+    const held = this.chat?.captainId === c.id ? this.chat.chat : this.cache.get(c.id);
+    if (!held || sameLook(held.captain, c)) return;
+    const next = { ...held, captain: withLook(held.captain, c) };
+    if (this.chat?.captainId === c.id) this.setChat({ chat: next });
+    else this.cache.set(c.id, next);
+  }
+
+  /** Applies what a settings call answered, ahead of the host's own push. */
+  private adopt(hostId: string, c: Captain, created: boolean) {
+    const l = this.links.get(hostId);
+    if (!l) return;
+    const held = l.captains.find((x) => x.id === c.id);
+    if (!held) {
+      if (!created) return;
+      l.captains = [...l.captains, c];
+      this.loaded = true;
+      return this.emit();
+    }
+    if (sameLook(held, c)) return;
+    l.captains = l.captains.map((x) => (x === held ? withLook(x, c) : x));
+    this.relook(c);
+    this.emit();
+  }
+
   // ---------- model ----------
 
   private catalogs = new Map<string, ModelGroup[]>();
@@ -1103,11 +1192,21 @@ export class Manager implements CaptainClient {
     if (change.context_window) params.context_window = change.context_window;
     const now = norm.modelSettings(await this.call(c.hostId, "captain.set_model", params));
     if (!now?.model) throw new RpcError("internal", "The captain's model was not saved.");
-    if (this.chat?.captainId === c.captainId && this.chat.hostId === c.hostId && this.chat.chat) {
+    this.settings.followModel(c.captainId, now);
+    this.remodel(c.hostId, c.captainId, now);
+    return now;
+  }
+
+  private remodel(hostId: string, id: string, now: ModelSettings) {
+    const same = (m?: ModelSettings) => m?.model === now.model && m.effort === now.effort && m.context_window === now.context_window && m.provider === now.provider;
+    if (this.chat?.captainId === id) {
+      if (this.chat.hostId !== hostId || !this.chat.chat || same(this.chat.chat.model)) return;
       this.setChat({ chat: { ...this.chat.chat, model: now } });
       this.emit();
+    } else {
+      const held = this.cache.get(id);
+      if (held?.model && !same(held.model)) this.cache.set(id, { ...held, model: now });
     }
-    return now;
   }
 
   // ---------- images ----------
@@ -1247,11 +1346,15 @@ export class Manager implements CaptainClient {
     this.stop();
     this.pictures.clear();
     this.docs.clear();
+    this.settings.clear();
     this.usage.wipe();
     await this.o.store.clear();
     return told;
   }
 }
+
+const sameLook = (a: Captain, b: Captain) => a.name === b.name && a.color === b.color && a.color_id === b.color_id && a.seed === b.seed;
+const withLook = (a: Captain, b: Captain): Captain => ({ ...a, name: b.name, color: b.color, color_id: b.color_id, seed: b.seed });
 
 export const OFFLINE = "Waiting for connection";
 export const DROPPED = "Not sent: the captain was stopped";

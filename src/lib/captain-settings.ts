@@ -72,6 +72,8 @@ export type StoredCaptain = {
   last_effort?: string;
   last_permission?: string;
   child?: ChildLink;
+  /** Set once a paired phone created or edited this captain. */
+  phone?: { rev: number; look: number; made: boolean };
 };
 
 /** A captain as the control API sends it. */

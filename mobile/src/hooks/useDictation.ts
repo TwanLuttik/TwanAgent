@@ -14,11 +14,23 @@ import { draftOf, setDraft } from "./useDraft";
 
 const KEY = "dictation";
 let saved: Promise<DictationPrefs> | null = null;
-const loadPrefs = () => (saved ??= store.load(KEY).then(parsePrefs));
+let shared = parsePrefs(null);
+const watchers = new Set<() => void>();
+const share = (p: DictationPrefs) => {
+  shared = p;
+  watchers.forEach((f) => f());
+  return p;
+};
+const loadPrefs = () => (saved ??= store.load(KEY).then(parsePrefs).then(share));
 function savePrefs(p: DictationPrefs) {
-  saved = Promise.resolve(p);
+  saved = Promise.resolve(share(p));
   store.save(KEY, JSON.stringify(p));
 }
+const watch = (f: () => void) => {
+  watchers.add(f);
+  return () => void watchers.delete(f);
+};
+const sharedPrefs = () => shared;
 
 function deviceLocales(): string[] {
   try {
@@ -122,6 +134,15 @@ export function useDictation(owner: string, scope: DictationScope | undefined, o
     setPrefs(p);
     if (!mode) savePrefs(p);
   };
+  // Changes made in the app's settings reach an open composer too.
+  useEffect(() => {
+    if (mode) return;
+    return watch(() => {
+      prefsNow.current = shared;
+      setPrefs(shared);
+    });
+  }, [mode]);
+
   const locale = (state.phase !== "idle" && state.locale) || pickLocale(prefs.locale, device, locales);
 
   return {
@@ -150,3 +171,31 @@ export function useDictation(owner: string, scope: DictationScope | undefined, o
 }
 
 export type DictationControls = ReturnType<typeof useDictation>;
+export type LanguageControls = Pick<DictationControls, "locale" | "locales" | "quick" | "removeFillers" | "choose" | "setRemoveFillers">;
+
+/** The same preferences the composer uses, for the settings screen. */
+export function useDictationPrefs(): LanguageControls {
+  const prefs = useSyncExternalStore(watch, sharedPrefs);
+  const [locales, setLocales] = useState<string[]>([]);
+  const device = useMemo(deviceLocales, []);
+  useEffect(() => {
+    let gone = false;
+    void loadPrefs();
+    nativeEngine.locales().then((l) => !gone && setLocales(l), () => {});
+    return () => {
+      gone = true;
+    };
+  }, []);
+  const locale = pickLocale(prefs.locale, device, locales);
+  return {
+    locale,
+    locales,
+    quick: quickLocales(locale, prefs.recent, device, locales),
+    removeFillers: prefs.removeFillers,
+    choose: (next) => {
+      haptic.tap();
+      savePrefs(chooseLocale(shared, next, locale));
+    },
+    setRemoveFillers: (on) => savePrefs({ ...shared, removeFillers: on }),
+  };
+}

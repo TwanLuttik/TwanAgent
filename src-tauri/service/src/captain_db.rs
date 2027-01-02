@@ -339,6 +339,18 @@ CREATE TABLE IF NOT EXISTS captain_phone_sent (
     queued INTEGER NOT NULL DEFAULT 0,
     UNIQUE (captain_id, key)
 );
+CREATE TABLE IF NOT EXISTS captain_phone_made (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    captain_id TEXT NOT NULL,
+    warning TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS captain_phone_marks (
+    captain_id TEXT PRIMARY KEY,
+    rev INTEGER NOT NULL DEFAULT 0,
+    look INTEGER NOT NULL DEFAULT 0,
+    made INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS captain_children (
     captain_id TEXT PRIMARY KEY,
     parent_captain_id TEXT NOT NULL,
@@ -585,6 +597,8 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
             "captain_members",
             "captain_inbox",
             "captain_phone_sent",
+            "captain_phone_made",
+            "captain_phone_marks",
             "captain_children",
             "macro_proposals",
         ] {
@@ -595,6 +609,60 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
         }
         tx.execute("DELETE FROM captains WHERE id = ?1", [id])?;
         tx.commit()?;
+        Ok(())
+    })
+}
+
+/// What phones did to a captain, so a desktop follows changes made on a server.
+/// On the desktop, `look` is the latest server change it took in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneMark {
+    /// Moves with every change.
+    pub rev: i64,
+    /// Moves when name, color, or seed changed.
+    pub look: i64,
+    /// A phone created this captain.
+    pub made: bool,
+}
+
+pub fn phone_marks(data_dir: &Path) -> Result<BTreeMap<String, PhoneMark>> {
+    with(data_dir, |conn| {
+        let mut stmt = conn.prepare("SELECT captain_id, rev, look, made FROM captain_phone_marks")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, PhoneMark { rev: r.get(1)?, look: r.get(2)?, made: r.get(3)? })))?;
+        Ok(rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()?)
+    })
+}
+
+pub fn phone_mark(data_dir: &Path, id: &str) -> Result<PhoneMark> {
+    with(data_dir, |conn| {
+        Ok(conn
+            .query_row("SELECT rev, look, made FROM captain_phone_marks WHERE captain_id = ?1", [id], |r| Ok(PhoneMark { rev: r.get(0)?, look: r.get(1)?, made: r.get(2)? }))
+            .optional()?
+            .unwrap_or_default())
+    })
+}
+
+pub fn put_phone_mark(data_dir: &Path, id: &str, mark: PhoneMark) -> Result<()> {
+    with(data_dir, |conn| {
+        conn.execute(
+            "INSERT INTO captain_phone_marks (captain_id, rev, look, made) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(captain_id) DO UPDATE SET rev = ?2, look = ?3, made = ?4",
+            params![id, mark.rev, mark.look, mark.made],
+        )?;
+        Ok(())
+    })
+}
+
+/// Note one change a phone made.
+pub(crate) fn bump_phone_mark(data_dir: &Path, id: &str, look: bool, made: bool) -> Result<()> {
+    with(data_dir, |conn| {
+        conn.execute(
+            "INSERT INTO captain_phone_marks (captain_id, rev, look, made) VALUES (?1, ?2, CASE WHEN ?3 THEN ?2 ELSE 0 END, ?4)
+             ON CONFLICT(captain_id) DO UPDATE SET rev = MAX(rev + 1, ?2),
+               look = CASE WHEN ?3 THEN MAX(rev + 1, ?2) ELSE look END, made = MAX(made, ?4)",
+            params![id, now_ms(), look, made],
+        )?;
         Ok(())
     })
 }

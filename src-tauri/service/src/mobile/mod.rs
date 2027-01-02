@@ -22,6 +22,11 @@ pub mod models;
 pub mod net;
 pub mod proto;
 pub mod server;
+pub mod settings;
+#[cfg(any(test, debug_assertions))]
+mod demo_settings;
+#[cfg(test)]
+mod settings_tests;
 #[cfg(test)]
 mod tests;
 pub mod usage;

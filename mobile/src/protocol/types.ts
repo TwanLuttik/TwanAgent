@@ -186,7 +186,62 @@ export type UsageReport = UsageAmount & {
 };
 export type UsageHistory = { generated_at: number; reports: UsageReport[] };
 
+/** A project a captain can be created in. `id` is opaque. */
+export type Project = { id: string; name: string };
+/** "" follows the chat's permissions. */
+export type RuleValue = "" | "allow" | "ask" | "deny";
+export type RuleKey = "shell" | "edits" | "commit" | "mcp" | "routines" | "handoff";
+export type Rules = Record<RuleKey, RuleValue> & { allow_commands: string[]; ask_commands: string[] };
+export type RoleKey = "scout" | "builder" | "tester" | "reviewer" | "small" | "wake";
+/** "" inherits. */
+export type RoleModel = { model: string; effort: string };
+export type RoleModels = Partial<Record<RoleKey, RoleModel>>;
+/** `locked` text was scrubbed or cut by the host and can only be edited on the desktop. */
+export type Memory = { id: string; text: string; updated_at: number; locked?: true };
+export type RoutineLock = "title" | "prompt";
+export type Routine = { id: string; title: string; prompt: string; trigger: string; utc_offset_minutes: number; enabled: boolean; quiet: boolean; next_run?: number; last_run?: number; last_status?: string; locked?: RoutineLock[] };
+export type NewRoutine = { title?: string; prompt: string; trigger: string; quiet: boolean };
+export type RoutineSave = { routine_id?: string; title?: string; prompt?: string; trigger?: string; enabled?: boolean; quiet?: boolean };
+export type MacroStepType = "shell" | "script" | "edit" | "commit" | "ai";
+export type Macro = { id: string; name: string; description: string; ask_first: boolean; steps: { title: string; type: MacroStepType }[]; last_run?: { status: string; at: number } };
+export type ConfigLock = "name" | "job" | "rules.allow_commands" | "rules.ask_commands";
+/** `null` means all, auto, or the default. */
+export type CaptainConfig = {
+  captain: Captain;
+  job: string;
+  skills: string[] | null;
+  connectors: string[] | null;
+  rules: Rules;
+  max_followups: number | null;
+  muted: boolean;
+  max_members: number | null;
+  role_models: RoleModels;
+  memories: Memory[];
+  routines: Routine[];
+  macros: Macro[];
+  locked?: ConfigLock[];
+};
+/** Only changed fields. `rules` and `role_models` merge per key; a null role clears it. */
+export type SettingsPatch = {
+  name?: string;
+  color_id?: string;
+  seed?: number;
+  job?: string;
+  skills?: string[] | null;
+  connectors?: string[] | null;
+  rules?: Partial<Rules>;
+  max_followups?: number | null;
+  muted?: boolean;
+  max_members?: number | null;
+  role_models?: Partial<Record<RoleKey, RoleModel | null>>;
+};
+export type CaptainSetup = { projects: Project[]; groups: ModelGroup[]; default_model: string };
+export type CaptainTools = { skills: string[]; connectors: string[] };
+export type NewCaptain = { client_id: string; name: string; project_id: string; color_id?: string; seed?: number; job?: string; model?: string; routine?: NewRoutine };
+export type CreatedCaptain = { captain: Captain; warning?: string };
+
 type C = { captain_id: string };
+type Zone = { utc_offset_minutes?: number };
 export type Methods = {
   ping: [{}, { at: number }];
   "hosts.list": [{}, { hosts: Host[] }];
@@ -206,6 +261,16 @@ export type Methods = {
   "captain.set_model": [C & ModelChange, ModelSettings];
   "usage.accounts": [{ refresh?: boolean }, UsageAccounts];
   "usage.history": [{ refresh?: boolean; utc_offset_minutes?: number }, UsageHistory];
+  "captain.setup": [{}, CaptainSetup];
+  "captain.create": [NewCaptain & Zone, CreatedCaptain];
+  "captain.settings": [C, CaptainConfig];
+  "captain.tools": [C, CaptainTools];
+  "captain.update_settings": [C & Zone & { patch: SettingsPatch }, CaptainConfig];
+  "captain.memory_save": [C & { memory_id?: string; text: string }, { memories: Memory[] }];
+  "captain.memory_delete": [C & { memory_id: string }, { memories: Memory[] }];
+  "captain.routine_save": [C & Zone & RoutineSave, { routines: Routine[] }];
+  "captain.routine_delete": [C & { routine_id: string }, { routines: Routine[] }];
+  "captain.routine_run": [C & { routine_id: string }, { routines: Routine[] }];
   "device.leave": [{}, {}];
 };
 export type Method = keyof Methods;

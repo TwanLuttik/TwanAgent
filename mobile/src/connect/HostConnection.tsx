@@ -17,9 +17,9 @@ export function hostStatus(h: HostView): string {
 }
 
 /** Every host with how it's reached. Tapping one opens its addresses. */
-export function HostList() {
+export function HostList({ start }: { start?: string }) {
   const { hosts } = useClientState();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(start ?? null);
   return (
     <View style={ui.cluster}>
       {hosts.length ? null : <T style={[s.sub, { padding: 14 }]}>No hosts yet.</T>}
@@ -107,11 +107,11 @@ function AddressRow({ a, active, onRemove }: { a: HostAddress; active: boolean; 
   );
 }
 
-export function PreferTailscale() {
+export function PreferTailscale({ flush }: { flush?: boolean }) {
   const client = useClient();
   const { preferTailscale } = useClientState();
   return (
-    <View style={[ui.cluster, s.row, s.pad, { marginTop: 12 }]}>
+    <View style={[ui.cluster, s.row, s.pad, { marginTop: flush ? 0 : 12 }]}>
       <View style={ui.well}><Icon name="shield" size={17} color={C.soft} /></View>
       <View style={{ flex: 1 }}>
         <T style={s.title}>Prefer Tailscale</T>

@@ -153,7 +153,7 @@ pub fn parse(raw: &str) -> Result<Trigger> {
     }
 }
 
-fn canonical(trigger: &Trigger) -> String {
+pub(crate) fn canonical(trigger: &Trigger) -> String {
     match trigger {
         Trigger::Event(name) => name.clone(),
         Trigger::Next(name) => format!("once {name}"),
@@ -198,7 +198,37 @@ pub fn local_offset() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
 }
 
-pub fn save_routine(data_dir: &Path, mut row: Routine) -> Result<Routine> {
+/// Whether saving a new routine would be refused because the list is full.
+pub(crate) fn full(have: &[Routine]) -> bool {
+    let done = have.iter().filter(|old| finished(old)).count();
+    have.len() - done.saturating_sub(KEEP_FINISHED) >= db::MAX_ROUTINES
+}
+
+fn finished(old: &Routine) -> bool {
+    !old.enabled && old.last_run > 0 && old.last_status != "Queued" && is_once(&old.trigger)
+}
+
+pub fn save_routine(data_dir: &Path, row: Routine) -> Result<Routine> {
+    let (row, trigger) = checked(row)?;
+    let mut have = db::routines(data_dir, &row.captain_id)?;
+    let done: Vec<String> = have.iter().filter(|old| finished(old) && old.id != row.id).map(|old| old.id.clone()).collect();
+    for old in done.iter().take(done.len().saturating_sub(KEEP_FINISHED)) {
+        db::remove_routine(data_dir, &row.captain_id, old)?;
+        have.retain(|kept| &kept.id != old);
+    }
+    let mut row = scheduled(row, &trigger, have)?;
+    db::put_routine(data_dir, &mut row)?;
+    Ok(row)
+}
+
+/// `save_routine` over a list held in memory.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn prepare(row: Routine, have: Vec<Routine>) -> Result<Routine> {
+    let (row, trigger) = checked(row)?;
+    scheduled(row, &trigger, have)
+}
+
+fn checked(mut row: Routine) -> Result<(Routine, Trigger)> {
     row.prompt = row.prompt.trim().chars().take(4000).collect();
     if row.prompt.is_empty() {
         return Err(Error::Other("say what the routine should do".into()));
@@ -210,18 +240,12 @@ pub fn save_routine(data_dir: &Path, mut row: Routine) -> Result<Routine> {
     let trigger = parse(&row.trigger)?;
     row.trigger = canonical(&trigger);
     row.offset = row.offset.clamp(-14 * 60, 14 * 60);
+    Ok((row, trigger))
+}
+
+fn scheduled(mut row: Routine, trigger: &Trigger, have: Vec<Routine>) -> Result<Routine> {
     let now = db::now_ms();
-    let fresh = if matches!(trigger, Trigger::Event(_) | Trigger::Next(_)) { now } else { next_run(&trigger, row.offset, now) };
-    let mut have = db::routines(data_dir, &row.captain_id)?;
-    let finished: Vec<String> = have
-        .iter()
-        .filter(|old| !old.enabled && old.last_run > 0 && old.last_status != "Queued" && is_once(&old.trigger) && old.id != row.id)
-        .map(|old| old.id.clone())
-        .collect();
-    for old in finished.iter().take(finished.len().saturating_sub(KEEP_FINISHED)) {
-        db::remove_routine(data_dir, &row.captain_id, old)?;
-        have.retain(|kept| &kept.id != old);
-    }
+    let fresh = if matches!(trigger, Trigger::Event(_) | Trigger::Next(_)) { now } else { next_run(trigger, row.offset, now) };
     if row.id.trim().is_empty() {
         if row.enabled && matches!(trigger, Trigger::Once(_)) && fresh <= now {
             return Err(Error::Other("that time has passed".into()));
@@ -248,7 +272,6 @@ pub fn save_routine(data_dir: &Path, mut row: Routine) -> Result<Routine> {
         row.last_run = old.last_run;
         row.last_status = if same { old.last_status } else { String::new() };
     }
-    db::put_routine(data_dir, &mut row)?;
     Ok(row)
 }
 

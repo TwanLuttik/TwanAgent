@@ -513,6 +513,15 @@ pub fn set_conversation_model(conn: &Connection, id: &str, model: &str, effort: 
     Ok(())
 }
 
+/// Only the title, so rows a turn is writing stay as they are.
+pub fn set_conversation_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
+    let n = conn.execute("UPDATE conversations SET title = ?1 WHERE id = ?2", params![title.trim(), id])?;
+    if n == 0 {
+        return Err(Error::NotFound("conversation not found".into()));
+    }
+    Ok(())
+}
+
 pub fn set_conversation_archived(conn: &Connection, id: &str, archived: bool) -> Result<()> {
     let n = conn.execute(
         "UPDATE conversations SET archived = ?1 WHERE id = ?2",

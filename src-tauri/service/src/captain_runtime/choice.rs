@@ -297,7 +297,34 @@ pub(crate) fn own_reasoning(rows: &[Value], model: &str) -> Option<Vec<Value>> {
     }).collect())
 }
 
+/// Names given while a turn runs, for the same reason.
+fn held_titles() -> MutexGuard<'static, HashMap<String, String>> {
+    static HELD: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    lock(HELD.get_or_init(Default::default))
+}
+
+/// Rename a captain's conversation without touching what a turn writes.
+pub(crate) fn retitle(service: &ProjectService, id: &str, title: &str) -> Result<()> {
+    crate::store::with_conn(&service.store_dir, |conn| crate::store::set_conversation_title(conn, id, title))?;
+    if scoped(id) {
+        held_titles().insert(id.into(), title.into());
+    } else {
+        held_titles().remove(id);
+    }
+    Ok(())
+}
+
 pub(super) fn settle(service: &ProjectService, id: &str) {
+    let title = held_titles().remove(id);
+    if let Some(title) = title {
+        // The profile knows best, in case the desktop renamed it since.
+        let owner = db::get(&service.data_dir, id).ok().flatten();
+        let title = owner.as_ref().map_or(title, |o| o.name.clone());
+        let _ = crate::store::with_conn(&service.store_dir, |conn| crate::store::set_conversation_title(conn, id, &title));
+        if let (Some(owner), Some(host)) = (owner, HOST.get().filter(|host| host.data_dir() == service.data_dir)) {
+            host.created(&owner);
+        }
+    }
     let choice = held().remove(id);
     if let Some(choice) = choice {
         let _ = choice.write(&service.store_dir, id);

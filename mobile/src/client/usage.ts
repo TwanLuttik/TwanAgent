@@ -156,6 +156,19 @@ export class UsageCache {
     for (const fn of this.listeners) fn();
   }
 
+  /** Drops held numbers, on disk too. The next look fetches them again. */
+  forget() {
+    if (this.wiped) return;
+    this.flights.clear();
+    this.failedAt = { accounts: 0, history: 0 };
+    try {
+      this.disk.clear();
+    } catch {}
+    if (this.support !== "unknown") this.save("meta", { support: this.support });
+    this.state = { accounts: empty(), history: empty() };
+    for (const fn of this.listeners) fn();
+  }
+
   // ---------- fetching ----------
 
   fresh(k: UsageKind): boolean {

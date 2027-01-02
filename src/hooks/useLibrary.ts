@@ -94,7 +94,15 @@ export function useLibrary(deps: LibraryDeps) {
   const persisted = bindPersist(scope);
   const captains = bindCaptains(scope);
   const childCaptains = bindChildCaptains(scope);
-  useChildCaptainRows(childCaptains.fillChildRows, deps.allProjectGroups, deps.conversations, deps.workspace);
+  useChildCaptainRows(
+    () => {
+      childCaptains.fillChildRows();
+      captains.followPhoneLooks();
+    },
+    deps.allProjectGroups,
+    deps.conversations,
+    deps.workspace,
+  );
   useCaptainModels(captains.settleCaptainModels, deps.models.length, deps.allProjectGroups, deps.conversations.length);
   useFollowedCaptainModels(captains.followCaptainModel, captains.followRemoteModels);
 

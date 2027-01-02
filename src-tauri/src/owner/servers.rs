@@ -20,6 +20,7 @@ use crate::remote::{agent_server, config, hosted, socket, sync_link};
 
 const EVERY: Duration = Duration::from_secs(3);
 const RESYNC: Duration = Duration::from_secs(60);
+const PEEK: Duration = Duration::from_secs(12);
 const DIAL: Duration = Duration::from_secs(25);
 /// How long removing a server waits for it to answer.
 const LEAVE_DIAL: Duration = Duration::from_secs(12);
@@ -50,6 +51,8 @@ pub(super) struct Link {
     eager: bool,
     /// Being removed. Nothing syncs it meanwhile.
     removing: bool,
+    /// When this server was last asked about changes phones made.
+    peeked: Option<Instant>,
     /// One dial or sync at a time for this server.
     turn: Arc<Mutex<()>>,
 }
@@ -252,7 +255,12 @@ pub(super) fn run(owner: Arc<Owner>) {
         let eager = owner.take_eager();
         let up = sync_link::connected();
         let mut jobs = Vec::new();
+        let mut peeks = Vec::new();
         let mut changed = false;
+        let phones = {
+            let r = lock(&owner.record);
+            r.enabled && !r.devices.is_empty()
+        };
         for (id, link) in lock(&owner.servers).iter_mut() {
             if forced {
                 link.synced = None;
@@ -297,6 +305,10 @@ pub(super) fn run(owner: Arc<Owner>) {
                     let wait = if link.state == "error" { Duration::from_secs(10) } else { RESYNC };
                     if link.generation == *generation && link.synced.is_some_and(|t| t.elapsed() < wait) {
                         link.eager = false;
+                        if phones && link.state == "owned" && link.peeked.or(link.synced).is_some_and(|t| t.elapsed() >= PEEK) {
+                            link.peeked = Some(Instant::now());
+                            peeks.push(link.machine.clone());
+                        }
                         continue;
                     }
                     if matches!(link.state, "offline" | "unreachable") {
@@ -322,6 +334,14 @@ pub(super) fn run(owner: Arc<Owner>) {
                     l.busy = false;
                 }
                 (owner.notify)();
+            });
+        }
+        for machine in peeks {
+            let owner = owner.clone();
+            std::thread::spawn(move || {
+                if let Ok(st) = ask(&owner, &Wire(&machine)) {
+                    noticed(&machine, st.edits);
+                }
             });
         }
         recovered(&owner);
@@ -384,15 +404,18 @@ fn sync(owner: &Owner, id: &str, name: &str, ch: &dyn Channel) -> Result<Done, S
     absorb(owner, &st)?;
     let mut directory = vec![owner.me()];
     directory.extend(hosts(owner).into_iter().map(|h| Host { relay: false, ..h }));
+    let machine = lock(&owner.servers).get(id).map(|l| l.machine.clone()).unwrap_or_default();
+    let offer = if machine.is_empty() { None } else { super::phone::offer(&owner.dir, &machine) };
     let body = {
         let r = lock(&owner.record);
-        Sync { owner: public, enabled: r.enabled, lan: r.lan, devices: r.allowed(), hosts: directory }
+        Sync { owner: public, enabled: r.enabled, lan: r.lan, devices: r.allowed(), hosts: directory, offer }
     };
     let (enabled, sent) = (body.enabled, body.devices.clone());
     let mut body = serde_json::to_value(body).map_err(|e| e.to_string())?;
     body["action"] = json!("sync");
     let st = status(ch, body)?;
     absorb(owner, &st)?;
+    noticed(&machine, st.edits);
     let moved = owner.edit(|r| {
         // Something that changed during this sync is still owed.
         let owed = r.enabled != enabled || r.allowed() != sent;
@@ -405,6 +428,12 @@ fn sync(owner: &Owner, id: &str, name: &str, ch: &dyn Channel) -> Result<Done, S
         owner.kick();
     }
     Ok(Done { state: "owned", detail: st.error, pushed: sent.into_keys().collect() })
+}
+
+fn noticed(machine: &str, edits: i64) {
+    if super::phone::server_edited(machine, edits) {
+        super::nudge_captains();
+    }
 }
 
 /// Take in revocations and sightings the server learned on its own.
@@ -799,6 +828,8 @@ trait Route: Send + std::marker::Sync {
     /// The machine whose link is up and in step, waking it if it dropped.
     fn wake(&self) -> RpcResult<String>;
     fn ask(&self, machine: &str, body: Value) -> Result<Value, String>;
+    /// A phone changed a captain there.
+    fn edited(&self, _machine: &str) {}
 }
 
 struct Live {
@@ -837,6 +868,10 @@ impl Route for Live {
     fn ask(&self, machine: &str, body: Value) -> Result<Value, String> {
         Wire(machine).call(body)
     }
+
+    fn edited(&self, machine: &str) {
+        noticed(machine, super::now_ms());
+    }
 }
 
 struct Relay {
@@ -851,9 +886,11 @@ impl Relay {
         if !key.is_empty() {
             body["key"] = json!(key);
         }
+        let edits = matches!(&call, Call::Settings { ask } if !ask.reads());
         let again = match call {
             Call::Captains | Call::View { .. } | Call::Live { .. } | Call::Member { .. } | Call::Seen { .. } | Call::Models { .. } | Call::Doc { .. } => true,
             Call::Send { .. } => !key.is_empty(),
+            Call::Settings { ask } => ask.repeatable(),
             _ => false,
         };
         let machine = self.route.wake()?;
@@ -865,6 +902,9 @@ impl Relay {
         let mut v = got.map_err(|_| away())?;
         if !v["failure"].is_null() {
             return Err(serde_json::from_value(v["failure"].take()).unwrap_or_else(|_| RpcError::internal()));
+        }
+        if edits {
+            self.route.edited(&machine);
         }
         serde_json::from_value(v["reply"].take()).map_err(|_| RpcError::internal())
     }

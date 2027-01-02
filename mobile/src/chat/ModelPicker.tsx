@@ -62,14 +62,16 @@ function layout(groups: ModelGroup[]) {
   return { items, starts, height: y };
 }
 
-type PickerProps = { controls: ModelControls; open: boolean; running: boolean; room: number; onClose: () => void };
+/** Picking only a model, outside a chat. `none` is the choice that stands for no model. */
+export type ModelChoice = { title?: string; none?: { label: string; note?: string } };
+type PickerProps = { controls: ModelControls; open: boolean; running: boolean; room: number; onClose: () => void; choice?: ModelChoice; /** Space kept under the panel. */ lift?: number };
 
 /** A sheet above the composer. It isn't a modal, so the keyboard stays up. */
 export function ModelPicker(p: PickerProps) {
   return usePresence(p.open, 180) ? <Popover {...p} /> : null;
 }
 
-function Popover({ controls, open, running, room, onClose }: PickerProps) {
+function Popover({ controls, open, running, room, onClose, choice, lift = 0 }: PickerProps) {
   const v = useSharedValue(0);
   const drag = useSharedValue(0);
   const pan = useDragDismiss(drag, onClose, { distance: 70, enabled: open });
@@ -88,26 +90,51 @@ function Popover({ controls, open, running, room, onClose }: PickerProps) {
       <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.55)" }, shade]}>
         <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close model settings" />
       </Animated.View>
-      <Animated.View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[s.panel, { maxHeight: max }, slide]}>
+      <Animated.View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[s.panel, { maxHeight: max }, lift ? { bottom: lift } : null, slide]}>
         <GestureDetector gesture={pan}>
           <View style={s.grip}>
             <Grabber />
             <View style={s.gripRow}>
-              <T accessibilityRole="header" style={{ flex: 1, fontSize: 15, lineHeight: 20, fontWeight: "600" }}>Model</T>
+              <T accessibilityRole="header" style={{ flex: 1, fontSize: 15, lineHeight: 20, fontWeight: "600" }} numberOfLines={1}>{choice?.title ?? "Model"}</T>
               <Pressable onPress={onClose} hitSlop={12} accessibilityRole="button" style={({ pressed }) => pressed && { opacity: 0.6 }}>
                 <T style={{ fontSize: 15, lineHeight: 20, fontWeight: "600", color: C.accentSoft }}>Done</T>
               </Pressable>
             </View>
           </View>
         </GestureDetector>
-        <Body controls={controls} running={running} room={max - GRIP} lower={lower} onClose={onClose} />
+        {choice?.none ? (
+          <View style={s.none}>
+            <Pressable
+              accessibilityRole="radio"
+              accessibilityState={{ checked: !controls.now.model }}
+              onPress={() => {
+                haptic.tap();
+                if (controls.now.model) controls.change({ model: "" });
+                onClose();
+              }}
+              style={({ pressed }) => [s.row, !controls.now.model && { backgroundColor: ink(0.1) }, pressed && { backgroundColor: ink(0.06) }]}
+            >
+              <T style={[s.rowText, !controls.now.model && { color: C.ink, fontWeight: "600" }]} numberOfLines={1}>{choice.none.label}</T>
+              {choice.none.note ? <T style={[s.meta, { flexShrink: 1 }]} numberOfLines={1}>{choice.none.note}</T> : null}
+              <View style={{ width: 16 }}>{!controls.now.model ? <Icon name="check" size={16} color={C.accentSoft} weight={2.6} /> : null}</View>
+            </Pressable>
+          </View>
+        ) : null}
+        <Body controls={controls} running={running} room={max - GRIP - (choice?.none ? ROW + 9 : 0)} lower={lower} onClose={onClose} only={!!choice} />
       </Animated.View>
     </View>
   );
 }
 
-function Body({ controls, running, room, lower, onClose }: { controls: ModelControls; running: boolean; room: number; lower: ReturnType<typeof useDragDismiss>; onClose: () => void }) {
-  const { now, groups, loadError, error, reload, change } = controls;
+function Body({ controls, running, room, lower, onClose, only }: { controls: ModelControls; running: boolean; room: number; lower: ReturnType<typeof useDragDismiss>; onClose: () => void; only: boolean }) {
+  const { now, groups, loadError, error, reload } = controls;
+  const pick = useRef({ change: controls.change, onClose });
+  pick.current = { change: controls.change, onClose };
+  const [once] = useState(() => (c: Parameters<ModelControls["change"]>[0]) => {
+    pick.current.change(c);
+    pick.current.onClose();
+  });
+  const change = only ? once : controls.change;
   const calm = useReducedMotion();
   const list = useRef<FlatList<Item>>(null);
   const laid = useMemo(() => layout(groups ?? []), [groups]);
@@ -115,7 +142,7 @@ function Body({ controls, running, room, lower, onClose }: { controls: ModelCont
   const sum = summarize(groups, now);
   const [active, setActive] = useState(hit?.group.id ?? groups?.[0]?.id ?? "");
   const hold = useRef(0);
-  const model = hit?.group.available ? hit.model : undefined;
+  const model = hit?.group.available && !only ? hit.model : undefined;
   const efforts = model ? orderedEfforts(model.efforts) : [];
   const windows = model?.context_windows ?? [];
   const rail = (groups?.length ?? 0) > 1;
@@ -287,6 +314,7 @@ const s = StyleSheet.create({
   chipName: { fontSize: 13.5, fontWeight: "600", flexShrink: 1 },
   chipEffort: { fontSize: 13, color: C.dim, flexShrink: 0.3 },
   panel: { position: "absolute", left: 10, right: 10, bottom: 2, borderRadius: 22, backgroundColor: "#161616", borderWidth: 1, borderColor: ink(0.12), overflow: "hidden", boxShadow: "0 16px 40px -8px rgba(0,0,0,0.9)" },
+  none: { paddingHorizontal: 6, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: C.hair },
   grip: { height: GRIP, paddingTop: 7, flexShrink: 0 },
   gripRow: { flex: 1, flexDirection: "row", alignItems: "center", paddingHorizontal: 16 },
   state: { minHeight: 140, alignItems: "center", justifyContent: "center", gap: 12, padding: 20 },

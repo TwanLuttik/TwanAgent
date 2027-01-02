@@ -8,11 +8,14 @@ import type { CaptainClient, CaptainRef } from "../client/types";
 import { ClientContext, useClient } from "../hooks/useClient";
 import { useReducedMotion } from "../hooks/useMotion";
 import { scopeClient } from "../lib/scoped-client";
-import { depthBack, entriesFor, follow, type Entry, type Route, type Routes } from "../lib/stack";
+import { depthBack, entriesFor, follow, type AppSettingsParams, type ConfigStart, type Entry, type Route, type Routes } from "../lib/stack";
 import { haptic } from "../platform/native";
 import { CaptainScreen } from "../screens/CaptainScreen";
+import { ConfigScreen } from "../screens/ConfigScreen";
+import { CreateScreen } from "../screens/CreateScreen";
 import { DocScreen } from "../screens/DocScreen";
 import { ListScreen } from "../screens/ListScreen";
+import { SettingsScreen } from "../screens/SettingsScreen";
 import { UsageScreen } from "../screens/UsageScreen";
 import { MemberPage } from "../team/MemberPage";
 import { CoverAvatars } from "../ui/Avatar";
@@ -43,8 +46,34 @@ function useCoveredLater(navigation: NativeStackScreenProps<Routes>["navigation"
   return covered && !focused;
 }
 
-function ListRoute({ route, navigation }: NativeStackScreenProps<Routes, "List">) {
-  const { open, left } = useContext(NavContext);
+type Navigation = NativeStackScreenProps<Routes>["navigation"];
+
+function useFrame(navigation: Navigation) {
+  const back = useCallback(() => navigation.isFocused() && navigation.goBack(), [navigation]);
+  const lock = useCallback((locked: boolean) => navigation.setOptions({ gestureEnabled: !locked }), [navigation]);
+  return { back, lock };
+}
+
+function ListRoute({ navigation }: NativeStackScreenProps<Routes, "List">) {
+  const { open } = useContext(NavContext);
+  const root = useContext(Root);
+  const settings = useCallback((at: AppSettingsParams = {}) => {
+    if (!navigation.isFocused()) return;
+    haptic.tap();
+    navigation.push("Settings", at);
+  }, [navigation]);
+  const create = useCallback(() => {
+    if (!navigation.isFocused()) return;
+    haptic.tap();
+    navigation.push("Create", {});
+  }, [navigation]);
+  const configure = useCallback((target: CaptainRef) => {
+    if (!navigation.isFocused()) return;
+    haptic.medium();
+    const params = { target, peek: true };
+    follow(root, { name: "Config", params });
+    navigation.push("Config", params);
+  }, [navigation, root]);
   const focused = useIsFocused();
   const covered = useCoveredLater(navigation, focused);
   const usage = useCallback(() => {
@@ -54,8 +83,53 @@ function ListRoute({ route, navigation }: NativeStackScreenProps<Routes, "List">
   }, [navigation]);
   return (
     <CoverAvatars covered={covered}>
-      <ListScreen sheet={route.params?.sheet} onOpen={open} onLeft={left} onUsage={usage} />
+      <ListScreen onOpen={open} onUsage={usage} onSettings={settings} onCreate={create} onConfigure={configure} />
     </CoverAvatars>
+  );
+}
+
+function SettingsRoute({ route, navigation }: NativeStackScreenProps<Routes, "Settings">) {
+  const { left } = useContext(NavContext);
+  const { back, lock } = useFrame(navigation);
+  return <SettingsScreen {...route.params} onBack={back} onLeft={left} onLock={lock} />;
+}
+
+function CreateRoute({ route, navigation }: NativeStackScreenProps<Routes, "Create">) {
+  const root = useContext(Root);
+  const { back, lock } = useFrame(navigation);
+  const created = useCallback((target: CaptainRef, warning?: string) => {
+    const params = { target, warning };
+    follow(root, { name: "Captain", params });
+    navigation.replace("Captain", params);
+  }, [navigation, root]);
+  return <CreateScreen {...route.params} onBack={back} onCreated={created} onLock={lock} />;
+}
+
+function ConfigRoute({ route, navigation }: NativeStackScreenProps<Routes, "Config">) {
+  const { target, peek } = route.params;
+  const root = useContext(Root);
+  const scoped = useScoped(target.captain.id);
+  const focused = useIsFocused();
+  const covered = useCoveredLater(navigation, focused);
+  const { back, lock } = useFrame(navigation);
+  const go = useCallback((to: ConfigStart) => {
+    if (!navigation.isFocused()) return;
+    Keyboard.dismiss();
+    navigation.push("Config", { ...to, target, peek });
+  }, [navigation, target, peek]);
+  const chat = useCallback((r: CaptainRef) => {
+    if (!navigation.isFocused()) return;
+    haptic.tap();
+    const params = { target: r };
+    follow(root, { name: "Captain", params });
+    navigation.replace("Captain", params);
+  }, [navigation, root]);
+  return (
+    <ClientContext.Provider value={scoped}>
+      <CoverAvatars covered={covered}>
+        <ConfigScreen {...route.params} focused={focused} onBack={back} onGo={go} onChat={peek ? chat : undefined} onLock={lock} />
+      </CoverAvatars>
+    </ClientContext.Provider>
   );
 }
 
@@ -128,11 +202,17 @@ function CaptainRoute({ route, navigation }: NativeStackScreenProps<Routes, "Cap
   }, [navigation, root, target]);
   const lock = useCallback((locked: boolean) => navigation.setOptions({ gestureEnabled: !locked }), [navigation]);
   const openDoc = useOpenAbove(navigation, target);
+  const configure = useCallback(() => {
+    if (!navigation.isFocused()) return;
+    haptic.tap();
+    Keyboard.dismiss();
+    navigation.push("Config", { target });
+  }, [navigation, target]);
   return (
     <ClientContext.Provider value={scoped}>
       <OpenDocContext.Provider value={openDoc}>
         <CoverAvatars covered={covered}>
-          <CaptainScreen {...start} target={target} focused={focused} backTo={below || undefined} onBack={back} onHome={below ? home : undefined} onOpen={open} onMember={member} onLock={lock} />
+          <CaptainScreen {...start} target={target} focused={focused} backTo={below || undefined} onBack={back} onHome={below ? home : undefined} onOpen={open} onMember={member} onConfigure={configure} onLock={lock} />
         </CoverAvatars>
       </OpenDocContext.Provider>
     </ClientContext.Provider>
@@ -240,6 +320,10 @@ export function Navigator({ route, onLeft }: { route: Route; onLeft: (told: bool
             <Stack.Screen name="Member" component={MemberRoute} />
             <Stack.Screen name="Doc" component={DocRoute} />
             <Stack.Screen name="Usage" component={UsageRoute} options={USAGE_OPTIONS} />
+            <Stack.Screen name="Settings" component={SettingsRoute} />
+            {/* Sideways drags in forms and pickers must not swipe back. */}
+            <Stack.Screen name="Create" component={CreateRoute} options={USAGE_OPTIONS} />
+            <Stack.Screen name="Config" component={ConfigRoute} options={({ route }) => (route.params.page ? USAGE_OPTIONS : {})} />
           </Stack.Navigator>
         </NavigationContainer>
       </NavContext.Provider>

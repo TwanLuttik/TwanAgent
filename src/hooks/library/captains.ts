@@ -5,7 +5,8 @@ import { rememberTabTitle } from "../../lib/worktree";
 import { captainHome, isGlobalCaptainHome, type CaptainProfile } from "../../lib/captain-profile";
 import { isCaptainProject } from "../../lib/create-captain";
 import { captainWorking, type CaptainSetup } from "../../lib/captain-settings";
-import { captainError, captainOverview, captainRecord, relocateCaptain, saveCaptain, saveCaptainRoutine, setCaptainModel } from "../../lib/captain-store";
+import { lookPatch, movedLooks, phoneStart, type Look } from "../../lib/captain-phone";
+import { captainError, captainOverview, captainRecord, relocateCaptain, saveCaptain, saveCaptainRoutine, setCaptainModel, shareCaptainStart } from "../../lib/captain-store";
 import { captainModelChoice, captainModelOf, captainModels, loadCaptainDefaultModel, movedRemoteModels, pickCaptainModel, type CaptainModelChoice } from "../../lib/captain-model";
 import { loadContextWindow, loadEffort, loadModel } from "../../lib/prefs";
 import { newConversationId } from "../../lib/turn-prompt";
@@ -18,6 +19,8 @@ import type { LibraryScope } from "./scope";
 const settled = new Set<string>();
 /** Server captains' models as last polled. */
 const polled = new Map<string, string>();
+/** The latest rename from a phone this window took in, per captain. */
+const looks = new Map<string, number>();
 
 const rowModel = (choice: CaptainModelChoice) => ({
   model: choice.model,
@@ -44,6 +47,17 @@ export function bindCaptains(scope: LibraryScope) {
     const group = groupOf(home);
     return Boolean(group?.remote || group?.server) || (isSameProject(home, workspaceRef.current) && scope.hostedChatsRef.current);
   };
+
+  /** Captains created on a phone start on the model `startingModel` would pick. */
+  function shareStartingModel() {
+    shareCaptainStart(
+      phoneStart(
+        [loadCaptainDefaultModel(), loadModel(), scope.modelRef.current],
+        loadEffort() || scope.effort || scope.defaultEffort,
+        loadContextWindow() || scope.contextWindow,
+      ),
+    );
+  }
 
   /** The model a captain without one gets. */
   async function startingModel(home: string, asked = ""): Promise<CaptainModelChoice | null> {
@@ -76,6 +90,7 @@ export function bindCaptains(scope: LibraryScope) {
    * older settings moves onto the conversation so the composer shows it.
    */
   async function settleCaptainModels() {
+    shareStartingModel();
     if (!scope.models.length) return;
     // An early, partial model list must not settle captains on the wrong one.
     const wanted = loadCaptainDefaultModel() || loadModel();
@@ -121,6 +136,24 @@ export function bindCaptains(scope: LibraryScope) {
       void setCaptainModel(id, captain.home, { model: captain.last_model, effort: "", context_window: null }, true)
         .then((now) => followCaptainModel({ ...now, effort: now.effort || captain.last_effort || "", id, home: captain.home }))
         .catch(() => undefined);
+    }
+  }
+
+  /** Follow a rename made on a phone. Color and seed come with the profile. */
+  function followPhoneLooks() {
+    shareStartingModel();
+    for (const { id, home, name, phone } of movedLooks(looks, captainOverview().captains)) {
+      const row = scope.rowForOpenedChat(id, home) ?? groupOf(home)?.conversations.find((item) => item.id === id);
+      const title = name.trim();
+      if (!row || !title || !phone) continue;
+      looks.set(id, phone.look);
+      rememberTabTitle(id, title);
+      if (row.title === title) continue;
+      setAllProjectGroups((prev) => renameConversationInGroups(prev, id, { title }).groups);
+      if (conversationsRef.current.some((item) => item.id === id)) {
+        conversationsRef.current = conversationsRef.current.map((item) => (item.id === id ? { ...item, title } : item));
+        setConversations((rows) => rows.map((item) => (item.id === id ? { ...item, title } : item)));
+      }
     }
   }
 
@@ -187,7 +220,8 @@ export function bindCaptains(scope: LibraryScope) {
   }
 
   /** Name, avatar, and project for a captain that already exists. */
-  async function updateCaptain(input: CaptainProfile & CaptainSetup & { from: string }) {
+  /** `base` is the look the form started from. Parts the user left alone keep what is stored now. */
+  async function updateCaptain(input: CaptainProfile & CaptainSetup & { from: string; base?: Look }) {
     const title = input.name.trim();
     const id = input.id.trim();
     if (!title || !id) return false;
@@ -209,15 +243,17 @@ export function bindCaptains(scope: LibraryScope) {
       setFlash({ kind: "err", text: "Wait for this captain to finish before changing its project." });
       return false;
     }
+    const asked = { name: title, avatar: input.avatar, color: input.color, seed: input.seed };
+    const stored = captainRecord(id);
+    const only = input.base && stored && !moved ? lookPatch(input.base, asked) : undefined;
     const profile: CaptainProfile = {
       id,
-      name: title,
       project,
-      avatar: input.avatar,
-      color: input.color,
-      seed: input.seed,
+      ...(only && stored
+        ? { name: stored.name || title, avatar: input.avatar, color: stored.color || input.color, seed: stored.seed, ...(only as Partial<CaptainProfile>) }
+        : asked),
     };
-    let savedTitle = title;
+    let savedTitle = profile.name;
     let savedUpdated = "";
     let savedCreated = "";
     const before = scope.rowForOpenedChat(id, fromHome) ?? groupOf(fromHome)?.conversations.find((row) => row.id === id);
@@ -246,7 +282,7 @@ export function bindCaptains(scope: LibraryScope) {
         setFlash({ kind: "err", text: e instanceof Error ? e.message : String(e) });
         return false;
       }
-    } else if (!captainRecord(id)?.remote) {
+    } else if (!captainRecord(id)?.remote && !only) {
       // A server renames its own copy when the profile is saved.
       try {
         const existing = await api.getConversation(fromHome, id);
@@ -259,7 +295,8 @@ export function bindCaptains(scope: LibraryScope) {
       }
     }
     try {
-      await saveCaptain(profile, { from, settings: input.settings });
+      await saveCaptain(profile, { from, settings: input.settings, only });
+      if (only) savedTitle = captainRecord(id)?.name.trim() || savedTitle;
     } catch (e) {
       setFlash({ kind: "err", text: captainError(e) });
       // After a move the conversation is already elsewhere, so the lists still have to follow.
@@ -344,5 +381,6 @@ export function bindCaptains(scope: LibraryScope) {
     settleCaptainModels,
     followCaptainModel,
     followRemoteModels,
+    followPhoneLooks,
   };
 }

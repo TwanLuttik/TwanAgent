@@ -14,6 +14,7 @@ use super::crypto::{self, DeviceGrant, Signed, SigningKey};
 use super::gateway::{lock, now_ms, Authority, Credentials, Gateway};
 use super::net::{Bind, DEFAULT_PORT};
 use super::proto::{Backend, Call, Host, RpcError};
+use super::settings::{Offer, Place};
 
 /// Removing this file wipes ownership. A running gateway notices and stops.
 pub const FILE: &str = "mobile.json";
@@ -34,6 +35,7 @@ struct Stored {
     revoked: BTreeSet<String>,
     seen: BTreeMap<String, i64>,
     hosts: Vec<Host>,
+    offer: Option<Offer>,
 }
 
 impl Stored {
@@ -57,6 +59,9 @@ pub struct Sync {
     /// Every paired device, id to key. Replaces the list held before.
     pub devices: BTreeMap<String, String>,
     pub hosts: Vec<Host>,
+    /// Where phones may create captains. Absent from older desktops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer: Option<Offer>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -72,6 +77,13 @@ pub struct Status {
     pub error: String,
     pub revoked: Vec<String>,
     pub seen: BTreeMap<String, i64>,
+    /// Moves when a phone changes a captain here.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub edits: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// Write a private file in one step.
@@ -235,6 +247,33 @@ impl Authority for Trust {
 
 struct ServerPlatform {
     dir: PathBuf,
+    trust: Arc<Trust>,
+}
+
+fn edits(dir: &Path) -> i64 {
+    if !dir.join("app.db").is_file() {
+        return 0;
+    }
+    crate::captain_db::phone_marks(dir).unwrap_or_default().values().map(|m| m.rev).max().unwrap_or(0)
+}
+
+/// The projects the desktop configured here. Without that list, those captains already use.
+fn places(dir: &Path, offer: Option<Offer>) -> Vec<Place> {
+    let all = match offer {
+        Some(o) => o.projects,
+        None => {
+            let mut used: Vec<Place> = crate::captain_db::list(dir).unwrap_or_default().into_iter().filter(|o| !o.remote).map(|o| Place { home: o.home, name: String::new() }).collect();
+            used.sort_by(|a, b| a.home.cmp(&b.home));
+            used
+        }
+    };
+    let mut seen = BTreeSet::new();
+    all.into_iter()
+        .filter(|p| {
+            let path = Path::new(&p.home);
+            path.is_absolute() && path.parent().is_some() && path.is_dir() && seen.insert(crate::project_store_dir(dir, path))
+        })
+        .collect()
 }
 
 impl Platform for ServerPlatform {
@@ -257,9 +296,27 @@ impl Platform for ServerPlatform {
         let used = crate::captain_db::list(&self.dir).unwrap_or_default().into_iter().flat_map(|o| [o.settings.model, o.settings.last_model]);
         Some(super::models::for_server(&keys, used))
     }
+    fn project_name(&self, owner: &crate::captain_db::Captain, service: &crate::ProjectService) -> String {
+        let named = lock(&self.trust.stored).offer.as_ref().and_then(|o| o.projects.iter().find(|p| p.home == owner.home && !p.name.trim().is_empty()).map(|p| p.name.clone()));
+        named.unwrap_or_else(|| super::clean::base_name(&service.project.to_string_lossy()))
+    }
+    fn places(&self) -> Vec<Place> {
+        let offer = lock(&self.trust.stored).offer.clone();
+        places(&self.dir, offer)
+    }
+    fn start(&self) -> super::models::Start {
+        lock(&self.trust.stored).offer.as_ref().map(|o| o.start.clone()).unwrap_or_default()
+    }
+    fn control(&self, _dir: &Path, _home: &str, service: &crate::ProjectService, req: &Value) -> crate::Result<Value> {
+        crate::captain_runtime::server_control(service, req)
+    }
+    fn choose_model(&self, _dir: &Path, _owner: &crate::captain_db::Captain, service: &crate::ProjectService, req: &Value) -> Result<(), String> {
+        crate::captain_runtime::server_control(service, req).map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 struct Server {
+    dir: PathBuf,
     trust: Arc<Trust>,
     backend: Arc<dyn Backend>,
 }
@@ -267,9 +324,9 @@ struct Server {
 impl Server {
     fn open(dir: &Path) -> Result<Self, String> {
         let trust = Arc::new(Trust::load(dir)?);
-        let backend: Arc<dyn Backend> = Arc::new(Captains::new(Box::new(ServerPlatform { dir: dir.into() })));
+        let backend: Arc<dyn Backend> = Arc::new(Captains::new(Box::new(ServerPlatform { dir: dir.into(), trust: trust.clone() })));
         let _ = trust.gateway.set(Gateway::new(trust.clone(), backend.clone()));
-        Ok(Self { trust, backend })
+        Ok(Self { dir: dir.into(), trust, backend })
     }
 
     fn status(&self, owner: &str) -> Result<Value, String> {
@@ -283,6 +340,7 @@ impl Server {
                 out.cert = s.cert;
                 out.revoked = s.revoked.into_iter().collect();
                 out.seen = s.seen;
+                out.edits = edits(&self.dir);
                 if let Some(g) = self.trust.gateway.get() {
                     out.endpoints = g.endpoints();
                     out.error = g.error();
@@ -334,6 +392,11 @@ impl Server {
                     s.enabled = sync.enabled;
                     s.lan = sync.lan;
                     s.hosts = sync.hosts.into_iter().take(64).collect();
+                    if let Some(mut offer) = sync.offer {
+                        offer.projects.truncate(500);
+                        offer.start.models.truncate(8);
+                        s.offer = Some(offer);
+                    }
                     s.revoked.retain(|id| sync.devices.contains_key(id));
                     let next: BTreeMap<String, String> = sync
                         .devices
@@ -491,6 +554,30 @@ mod tests {
         assert!(again.trust.revoked("d2"));
         std::fs::write(dir.path().join(FILE), "junk").unwrap();
         assert!(Server::open(dir.path()).is_err());
+    }
+
+    #[test]
+    fn phones_create_captains_only_in_offered_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let (a, d) = (key(1), key(3).public_b64());
+        let (s, _) = owned(&data, &a);
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let at = |p: &Path| p.to_string_lossy().into_owned();
+        crate::captain_db::ensure(&data, "used", "Used", &at(&two)).unwrap();
+        assert_eq!(places(&data, None), [Place { home: at(&two), name: String::new() }]);
+        let offer = json!({"projects":[{"home":at(&one),"name":"One"},{"home":at(&dir.path().join("gone"))},{"home":"relative"}]});
+        s.control(&json!({"action":"sync","owner":a.public_b64(),"devices":{"d1":d},"offer":offer})).unwrap();
+        s.control(&json!({"action":"sync","owner":a.public_b64(),"devices":{"d1":d}})).unwrap();
+        let again = Server::open(&data).unwrap();
+        let kept = again.trust.read().offer;
+        assert_eq!(places(&data, kept), [Place { home: at(&one), name: "One".into() }]);
+        assert_eq!(s.status(&a.public_b64()).unwrap().get("edits"), None);
+        crate::captain_db::bump_phone_mark(&data, "used", true, false).unwrap();
+        assert!(s.status(&a.public_b64()).unwrap()["edits"].as_i64().unwrap() > 0);
     }
 
     #[test]

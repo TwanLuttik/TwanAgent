@@ -227,7 +227,7 @@ export function bindPersist(scope: LibraryScope) {
     // Old terminal chats are normal chats now. Saving one drops that kind.
     const listedKind = existing?.kind === "terminal" ? "chat" : existing?.kind || "chat";
     const owner = captainRecord(id);
-    const kind = listedKind === "chat" && (owner?.remote || owner?.child) ? "captain" : listedKind;
+    const kind = listedKind === "chat" && (owner?.remote || owner?.child || owner?.phone?.made) ? "captain" : listedKind;
     // Until an assistant reply exists, the chip is the model only while it is
     // aimed at this chat. Selecting another conversation must not store that model.
     const chipModel = (modelRef.current || model || loadModel()).trim();

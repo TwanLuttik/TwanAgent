@@ -14,11 +14,14 @@ import { docIndex, memberDocs, type DocIndex } from "../src/lib/docs.ts";
 import { latestRuns, layout, reportLead } from "../src/lib/feed.ts";
 import { accountViews, headline } from "../src/lib/forecast.ts";
 import { docsIn, markedPlain, parseDocument, parseMarkdown, rawSpans, unmark, type Block } from "../src/lib/markdown.ts";
-import { preview } from "../src/lib/models.ts";
+import { findModel, preview } from "../src/lib/models.ts";
 import { chunk, findAnchor } from "../src/lib/reading.ts";
+import { applyPatch, CAPTAIN_TEMPLATES, chooseRoleModel, CreateAttempt, hexOf, isLocked, newCaptain, PAGES, pageSummary, routineDraft, routineFinished, routineSave, routineState } from "../src/lib/settings.ts";
 import { tintOf } from "../src/lib/tint.ts";
+import { addDays, isEventTrigger, localDate, nextRun, offsetFor, readTrigger, writeTrigger } from "../src/lib/triggers.ts";
 import { axisMarks, mixParts } from "../src/lib/usage.ts";
 import * as norm from "../src/protocol/normalize.ts";
+import * as read from "../src/protocol/settings.ts";
 
 const random = (n: number) => new Uint8Array(randomBytes(n));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -66,11 +69,14 @@ async function control(cmd: string) {
   await until(cmd, () => output.slice(before).includes(`ok ${cmd}`));
 }
 
-const METHODS: p.Method[] = ["ping", "hosts.list", "captains.list", "captain.open", "captain.history", "captain.close", "captain.send", "captain.stop", "captain.approve", "captain.choose", "captain.seen", "member.open", "captain.image", "captain.doc", "captain.models", "captain.set_model", "usage.accounts", "usage.history", "device.leave"];
+const SETTINGS: p.Method[] = ["captain.setup", "captain.create", "captain.settings", "captain.tools", "captain.update_settings", "captain.memory_save", "captain.memory_delete", "captain.routine_save", "captain.routine_delete", "captain.routine_run"];
+const METHODS: p.Method[] = [...SETTINGS, "ping", "hosts.list", "captains.list", "captain.open", "captain.history", "captain.close", "captain.send", "captain.stop", "captain.approve", "captain.choose", "captain.seen", "member.open", "captain.image", "captain.doc", "captain.models", "captain.set_model", "usage.accounts", "usage.history", "device.leave"];
 const EVENTS: (keyof p.Events)[] = ["captains.changed", "hosts.changed", "captain.live", "captain.update", "member.update"];
 const calls: { method: string; params: any; host?: string; result: any }[] = [];
 const events: (p.Push & { data: any })[] = [];
 let current: p.Session | null = null;
+/** Spacing between calls while a step makes many in a row. */
+let pace = 0;
 
 /** Records what crosses a session. */
 function tap(s: p.Session, main = true): p.Session {
@@ -81,6 +87,7 @@ function tap(s: p.Session, main = true): p.Session {
     get heard() { return s.heard; },
     get waiting() { return s.waiting; },
     async call(method, params, host, timeout) {
+      if (pace) await sleep(pace);
       const result = await s.call(method, params, host, timeout);
       calls.push({ method, params, host, result });
       return result;
@@ -248,6 +255,247 @@ function checkReport(r: p.UsageReport, made: number, offset: number) {
   assert.equal(sum(r.providers.map((g) => g.tokens)), r.tokens);
   assert.equal(mixParts(r).total, r.tokens);
   assert.ok(Number.isInteger(r.chats) && Number.isInteger(r.unpriced_tokens) && r.mix.saved_usd >= 0);
+}
+
+const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+/** Text every host scrubs, so what it stores comes back locked. */
+const SECRET = "The login uses password=example-only";
+
+function checkRoutine(r: p.Routine) {
+  assert.ok(r.id && r.title && r.prompt);
+  const form = readTrigger(r.trigger);
+  assert.ok(form, `trigger ${r.trigger} is known`);
+  assert.equal(writeTrigger(form), r.trigger, "triggers are written the way the host stores them");
+  if (r.last_run !== undefined) assert.ok(r.last_run > Date.now() - 7 * DAY && r.last_run < Date.now() + 60000);
+  if (!r.enabled || isEventTrigger(r.trigger)) assert.equal(r.next_run, undefined);
+  else assert.ok(r.next_run && r.next_run > Date.now() - 60000, "next_run is unix ms ahead");
+  assert.ok(routineState(r));
+}
+
+/** Everything the gateway sent survives reading, and nothing extra is expected. */
+function checkConfig(got: p.CaptainConfig, sent: any) {
+  assert.deepEqual(plain(got), sent, "every field the gateway sends is read as is");
+  checkCaptain(sent.captain);
+  got.routines.forEach(checkRoutine);
+  for (const x of got.memories) assert.ok(x.text && x.updated_at > Date.now() - 7 * DAY && x.updated_at < Date.now() + 60000);
+  for (const page of PAGES) assert.ok(pageSummary(page.id, got));
+}
+
+/** Setup, creation, and settings on one host. */
+async function checkSettings(m: p.Manager, side: p.Session, host: string, seeded: string, relay?: string) {
+  const s = m.settings;
+  const raw = (method: string, params: any) => (side.call as any)(method, params, relay) as Promise<any>;
+  const listed = (id: string) => m.getState().captains.find((r) => r.captain.id === id && r.hostId === host)?.captain;
+  const support = () => m.getState().hosts.find((h) => h.host.id === host)?.settings;
+  const sent = (method: p.Method) => {
+    const c = lastCall(method);
+    assert.equal(c.host, relay, `${method} goes to the right host`);
+    return c;
+  };
+  assert.equal(support(), relay ? "unknown" : "supported");
+
+  // Setup.
+  const setup = await s.setup(host);
+  const wire = sent("captain.setup");
+  assert.deepEqual(wire.params, {});
+  assert.deepEqual(plain(setup), { ...wire.result, groups: norm.modelList(wire.result).groups });
+  assert.equal(setup.groups.length, wire.result.groups.length);
+  assert.equal(support(), "supported");
+  assert.ok(setup.projects.length >= 2);
+  for (const pr of setup.projects) assert.ok(pr.id && pr.name && !pr.id.includes("/") && !pr.name.includes("/"), "projects carry no path");
+  assert.equal(setup.default_model, "grok-4.7");
+  assert.deepEqual((await s.setup(host)).projects, setup.projects, "project ids hold");
+
+  // Creation, retried with the same client id.
+  const project = setup.projects.at(-1)!;
+  const template = CAPTAIN_TEMPLATES.find((t) => t.routine?.trigger.startsWith("weekdays"))!;
+  const body = newCaptain({ name: " Iris ", projectId: project.id, color: "dusk", seed: 77, job: template.job, model: "claude-haiku-4-5", routine: template.routine });
+  const attempt = new CreateAttempt(() => s.newId());
+  const ask = { client_id: attempt.idFor(host, body), ...body };
+  const before = (await raw("captains.list", {})).captains.length;
+  const made = await s.create(host, ask);
+  assert.deepEqual(sent("captain.create").params, { ...ask, utc_offset_minutes: p.utcOffset() });
+  assert.deepEqual(plain(made), sent("captain.create").result);
+  checkCaptain(sent("captain.create").result.captain);
+  const id = made.captain.id;
+  assert.equal(made.warning, undefined);
+  assert.deepEqual([made.captain.name, made.captain.project, made.captain.color_id, made.captain.color, made.captain.seed], ["Iris", project.name, "dusk", hexOf("dusk"), 77]);
+  assert.ok(listed(id), "a new captain is listed at once");
+  attempt.failed(true);
+  assert.equal((await s.create(host, { ...ask, client_id: attempt.idFor(host, body) })).captain.id, id, "a retry makes no second captain");
+  assert.equal((await raw("captains.list", {})).captains.length, before + 1);
+  if (!relay) await assert.rejects(s.create(host, { ...ask, client_id: s.newId(), model: "no-such-model" }), { code: "not_found" });
+
+  // The model, without opening the chat.
+  const opened = calls.filter((c) => c.method === "captain.open").length;
+  await s.loadModel(host, id);
+  assert.deepEqual(s.view(id).model, sent("captain.models").result.current);
+  assert.equal(s.view(id).model?.model, "claude-haiku-4-5");
+  const groups = s.view(id).groups!;
+  const want = preview(groups, s.view(id).model!, { model: "grok-4.7", effort: "medium" });
+  assert.deepEqual(await s.setModel(host, id, { model: "grok-4.7", effort: "medium" }), want);
+  await s.loadModel(host, id, true);
+  assert.deepEqual(s.view(id).model, want);
+  assert.equal(calls.filter((c) => c.method === "captain.open").length, opened);
+
+  const config = (who = id) => s.view(who).config!;
+  const load = async (who = id) => {
+    await s.load(host, who);
+    assert.equal(s.view(who).error, "");
+    checkConfig(config(who), sent("captain.settings").result);
+    return config(who);
+  };
+  const fresh = await load();
+  assert.equal(fresh.job, template.job);
+  assert.deepEqual([fresh.skills, fresh.connectors, fresh.max_followups, fresh.max_members, fresh.muted, fresh.role_models], [null, null, null, null, false, {}]);
+  assert.deepEqual(fresh.routines.map((r) => [r.title, r.trigger, r.quiet, r.enabled, r.utc_offset_minutes]), [[template.routine!.title, template.routine!.trigger, true, true, p.utcOffset()]]);
+
+  // Seeded settings.
+  const seed = await load(seeded);
+  assert.ok(seed.job && seed.skills?.length === 2 && seed.max_members === 3);
+  assert.deepEqual([seed.rules.shell, seed.rules.commit, seed.rules.allow_commands, seed.rules.ask_commands], ["ask", "ask", ["git status", "npm test"], ["deploy"]]);
+  assert.deepEqual(seed.role_models.reviewer, { model: "", effort: "high" });
+  assert.deepEqual(seed.memories.map((x) => !!x.locked), [false, false, true]);
+  assert.ok(!seed.memories[2].text.includes("example-only"));
+  assert.deepEqual(seed.routines.map((r) => [r.title, r.trigger, r.enabled]), [["Morning check", "weekdays 09:00", true], ["Broken builds", "ci_failed", true], ["Weekly summary", "weekly fri 16:00", false]]);
+  assert.deepEqual(seed.macros.map((x) => [x.id, x.name, x.ask_first, x.steps.map((y) => y.type), x.last_run?.status]), [[`macro-${seeded}`, "Deploy to staging", true, ["shell", "script", "ai"], "done"]]);
+  assert.ok(seed.macros[0].last_run!.at > Date.now() - 7 * DAY);
+
+  // Patching.
+  await s.loadTools(host, id);
+  const tools = s.view(id).tools!;
+  assert.deepEqual(tools, sent("captain.tools").result);
+  assert.ok(tools.skills.includes("code-review") && tools.connectors.includes("github"));
+  const patch = async (change: p.SettingsPatch, now = true) => {
+    const expected = applyPatch(config(), change);
+    await s.update(host, id, change, now);
+    assert.deepEqual(sent("captain.update_settings").params, { captain_id: id, patch: change, utc_offset_minutes: p.utcOffset() });
+    checkConfig(config(), sent("captain.update_settings").result);
+    const { captain: a, ...restA } = config();
+    const { captain: b, ...restB } = expected;
+    assert.deepEqual(restA, restB, "the host stores what the app showed");
+    assert.deepEqual([a.name, a.color, a.color_id, a.seed], [b.name, b.color, b.color_id, b.seed]);
+  };
+  await patch({ name: "Iris II" }, false);
+  assert.equal(listed(id)?.name, "Iris II");
+  const n = events.length;
+  await patch({ color_id: "aurora", seed: 2147483647 });
+  await event("captains.changed", (d, e) => e.host === relay && d.captains.some((c: any) => c.id === id && c.color_id === "aurora" && c.name === "Iris II"), n);
+  await patch({ job: "Watch the builds.\nReport briefly." }, false);
+  await patch({ muted: true, max_followups: 0, max_members: 5, skills: ["code-review"], connectors: [] });
+  await patch({ rules: { shell: "ask", edits: "allow", commit: "deny", mcp: "ask", routines: "deny", handoff: "ask" } });
+  await patch({ rules: { allow_commands: ["npm test", "git status"], ask_commands: ["git push"] } }, false);
+  const scout = chooseRoleModel(groups, undefined, "gpt-6-luna", want.effort)!;
+  await patch({ role_models: { scout, wake: { model: "", effort: "low" } } });
+  await patch({ rules: { shell: "" }, role_models: { scout: null }, skills: null, max_followups: null, max_members: null });
+  const count = calls.length;
+  await s.update(host, id, { muted: true, rules: { edits: "allow" } });
+  assert.equal(calls.slice(count).filter((c) => c.method === "captain.update_settings").length, 0, "nothing unchanged is sent");
+  assert.deepEqual((await load()).rules.edits, "allow");
+
+  // Refused changes roll back.
+  await assert.rejects(s.update(host, id, { role_models: { tester: { model: "no-such-model", effort: "" } } }), { code: "not_found" });
+  await assert.rejects(s.update(host, id, { role_models: { tester: { model: "deepseek-flash", effort: "" } } }), { code: "unavailable" });
+  await assert.rejects(s.update(host, id, { muted: false, skills: ["no-such-skill"] }), { code: "invalid" });
+  assert.deepEqual([config().muted, config().skills, config().role_models.tester], [true, null, undefined]);
+  await assert.rejects(raw("captain.update_settings", { captain_id: id, patch: { project: "x" } }), { code: "invalid" });
+  await assert.rejects(raw("captain.update_settings", { captain_id: id, patch: { max_members: 7 } }), { code: "invalid" });
+  await assert.rejects(raw("captain.settings", { captain_id: "nobody" }), { code: "not_found" });
+
+  // Memories.
+  const memories = (method: p.Method, who = id) => {
+    assert.deepEqual(plain(config(who).memories), sent(method).result.memories);
+    return config(who).memories;
+  };
+  await s.saveMemory(host, id, " Prefers short updates. ");
+  const [note] = memories("captain.memory_save");
+  assert.equal(note.text, "Prefers short updates.");
+  recent(note.updated_at);
+  await s.saveMemory(host, id, "Prefers very short updates.", note.id);
+  assert.deepEqual(memories("captain.memory_save").map((x) => [x.id, x.text]), [[note.id, "Prefers very short updates."]]);
+  await s.forget(host, id, note.id);
+  assert.deepEqual(memories("captain.memory_delete"), []);
+  await assert.rejects(raw("captain.memory_delete", { captain_id: id, memory_id: note.id }), { code: "not_found" });
+
+  // Routines.
+  const routines = (method: p.Method) => {
+    assert.deepEqual(plain(config().routines), sent(method).result.routines);
+    config().routines.forEach(checkRoutine);
+    return config().routines;
+  };
+  await s.saveRoutine(host, id, routineSave({ ...routineDraft(), prompt: "Check the error rate." }));
+  let r = routines("captain.routine_save").at(-1)!;
+  assert.deepEqual([r.title, r.trigger, r.enabled, r.quiet, r.utc_offset_minutes], ["Check the error rate.", "daily 09:00", true, true, p.utcOffset()]);
+  assert.equal(r.next_run, nextRun(r.trigger, r.utc_offset_minutes));
+  const mine = () => config().routines.find((x) => x.id === r.id)!;
+  const day = addDays(localDate(new Date()), 3);
+  for (const trigger of ["every 45m", "every 2h", "weekdays 07:15", "weekly sun 23:30", "new_commit", "once new_pr", `once ${day} 14:30`]) {
+    await s.saveRoutine(host, id, routineSave({ ...routineDraft(r), kept: "", form: readTrigger(trigger)! }, r));
+    assert.deepEqual(sent("captain.routine_save").params, { captain_id: id, routine_id: r.id, trigger, utc_offset_minutes: offsetFor(trigger) });
+    routines("captain.routine_save");
+    r = mine();
+    assert.deepEqual([r.trigger, r.utc_offset_minutes], [trigger, offsetFor(trigger)]);
+    if (!trigger.startsWith("every") && !isEventTrigger(trigger)) assert.equal(r.next_run, nextRun(trigger, r.utc_offset_minutes));
+  }
+  await s.saveRoutine(host, id, routineSave({ ...routineDraft(r), title: "Errors", quiet: false }, r));
+  assert.deepEqual([mine().title, mine().quiet, mine().next_run], ["Errors", false, r.next_run]);
+  await s.toggleRoutine(host, id, r.id, false);
+  routines("captain.routine_save");
+  assert.equal(mine().enabled, false);
+  await assert.rejects(s.saveRoutine(host, id, { prompt: "Late", trigger: "once 2020-01-01 09:00" }), { code: "invalid" });
+
+  // A routine kept on another clock stays there until rescheduled.
+  const far = p.utcOffset() > 0 ? p.utcOffset() - 300 : p.utcOffset() + 300;
+  await raw("captain.routine_save", { captain_id: id, routine_id: r.id, trigger: "daily 10:00", enabled: true, utc_offset_minutes: far });
+  await load();
+  await s.toggleRoutine(host, id, r.id, false);
+  await s.toggleRoutine(host, id, r.id, true);
+  assert.equal(mine().utc_offset_minutes, far);
+  await s.saveRoutine(host, id, routineSave({ ...routineDraft(mine()), rezone: true }, mine()));
+  assert.equal(mine().utc_offset_minutes, p.utcOffset());
+
+  // Locked fields.
+  await assert.rejects(raw("captain.memory_save", { captain_id: seeded, memory_id: seed.memories[2].id, text: "x" }), { code: "forbidden" });
+  await s.forget(host, seeded, seed.memories[2].id);
+  assert.equal(memories("captain.memory_delete", seeded).length, 2);
+  await s.update(host, id, { job: SECRET, rules: { allow_commands: ["login password=example-only"] } }, false);
+  assert.ok(isLocked(config(), "job") && isLocked(config(), "rules.allow_commands") && !isLocked(config(), "rules.ask_commands"));
+  assert.ok(!JSON.stringify(config()).includes("example-only"));
+  await assert.rejects(raw("captain.update_settings", { captain_id: id, patch: { job: "x" } }), { code: "forbidden" });
+  await assert.rejects(raw("captain.update_settings", { captain_id: id, patch: { rules: { allow_commands: [] } } }), { code: "forbidden" });
+  await s.update(host, id, { job: "ignored", muted: false });
+  assert.deepEqual(sent("captain.update_settings").params.patch, { muted: false }, "locked fields are never sent");
+  await s.saveRoutine(host, id, { title: "Hidden", prompt: SECRET, trigger: `once ${day} 08:00`, quiet: false });
+  const hidden = routines("captain.routine_save").at(-1)!;
+  assert.deepEqual(hidden.locked, ["prompt"]);
+  await assert.rejects(raw("captain.routine_save", { captain_id: id, routine_id: hidden.id, prompt: "x" }), { code: "forbidden" });
+  await s.saveRoutine(host, id, routineSave({ ...routineDraft(hidden), kept: "", form: { ...readTrigger(hidden.trigger)!, time: "08:30" } }, hidden));
+  await s.toggleRoutine(host, id, hidden.id, false);
+  await s.toggleRoutine(host, id, hidden.id, true);
+
+  // Running a one-time routine finishes it.
+  await s.runRoutine(host, id, hidden.id);
+  const ran = routines("captain.routine_run").find((x) => x.id === hidden.id)!;
+  recent(ran.last_run);
+  assert.ok(ran.last_status && routineFinished(ran));
+  await s.deleteRoutine(host, id, r.id);
+  assert.ok(!routines("captain.routine_delete").some((x) => x.id === r.id));
+  assert.equal(support(), "supported", "a locked field doesn't mark the host as old");
+
+  // The new captain opens, and changes reach its open chat.
+  m.open(host, id);
+  const chat = await until("new captain open", () => m.getState().chat?.phase === "live" && m.getState().chat?.chat);
+  assert.equal(chat.captain.name, "Iris II");
+  assert.deepEqual(chat.model, want);
+  await s.update(host, id, { name: "Iris III" });
+  assert.equal(m.getState().chat?.chat?.captain.name, "Iris III");
+  await raw("captain.update_settings", { captain_id: id, patch: { name: "Iris IV" } });
+  await until("rename from elsewhere", () => config().captain.name === "Iris IV" && listed(id)?.name === "Iris IV");
+  await raw("captain.set_model", { captain_id: id, model: "grok-4.6" });
+  await until("model from elsewhere", () => s.view(id).model?.model === "grok-4.6");
+  assert.ok(findModel(groups, "grok-4.6"));
+  await m.stopWork();
+  m.close();
 }
 
 async function run() {
@@ -673,6 +921,25 @@ async function run() {
     await until("closed", () => calls.some((x) => x.method === "captain.close" && x.host === R));
   });
 
+  await step("settings", async () => {
+    assert.ok(session.features.includes("settings"));
+    // Its own device, with a fresh allowance for creating and running.
+    const own = await p.pair(await nextLink(), opts);
+    const other = client(own.creds, own.session);
+    const raw = tap(await dial(own.creds), false);
+    raw.onEvent(() => {});
+    await until("both hosts", () => other.m.getState().captains.length === 6);
+    pace = 110; // Stay inside the gateway's limit of 10 requests a second.
+    await checkSettings(other.m, raw, desk, "demo-atlas");
+    console.log("ok  settings on the desktop");
+    await checkSettings(other.m, raw, R, "real-orion", R);
+    console.log("ok  real settings over relay");
+    pace = 0;
+    assert.equal(await other.m.leave(), true);
+    assert.equal(other.m.settings.view("demo-atlas").config, null, "leaving forgets settings");
+    assert.equal(other.m.settings.heldSetup(desk), undefined);
+  });
+
   await step("hosts.changed", async () => {
     await control("host");
     await event("hosts.changed");
@@ -699,6 +966,11 @@ async function run() {
     assert.deepEqual(norm.docData(nightly), nightly);
     assert.equal(nightly.path, "docs/nightly.md");
     await server.call("captain.close", { captain_id: "demo-orion" });
+    assert.ok(server.features.includes("settings"));
+    assert.equal(direct()?.settings, "supported");
+    const there = await server.call("captain.settings", { captain_id: "demo-orion" });
+    checkConfig(read.captainConfig(there, "demo-orion")!, there);
+    assert.equal(there.memories.find((x) => x.locked)?.id, "demo-orion-mem3");
     server.close();
     await control("refuse");
     await assert.rejects(dial(creds, host), { code: "unknown", authenticated: true });

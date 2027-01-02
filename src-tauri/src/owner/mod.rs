@@ -25,6 +25,7 @@ use twanagent_service::ProjectService;
 
 use crate::error::{Error, Result};
 use crate::workspace::local_turn;
+use local_turn::captains::phone;
 use identity::{Device, Keys, Record};
 pub use servers::Removal;
 
@@ -142,6 +143,24 @@ impl Platform for Desktop {
     }
     fn choose_model(&self, _dir: &Path, owner: &Captain, _service: &ProjectService, req: &Value) -> std::result::Result<(), String> {
         models::choose(APP.get().ok_or("the app is starting")?, &owner.home, req)
+    }
+    fn places(&self) -> Vec<twanagent_service::mobile::settings::Place> {
+        let (Some(app), Some(owner)) = (APP.get(), slot().owner.clone()) else { return Vec::new() };
+        phone::local_places(&owner.dir).into_iter().filter(|p| phone::ready(app, &p.home)).collect()
+    }
+    fn start(&self) -> twanagent_service::mobile::models::Start {
+        let owner = slot().owner.clone();
+        owner.map(|o| phone::start(&o.dir)).unwrap_or_default()
+    }
+    fn control(&self, _dir: &Path, home: &str, _service: &ProjectService, req: &Value) -> twanagent_service::Result<Value> {
+        phone::control(APP.get().ok_or_else(|| twanagent_service::Error::Other("the app is starting".into()))?, home, req)
+    }
+}
+
+/// Have the window read captains again.
+fn nudge_captains() {
+    if let Some(app) = APP.get() {
+        let _ = app.emit("dev-captains", "");
     }
 }
 

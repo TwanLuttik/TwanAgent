@@ -169,6 +169,66 @@ impl Cleaner {
         (crate::captain_plan::cut(&shown, APPROVAL_MAX), false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_home(mut self, home: &str) -> Self {
+        self.home = spellings(home);
+        self
+    }
+
+    /// Text a phone may edit. Only `~` for this user's own home folder may differ,
+    /// and only when putting it back gives the original. `items` share one decision.
+    pub(crate) fn editable(&self, items: &[&str], max: usize) -> Editable {
+        let lock = || Editable {
+            shown: items.iter().map(|t| self.cut(t, max)).collect(),
+            locked: true,
+            home: None,
+        };
+        let texts: Vec<&str> = items.iter().map(|t| t.trim()).collect();
+        if texts.iter().any(|t| t.chars().count() > max || self.scrub(t) != *t) {
+            return lock();
+        }
+        // Absolute folders outside the home stay hidden, so text naming one is locked.
+        let outside = |p: &str| !p.starts_with('~') && !self.home.iter().any(|h| p.strip_prefix(h.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(['/', '\\'])));
+        let hidden = |t: &str| self.project.iter().chain(self.aliases.iter().map(|(a, _)| a)).any(|p| outside(p) && t.contains(p.as_str()));
+        let r = rules();
+        let mut used: Option<&String> = None;
+        for h in &self.home {
+            if texts.iter().any(|t| t.contains(h.as_str())) {
+                if used.is_some() {
+                    return lock();
+                }
+                used = Some(h);
+            }
+        }
+        let mut shown = Vec::with_capacity(texts.len());
+        for t in &texts {
+            let s = match used {
+                Some(h) => {
+                    let s = shorten(t, h);
+                    if s.is_none() || s.as_deref().map(|s| expand(s, h)).as_deref() != Some(*t) {
+                        return lock();
+                    }
+                    s.unwrap_or_default()
+                }
+                None => t.to_string(),
+            };
+            if hidden(&s) || r.homes.iter().any(|re| re.is_match(&s)) || self.scrub(&s) != s {
+                return lock();
+            }
+            shown.push(s);
+        }
+        Editable { shown, locked: false, home: used.cloned() }
+    }
+
+    pub(crate) fn editable_one(&self, text: &str, max: usize) -> Editable {
+        self.editable(&[text], max)
+    }
+
+    /// Whether `name` can be shown exactly as stored.
+    pub(crate) fn exact(&self, name: &str, max: usize) -> bool {
+        !name.is_empty() && name == name.trim() && name.chars().count() <= max && !name.chars().any(char::is_control) && self.text(name) == name
+    }
+
     /// A one-line label beside an approval, without characters that mislead.
     pub fn label(&self, raw: &str, max: usize) -> String {
         let kept: String = raw.chars().filter(|c| visible(*c) || c.is_whitespace()).collect();
@@ -188,6 +248,74 @@ impl Cleaner {
         let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         self.cut(&flat, max)
     }
+}
+
+/// Stored text as a phone sees it, and how to store an edit of it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Editable {
+    pub shown: Vec<String>,
+    pub locked: bool,
+    home: Option<String>,
+}
+
+impl Editable {
+    pub fn hidden(shown: &str) -> Self {
+        Self { shown: vec![shown.into()], locked: true, home: None }
+    }
+
+    pub fn text(&self) -> String {
+        self.shown.first().cloned().unwrap_or_default()
+    }
+
+    /// `edited` with the home folder put back.
+    pub fn restore(&self, edited: &str) -> String {
+        match &self.home {
+            Some(h) => expand(edited, h),
+            None => edited.to_string(),
+        }
+    }
+}
+
+fn opens(before: Option<char>) -> bool {
+    before.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | ':' | '(' | '[' | '{' | '<' | '>' | ',' | ';' | '|'))
+}
+
+fn closes(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    match chars.next() {
+        None => true,
+        Some('.') => chars.next().is_none_or(char::is_whitespace),
+        Some(c) => c.is_whitespace() || matches!(c, '/' | '\\' | '"' | '\'' | '`' | ';' | '&' | '|' | ')' | ']' | '}' | '>' | ':' | ','),
+    }
+}
+
+/// `~` for every `home`. None when one isn't a whole path prefix.
+fn shorten(text: &str, home: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(home) {
+        let tail = &rest[at + home.len()..];
+        if !opens(rest[..at].chars().next_back()) || !closes(tail) {
+            return None;
+        }
+        out.push_str(&rest[..at]);
+        out.push('~');
+        rest = tail;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn expand(text: &str, home: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        if c == '~' && opens(text[..at].chars().next_back()) && closes(&text[at + 1..]) {
+            out.push_str(home);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `with` in place of `from` and the separator after it, where `from` starts a path.
@@ -281,6 +409,25 @@ mod tests {
         }
         assert!(out.contains("src/a.rs"));
         assert_eq!(c.text("Fixed the token refresh: done"), "Fixed the token refresh: done");
+    }
+
+    #[test]
+    fn editable_text_round_trips_or_locks() {
+        let c = Cleaner::new("/Users/someone/code/app").with_home("/Users/someone").with_alias("/Users/someone/code/app", "").with_alias("/srv/other", "other/");
+        let e = c.editable_one("  Keep  it\n\nshort, ~5 lines in ~/code/app/x ", 100);
+        assert!(!e.locked && e.text() == "Keep  it\n\nshort, ~5 lines in ~/code/app/x");
+        assert_eq!(e.restore("~/x"), "~/x");
+        let e = c.editable_one("Watch `/Users/someone/code/app/src` and /Users/someone.", 100);
+        assert!(!e.locked);
+        assert_eq!(e.text(), "Watch `~/code/app/src` and ~.");
+        assert_eq!(e.restore("Watch ~/notes"), "Watch /Users/someone/notes");
+        for bad in ["/Users/someone/a and ~/b", "/Users/other/a", "/Users/someoneelse", "file:///Users/someone/a", "/srv/other/a", "API_KEY=hunter2hunter2"] {
+            let e = c.editable_one(bad, 100);
+            assert!(e.locked && !e.text().contains("someone/") && !e.text().contains("hunter2"), "{bad}");
+        }
+        assert!(c.editable_one(&"x".repeat(101), 100).locked);
+        assert!(c.editable(&["/Users/someone/bin", "~/bin"], 100).locked);
+        assert!(!c.editable(&["make", "/Users/someone/bin"], 100).locked);
     }
 
     #[test]

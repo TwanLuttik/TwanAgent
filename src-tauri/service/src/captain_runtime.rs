@@ -46,7 +46,7 @@ pub(crate) use retry::HEAD as RETRY_HEAD;
 pub use children::lost_turn;
 pub use choice::{choose_model, current_model, member_model, member_route, Fallback, ModelChoice};
 pub(crate) use choice::record_member_model;
-pub(crate) use choice::held_model;
+pub(crate) use choice::{held_model, retitle};
 pub(crate) use choice::own_reasoning;
 pub(crate) use budget::Pace;
 pub(crate) use team::queues;
@@ -2173,9 +2173,39 @@ pub(crate) fn server_control(service: &ProjectService, req: &Value) -> Result<Va
         };
         return crate::captain_summary::team_summary(&store, id, req);
     }
-    let reply = control(dir, &home, req, &|| crate::capabilities::available(&[PathBuf::from(&home)], &crate::capabilities::user_home(), None))?;
+    // A desktop that hasn't seen a phone's rename must not undo it.
+    let guarded;
+    let req = match req["seen_look"].as_i64() {
+        Some(seen) if op == "save" && db::phone_mark(dir, id).unwrap_or_default().look > seen => {
+            let mut copy = req.clone();
+            if let Some(map) = copy.as_object_mut() {
+                for key in ["name", "avatar", "color", "seed"] {
+                    map.remove(key);
+                }
+            }
+            guarded = copy;
+            &guarded
+        }
+        _ => req,
+    };
+    let mut reply = control(dir, &home, req, &|| crate::capabilities::available(&[PathBuf::from(&home)], &crate::capabilities::user_home(), None))?;
     if matches!(op, "save" | "get" | "adopt") {
         settle()?;
+    }
+    match op {
+        "list" => {
+            let marks = db::phone_marks(dir).unwrap_or_default();
+            if !marks.is_empty() {
+                reply["phone"] = json!(marks);
+            }
+        }
+        "save" => {
+            let mark = db::phone_mark(dir, id).unwrap_or_default();
+            if mark.rev > 0 {
+                reply["phone"] = json!(mark);
+            }
+        }
+        _ => {}
     }
     Ok(reply)
 }

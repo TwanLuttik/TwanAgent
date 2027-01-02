@@ -5,6 +5,7 @@ import type { DocRef } from "./docs.ts";
 import type { Picture } from "./images.ts";
 import type { ChatState } from "./chat-state.ts";
 import type { DocData, UsageAccounts, UsageHistory } from "../protocol/types.ts";
+import type { SettingsStore, SettingsSupport } from "./settings.ts";
 import type { UsageCache, UsageSupport } from "./usage.ts";
 
 export type Credentials = {
@@ -41,6 +42,8 @@ export type HostView = {
   route?: HostAddress;
   /** Every known address, the user's own first. */
   addresses: HostAddress[];
+  /** Whether this host can create captains and change their settings. */
+  settings?: SettingsSupport;
 };
 
 export type CaptainRef = { hostId: string; captain: Captain };
@@ -112,6 +115,8 @@ export interface CaptainClient {
   usageHistory(refresh?: boolean, utcOffset?: number): Promise<UsageHistory>;
   /** The same, kept on the phone and refreshed only when stale. */
   readonly usage: UsageCache;
+  /** Creating captains and their settings. Held in memory only. */
+  readonly settings: SettingsStore;
   openMember(memberId: string): void;
   closeMember(): void;
   /** Resolves false when no host could be told. */

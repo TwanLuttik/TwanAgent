@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BackHandler, Keyboard, StyleSheet, View } from "react-native";
+import Animated from "react-native-reanimated";
 import { Composer } from "../chat/Composer";
 import { Feed } from "../chat/Feed";
 import { ImageViewer, useOpenImages } from "../chat/Images";
@@ -7,13 +8,14 @@ import { MessageMenu } from "../chat/MessageMenu";
 import { ModelChip, ModelPicker } from "../chat/ModelPicker";
 import { needsYou } from "../client/captains";
 import type { CaptainRef } from "../client/types";
-import { useLinger } from "../hooks/useAnimate";
+import { leave, useLinger } from "../hooks/useAnimate";
 import { useClient, useClientState } from "../hooks/useClient";
 import type { DictationScope } from "../hooks/useDictation";
 import type { FeedHandle } from "../hooks/useFeedScroll";
 import { useKeyboard } from "../hooks/useKeyboard";
 import { useModelSettings } from "../hooks/useModelSettings";
 import { useRefresh } from "../hooks/useRefresh";
+import { mayConfigure } from "../hooks/useSettings";
 import { plain } from "../lib/markdown";
 import { holdsChat } from "../lib/scoped-client";
 import type { DictationPreview } from "../lib/stack";
@@ -22,11 +24,12 @@ import type { Message } from "../protocol/types";
 import { isActive, Team } from "../team/Team";
 import { Avatar, Backdrop, CoverAvatars, Fade } from "../ui/Avatar";
 import { Banner } from "../ui/Banner";
-import { Dock, Empty, Pill, StopPill } from "../ui/controls";
-import { BackButton, Header } from "../ui/Header";
+import { Dock, Empty, Pill, Press, Rise, StopPill, T } from "../ui/controls";
+import { BackButton, Header, RoundButton } from "../ui/Header";
+import { Icon } from "../ui/Icon";
 import { KeyboardGap } from "../ui/KeyboardGap";
 import { ChatSkeleton, Fold, Pane } from "../ui/Motion";
-import { C } from "../ui/theme";
+import { alpha, C, GUTTER } from "../ui/theme";
 
 export type CaptainTab = "chat" | "team";
 export type CaptainStart = { tab?: CaptainTab; picking?: boolean; image?: boolean; dictate?: DictationPreview };
@@ -36,6 +39,8 @@ type Props = CaptainStart & {
   focused: boolean;
   /** Changes whenever something asks for the chat tab. */
   toChat?: number;
+  warning?: string;
+  onConfigure?: () => void;
   backTo?: string;
   onBack: () => void;
   onHome?: () => void;
@@ -68,7 +73,24 @@ function FirstImage({ messages }: { messages: Message[] }) {
   return null;
 }
 
-function Screen({ target, tab: initialTab = "chat", picking: initialPicking = false, image, dictate, focused, toChat, backTo, onBack, onHome, onOpen, onMember, onLock }: Props) {
+/** What couldn't be saved while creating this captain. */
+function Created({ text, onFix, onClose }: { text: string; onFix?: () => void; onClose: () => void }) {
+  return (
+    <Animated.View exiting={leave} style={{ marginHorizontal: GUTTER, marginBottom: 6 }}>
+      <Rise from={-6} style={s.warning}>
+        <View style={{ paddingTop: 1 }}><Icon name="alert" size={15} color={C.warn} /></View>
+        <View style={{ flex: 1, gap: 6 }} accessibilityLiveRegion="polite">
+          <T style={{ fontSize: 13, lineHeight: 18, color: C.soft }}>{/created/i.test(text) ? text : `Created, but not everything was saved. ${text}`}</T>
+          {onFix ? <Press onPress={onFix} label="Open settings" outer={{ alignSelf: "flex-start" }} slop={8}><T style={{ fontSize: 13, lineHeight: 18, fontWeight: "600", color: C.warn }}>Open settings</T></Press> : null}
+        </View>
+        <Press onPress={onClose} label="Dismiss" slop={12}><Icon name="close" size={14} color={C.dim} /></Press>
+      </Rise>
+    </Animated.View>
+  );
+}
+
+function Screen({ target, tab: initialTab = "chat", picking: initialPicking = false, image, dictate, focused, toChat, warning, backTo, onBack, onHome, onOpen, onMember, onConfigure, onLock }: Props) {
+  const [warned, setWarned] = useState(warning ?? "");
   const client = useClient();
   const state = useClientState();
   const keyboard = useKeyboard() && focused;
@@ -163,6 +185,9 @@ function Screen({ target, tab: initialTab = "chat", picking: initialPicking = fa
   ) : null;
 
   const failed = view?.phase === "error" || down || slow;
+  // Hosts known to be too old keep the header as it was.
+  const configure = onConfigure && client.settings && mayConfigure(host) ? onConfigure : undefined;
+  const stopping = tab === "team" && busy;
 
   return (
     <View style={{ flex: 1, backgroundColor: C.canvas }}>
@@ -174,8 +199,13 @@ function Screen({ target, tab: initialTab = "chat", picking: initialPicking = fa
         title={name}
         sub={sub}
         subColor={captain.status === "needs_you" ? C.warn : captain.status === "error" ? C.err : undefined}
-        right={tab === "team" && busy ? <StopPill label="Stop all" name={name} edge={css(tint.markRgb, 0.28)} onStop={stop} /> : null}
+        onTitle={configure}
+        chevron={stopping}
+        titleHint={configure ? `Opens ${name}'s settings` : undefined}
+        right={stopping ? <StopPill label="Stop all" name={name} edge={css(tint.markRgb, 0.28)} onStop={stop} /> : configure ? <RoundButton icon="sliders" label={`${name} settings`} size={40} onPress={configure} /> : null}
       />
+
+      {warned ? <Created text={warned} onFix={configure && (() => { setWarned(""); configure(); })} onClose={() => setWarned("")} /> : null}
 
       {late ? <Banner down={down} text={down ? `${host.host.name} is offline` : offline ? `Reconnecting to ${host?.host.name}…` : view?.error || "Catching up…"} onRetry={refresh} /> : null}
 
@@ -240,5 +270,6 @@ function Screen({ target, tab: initialTab = "chat", picking: initialPicking = fa
 }
 
 const s = StyleSheet.create({
+  warning: { flexDirection: "row", alignItems: "flex-start", gap: 9, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, backgroundColor: alpha(C.warn, 0.12), borderColor: alpha(C.warn, 0.25) },
   bar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
 });

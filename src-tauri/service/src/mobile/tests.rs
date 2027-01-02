@@ -349,6 +349,50 @@ impl super::usage::Usage for Slow {
 }
 
 #[test]
+fn settings_work_directly_and_relayed() {
+    let (trust, g, url) = gateway(true);
+    let key = SigningKey::from_seed(&[6; 32]).unwrap();
+    let s = secret(&g);
+    runtime().block_on(async {
+        let mut c = Client::connect(&url, &trust.owner.public()).await;
+        let good = c.pair(&key, &s);
+        let ready = c.first(good).await;
+        assert!(ready["features"].as_array().unwrap().contains(&json!("settings")));
+        c.rpc("captains.list", json!({}), None).await;
+        let setup = c.rpc("captain.setup", json!({}), None).await["result"].clone();
+        let req = json!({"client_id":"c1","name":"Fresh","project_id":setup["projects"][0]["id"]});
+        let made = c.rpc("captain.create", req.clone(), None).await["result"]["captain"]["id"].clone();
+        assert!(made.is_string());
+        assert_eq!(c.rpc("captain.create", req, None).await["result"]["captain"]["id"], made);
+        c.until(|e| e["event"] == "captains.changed" && e.to_string().contains("Fresh")).await;
+        c.rpc("captain.open", json!({"captain_id":made}), None).await;
+        let out = c.rpc("captain.update_settings", json!({"captain_id":made,"patch":{"name":"Renamed","skills":null}}), None).await;
+        assert_eq!(out["result"]["captain"]["name"], "Renamed");
+        c.until(|e| e["event"] == "captain.update" && e["data"]["captain"]["name"] == "Renamed").await;
+        assert_eq!(c.rpc("captain.update_settings", json!({"captain_id":made,"patch":{"home":"/"}}), None).await["error"]["code"], "invalid");
+
+        let far = c.rpc("captain.settings", json!({"captain_id":"demo-atlas"}), Some("demo-relay")).await["result"].clone();
+        let run = json!({"captain_id":"demo-atlas","routine_id":far["routines"][0]["id"]});
+        assert!(c.rpc("captain.routine_run", run.clone(), Some("demo-relay")).await["result"]["routines"].is_array());
+        let mut last = Value::Null;
+        for _ in 0..10 {
+            last = c.rpc("captain.routine_run", run.clone(), Some("demo-relay")).await;
+        }
+        assert_eq!(last["error"]["code"], "rate_limited");
+    });
+    g.stop();
+
+    let (trust, g, url) = gateway(false);
+    let grant = json!(trust.issue(&key.public_b64(), "Phone"));
+    runtime().block_on(async {
+        let mut c = Client::connect(&url, &trust.owner.public()).await;
+        let a = c.auth(&key, &grant);
+        assert!(c.first(a).await["features"].as_array().unwrap().contains(&json!("settings")));
+    });
+    g.stop();
+}
+
+#[test]
 fn usage_is_served_by_the_desktop_only() {
     let (trust, g, url) = gateway(true);
     let key = SigningKey::from_seed(&[4; 32]).unwrap();

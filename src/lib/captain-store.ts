@@ -23,6 +23,7 @@ import {
 } from "./captain-settings.ts";
 import type { CaptainModelChoice } from "./captain-model.ts";
 import { reopenedPhase } from "./captain-children.ts";
+import { phoneEdited, type Look, type PhoneStart } from "./captain-phone.ts";
 import { shareOverview } from "./captain-share.ts";
 import { captainControl, onCaptainsChanged } from "./tauri";
 
@@ -184,9 +185,9 @@ async function readOnce(): Promise<void> {
   }
   // A server has no event channel to this window.
   if (before.loaded && overview !== before) {
-    for (const row of movedCaptains(before, overview)) {
-      if (row.remote) for (const listener of touchListeners) listener(row.id);
-    }
+    const moved = new Set(movedCaptains(before, overview).filter((row) => row.remote).map((row) => row.id));
+    for (const id of phoneEdited(before.captains, overview.captains)) moved.add(id);
+    for (const id of moved) for (const listener of touchListeners) listener(id);
   }
   const fresh = reply.activity ?? [];
   if (before.loaded && (fresh.length || overview !== before)) {
@@ -218,7 +219,8 @@ export function startCaptains(): void {
 
 export function saveCaptain(
   profile: CaptainProfile,
-  options: { from?: string; settings?: CaptainSettingsPatch } = {},
+  /** `only` sends just these parts of the look, so the rest stays as stored. */
+  options: { from?: string; settings?: CaptainSettingsPatch; only?: Partial<Look> } = {},
 ): Promise<void> {
   const home = captainHome(profile.project);
   if (overview.loaded) {
@@ -252,6 +254,12 @@ export function saveCaptain(
     color: profile.color,
     seed: Math.trunc(profile.seed) || 0,
   };
+  if (options.only) {
+    for (const key of ["name", "avatar", "color", "seed"] as const) {
+      if (options.only[key] === undefined) delete request[key];
+    }
+    request.partial = true;
+  }
   if (options.from !== undefined && captainHome(options.from) !== home) request.from = captainHome(options.from);
   if (options.settings && Object.keys(options.settings).length) {
     request.settings = { ...options.settings, offset: clockOffset() };
@@ -418,6 +426,18 @@ export const messageCaptainMember = (id: string, memberId: string, text: string,
 export async function answerCaptainApproval(row: CaptainApproval, allow: boolean): Promise<void> {
   publish({ ...overview, approvals: overview.approvals.filter((item) => item.id !== row.id) });
   await write(() => call(homeOf(row.captain_id), { op: "approve", id: row.captain_id, approval_id: row.id, allow }));
+}
+
+let sharedStart = "";
+
+/** Tells the app which model a captain created on a phone should start with. */
+export function shareCaptainStart(start: PhoneStart): void {
+  const raw = JSON.stringify(start);
+  if (!start.models.length || raw === sharedStart) return;
+  sharedStart = raw;
+  call("", { op: "phone_start", start }).catch(() => {
+    sharedStart = "";
+  });
 }
 
 export function captainError(error: unknown): string {

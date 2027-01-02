@@ -299,6 +299,30 @@ pub(crate) fn notify(id: &str) {
     changed(id);
 }
 
+/// The captain an earlier request with `key` made, and its warning.
+pub(crate) fn made(dir: &Path, key: &str) -> Result<Option<(String, String)>> {
+    if key.is_empty() {
+        return Ok(None);
+    }
+    db::with(dir, |conn| {
+        Ok(conn.query_row("SELECT captain_id, warning FROM captain_phone_made WHERE key = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    })
+}
+
+pub(crate) fn note_made(dir: &Path, key: &str, id: &str, warning: &str) -> Result<()> {
+    if key.is_empty() {
+        return Ok(());
+    }
+    db::with(dir, |conn| {
+        conn.execute(
+            "INSERT INTO captain_phone_made (key, captain_id, warning) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET captain_id = ?2, warning = ?3",
+            params![key, id, warning],
+        )?;
+        conn.execute("DELETE FROM captain_phone_made WHERE seq <= (SELECT MAX(seq) FROM captain_phone_made) - ?1", [RECEIPTS])?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

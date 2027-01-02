@@ -12,4 +12,5 @@ export * from "./chat-state.ts";
 export * from "./captains.ts";
 export * from "./usage.ts";
 export * from "./docs.ts";
+export * from "./settings.ts";
 export type * from "./types.ts";

@@ -19,13 +19,23 @@ use crate::{Conversation, ProjectService};
 struct Bench {
     me: Weak<Bench>,
     service: ProjectService,
+    other: ProjectService,
     turns: Mutex<HashMap<String, Arc<AtomicBool>>>,
     write: Mutex<()>,
     pace: Duration,
 }
 
-struct Plain;
+struct Plain(Vec<super::settings::Place>);
 impl Platform for Plain {
+    fn places(&self) -> Vec<super::settings::Place> {
+        self.0.clone()
+    }
+    fn start(&self) -> super::models::Start {
+        super::demo_settings::start()
+    }
+    fn tools(&self, _: &Captain, _: &ProjectService) -> (Vec<String>, Vec<String>) {
+        super::demo_settings::tools()
+    }
     fn offers_models(&self) -> bool {
         true
     }
@@ -63,12 +73,54 @@ fn plan(second: &str) -> Value {
 }
 
 impl Bench {
+    fn store(&self, id: &str) -> &ProjectService {
+        if self.service.get_conversation(id).is_ok() { &self.service } else { &self.other }
+    }
+
+    /// Start routines a phone ran. The seeded team never finishes on its own, so
+    /// these don't wait for it as they would on a real host.
+    fn routines(&self) {
+        let dir = &self.service.data_dir;
+        for w in db::wakes(dir).unwrap_or_default().into_iter().filter(|w| w.kind == "routine") {
+            let Ok(Some(owner)) = db::get(dir, &w.captain_id) else { continue };
+            let store = self.store(&owner.id);
+            let Ok(mut c) = store.get_conversation(&owner.id) else { continue };
+            if self.busy(&owner.id) || !db::take_wake(dir, w.id).unwrap_or(false) {
+                continue;
+            }
+            let text = format!("[Scheduled routine.]\n\n{}", w.prompt);
+            c.messages.push(json!({"role":"user","content":text,"author_kind":"routine","author_name":w.label,"author_id":w.source,"finishedAt":stamp(0)}));
+            if store.save_conversation(&c).is_ok() && self.start(&owner, &c, &w.prompt, "").is_ok() {
+                let _ = db::routine_status(dir, &w.source, "Running", None);
+            }
+        }
+    }
+
+    fn settings(&self, id: &str) -> crate::Result<()> {
+        use super::demo_settings as sample;
+        let dir = &self.service.data_dir;
+        if let Some(mut o) = db::get(dir, id)? {
+            o.settings = sample::settings();
+            db::save(dir, &o)?;
+        }
+        for m in sample::memories() {
+            db::remember(dir, id, "", &m)?;
+        }
+        for mut r in sample::routine_rows(id) {
+            db::put_routine(dir, &mut r)?;
+        }
+        let (m, run) = sample::sample_macro(id, &self.service.project.to_string_lossy());
+        db::put_macro(dir, &m, 0)?;
+        db::open_macro_run(dir, &run)
+    }
+
     fn append(&self, id: &str, rows: Vec<Value>) {
         let _w = lock(&self.write);
-        if let Ok(mut c) = self.service.get_conversation(id) {
+        let store = self.store(id);
+        if let Ok(mut c) = store.get_conversation(id) {
             c.messages.extend(rows.iter().cloned());
             c.updated_at = stamp(0);
-            let _ = self.service.save_conversation(&c);
+            let _ = store.save_conversation(&c);
         }
         live::saved(id, &rows);
     }
@@ -165,6 +217,7 @@ impl Bench {
         m.push(said("Ready to tag.", 10));
         self.captain("real-orion", "Orion", "tide", m)?;
         db::log(dir, "real-orion", "done", "Ready", true)?;
+        self.settings("real-orion")?;
         self.member("real-m1", "Changelog", "scout", Some("Collected 12 changes in `docs/changes.md`."))?;
         self.working("real-m2", "Tagger", Some("git tag v2"))?;
         self.working("real-m3", "Watcher", None)?;
@@ -188,8 +241,8 @@ impl Host for Bench {
     fn data_dir(&self) -> PathBuf {
         self.service.data_dir.clone()
     }
-    fn open(&self, _: &Captain) -> Option<ProjectService> {
-        Some(self.service.clone())
+    fn open(&self, c: &Captain) -> Option<ProjectService> {
+        Some(if std::path::Path::new(&c.home) == self.other.project { self.other.clone() } else { self.service.clone() })
     }
     fn busy(&self, id: &str) -> bool {
         lock(&self.turns).contains_key(id)
@@ -204,7 +257,7 @@ impl Host for Bench {
         let id = owner.id.clone();
         let mut row = c.clone();
         if crate::captain::settle_ask(&mut row.messages, prompt) {
-            self.service.save_conversation(&row)?;
+            self.store(&id).save_conversation(&row)?;
         }
         db::set_needs_you(&self.service.data_dir, &id, false)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -241,6 +294,9 @@ impl Host for Bench {
             }
             b.append(&id, vec![said(&reply, 0)]);
             let _ = db::log(&b.service.data_dir, &id, "done", &reply, true);
+            for r in db::routines(&b.service.data_dir, &id).unwrap_or_default().iter().filter(|r| r.last_status == "Running") {
+                let _ = db::routine_status(&b.service.data_dir, &r.id, "Reported", None);
+            }
             lock(&b.turns).remove(&id);
             live::end(&id);
         });
@@ -252,15 +308,18 @@ impl Host for Bench {
 pub(crate) fn start(pace: Duration) -> crate::Result<(Captains, PathBuf)> {
     let root = std::env::temp_dir().join(super::crypto::random_id("twanagent-mobile-demo"));
     let service = crate::open_server(&root.join("release"), &root.join("data"))?;
-    let bench = Arc::new_cyclic(|me| Bench { me: me.clone(), service, turns: Mutex::default(), write: Mutex::default(), pace });
+    let other = crate::open_server(&root.join("infra"), &root.join("data"))?;
+    let places = [&service, &other].map(|s| super::settings::Place { home: s.project.to_string_lossy().into(), name: String::new() }).to_vec();
+    let bench = Arc::new_cyclic(|me| Bench { me: me.clone(), service, other, turns: Mutex::default(), write: Mutex::default(), pace });
     bench.seed()?;
     let weak = Arc::downgrade(&bench);
     std::thread::spawn(move || {
         while let Some(b) = weak.upgrade() {
             bridge::deliver(b.as_ref(), &b.service.data_dir);
+            b.routines();
             drop(b);
             std::thread::sleep(Duration::from_millis(200));
         }
     });
-    Ok((Captains::over(bench, Box::new(Plain)), root))
+    Ok((Captains::over(bench, Box::new(Plain(places))), root))
 }

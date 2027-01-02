@@ -1,5 +1,6 @@
+import type { DemoSettings } from "../demo/settings";
 import type { DemoUsage } from "../demo/usage";
-import type { DocStart, Route, UsageParams } from "../lib/stack";
+import type { ConfigStart, DocStart, Route, UsageParams } from "../lib/stack";
 import * as norm from "../protocol/normalize";
 
 /** Demo screens that need the backend to behave differently. */
@@ -7,12 +8,37 @@ export function demoUsage(screen: string): DemoUsage {
   return screen === "usageempty" ? "empty" : screen === "usageoffline" ? "offline" : screen === "usageold" ? "old" : screen === "usageloading" ? "loading" : "normal";
 }
 
+const SETTINGS_MODES: Record<string, DemoSettings> = { configold: "old", createold: "old", configloading: "loading", listempty: "empty", createempty: "noprojects", configoffline: "offline", configfailing: "failing" };
+export const demoSettings = (screen: string): DemoSettings => SETTINGS_MODES[screen] ?? "normal";
+
 /** twanagent://demo/<screen> (twanagent-dev:// in the dev app), only in demo builds. */
 export function demoRoute(screen: string): Route {
   const at = (id: string, hostId = "desk", more: Partial<Extract<Route, { k: "captain" }>> = {}): Route => ({ k: "captain", target: { hostId, captain: norm.captain({ id }) }, ...more });
   const usage = (start: UsageParams = {}): Route => ({ k: "usage", start });
   const doc = (id: string, path: string, more: Partial<DocStart> = {}) => at("mira", "desk", { doc: { doc: { id, name: path.split("/").pop()!, path }, ...more } });
+  const config = (c: ConfigStart = {}, id = "juno", hostId = "desk") => at(id, hostId, { config: c });
   switch (screen) {
+    case "settings": return { k: "settings" };
+    case "settingsmore": return { k: "settings", start: { end: true } };
+    case "create": case "createold": case "createempty": return { k: "create", start: { template: "brief" } };
+    case "createproject": return { k: "create", start: { template: "brief", picking: "project" } };
+    case "createmodel": return { k: "create", start: { template: "brief", picking: "model" } };
+    case "created": return at("lyra", "desk", { warning: "The captain was created, but its routine wasn't saved." });
+    case "config": case "configold": case "configloading": case "configoffline": return config();
+    case "profile": case "configfailing": return config({ page: "profile" });
+    case "profilemodel": return config({ page: "profile", show: "model" });
+    case "behavior": return config({ page: "behavior" });
+    case "locked": return config({ page: "behavior" }, "orion", "srv");
+    case "roles": return config({ page: "team", show: "reviewer" });
+    case "tools": return config({ page: "tools" });
+    case "approvals": return config({ page: "approvals" });
+    case "commands": return config({ page: "approvals", show: "end" });
+    case "routines": return config({ page: "routines" });
+    case "routine": return config({ page: "routines", routine: "new", show: "once" });
+    case "routinetime": return config({ page: "routines", routine: "r1", show: "time" });
+    case "routinezone": return config({ page: "routines", routine: "r4" });
+    case "macros": return config({ page: "macros", show: "open" });
+    case "memory": return config({ page: "memory" });
     case "docchat": case "doccards": return at("mira");
     case "docmember": return at("mira", "desk", { member: "scout" });
     case "doc": return doc("d1", "docs/sync/design.md");
@@ -44,7 +70,7 @@ export function demoRoute(screen: string): Route {
     case "languages": return at("lyra", "desk", { dictate: "languages" });
     case "dictatedenied": return at("lyra", "desk", { dictate: "denied" });
     case "plain": return at("sol");
-    case "connection": return { k: "list", sheet: true };
+    case "connection": return { k: "settings", start: { at: "connection", host: "desk" } };
     default: return { k: "list" };
   }
 }

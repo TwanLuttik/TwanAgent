@@ -65,20 +65,29 @@ export function BackButton({ onPress, onLongPress, to, badge }: { onPress: () =>
 }
 
 /** The bar atop a pushed screen: back, who it is about, and one action. */
-export function Header({ back, backdrop, lead, title, sub, subColor, subLines = 1, path, right, children }: { back: ReactNode; backdrop?: ReactNode; lead?: ReactNode; title: string; sub?: string; /** Keeps the end of a long file name and folder in view. */ path?: boolean; subColor?: string; subLines?: number; right?: ReactNode; children?: ReactNode }) {
+export function Header({ back, backdrop, lead, title, sub, subColor, subLines = 1, path, right, children, onTitle, titleHint, chevron = true }: { /** Makes the lead and title one button. */ onTitle?: () => void; chevron?: boolean; titleHint?: string; back: ReactNode; backdrop?: ReactNode; lead?: ReactNode; title: string; sub?: string; /** Keeps the end of a long file name and folder in view. */ path?: boolean; subColor?: string; subLines?: number; right?: ReactNode; children?: ReactNode }) {
   const insets = useSafeAreaInsets();
+  const label = sub ? `${title}. ${sub}` : title;
+  const name = <T style={[s.title, { flexShrink: 1 }]} numberOfLines={1} ellipsizeMode={path ? "middle" : undefined} maxFontSizeMultiplier={1.25}>{title}</T>;
+  const who = (
+    <>
+      {lead}
+      <View style={{ flex: 1 }}>
+        {onTitle && chevron ? <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>{name}<Icon name="right" size={13} color={C.dim} weight={2.6} /></View> : name}
+        {sub ? <T style={[s.sub, subColor ? { color: subColor } : null]} numberOfLines={subLines} ellipsizeMode={path ? "head" : undefined} maxFontSizeMultiplier={1.25}>{sub}</T> : null}
+      </View>
+    </>
+  );
   return (
     <View style={{ paddingTop: insets.top + 4, paddingHorizontal: GUTTER - 2, paddingBottom: 10 }}>
       {backdrop}
       <View style={s.bar}>
         {back}
-        <View style={s.who} accessible accessibilityRole="header" accessibilityLabel={sub ? `${title}. ${sub}` : title}>
-          {lead}
-          <View style={{ flex: 1 }}>
-            <T style={s.title} numberOfLines={1} ellipsizeMode={path ? "middle" : undefined} maxFontSizeMultiplier={1.25}>{title}</T>
-            {sub ? <T style={[s.sub, subColor ? { color: subColor } : null]} numberOfLines={subLines} ellipsizeMode={path ? "head" : undefined} maxFontSizeMultiplier={1.25}>{sub}</T> : null}
-          </View>
-        </View>
+        {onTitle ? (
+          <Press onPress={onTitle} label={label} hint={titleHint} scale={0.98} slop={4} outer={{ flex: 1 }} style={[s.who, { flex: 0 }]}>{who}</Press>
+        ) : (
+          <View style={s.who} accessible accessibilityRole="header" accessibilityLabel={label}>{who}</View>
+        )}
         {right}
       </View>
       {children}

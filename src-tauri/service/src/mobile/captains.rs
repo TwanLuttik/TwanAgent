@@ -57,7 +57,28 @@ pub trait Platform: Send + Sync + 'static {
     fn choose_model(&self, dir: &std::path::Path, owner: &Owner, service: &ProjectService, req: &Value) -> Result<(), String> {
         runtime::choose_model(dir, &service.store_dir, &owner.id, req).map(|_| ()).map_err(|e| e.to_string())
     }
+    /// Projects a phone may create captains in.
+    fn places(&self) -> Vec<super::settings::Place> {
+        Vec::new()
+    }
+    /// The model a new captain starts on.
+    fn start(&self) -> models::Start {
+        models::Start::default()
+    }
+    /// Skills and connectors enabled in a project.
+    fn tools(&self, _owner: &Owner, service: &ProjectService) -> (Vec<String>, Vec<String>) {
+        crate::capabilities::available(std::slice::from_ref(&service.project), &crate::capabilities::user_home(), None)
+    }
+    /// A checked `captain_control` request, run the way the desktop's own runs.
+    fn control(&self, dir: &std::path::Path, home: &str, service: &ProjectService, req: &Value) -> crate::Result<Value> {
+        let owner = Owner { home: home.into(), ..Default::default() };
+        runtime::control(dir, home, req, &|| self.tools(&owner, service))
+    }
+    /// A phone created or changed this captain.
+    fn edited(&self, _id: &str) {}
 }
+
+mod desk;
 
 /// The choice the captain's next turn uses.
 fn chosen(owner: &Owner, row: &Conversation) -> ModelChoice {
@@ -84,6 +105,8 @@ pub struct Captains {
     /// When each pending shell approval was first seen.
     shells: Mutex<HashMap<String, i64>>,
     choosing: Mutex<()>,
+    /// One settings change at a time.
+    editing: Mutex<()>,
 }
 
 struct Found {
@@ -115,7 +138,7 @@ fn shell_id(id: &str, command: &str) -> String {
 
 impl Captains {
     pub fn new(platform: Box<dyn Platform>) -> Self {
-        Self { host: None, platform, services: Mutex::default(), cleaners: Mutex::default(), stored: Mutex::default(), finished: Mutex::default(), work: Mutex::default(), tails: Mutex::default(), shells: Mutex::default(), choosing: Mutex::default() }
+        Self { host: None, platform, services: Mutex::default(), cleaners: Mutex::default(), stored: Mutex::default(), finished: Mutex::default(), work: Mutex::default(), tails: Mutex::default(), shells: Mutex::default(), choosing: Mutex::default(), editing: Mutex::default() }
     }
 
     #[cfg(any(test, debug_assertions))]
@@ -249,7 +272,7 @@ impl Captains {
         let latest = recent.iter().rev().find_map(|m| map::time(field(m, "finishedAt"))).unwrap_or(0);
         Captain {
             id: o.id.clone(),
-            name: c.line(&name_of(o, row), 80),
+            name: super::settings::shown_name(c, &name_of(o, row)),
             project: c.line(&self.platform.project_name(o, &f.service), 80),
             avatar: c.line(&o.avatar, 40),
             color: map::color(&o.color),
@@ -675,6 +698,14 @@ impl Backend for Captains {
                 return Ok(Reply::Models(Box::new(models::listing(&self.cleaner(&f), &catalog, &now))));
             }
             Call::SetModel { captain_id, model, effort, context_window } => Reply::Model(self.set_model(&captain_id, &model, effort.as_deref(), context_window)?),
+            Call::Settings { ask } => {
+                let reads = ask.reads();
+                let answer = Reply::Settings(Box::new(self.settings(ask)?));
+                if reads {
+                    return Ok(answer);
+                }
+                answer
+            }
             Call::Send { captain_id, text } => return self.send(captain_id, text, ""),
             Call::Choose { captain_id, choice_id, text } => {
                 let f = self.find(&captain_id)?;
