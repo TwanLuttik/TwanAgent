@@ -226,7 +226,7 @@ fn proc_session(proc: &sysinfo::Process) -> u32 {
 }
 
 /// Past this many processes, one scan of the whole machine is the safer ask.
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 const SCOPED_PID_LIMIT: usize = 200;
 
 /// Every live process whose listener `owned_listeners` would keep.
