@@ -971,20 +971,22 @@ pub(super) fn todo_text(arguments: &str) -> String {
     }
 }
 
+#[cfg(test)]
 const TOOL_TEXT_CAP: usize = 24_000;
+#[cfg(test)]
 const TOOL_TEXT_HEAD: usize = 20_000;
+#[cfg(test)]
 const TOOL_TEXT_TAIL: usize = 2_000;
 
 /// Keep the start and end of a huge tool result so the next round does not resend it all.
+#[cfg(test)]
 pub(super) fn cap_tool_text(text: &str) -> String {
-    let len = text.chars().count();
-    if len <= TOOL_TEXT_CAP {
-        return text.to_string();
-    }
-    let head: String = text.chars().take(TOOL_TEXT_HEAD).collect();
-    let tail: String = text.chars().skip(len - TOOL_TEXT_TAIL).collect();
-    let omitted = len - TOOL_TEXT_HEAD - TOOL_TEXT_TAIL;
-    format!("{head}\n… omitted {omitted} characters …\n{tail}")
+    twanagent_service::tool_output::cap(text)
+}
+
+/// The result to store for one call. Large reads are paged; the rest is capped.
+pub(super) fn cap_tool_output(name: &str, arguments: &str, text: &str) -> String {
+    twanagent_service::tool_output::store(name, arguments, text)
 }
 
 pub(super) fn strip_capability_lines(system: &str) -> String {

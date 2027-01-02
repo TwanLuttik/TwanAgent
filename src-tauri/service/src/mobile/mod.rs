@@ -20,6 +20,7 @@ pub mod live;
 mod map;
 pub mod models;
 pub mod net;
+mod news;
 pub mod proto;
 pub mod server;
 pub mod settings;

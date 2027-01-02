@@ -5,7 +5,7 @@ use super::*;
 
 /// The standing rule in every captain brief.
 pub(super) const RULE: &str = "Spend few tokens on checking. Default to one builder pass with verify light. If a full check is needed, have that same builder run it. Reserve a separate tester and a review for large or risky work. \
-Combine related work and reuse the builder with message_member. Set verify on each pass and don't ask for more checking in the task text. In multi-pass work, keep passes light and save the full check for the end. Test before any review, since open review findings hold further building. \
+Combine related work and reuse the builder with message_member. Set small on quick, simple tasks. Set verify on each pass and don't ask for more checking in the task text. In multi-pass work, keep passes light and save the full check for the end. Test before any review, since open review findings hold further building. \
 Risky work (migrations, auth, payments, releases) may get a full check early; tell the user why. \
 Have test failures caused by the work in progress fixed without asking. Report other failures instead, unless the user asked for fixes. After fixes, rerun only the affected checks (verify light), and don't order a second full review unless the user asks.";
 
@@ -30,7 +30,7 @@ pub(super) const ASSIGN_HELP: &str = "How much a builder or tester checks. none:
 pub(super) const MESSAGE_HELP: &str = "Optional new check level for this pass. If omitted, the level stays, except that a tester whose last run finished normally uses light.";
 
 /// The level a member works at. Testers exist for the full pass.
-fn level<'a>(role: &str, verify: &'a str) -> &'a str {
+pub(super) fn level<'a>(role: &str, verify: &'a str) -> &'a str {
     if verify.is_empty() && role == "tester" { "full" } else { verify }
 }
 

@@ -741,7 +741,14 @@ pub fn run_live_turn_driven(
     let mut asides = Asides::default();
     let mut tailed = false;
     // One early fold per turn, so a failing or fruitless one isn't repeated each round.
-    let mut early = conversation.kind == "captain";
+    let lean = scope.as_ref().and_then(|scope| scope.lean_from(compaction.as_ref().map_or(0, |state| state.through)));
+    if let Some(from) = lean {
+        // The stored measure is of the whole chat.
+        prompt_tokens = crate::compact::estimate_tokens(&conversation.messages[from.min(conversation.messages.len())..]);
+    }
+    let mut early = conversation.kind == "captain" && lean.is_none();
+    // A member may fold again as it grows. One that fails or frees too little ends that.
+    let mut member_early = conversation.kind == "teammate" && scope.as_ref().is_some_and(|scope| scope.folds_early());
     // A reply a tool call carried, which closes the turn without another model call.
     let mut carried: Option<String> = None;
     // No tool-round cap, except on unattended captain work. Compaction bounds
@@ -753,12 +760,16 @@ pub fn run_live_turn_driven(
         if let Some(scope) = &scope {
             let mut notes = scope.inbox();
             let relevel = crate::captain_runtime::adopt_verify(&mut conversation, &mut notes);
+            let referred = scope.adopt_refs(&mut conversation, &mut notes);
             notes.extend(scope.late_posts(&conversation.messages));
             if !notes.is_empty() {
                 conversation.messages.extend(notes);
                 if let Some(row) = relevel {
                     scope.relevel(&conversation);
                     asides.push(conversation.messages.len(), &compaction, row);
+                }
+                if let Some(text) = referred {
+                    asides.tell(conversation.messages.len(), &compaction, text);
                 }
                 service.save_conversation(&conversation)?;
                 emit_saved(&conversation, &mut saved_len, &mut on_event);
@@ -774,6 +785,18 @@ pub fn run_live_turn_driven(
                 }
                 follow_route(service, route.as_ref(), &mut conversation, &mut model_name, &mut window);
             }
+        }
+        if member_early && shortcut.is_none() && prompt_tokens >= crate::compact::MEMBER_COMPACT_AT && !cancelled(&cancel) {
+            let step = match crate::compact::member_fold(&conversation.messages, compaction.as_ref(), prompt_tokens) {
+                Some(plan) => fold_with(service, &model_name, &cancel, complete, &mut conversation, &mut compaction, &mut prompt_tokens, plan),
+                None => FoldStep::None,
+            };
+            match step {
+                FoldStep::Stopped => return finish_cancelled(service, &mut conversation, &mut saved_len, &mut on_event),
+                FoldStep::None => member_early = false,
+                FoldStep::Folded => {}
+            }
+            follow_route(service, route.as_ref(), &mut conversation, &mut model_name, &mut window);
         }
         let fit = if shortcut.is_some() { Fit::Ready } else { fit_prompt(
             service,
@@ -823,7 +846,9 @@ pub fn run_live_turn_driven(
         // "Running …" after that command already finished.
         on_event(TurnEvent::Status("Waiting for the model".into()));
         let elide = !crate::compact::history_is_append_only(&model_name);
+        let lean_rows = scope.as_ref().and_then(|s| s.lean_rows(rows, compaction.as_ref().map_or(0, |state| state.through)));
         let mut prompt = match conversation.kind.as_str() {
+            "captain" if lean_rows.is_some() => crate::compact::live_team_messages(lean_rows.as_deref().unwrap_or_default(), None, true, elide),
             kind @ ("captain" | "teammate") if scope.is_some() => {
                 crate::compact::live_team_messages(rows, compaction.as_ref(), kind == "captain", elide)
             }
@@ -915,6 +940,7 @@ pub fn run_live_turn_driven(
                 );
             }
         };
+        let declared = scope.as_ref().and_then(|scope| scope.take_status(&mut round));
         if cancelled(&cancel) {
             push_partial(&mut conversation, &round, &model_name);
             remember_compaction(&mut conversation, &compaction);
@@ -964,9 +990,12 @@ pub fn run_live_turn_driven(
         if let Some(usage) = round.usage {
             prompt_tokens = usage.prompt_tokens;
             if let Some(scope) = &scope {
-                scope.measured(prompt_tokens);
+                scope.measured(prompt_tokens, usage.completion_tokens);
             }
-            conversation.context_usage = Some(usage_value(usage));
+            // A lean turn's measure would understate the whole chat for the next turn.
+            if scope.as_ref().and_then(|s| s.lean_from(compaction.as_ref().map_or(0, |state| state.through))).is_none() {
+                conversation.context_usage = Some(usage_value(usage));
+            }
         }
         overflow_retries = 0;
         if let Some(scope) = cut_off {
@@ -981,7 +1010,7 @@ pub fn run_live_turn_driven(
             held = None;
         }
         let unanswered =
-            round.tool_calls.is_empty() && round.text.trim().is_empty() && !saw_delta;
+            round.tool_calls.is_empty() && round.text.trim().is_empty() && !saw_delta && declared.is_none();
         let automatic = matches!(conversation.kind.as_str(), "captain" | "teammate");
         let spent = round.usage.map(|usage| usage.completion_tokens).unwrap_or(0);
         if let Some(problem) = unanswered
@@ -1030,8 +1059,11 @@ pub fn run_live_turn_driven(
                 Some(_) => {}
             }
             crate::files::set_command_cancel(None);
+            if let Some(scope) = &scope {
+                scope.declared(&mut conversation, declared);
+            }
             let reply = round.text.clone();
-            let text = if reply.trim().is_empty() && !saw_delta {
+            let text = if reply.trim().is_empty() && (!saw_delta || declared.is_some()) {
                 "Done.".to_string()
             } else {
                 reply.clone()
@@ -1126,12 +1158,12 @@ pub fn run_live_turn_driven(
                     })
                     .collect::<Vec<_>>()
             });
-            for result in results {
+            for (call, result) in round.tool_calls.iter().zip(results) {
                 let result = match result {
                     Ok(result) => result,
                     Err(err) => format!("Error: {err}"),
                 };
-                outputs.push(Some(cap_tool_text(&workspace.redact(result))));
+                outputs.push(Some(crate::tool_output::store(&call.name, &call.arguments, &workspace.redact(result))));
             }
         } else {
             for call in &round.tool_calls {
@@ -1217,6 +1249,11 @@ pub fn run_live_turn_driven(
                                     continue;
                                 };
                                 let images = take_tool_images(&host, &done.id);
+                                if images.is_empty() {
+                                    let from = compaction.as_ref().map_or(0, |state| state.through as usize);
+                let from = scope.as_ref().and_then(|s| s.lean_from(from as u64)).unwrap_or(from);
+                                    crate::tool_output::note(&mut conversation.messages, from, saved_len, &done.id, stored);
+                                }
                                 conversation
                                     .messages
                                     .push(tool_message(&done.id, stored, images));
@@ -1279,7 +1316,7 @@ pub fn run_live_turn_driven(
                 if refreshes(&call.name, &result) {
                     on_event(TurnEvent::Refresh);
                 }
-                outputs.push(Some(cap_tool_text(&workspace.redact(result))));
+                outputs.push(Some(crate::tool_output::store(&call.name, &call.arguments, &workspace.redact(result))));
             }
         }
         for (index, handle) in pending_spawns {
@@ -1305,6 +1342,11 @@ pub fn run_live_turn_driven(
         }
         for (call, stored) in round.tool_calls.iter().zip(results) {
             let images = take_tool_images(&host, &call.id);
+            if images.is_empty() {
+                let from = compaction.as_ref().map_or(0, |state| state.through as usize);
+                let from = scope.as_ref().and_then(|s| s.lean_from(from as u64)).unwrap_or(from);
+                crate::tool_output::note(&mut conversation.messages, from, saved_len, &call.id, &stored);
+            }
             conversation
                 .messages
                 .push(tool_message(&call.id, &stored, images));
@@ -1408,9 +1450,6 @@ pub fn provider_retry_status(retry: u32) -> String {
     let count = retry.max(1);
     format!("The model is unavailable. Retry {count}…")
 }
-const TOOL_TEXT_CAP: usize = 24_000;
-const TOOL_TEXT_HEAD: usize = 20_000;
-const TOOL_TEXT_TAIL: usize = 2_000;
 
 pub enum Fit {
     Ready,
@@ -1999,14 +2038,7 @@ fn fold_with(
 }
 
 fn cap_tool_text(text: &str) -> String {
-    let len = text.chars().count();
-    if len <= TOOL_TEXT_CAP {
-        return text.to_string();
-    }
-    let head: String = text.chars().take(TOOL_TEXT_HEAD).collect();
-    let tail: String = text.chars().skip(len - TOOL_TEXT_TAIL).collect();
-    let omitted = len - TOOL_TEXT_HEAD - TOOL_TEXT_TAIL;
-    format!("{head}\n… omitted {omitted} characters …\n{tail}")
+    crate::tool_output::cap(text)
 }
 
 /// The usage log is a record of the turn, not part of the turn. A write that fails

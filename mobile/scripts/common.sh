@@ -51,6 +51,9 @@ use_dev_variant() { export MOBILE_VARIANT=dev; }
 base_bundle_id() { echo "${MOBILE_BUNDLE_ID:-app.twanagent.mobile}"; }
 # The id the app is installed under.
 bundle_id() { if [ "$MOBILE_VARIANT" = dev ]; then echo "$(base_bundle_id).dev"; else base_bundle_id; fi; }
+# The Live Activity extension. Must match plugins/with-captain-live.js.
+EXTENSION=CaptainLive
+extension_id() { echo "$(bundle_id).live"; }
 url_scheme() { if [ "$MOBILE_VARIANT" = dev ]; then echo twanagent-dev; else echo twanagent; fi; }
 
 # Everything that shapes the generated native project.
@@ -66,6 +69,11 @@ check_variant() {
   schemes="$(/usr/libexec/PlistBuddy -c 'Print CFBundleURLTypes' "$plist" 2>/dev/null | tr -d ' ' || true)"
   [ "$id" = "$(bundle_id)" ] || die "${1#"$ROOT/"} is $id, expected $(bundle_id). Rebuild it."
   grep -qx "$(url_scheme)" <<< "$schemes" || die "${1#"$ROOT/"} doesn't use the $(url_scheme):// scheme. Rebuild it."
+  local ext="$1/PlugIns/$EXTENSION.appex/Info.plist"
+  if [ -f "$ext" ]; then
+    id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$ext")"
+    [ "$id" = "$(extension_id)" ] || die "the extension in ${1#"$ROOT/"} is $id, expected $(extension_id). Rebuild it."
+  fi
 }
 
 # Generates ios/ or android/ when missing or when the config changed.

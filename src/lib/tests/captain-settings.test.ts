@@ -11,6 +11,7 @@ import {
   movedCaptains,
   readSettings,
   readTrigger,
+  savingsPreset,
   settingsPatch,
   triggerLabel,
   withRoleModel,
@@ -52,6 +53,22 @@ describe("captain settings", () => {
     const set = readSettings({ role_models: roles, max_members: 4 });
     assert.deepEqual(settingsPatch(set, { ...set, role_models: withRoleModel(roles, "scout", null), max_members: null }), { role_models: {}, max_members: null });
     assert.deepEqual(withRoleModel(undefined, "wake", { model: "", effort: "low", context_window: 9 }), { wake: { model: "", effort: "low", context_window: null } });
+  });
+
+  it("fills only unset settings with the savings preset", () => {
+    const levels = ["xhigh", "high", "medium", "low"];
+    const mine = { model: "m1", effort: "high", context_window: null };
+    const before = readSettings({ role_models: { scout: mine } });
+    const patch = savingsPreset(before, "grok-4.6", "high", levels);
+    const only = (effort: string) => ({ model: "", effort, context_window: null });
+    assert.deepEqual(patch, { member_fold: true, role_models: { scout: mine, tester: only("medium"), small: only("low") } });
+    assert.deepEqual(savingsPreset({ ...before, ...patch }, "grok-4.6", "high", levels), {});
+    assert.deepEqual(savingsPreset(readSettings({}), "MiniMax-M3", "high", levels), { member_fold: true });
+    assert.deepEqual(savingsPreset(readSettings({}), "grok-4.6", "low", levels), { member_fold: true });
+    assert.equal(savingsPreset(readSettings({ keep_small_effort: true }), "grok-4.6", "high", levels).role_models?.small, undefined);
+    const on = readSettings({ member_fold: true });
+    assert.deepEqual(settingsPatch(on, { ...on, member_fold: false }), { member_fold: false });
+    assert.deepEqual(settingsPatch(readSettings({}), { ...readSettings({}), member_fold: false }), {});
   });
 
   it("round-trips every trigger", () => {

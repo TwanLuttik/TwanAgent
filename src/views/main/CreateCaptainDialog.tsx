@@ -230,6 +230,8 @@ function useCaptainForm(editing: CaptainSettingsTarget | null) {
       options: (keep) => captainModelOptions(usable, keep),
       efforts: (id) => (models.find((row) => row.id === id)?.efforts ?? []).map((row) => ({ value: row.id, label: row.label || row.id })),
       choose: (id, effort) => captainModelChoice(id, models, { effort: effort || record?.last_effort }),
+      effort: captainModelChoice(model, models, { effort: record?.last_effort }).effort,
+      savings: !remote || captainCan(record, "savings"),
     } satisfies TeamModels,
     shared,
     setShared,

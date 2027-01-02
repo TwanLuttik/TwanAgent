@@ -5,23 +5,61 @@ use super::*;
 use crate::captain_plan as plan;
 
 pub(super) const ARG: &str = "of";
-pub(super) const HELP: &str = "Optional, for a reviewer: name or id of the member whose changes to review. Defaults to the builders of the current work.";
 const MARK: &str = "of:";
+const MOST: usize = 6;
 const DIFF_CHARS: usize = 24_000;
 const FILE_CHARS: usize = 8_000;
 const LISTED: usize = 60;
 const LINE_CHARS: usize = 300;
 
 pub(super) fn mark(child: &mut Conversation, args: &Value) -> bool {
-    let of = clip(field(args, ARG), 120).replace(['\n', '\r'], " ");
-    if of.is_empty() || captain::teammate_role(child) != "reviewer" {
+    if captain::teammate_role(child) != "reviewer" {
+        return false;
+    }
+    // A comma-separated list stays on one line, since one name may hold a comma.
+    let mut of: Vec<String> = Vec::new();
+    let given: Vec<&str> = match &args[ARG] {
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        _ => vec![field(args, ARG)],
+    };
+    for name in given {
+        let name = clip(name, 500).replace(['\n', '\r'], ",");
+        if !name.is_empty() && !of.contains(&name) && of.len() < MOST {
+            of.push(name);
+        }
+    }
+    if of.is_empty() {
         return false;
     }
     for old in child.instructions.clone().lines().filter(|l| l.starts_with(MARK)) {
         captain::mark(child, old.trim(), false);
     }
-    captain::mark(child, &format!("{MARK}{of}"), true);
+    for name in of {
+        captain::mark(child, &format!("{MARK}{name}"), true);
+    }
     true
+}
+
+/// What this reviewer was told to look at.
+pub(super) fn named(child: &Conversation) -> Vec<String> {
+    child.instructions.lines().filter_map(|l| l.strip_prefix(MARK)).map(|l| l.trim().to_string()).collect()
+}
+
+/// The members named in `of`. Names nobody has are left out.
+pub(super) fn chosen(service: &ProjectService, parent: &str, given: &[String]) -> Vec<Conversation> {
+    let mut out: Vec<Conversation> = Vec::new();
+    for text in given {
+        let found = match team::find(service, parent, text.trim()) {
+            Ok(one) => vec![one],
+            Err(_) => refs::names(&json!({ ARG: text }), ARG).iter().take(MOST).filter_map(|n| team::find(service, parent, n).ok()).collect(),
+        };
+        for row in found {
+            if out.len() < MOST && !out.iter().any(|r| r.id == row.id) {
+                out.push(row);
+            }
+        }
+    }
+    out
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -35,7 +73,7 @@ fn skipped(path: &str) -> bool {
     name.ends_with(".lock") || name.ends_with("-lock.json") || name.ends_with("-lock.yaml") || name.ends_with(".min.js") || name.ends_with(".map") || name.ends_with(".snap")
 }
 
-fn secret(path: &str) -> bool {
+pub(super) fn secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     name == ".env" || (name.starts_with(".env.") && !name.ends_with(".example") && !name.ends_with(".sample")) || [".pem", ".key", ".p12", ".pfx"].iter().any(|end| name.ends_with(end))
 }
@@ -43,10 +81,21 @@ fn secret(path: &str) -> bool {
 /// Builders whose work this review is about.
 fn authors(service: &ProjectService, parent: &str, child: &Conversation) -> Vec<Conversation> {
     let builder = |row: Conversation| (captain::teammate_role(&row) == "builder").then_some(row);
-    if let Some(of) = child.instructions.lines().find_map(|l| l.strip_prefix(MARK)) {
-        if let Some(row) = team::find(service, parent, of.trim()).ok().and_then(builder) {
-            return vec![row];
+    let picked: Vec<Conversation> = chosen(service, parent, &named(child)).into_iter().filter_map(builder).collect();
+    if !picked.is_empty() {
+        return picked;
+    }
+    // Behind a tester or scout it was referred to, such as builder, tester, reviewer.
+    let mut behind: Vec<Conversation> = Vec::new();
+    for from in refs::members(service, parent, child) {
+        for row in refs::members(service, parent, &from).into_iter().filter_map(builder) {
+            if behind.len() < MOST && !behind.iter().any(|r| r.id == row.id) {
+                behind.push(row);
+            }
         }
+    }
+    if !behind.is_empty() {
+        return behind;
     }
     let team = captain::team(service, parent);
     let task = captain::current_run(&child.messages).first().map(|r| field(r, "content").to_lowercase()).unwrap_or_default();
@@ -69,7 +118,7 @@ fn authors(service: &ProjectService, parent: &str, child: &Conversation) -> Vec<
 }
 
 /// Paths relative to the project.
-fn relative(root: &Path, path: &str) -> String {
+pub(super) fn relative(root: &Path, path: &str) -> String {
     let path = path.trim();
     let inside = Path::new(path).strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.into());
     inside.trim_start_matches("./").to_string()

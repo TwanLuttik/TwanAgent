@@ -15,6 +15,8 @@ pub(super) const HEAD: &str = "[Recorded by the app. This work finished cleanly 
 const CLEAN: &str = "clean:";
 const FINAL: &str = "final:";
 const MACRO: &str = "macro:";
+/// Unclean work that carries the clean results before it.
+pub(super) const LED: &str = "led:";
 
 /// Whether work marked final in this turn may skip its wake-up.
 pub(super) fn may_finish(scope: &TurnScope, args: &Value) -> bool {
@@ -23,6 +25,15 @@ pub(super) fn may_finish(scope: &TurnScope, args: &Value) -> bool {
 
 /// `queue_followup` for work that ended cleanly.
 pub(super) fn queue(dir: &Path, id: &str, label: &str, prompt: &str, work: &str, last: bool) -> bool {
+    let cap = format!("{}{work}", if last { FINAL } else { CLEAN });
+    enqueue(dir, id, label, prompt, cap, last)
+}
+
+pub(super) fn queue_held(dir: &Path, id: &str, label: &str, prompt: &str, cap: String) -> bool {
+    enqueue(dir, id, label, prompt, cap, false)
+}
+
+fn enqueue(dir: &Path, id: &str, label: &str, prompt: &str, cap: String, last: bool) -> bool {
     let Ok(Some(owner)) = db::get(dir, id) else { return false };
     let mut chain = db::chain(dir, id);
     chain.failed = None;
@@ -39,7 +50,6 @@ pub(super) fn queue(dir: &Path, id: &str, label: &str, prompt: &str, work: &str,
             let _ = db::set_chain(dir, id, &chain);
         }
     }
-    let cap = format!("{}{work}", if last { FINAL } else { CLEAN });
     let _ = db::enqueue(dir, &Wake { captain_id: id.into(), kind: "wake".into(), label: label.into(), prompt: prompt.into(), cap, ..Wake::default() });
     nudge();
     true
@@ -47,6 +57,9 @@ pub(super) fn queue(dir: &Path, id: &str, label: &str, prompt: &str, work: &str,
 
 pub(super) fn queue_macro(dir: &Path, run: &MacroRun, prompt: &str, last: bool) -> bool {
     let clean = run.status == engine::DONE && run.steps.iter().all(|s| s.error.is_empty()) && run.steps.iter().any(|s| s.status == engine::DONE);
+    if last {
+        events::final_ended(dir, &run.captain_id, &format!("{MACRO}{}", run.id), clean);
+    }
     if clean {
         queue(dir, &run.captain_id, &run.name, prompt, &format!("{MACRO}{}", run.id), last)
     } else {
@@ -58,7 +71,24 @@ fn work(wake: &Wake) -> Option<(&str, bool)> {
     if wake.hops > 0 {
         return None;
     }
-    wake.cap.strip_prefix(FINAL).map(|w| (w, true)).or_else(|| wake.cap.strip_prefix(CLEAN).map(|w| (w, false)))
+    wake.cap.strip_prefix(FINAL).map(|w| (w, true)).or_else(|| wake.cap.strip_prefix(CLEAN).map(|w| (w, false))).or_else(|| flow::held(&wake.cap).map(|(.., w)| (w, false)))
+}
+
+/// Note for analytics whether final work in this batch spared the captain a turn.
+pub(super) fn tally(dir: &Path, id: &str, batch: &[Wake], hit: bool) {
+    for (work, _) in batch.iter().filter_map(work).filter(|(_, last)| *last) {
+        events::final_settled(dir, id, work, hit);
+    }
+}
+
+/// Clean work whose results this wake carries from earlier in a chain.
+fn led(service: &ProjectService, wake: &Wake) -> Vec<(String, String)> {
+    let Some(id) = work(wake).map(|(w, _)| w).or_else(|| wake.cap.strip_prefix(LED)) else { return Vec::new() };
+    if id.starts_with(MACRO) || wake.hops > 0 {
+        return Vec::new();
+    }
+    let Ok(child) = service.get_conversation(id) else { return Vec::new() };
+    flow::led(&child).into_iter().filter_map(|id| service.get_conversation(&id).ok().map(|c| (id, c.title))).collect()
 }
 
 /// (id, name) a plan step may use for this work.
@@ -69,25 +99,33 @@ fn named(service: &ProjectService, wake: &Wake, work: &str) -> (String, String) 
     }
 }
 
-/// Mark the steps of finished work done. Returns what changed.
-fn advance(service: &ProjectService, id: &str, rows: &mut Vec<Value>, batch: &[Wake]) -> Vec<String> {
-    let mut out = Vec::new();
+/// Mark the steps of finished work done. Returns what changed, and whether
+/// that covers every result in the batch.
+fn advance(service: &ProjectService, id: &str, rows: &mut Vec<Value>, batch: &[Wake]) -> (Vec<String>, bool) {
+    let (mut out, mut every) = (Vec::new(), true);
     for wake in batch {
-        let Some((work, _)) = work(wake) else { continue };
-        let (who, name) = named(service, wake, work);
-        if captain::active_members(id).contains(&who) {
-            continue;
-        }
-        if let Some((before, next, why)) = bookkeeping::finished_step(rows, &who, &name) {
-            let added = bookkeeping::plan_rows(&next, &why);
-            if !added.is_empty() {
-                progress::earn(&service.data_dir, id, Some(&before), &next);
-                rows.extend(added);
-                out.push(why);
+        let mut done = led(service, wake);
+        let own = work(wake).map(|(work, _)| named(service, wake, work));
+        every &= own.is_some();
+        done.extend(own);
+        for (who, name) in done {
+            let before_all = out.len();
+            if captain::active_members(id).contains(&who) {
+                every = false;
+                continue;
             }
+            if let Some((before, next, why)) = bookkeeping::finished_step(rows, &who, &name) {
+                let added = bookkeeping::plan_rows(&next, &why);
+                if !added.is_empty() {
+                    progress::earn(&service.data_dir, id, Some(&before), &next);
+                    rows.extend(added);
+                    out.push(why);
+                }
+            }
+            every &= out.len() > before_all;
         }
     }
-    out
+    (out, every)
 }
 
 /// The call that started this work, and its row.
@@ -137,6 +175,12 @@ fn settled(service: &ProjectService, owner: &Captain, rows: &[Value], batch: &[W
         }
         from = from.min(at);
         mine.push(work.to_string());
+        for (before, _) in led(service, wake) {
+            if let Some((at, _)) = starter(rows, &before) {
+                from = from.min(at);
+            }
+            mine.push(before);
+        }
     }
     // The turn that started this work ended normally, and nobody wrote since.
     let Some(end) = rows.iter().rposition(closes).filter(|&end| end > from) else { return false };
@@ -183,7 +227,7 @@ pub(super) enum Verdict {
 /// Decide about follow-ups that are ready. `rows` gains any plan updates.
 pub(super) fn decide(host: &dyn Host, service: &ProjectService, owner: &Captain, conversation: &mut Conversation, batch: &[Wake]) -> Result<Verdict> {
     let (dir, id) = (&service.data_dir, owner.id.as_str());
-    if batch.iter().all(|w| work(w).is_none()) {
+    if batch.iter().all(|w| work(w).is_none() && !w.cap.starts_with(LED)) {
         return Ok(Verdict::Wake(String::new()));
     }
     let last = batch.iter().all(|w| matches!(work(w), Some((_, true))));
@@ -191,10 +235,16 @@ pub(super) fn decide(host: &dyn Host, service: &ProjectService, owner: &Captain,
     if last && (!captain::active_members(id).is_empty() || macros::working(id)) {
         return Ok(Verdict::Later);
     }
+    // A batch wakes once. Anything that needs the captain releases it early.
+    let caps: Vec<&str> = batch.iter().map(|w| w.cap.as_str()).collect();
+    let holds = batch.iter().all(|w| w.hops == 0 && (flow::held(&w.cap).is_some() || matches!(work(w), Some((_, true)))));
+    if holds && flow::waits(service, id, &caps) {
+        return Ok(Verdict::Later);
+    }
     if host.busy(id) {
         return Ok(Verdict::Later);
     }
-    let moved = advance(service, id, &mut conversation.messages, batch);
+    let (moved, every) = advance(service, id, &mut conversation.messages, batch);
     if last && settled(service, owner, &conversation.messages, batch) {
         if host.busy(id) {
             return Ok(Verdict::Later);
@@ -206,6 +256,7 @@ pub(super) fn decide(host: &dyn Host, service: &ProjectService, owner: &Captain,
         if !taken {
             return Ok(Verdict::Done);
         }
+        tally(dir, id, batch, true);
         let body = batch.iter().map(|w| w.prompt.as_str()).collect::<Vec<_>>().join("\n\n");
         let label = batch.iter().map(|w| w.label.as_str()).collect::<Vec<_>>().join(", ");
         conversation.messages.push(json!({ "role": "user", "content": format!("{HEAD}]\n\n{body}"), "author_kind": "wake", "author_name": label, "author_id": "", "finishedAt": stamp() }));
@@ -217,6 +268,7 @@ pub(super) fn decide(host: &dyn Host, service: &ProjectService, owner: &Captain,
             let _guard = chain_lock();
             let chain = db::chain(dir, id);
             status(dir, &chain, "Reported");
+            upkeep::ended(dir, id, &chain, None);
             let _ = db::log(dir, id, "update", &notice(service, batch), true);
             if !db::has_followup(dir, id) && captain::active_members(id).is_empty() {
                 let _ = db::set_chain(dir, id, &Chain::default());
@@ -227,7 +279,8 @@ pub(super) fn decide(host: &dyn Host, service: &ProjectService, owner: &Captain,
         nudge();
         return Ok(Verdict::Done);
     }
-    let mut note = String::new();
+    let mut note = flow::lost(service, id, &conversation.messages, &caps);
+    let lost = !note.is_empty();
     if batch.iter().any(|w| matches!(work(w), Some((_, true)))) {
         let _guard = chain_lock();
         let mut chain = db::chain(dir, id);
@@ -244,6 +297,10 @@ pub(super) fn decide(host: &dyn Host, service: &ProjectService, owner: &Captain,
     }
     if !moved.is_empty() {
         note.push_str(&format!(" The app already updated your plan: {} Reopen a step if its report doesn't cover it.", moved.join(" ").replace(['[', ']'], "")));
+        if !lost && every {
+            note.push(' ');
+            note.push_str(progress::ADVANCED);
+        }
     }
     Ok(Verdict::Wake(note))
 }
@@ -254,6 +311,7 @@ fn give_up(host: &dyn Host, service: &ProjectService, owner: &Captain, conversat
     for item in batch {
         db::take_wake(dir, item.id)?;
     }
+    tally(dir, id, batch, false);
     service.save_conversation(conversation)?;
     let said = notice(service, batch);
     let _guard = chain_lock();

@@ -281,6 +281,106 @@ fn run_of(rows: &[Value]) -> Run {
     run
 }
 
+/// What one check in a command covers, apart from filters and flags.
+#[derive(Debug, Clone, PartialEq)]
+struct Target {
+    family: &'static str,
+    /// Folder or package named outright. Empty when none was.
+    scope: String,
+}
+
+impl Target {
+    fn same(&self, other: &Target) -> bool {
+        self.family == other.family && (self.scope.is_empty() || other.scope.is_empty() || self.scope == other.scope)
+    }
+}
+
+fn family(found: &str) -> &'static str {
+    let tool = found.split_whitespace().next().unwrap_or("");
+    match tool {
+        "cargo" | "clippy" => "cargo",
+        "npm" | "pnpm" | "yarn" | "bun" | "vitest" | "jest" | "mocha" | "node" | "tsc" | "vue-tsc" | "eslint" | "biome" | "vite" | "next" => "js",
+        "pytest" | "unittest" => "python",
+        "mypy" | "pyright" => "python",
+        "go" | "golangci-lint" => "go",
+        "swift" | "xcodebuild" => "swift",
+        "gradle" | "mvn" => "jvm",
+        "dotnet" => "dotnet",
+        "deno" => "deno",
+        "mix" => "mix",
+        "flutter" => "flutter",
+        "make" => "make",
+        "rspec" | "rubocop" => "ruby",
+        "phpunit" => "php",
+        "ctest" => "ctest",
+        "playwright" => "playwright",
+        "ruff" => "ruff",
+        "shellcheck" => "shellcheck",
+        "docker" => "docker",
+        _ => "other",
+    }
+}
+
+fn targets(kind: &str, command: &str) -> Vec<Target> {
+    static CD: OnceLock<Regex> = OnceLock::new();
+    static SCOPE: OnceLock<Regex> = OnceLock::new();
+    let cd = CD.get_or_init(|| Regex::new(r#"^[\s(]*cd\s+["']?([^\s"')]+)"#).unwrap());
+    let scope = SCOPE.get_or_init(|| Regex::new(r#"(?:^|\s)(?:--manifest-path|--prefix|--dir|--filter|--package|-p|-C)(?:=|\s+)["']?([^\s"'-][^\s"')]*)"#).unwrap());
+    let tidy = |s: &str| {
+        let s = clean_path(s);
+        let s = s.trim_end_matches('/');
+        if s == "." { String::new() } else { s.to_string() }
+    };
+    let Some((_, _, re)) = patterns().kinds.iter().find(|(k, ..)| *k == kind) else { return Vec::new() };
+    let mut dir = String::new();
+    let mut out: Vec<Target> = Vec::new();
+    for part in command.replace("&&", "\n").replace("||", "\n").split(['\n', ';']) {
+        if let Some(c) = cd.captures(part) {
+            dir = tidy(&c[1]);
+            continue;
+        }
+        let run = part.split('|').next().unwrap_or(part);
+        let Some(found) = re.find(run).or_else(|| re.find(part)) else { continue };
+        let family = family(found.as_str());
+        let named = scope.captures(run).map(|c| tidy(&c[1])).unwrap_or_default();
+        // `-p` means a package only to cargo; tsc's is a config file.
+        let named = if matches!(family, "cargo" | "js" | "go") && !(family == "js" && run.contains(" -p ")) { named } else { String::new() };
+        let target = Target { family, scope: [dir.as_str(), named.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ") };
+        if !out.contains(&target) {
+            out.push(target);
+        }
+    }
+    if out.is_empty() {
+        out.push(Target { family: re.find(command).map_or("other", |m| family(m.as_str())), scope: dir });
+    }
+    out
+}
+
+/// Checks whose latest run in these rows failed. Each toolchain and target
+/// counts on its own; a rerun of the same one, with any filter, replaces it.
+pub(crate) fn failed_checks(rows: &[Value]) -> Vec<String> {
+    let mut open: Vec<(&str, Vec<Target>, String)> = Vec::new();
+    for (_, name, arguments, result) in plan::answered(rows) {
+        if name != "run_command" {
+            continue;
+        }
+        let args: Value = serde_json::from_str(arguments).unwrap_or_default();
+        let command = text(&args, "command");
+        let Some(check) = command_check(command, result) else { continue };
+        let now = targets(check.kind, command);
+        for (kind, left, _) in open.iter_mut() {
+            if *kind == check.kind {
+                left.retain(|t| !now.iter().any(|n| n.same(t)));
+            }
+        }
+        open.retain(|(_, left, _)| !left.is_empty());
+        if !check.ok {
+            open.push((check.kind, now, check.label));
+        }
+    }
+    open.into_iter().map(|(.., label)| label).collect()
+}
+
 /// One summary per stretch of work. A message after a closing reply starts the next.
 pub fn runs(messages: &[Value]) -> Vec<Run> {
     let mut out = Vec::new();
@@ -369,6 +469,22 @@ mod tests {
         assert_eq!(label("npm run build", "ok").as_deref(), Some("Build passed"));
         assert_eq!(label("npm install vitest", ""), None);
         assert_eq!(label("ls", "ok"), None);
+    }
+
+    #[test]
+    fn only_a_rerun_of_the_same_check_clears_a_failure() {
+        let after = |runs: &[(&str, &str)]| {
+            let rows: Vec<Value> = runs.iter().enumerate().flat_map(|(i, (c, o))| call(&i.to_string(), "run_command", json!({ "command": c }), o)).collect();
+            failed_checks(&rows).len()
+        };
+        let (bad, good) = ("1 failed", "3 passed");
+        assert_eq!(after(&[("cargo test", bad), ("npm test", good)]), 1);
+        assert_eq!(after(&[("cargo test", bad), ("npm test", good), ("cd app && cargo test --lib foo 2>&1 | tail", good)]), 0);
+        assert_eq!(after(&[("npm test", bad), ("npx vitest run a.test.ts", good)]), 0);
+        assert_eq!(after(&[("cd web && npm test", bad), ("cd api && npm test", good)]), 1);
+        assert_eq!(after(&[("cargo test -p a", bad), ("cargo test -p b", good)]), 1);
+        assert_eq!(after(&[("cargo test && npm test", bad), ("cargo test && npm test", good)]), 0);
+        assert_eq!(after(&[("cargo test", bad), ("cargo test foo", bad)]), 1);
     }
 
     #[test]

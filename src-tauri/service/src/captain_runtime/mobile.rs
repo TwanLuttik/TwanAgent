@@ -295,6 +295,30 @@ pub(crate) fn stop(host: &dyn Host, id: &str, member: Option<&str>) {
     }
 }
 
+/// Findings that wait for the user to pick from.
+pub(crate) fn findings(service: &ProjectService, rows: &[Value]) -> Vec<String> {
+    review::open_titles(service, rows)
+}
+
+/// Whether queued work will carry this captain on by itself.
+pub(crate) fn carries_on(wake: &Wake) -> bool {
+    matches!(wake.kind.as_str(), "wake" | KIND | children::START) || wake.kind == retry::RETRY || wake.kind == team::RESUME
+}
+
+/// The latest thing the desktop would announce for each captain: (seq, kind, text, at).
+/// Questions and approvals are left out; the list shows those as status.
+pub(crate) fn announced(dir: &Path) -> std::collections::HashMap<String, (i64, String, String, i64)> {
+    db::with(dir, |conn| {
+        let mut stmt = conn.prepare(
+            "SELECT captain_id, MAX(id), kind, text, at FROM captain_activity
+             WHERE notify != 0 AND kind != 'needs_you' GROUP BY captain_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+    .unwrap_or_default()
+}
+
 pub(crate) fn notify(id: &str) {
     changed(id);
 }

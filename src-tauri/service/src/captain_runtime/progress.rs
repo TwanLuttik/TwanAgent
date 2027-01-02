@@ -39,6 +39,8 @@ struct Member {
     state: State,
     task: String,
     own: Option<Plan>,
+    /// The status it declared, when that wasn't done.
+    short: Option<declared::Declared>,
 }
 
 impl Member {
@@ -63,7 +65,11 @@ impl Member {
             State::Waiting => "waiting for the user's approval".into(),
             State::Lost => "interrupted before finishing".into(),
             State::Ended(report) => match plan::outcome(report) {
-                Outcome::Done => "finished and reported".into(),
+                Outcome::Done => match self.short {
+                    Some(declared::Declared::Blocked) => "ended blocked".into(),
+                    Some(_) => "ended only partly done".into(),
+                    None => "finished and reported".into(),
+                },
                 Outcome::Failed => format!("failed: {}", plan::failure(report)),
                 Outcome::Stopped => "stopped before finishing".into(),
             },
@@ -104,7 +110,9 @@ fn member(service: &ProjectService, parent: &str, id: &str, name: &str) -> Optio
     };
     // A continued member often carries on with the checklist it already had.
     let own = plan::plans(run).pop().or_else(|| plan::current(&child.messages));
+    let short = declared::of(&child).filter(|d| *d != declared::Declared::Done && matches!(state, State::Ended(_)));
     Some(Member {
+        short,
         id: id.into(),
         name: name.into(),
         state,
@@ -150,7 +158,7 @@ fn macro_crew(service: &ProjectService, parent: &str) -> Vec<Member> {
             engine::STOPPED | engine::DECLINED => State::Ended("Stopped.".into()),
             _ => State::Lost,
         };
-        out.push(Member { id: run.id, name: run.name, state, task: format!("macro run. {}", plan::lead(&run.goal, 160)), own: None });
+        out.push(Member { id: run.id, name: run.name, state, task: format!("macro run. {}", plan::lead(&run.goal, 160)), own: None, short: None });
     }
     out
 }
@@ -194,7 +202,7 @@ pub(super) fn brief(service: &ProjectService, id: &str, messages: &[Value], foll
         out.push_str("\n\nYour members, newest first:");
         for (i, m) in crew.iter().enumerate() {
             out.push_str(&format!("\n- {} ({}): {}", m.name, m.id, m.said()));
-            if m.live() || (i < 4 && m.ended() != Some(Outcome::Done)) {
+            if m.live() || (i < 4 && (m.ended() != Some(Outcome::Done) || m.short.is_some())) {
                 let progress = m.progress();
                 if !progress.is_empty() {
                     out.push_str(&format!("; {progress}"));
@@ -209,6 +217,8 @@ pub(super) fn brief(service: &ProjectService, id: &str, messages: &[Value], foll
         out.push_str(&format!("\n\nYour open plan, which the user is watching: {}\n", board(open, &crew)));
         out.push_str(if held {
             "Mark the review step done now that its report is in. Leave the steps after it open while the user chooses which findings to fix."
+        } else if followup && advanced(messages) {
+            "The app already updated this plan, so don't call set_plan to repeat that. Start the next step that is ready and name it in step. Don't start a step whose earlier work is still running, and don't assign work a member is already doing."
         } else if followup {
             "Mark a step done only if its report says all of it was done; otherwise keep it open and have it finished. Start the next step that is ready and name it in step, or update the plan with set_plan under the same title. Don't start a step whose earlier work is still running, and don't assign work a member is already doing."
         } else {
@@ -234,7 +244,10 @@ pub(super) fn ended_text(service: &ProjectService, child: &str, name: &str, repo
     let row = service.get_conversation(child).ok();
     let own = row.as_ref().and_then(|row| plan::plans(captain::current_run(&row.messages)).pop().or_else(|| plan::current(&row.messages)));
     let mut out = match plan::outcome(report) {
-        Outcome::Done => format!("{name} has finished.{}", row.as_ref().map_or("", review::uncarded)),
+        Outcome::Done => {
+            let note = row.as_ref().map(|row| bookkeeping::status_note(row, report)).filter(|n| !n.is_empty()).map_or(String::new(), |n| format!(" {n}"));
+            format!("{name} has finished.{note}{}", row.as_ref().map_or("", review::uncarded))
+        }
         Outcome::Failed => format!("{name} failed before finishing: {}", plan::failure(report)),
         Outcome::Stopped if report.trim().starts_with(plan::CUT_SHORT) => format!("{name} ran out of steps before finishing. Its report says what is left."),
         Outcome::Stopped => format!("{name} was stopped before finishing."),
@@ -260,8 +273,22 @@ pub(super) fn cards_text(child: &Conversation, report: &str) -> String {
     if cards.is_empty() { cards } else { format!("\nWhat {}'s cards show:\n{cards}", child.title) }
 }
 
+/// Closes the header note of a follow-up whose plan the app brought up to date.
+pub(super) const ADVANCED: &str = "No other plan update is needed for these reports.";
+
+fn advanced(messages: &[Value]) -> bool {
+    let head = field(last_prompt(messages), "content").split("]\n\n").next().unwrap_or("");
+    head.contains(ADVANCED)
+}
+
 /// Extra guidance in the header of a follow-up. Must not contain `]`.
+#[cfg(test)]
 pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Value], held: bool) -> String {
+    followup_after(service, id, messages, held, false)
+}
+
+/// `followup_head`, leaving the plan alone when the app already advanced it.
+pub(super) fn followup_after(service: &ProjectService, id: &str, messages: &[Value], held: bool, advanced: bool) -> String {
     let live = captain::active_members(id);
     let mut out = String::new();
     if !live.is_empty() {
@@ -279,7 +306,7 @@ pub(super) fn followup_head(service: &ProjectService, id: &str, messages: &[Valu
     if let Some((_, name)) = crate::captain_macros::active_for(id) {
         out.push_str(&format!(" The macro {} is still running.", name.replace(['[', ']'], "")));
     }
-    if !held && plan::current(messages).is_some() {
+    if !held && !advanced && plan::current(messages).is_some() {
         out.push_str(" Update your plan from the reports first. Don't skip steps or call unfinished work done.");
     }
     out
@@ -355,7 +382,7 @@ impl TurnScope {
                     } else {
                         early.push((key, format!("\"{}\" can't be done yet: {} is {}.", step.text, m.name, m.said())));
                     }
-                } else if matches!(m.ended(), Some(Outcome::Failed | Outcome::Stopped)) && was.is_some() {
+                } else if (matches!(m.ended(), Some(Outcome::Failed | Outcome::Stopped)) || m.short.is_some()) && was.is_some() {
                     notes.push(format!("You marked \"{}\" done, but {} {}. Make sure that work really got done.", step.text, m.name, m.said()));
                 }
             }

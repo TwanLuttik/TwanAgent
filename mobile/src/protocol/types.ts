@@ -29,7 +29,18 @@ export type Captain = {
   members_active: number;
   parent_id?: string;
   child_phase?: string;
+  /** Missing on older hosts. */
+  news?: News;
 };
+
+export type NewsKind = "reply" | "finished" | "findings" | "error";
+/** The newest thing waiting for the user. */
+export type Waiting = { id: string; kind: "question" | "approval" | "desktop"; text: string };
+/**
+ * The latest thing worth a notification. `id` is empty when there is nothing yet.
+ * `seen` was read somewhere already; `pending` means queued work will carry on.
+ */
+export type News = { id: string; kind: NewsKind; text: string; at: number; seen?: true; ask?: Waiting; muted?: true; pending?: true };
 
 export type ToolStatus = "running" | "done" | "error";
 export type Tool = { name: string; label: string; status: ToolStatus };

@@ -196,7 +196,11 @@ impl Recheck {
     }
 
     fn gate(&self, dir: &Path, run: &MacroRun, i: usize) -> engine::Gate {
-        let Ok(Some(owner)) = db::get(dir, &run.captain_id) else {
+        self.gate_for(dir, &run.captain_id, run, i)
+    }
+
+    fn gate_for(&self, dir: &Path, captain: &str, run: &MacroRun, i: usize) -> engine::Gate {
+        let Ok(Some(owner)) = db::get(dir, captain) else {
             return engine::Gate::Deny("this captain was removed".into());
         };
         let step = &run.spec.steps[i];
@@ -371,6 +375,145 @@ fn start(scope: &TurnScope, owner: &Captain, args: &Value, arguments: &str) -> R
     scope.note_deferred();
     launch(service, run, slot, Some(owner), if asks { what } else { String::new() }, Some(recheck), "", last)?;
     Ok(text)
+}
+
+// ---------- Routine prechecks ----------
+
+/// A saved macro as a routine's precheck. Nobody is there to approve it, so a
+/// run that would ask is refused.
+fn precheck_run(dir: &Path, owner: &Captain, service: Option<&ProjectService>, wanted: &str, chain: &Chain, permission: &str) -> Result<MacroRun> {
+    let project = project_of(owner, service);
+    if !usable(&project) {
+        return Err(err("macros need a project"));
+    }
+    let m = engine::find(dir, &project, wanted)?;
+    if m.steps.iter().any(|s| matches!(s.kind.as_str(), "edit" | "commit")) {
+        return Err(err(format!("\"{}\" edits or commits files, so it can't be a precheck", m.name)));
+    }
+    let params = engine::bind(&m, &Value::Null)?;
+    // No captain on the run: it isn't that captain's work, so nothing that
+    // tracks the captain's macros may count it. `precheck` keeps the owner.
+    let how = Start { by_captain: true, captain_id: String::new(), wake: false, goal: "Routine precheck".into(), wait: false };
+    let run = engine::plan(&m, params, how);
+    let (decision, what) = verdict(owner, chain, &run, permission);
+    match decision.as_str() {
+        "allow" => Ok(run),
+        "deny" => Err(err(format!("not allowed for {}: {what}", owner.name))),
+        _ => Err(err(format!("\"{}\" needs approval before each run, so it can't run unattended as a precheck", m.name))),
+    }
+}
+
+/// The id of a macro that may serve as a precheck.
+pub(super) fn precheck_id(dir: &Path, owner: &Captain, service: Option<&ProjectService>, wanted: &str, chain: &Chain, permission: &str) -> Result<String> {
+    precheck_run(dir, owner, service, wanted, chain, permission).map(|run| run.macro_id)
+}
+
+/// Run a precheck macro and return the output of its last step, empty when skipped.
+/// None when another macro holds the project.
+pub(super) fn precheck(service: &ProjectService, owner: &Captain, id: &str, permission: &str, limit: Duration) -> Result<Option<String>> {
+    let dir = &service.data_dir;
+    let chain = Chain { origin: "routine".into(), ..Chain::default() };
+    // Only the macro chosen earlier, never another that took its name.
+    if db::get_macro(dir, id)?.is_none() {
+        return Err(err("the precheck macro was deleted"));
+    }
+    let mut run = precheck_run(dir, owner, Some(service), id, &chain, permission)?;
+    let slot = match engine::open(dir, &run) {
+        Ok(slot) => slot,
+        Err(e) if e.to_string().contains("already running") => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let (model, effort) = model_of(service, Some(owner), &run.project, "");
+    let host = HOST.get().filter(|h| h.data_dir() == *dir).cloned();
+    let effects = Arc::new(Billed { inner: Hosted { host }, captain: owner.id.clone() });
+    let job = Job { dir: dir.clone(), root: service.project.clone(), effects, model, effort };
+    let recheck = Recheck { approved: Vec::new(), ..Recheck::new(owner, &chain, &run, permission) };
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let (cancel, late) = (slot.cancel.clone(), Arc::new(AtomicBool::new(false)));
+    let flag = late.clone();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            flag.store(true, Ordering::Relaxed);
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    engine::drive_gated(&job, &mut run, &slot.cancel, &|_| false, &|run, i| {
+        // Rules and the macro's own approval are read again before every step.
+        let now = db::get(dir, &owner.id).ok().flatten();
+        if db::get_macro(dir, &run.macro_id).ok().flatten().is_none_or(|m| m.ask_first) {
+            return engine::Gate::Deny("this macro now needs approval or was deleted".into());
+        }
+        if now.is_none_or(|o| o.settings.last_permission == "read-only") {
+            return engine::Gate::Deny("this captain is read-only now".into());
+        }
+        match recheck.gate_for(dir, &owner.id, run, i) {
+            engine::Gate::Ask(_) => engine::Gate::Deny("this step needs approval, which an unattended precheck can't get".into()),
+            other => other,
+        }
+    });
+    drop(done);
+    drop(slot);
+    // A check every few minutes would push real runs out of the history.
+    db::drop_macro_run(dir, &run.id);
+    if late.load(Ordering::Relaxed) {
+        return Err(err(format!("macro \"{}\" took too long", run.name)));
+    }
+    if run.status != engine::DONE {
+        let out = run.steps.get(run.next_step()).map(|s| engine::tail(&s.output, 300)).unwrap_or_default();
+        return Err(err(format!("macro \"{}\" failed: {} {out}", run.name, run.error).trim().to_string()));
+    }
+    Ok(Some(run.steps.pop().filter(|s| s.status == engine::DONE).map(|s| s.output).unwrap_or_default()))
+}
+
+/// The name of a precheck macro, for the run it starts.
+pub(super) fn precheck_name(dir: &Path, id: &str) -> String {
+    db::get_macro(dir, id).ok().flatten().map_or_else(|| id.to_string(), |m| m.name)
+}
+
+/// Where the macro outcomes in a follow-up begin and end.
+pub(super) fn outcomes(body: &str) -> Vec<String> {
+    let opens = |line: &str| line.starts_with("Macro \"") || line.starts_with("The user declined the next step of macro \"") || line.starts_with("The user declined to run macro \"");
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    let mut fresh = true;
+    for line in body.lines() {
+        if fresh && opens(line) {
+            out.push(line.to_string());
+            open = true;
+        } else if open {
+            if line.starts_with("The user can see the run in this chat.") || line.starts_with("Don't retry that step") || line.starts_with("Don't run it again or keep trying") || line.starts_with("Read the error.") {
+                open = false;
+            } else if !line.trim().is_empty() {
+                let last = out.last_mut().unwrap();
+                last.push('\n');
+                last.push_str(line);
+            }
+        }
+        fresh = line.trim().is_empty();
+    }
+    out
+}
+
+/// Effects of a run that belongs to no captain but whose model use one pays for.
+struct Billed {
+    inner: Hosted,
+    captain: String,
+}
+
+impl Effects for Billed {
+    fn complete(&self, mut call: ModelCall) -> Result<ModelReply> {
+        call.captain_id = self.captain.clone();
+        self.inner.complete(call)
+    }
+    fn commit(&self, root: &Path, message: &str) -> Option<Result<String>> {
+        self.inner.commit(root, message)
+    }
+    fn members(&self, root: &Path) -> Option<Vec<(String, PathBuf)>> {
+        self.inner.members(root)
+    }
+    fn progress(&self, run: &MacroRun) {
+        self.inner.progress(run);
+    }
 }
 
 // ---------- Running ----------

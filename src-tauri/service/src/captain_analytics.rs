@@ -5,6 +5,7 @@
 //! and for the time before that record began, from each captain's channel.
 //! Deleted captains and captains on servers are left out.
 
+mod cost;
 mod history;
 mod report;
 #[cfg(test)]
@@ -61,6 +62,10 @@ pub struct UsageRow {
     pub completion: i64,
     pub total: i64,
     pub server: bool,
+    /// Prompt tokens served from cache.
+    pub cached: i64,
+    /// The provider reported cache usage. False for older rows.
+    pub cache_known: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -94,6 +99,7 @@ struct Facts {
     owners: Vec<Owner>,
     hands: HashMap<String, Hand>,
     spend: Vec<Spend>,
+    rounds: Vec<cost::Round>,
     /// New tokens of all local usage, per row time.
     all: Vec<(i64, i64)>,
     events: Vec<Event>,
@@ -263,7 +269,8 @@ fn gather(
         }
     }
     let (spend, all) = deltas(usage, from, |id| ids.contains(id) || hands.contains_key(id));
-    Ok(Facts { since, owners, hands, spend, all, events, remote: remote.len() })
+    let rounds = cost::rounds(usage, from, |id| ids.contains(id) || hands.contains_key(id));
+    Ok(Facts { since, owners, hands, spend, rounds, all, events, remote: remote.len() })
 }
 
 struct Kept {

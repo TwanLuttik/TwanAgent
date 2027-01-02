@@ -26,6 +26,8 @@ struct RunningMember {
     cancel: Arc<AtomicBool>,
     /// Waiting for a free slot.
     queued: bool,
+    /// Waiting for other work. Holds no slot and no place in line.
+    parked: bool,
 }
 
 fn running_members() -> &'static Mutex<HashMap<String, Vec<RunningMember>>> {
@@ -67,6 +69,7 @@ pub(crate) fn remember_member(parent_id: &str, child_id: &str, name: &str, cance
         name: name.to_string(),
         cancel,
         queued: false,
+        parked: false,
     });
 }
 
@@ -82,8 +85,24 @@ pub(crate) fn enlist_member(parent_id: &str, child_id: &str, name: &str, cancel:
     let rows = map.entry(parent_id.to_string()).or_default();
     rows.retain(|row| row.child_id != child_id);
     let queued = working_count(rows) >= slots(parent_id);
-    rows.push(RunningMember { child_id: child_id.to_string(), name: name.to_string(), cancel, queued });
+    rows.push(RunningMember { child_id: child_id.to_string(), name: name.to_string(), cancel, queued, parked: false });
     queued
+}
+
+/// Count a member that waits for other work as live, so it can be stopped.
+pub(crate) fn park_member(parent_id: &str, child_id: &str, name: &str) {
+    let Ok(mut map) = running_members().lock() else {
+        return;
+    };
+    let rows = map.entry(parent_id.to_string()).or_default();
+    rows.retain(|row| row.child_id != child_id);
+    rows.push(RunningMember { child_id: child_id.to_string(), name: name.to_string(), cancel: Arc::default(), queued: true, parked: true });
+}
+
+/// Some(stopped) while this member is parked.
+pub(crate) fn parked(parent_id: &str, child_id: &str) -> Option<bool> {
+    let map = running_members().lock().ok()?;
+    map.get(parent_id)?.iter().find(|row| row.child_id == child_id && row.parked).map(|row| row.cancel.load(Ordering::Relaxed))
 }
 
 pub(crate) fn is_queued(parent_id: &str, child_id: &str) -> bool {
@@ -107,7 +126,7 @@ pub(crate) fn take_slot(parent_id: &str, child_id: &str) -> bool {
     if working_count(rows) >= slots(parent_id) {
         return false;
     }
-    match rows.iter_mut().find(|row| row.queued && !row.cancel.load(Ordering::Relaxed)) {
+    match rows.iter_mut().find(|row| row.queued && !row.parked && !row.cancel.load(Ordering::Relaxed)) {
         Some(row) if row.child_id == child_id => {
             row.queued = false;
             true
@@ -626,6 +645,10 @@ pub fn start_teammate(
     name: &str,
 ) -> Result<Started> {
     start_checked(service, parent_id, role, task, name, "")
+}
+
+pub(crate) fn start_teammate_checked(service: &ProjectService, parent_id: &str, args: &AssignArgs) -> Result<Started> {
+    start_checked(service, parent_id, &args.role, &args.task, &args.name, &args.verify)
 }
 
 fn start_checked(

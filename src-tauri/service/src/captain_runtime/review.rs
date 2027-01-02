@@ -170,6 +170,14 @@ pub(super) fn waiting(service: &ProjectService, rows: &[Value]) -> Vec<Found> {
     found
 }
 
+/// Titles of findings that wait for the user: reviewers' and the captain's own cards.
+pub(crate) fn open_titles(service: &ProjectService, rows: &[Value]) -> Vec<String> {
+    let mut out: Vec<String> = waiting(service, rows).into_iter().flat_map(|f| f.titles).collect();
+    let from = rows.iter().rposition(is_person).map_or(0, |at| at + 1);
+    out.extend(titles(&rows[from..]));
+    out
+}
+
 fn listed(found: &[Found]) -> String {
     let mut out = String::new();
     for f in found {

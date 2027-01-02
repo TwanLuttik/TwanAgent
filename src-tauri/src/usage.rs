@@ -145,6 +145,7 @@ fn open(data_dir: &Path) -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS usage_events_recorded_at ON usage_events(recorded_at);
         CREATE INDEX IF NOT EXISTS usage_events_workspace ON usage_events(workspace_path);
         CREATE INDEX IF NOT EXISTS usage_events_conversation ON usage_events(conversation_id);
+        CREATE TABLE IF NOT EXISTS usage_cache_known (id INTEGER PRIMARY KEY);
         ",
     )?;
     let _ = conn.execute(
@@ -178,6 +179,11 @@ fn now_iso() -> String {
 }
 
 pub fn record(data_dir: &Path, rec: UsageRecord) -> Result<Option<UsageEvent>> {
+    record_round(data_dir, rec, false)
+}
+
+/// `cache_known` says the provider reported cache usage, so a zero is a real miss.
+pub fn record_round(data_dir: &Path, rec: UsageRecord, cache_known: bool) -> Result<Option<UsageEvent>> {
     if rec.prompt_tokens == 0 && rec.completion_tokens == 0 {
         return Ok(None);
     }
@@ -212,6 +218,9 @@ pub fn record(data_dir: &Path, rec: UsageRecord) -> Result<Option<UsageEvent>> {
         ],
     )?;
     let id = conn.last_insert_rowid();
+    if cache_known {
+        let _ = conn.execute("INSERT OR IGNORE INTO usage_cache_known (id) VALUES (?1)", [id]);
+    }
     Ok(Some(UsageEvent {
         id,
         recorded_at,
@@ -293,7 +302,8 @@ pub fn list_since(data_dir: &Path, since: Option<&str>) -> Result<Vec<UsageEvent
 pub fn analytics_rows(data_dir: &Path) -> Result<Vec<twanagent_service::captain_analytics::UsageRow>> {
     let conn = open(data_dir)?;
     let mut stmt = conn.prepare(
-        "SELECT recorded_at, conversation_id, model, prompt_tokens, completion_tokens, total_tokens, source != ''
+        "SELECT recorded_at, conversation_id, model, prompt_tokens, completion_tokens, total_tokens, source != '',
+                cache_read_tokens, EXISTS (SELECT 1 FROM usage_cache_known k WHERE k.id = usage_events.id)
          FROM usage_events ORDER BY recorded_at ASC, id ASC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -305,6 +315,8 @@ pub fn analytics_rows(data_dir: &Path) -> Result<Vec<twanagent_service::captain_
             completion: row.get(4)?,
             total: row.get(5)?,
             server: row.get(6)?,
+            cached: row.get(7)?,
+            cache_known: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

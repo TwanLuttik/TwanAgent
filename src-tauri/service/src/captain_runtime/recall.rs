@@ -9,6 +9,8 @@ pub(super) const TOOL: &str = "recall_work";
 const OUT_CHARS: usize = 10_000;
 const INDEXED: usize = 15;
 const CARD_CHARS: usize = 5_000;
+/// Room for a whole card, which `captain_cards` caps at 16,000 bytes.
+const WHOLE_CHARS: usize = 20_000;
 
 pub(super) fn tool_def() -> Value {
     let s = |d: &str| json!({ "type": "string", "description": d });
@@ -20,6 +22,14 @@ pub(super) fn tool_def() -> Value {
 pub(super) fn member_def() -> Value {
     tool(TOOL, "Search your earlier transcript for a detail that is no longer in your context. Read-only and instant.",
         json!({ "query": { "type": "string", "description": "Words to search for, such as a file or function name. Omit for your earlier tasks and reports." } }), &[])
+}
+
+/// `member_def` for a member that was handed others' work.
+pub(super) fn scoped_def() -> Value {
+    let s = |d: &str| json!({ "type": "string", "description": d });
+    tool(TOOL, "Look up your earlier transcript or the work of a member you were referred to. Read-only and instant.",
+        json!({ "member": s("Optional name or id of a referred member. Omit for your own transcript."),
+            "query": s("Words to search for, such as a file or function name. Omit for tasks and reports.") }), &[])
 }
 
 /// Told after a summary, so details can be found again.
@@ -61,8 +71,19 @@ fn plain(value: &Value) -> String {
     value.as_str().map_or_else(|| if value.is_null() { String::new() } else { value.to_string() }, |t| t.trim().to_string())
 }
 
+/// One finding as a line. `most` bounds its detail.
+pub(super) fn finding(row: &Value, most: usize) -> String {
+    let extra = |text: &str, open: &str, close: &str| if text.is_empty() { String::new() } else { format!("{open}{text}{close}") };
+    format!("{}{}{}{}", extra(field(row, "severity"), "[", "] "), field(row, "title"), extra(field(row, "path"), " (", ")"), extra(&plan::cut(field(row, "detail"), most), ": ", ""))
+}
+
 /// A card as compact text.
 fn card(arguments: &str) -> String {
+    card_within(arguments, 300)
+}
+
+/// A card with at most `most` characters of each finding's detail.
+pub(super) fn card_within(arguments: &str, most: usize) -> String {
     let args = args_of(arguments);
     let mut out = format!("Card \"{}\"", field(&args, "title"));
     if !field(&args, "note").is_empty() {
@@ -77,7 +98,7 @@ fn card(arguments: &str) -> String {
         out.push_str(&format!("\n{}{}", extra(field(&args, "unit"), "(", ") "), points.join(", ")));
     }
     for row in list(&args, "findings") {
-        out.push_str(&format!("\n- {}{}{}{}", extra(field(row, "severity"), "[", "] "), field(row, "title"), extra(field(row, "path"), " (", ")"), extra(&plan::cut(field(row, "detail"), 300), ": ", "")));
+        out.push_str(&format!("\n- {}", finding(row, most)));
     }
     for row in list(&args, "files") {
         out.push_str(&format!("\n- {}{}", field(row, "path"), extra(field(row, "note"), ": ", "")));
@@ -88,11 +109,9 @@ fn card(arguments: &str) -> String {
 /// What the cards of a member's latest run show, for the captain. Reports leave
 /// this out. Every line opens with a marker, so none reads as another follow-up.
 pub(super) fn cards(rows: &[Value]) -> String {
-    let shown: Vec<String> = plan::answered(review::last_stretch(rows))
-        .into_iter()
-        .filter(|(_, name, _, result)| *name == "show_card" && result.starts_with("Card shown"))
-        .map(|(_, _, args, _)| card(args))
-        .collect();
+    let args = shown(review::last_stretch(rows));
+    let shown: Vec<String> = args.iter().map(|a| card(a)).collect();
+    let trimmed = args.iter().any(|a| list(&args_of(a), "findings").iter().any(|f| field(f, "detail").chars().nth(300).is_some()));
     if shown.is_empty() {
         return String::new();
     }
@@ -104,17 +123,45 @@ pub(super) fn cards(rows: &[Value]) -> String {
         .map(|line| if line.starts_with("- ") { line.to_string() } else { format!("- {line}") })
         .collect();
     let all = lines.join("\n");
-    let more = if all.chars().count() > CARD_CHARS { format!("\n(Cut short. {TOOL} with this member shows the rest.)") } else { String::new() };
+    let more = if all.chars().count() > CARD_CHARS {
+        format!("\n(Cut short. {TOOL} with this member shows the rest.)")
+    } else if trimmed {
+        format!("\n(Details shortened. {TOOL} with this member shows them in full.)")
+    } else {
+        String::new()
+    };
     format!("{}{more}", plan::cut(&all, CARD_CHARS))
+}
+
+/// Arguments of the cards shown in these rows.
+pub(super) fn shown(rows: &[Value]) -> Vec<&str> {
+    plan::answered(rows).into_iter().filter(|(_, name, _, result)| *name == "show_card" && result.starts_with("Card shown")).map(|(_, _, args, _)| args).collect()
+}
+
+/// A whole card for `recall_work`. A search gets each finding on its own.
+fn whole(arguments: &str, apart: bool) -> Vec<String> {
+    let args = args_of(arguments);
+    if !apart || list(&args, "findings").is_empty() {
+        return vec![card_within(arguments, usize::MAX)];
+    }
+    list(&args, "findings").iter().map(|f| format!("Card \"{}\"\n- {}", field(&args, "title"), finding(f, usize::MAX))).collect()
 }
 
 /// Tasks, reports, and cards of a member, oldest first.
 pub(super) fn story(rows: &[Value], task: usize, report: usize) -> Vec<String> {
+    told(rows, task, report, &|args| vec![card(args)])
+}
+
+fn full_story(rows: &[Value], task: usize, report: usize, query: &str) -> Vec<String> {
+    told(rows, task, report, &|args| whole(args, !query.is_empty()))
+}
+
+fn told(rows: &[Value], task: usize, report: usize, render: &dyn Fn(&str) -> Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     let mut shown = plan::answered(rows).into_iter().filter(|(_, name, _, result)| *name == "show_card" && result.starts_with("Card shown")).peekable();
     for (at, row) in rows.iter().enumerate() {
         while let Some((_, _, args, _)) = shown.next_if(|(from, ..)| *from <= at) {
-            out.push(card(args));
+            out.extend(render(args));
         }
         if field(row, "role") == "user" && !field(row, "content").is_empty() {
             let who = match field(row, "author_kind") {
@@ -179,6 +226,15 @@ pub(super) fn newest(entries: Vec<String>, max: usize) -> String {
     if from > 0 { format!("({from} earlier entries left out.)\n\n{body}") } else { body }
 }
 
+/// `newest` for `recall_work`, which never cuts into a card.
+fn recalled(entries: Vec<String>) -> String {
+    let cards: usize = entries.iter().filter(|e| e.starts_with("Card \"")).map(|e| e.len() + 2).sum();
+    let room = (OUT_CHARS + cards).min(WHOLE_CHARS);
+    let all: usize = entries.iter().map(|e| e.len() + 2).sum();
+    let out = newest(entries, room);
+    if all > room && cards > 0 { format!("{out}\n\n(Pass a query, such as a finding's title, to see what was left out.)") } else { out }
+}
+
 /// What was said in a captain channel.
 fn channel_story(rows: &[Value]) -> Vec<String> {
     let mut calls = plan::answered(rows).into_iter().peekable();
@@ -189,7 +245,7 @@ fn channel_story(rows: &[Value]) -> Vec<String> {
                 continue;
             }
             match name {
-                "show_card" => out.push(card(args)),
+                "show_card" => out.extend(whole(args, true)),
                 "set_plan" => out.extend(plan::Plan::parse(args).map(|p| format!("Plan: {}", p.render()))),
                 "ask_user" => out.push(format!("You asked: {}\nAnswer: {}", field(&args_of(args), "question"), plan::cut(result, 1000))),
                 "assign" | "message_member" | "create_child_captain" | "handoff" => {
@@ -252,7 +308,19 @@ fn search(entries: Vec<String>, rows: &[Value], query: &str) -> String {
     if found.is_empty() {
         return format!("Nothing found for \"{query}\". Try fewer or other words.");
     }
-    newest(found, OUT_CHARS)
+    recalled(found)
+}
+
+/// A member's work as `recall_work` returns it.
+fn member_work(child: &Conversation, query: &str) -> String {
+    let entries = full_story(&child.messages, 3000, 6000, query);
+    let body = if query.is_empty() {
+        let files = file_lines(&child.messages, 20);
+        format!("{}\n\n{files}", recalled(entries))
+    } else {
+        search(entries, &child.messages, query)
+    };
+    format!("{} ({}), {}:\n\n{}", child.title, child.id, captain::teammate_role(child), body.trim())
 }
 
 impl TurnScope {
@@ -260,24 +328,29 @@ impl TurnScope {
         let args = args_of(arguments);
         let (wanted, query) = (field(&args, "member"), field(&args, "query"));
         let id = if self.member.is_empty() { &self.captain } else { &self.member };
-        let rows = self.service.get_conversation(id).map(|c| c.messages).unwrap_or_default();
+        let own = self.service.get_conversation(id).ok();
+        if let Some(own) = own.as_ref().filter(|_| !self.member.is_empty() && !wanted.is_empty()) {
+            if wanted != own.id && !plan::same(wanted, &own.title) {
+                let from = refs::members(&self.service, &self.captain, own);
+                if let Some(hit) = from.iter().find(|m| m.id == wanted).or_else(|| from.iter().find(|m| plan::same(&m.title, wanted))) {
+                    return member_work(hit, query);
+                }
+                if !from.is_empty() {
+                    let names: Vec<&str> = from.iter().map(|m| m.title.as_str()).collect();
+                    return format!("Error: you can only recall your own work and that of {}.", names.join(", "));
+                }
+            }
+        }
+        let rows = own.map(|c| c.messages).unwrap_or_default();
         if !self.member.is_empty() {
-            let entries = story(&rows, 3000, 4000);
-            return if query.is_empty() { newest(entries, OUT_CHARS) } else { search(entries, &rows, query) };
+            let entries = full_story(&rows, 3000, 4000, query);
+            return if query.is_empty() { recalled(entries) } else { search(entries, &rows, query) };
         }
         if !wanted.is_empty() {
-            let child = match team::find(&self.service, &self.captain, wanted) {
-                Ok(child) => child,
-                Err(why) => return format!("Error: {why}"),
+            return match team::find(&self.service, &self.captain, wanted) {
+                Ok(child) => member_work(&child, query),
+                Err(why) => format!("Error: {why}"),
             };
-            let entries = story(&child.messages, 3000, 6000);
-            let body = if query.is_empty() {
-                let files = file_lines(&child.messages, 20);
-                format!("{}\n\n{files}", newest(entries, OUT_CHARS))
-            } else {
-                search(entries, &child.messages, query)
-            };
-            return format!("{} ({}), {}:\n\n{}", child.title, child.id, captain::teammate_role(&child), body.trim());
         }
         if query.is_empty() {
             let team = captain::team(&self.service, &self.captain);

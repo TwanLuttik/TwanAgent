@@ -180,7 +180,7 @@ fn parse_data(data: &str, fallback: &Mutex<Fallback>) -> Vec<StreamPiece> {
         pieces.push(StreamPiece::Usage {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
+            cache_read_tokens: twanagent_service::xai::reported_cache(&json).unwrap_or(u64::MAX),
             cache_creation_tokens: 0,
         });
     }

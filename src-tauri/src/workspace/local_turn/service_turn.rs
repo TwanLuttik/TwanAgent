@@ -313,6 +313,7 @@ pub(super) fn run(
                 &model_call,
                 round.usage.as_ref(),
                 round.duration_ms,
+                round.cache_known,
             );
         }
         Ok(service_round(round))
@@ -593,7 +594,7 @@ fn run_member(member: Member, mut child: twanagent_service::Conversation, cancel
         })
         .map_err(|err| twanagent_service::Error::Other(err.to_string()))?;
         if round.error.is_none() {
-            record_round_usage(&data_dir, &workspace_key, &round_child, &model, round.usage.as_ref(), round.duration_ms);
+            record_round_usage(&data_dir, &workspace_key, &round_child, &model, round.usage.as_ref(), round.duration_ms, round.cache_known);
         }
         Ok(service_round(round))
     };
@@ -648,7 +649,7 @@ pub(super) fn macro_round(
         return Err(twanagent_service::Error::Other(error));
     }
     let owner = if call.captain_id.is_empty() { stream.as_str() } else { call.captain_id.as_str() };
-    record_round_usage(data_dir, &call.project, owner, model, round.usage.as_ref(), round.duration_ms);
+    record_round_usage(data_dir, &call.project, owner, model, round.usage.as_ref(), round.duration_ms, round.cache_known);
     let tokens = round.usage.as_ref().map_or(0, |u| u.prompt_tokens + u.completion_tokens);
     Ok(twanagent_service::captain_macros::ModelReply { text: round.text, tokens })
 }

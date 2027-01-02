@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { View } from "react-native";
+import { View, type LayoutChangeEvent } from "react-native";
 import type { KeyboardAwareScrollViewRef } from "react-native-keyboard-controller";
 import { LanguageSheet } from "../chat/Dictation";
 import { HostList, PreferTailscale } from "../connect";
@@ -15,7 +15,9 @@ import { findModel } from "../lib/models";
 import type { AppSettingsParams } from "../lib/stack";
 import { since } from "../lib/usage";
 import { appInfo, haptic } from "../platform/native";
+import { runtime } from "../platform/runtime";
 import type { ModelGroup } from "../protocol/types";
+import { AlertSettings } from "../settings/Alerts";
 import { choiceControls, Group, Page, Row, st, ToggleRow, usePicker, Well } from "../settings/parts";
 import { Pill, T } from "../ui/controls";
 import { Fold } from "../ui/Motion";
@@ -74,7 +76,7 @@ function DefaultModel() {
   );
 }
 
-export function SettingsScreen({ at, host, end, onBack, onLeft, onLock }: AppSettingsParams & { onBack: () => void; onLeft: (told: boolean) => void; onLock?: (locked: boolean) => void }) {
+export function SettingsScreen({ at, host, end, alerts, stage, onBack, onLeft, onLock }: AppSettingsParams & { onBack: () => void; onLeft: (told: boolean) => void; onLock?: (locked: boolean) => void }) {
   const client = useClient();
   const { identity, hosts } = useClientState();
   const prefs = usePrefs();
@@ -90,7 +92,13 @@ export function SettingsScreen({ at, host, end, onBack, onLeft, onLock }: AppSet
   const saved = Math.max(usage.accounts.savedAt, usage.history.savedAt);
 
   const scroller = useRef<KeyboardAwareScrollViewRef>(null);
-  const landed = useRef(at !== "connection");
+  const landed = useRef(!at);
+  const land = (part: AppSettingsParams["at"]) => (e: LayoutChangeEvent) => {
+    if (landed.current || at !== part) return;
+    landed.current = true;
+    const y = e.nativeEvent.layout.y - 8;
+    setTimeout(() => scroller.current?.scrollTo({ y, animated: false }), 0);
+  };
 
   return (
     <Page title="Settings" backTo="captains" onBack={onBack} scroller={scroller} end={end} onLock={onLock}>
@@ -105,14 +113,7 @@ export function SettingsScreen({ at, host, end, onBack, onLeft, onLock }: AppSet
         <Row icon="phone" title={identity.device || "This device"} text="Can control captains only" />
       </Group>
 
-      <View
-        onLayout={(e) => {
-          if (landed.current) return;
-          landed.current = true;
-          const y = e.nativeEvent.layout.y - 8;
-          setTimeout(() => scroller.current?.scrollTo({ y, animated: false }), 0);
-        }}
-      >
+      <View onLayout={land("connection")}>
         <Group
           bare
           title="Connection"
@@ -125,6 +126,12 @@ export function SettingsScreen({ at, host, end, onBack, onLeft, onLock }: AppSet
           </View>
         </Group>
       </View>
+
+      {runtime.getAlerts().supported || alerts ? (
+        <View onLayout={land("alerts")}>
+          <AlertSettings preview={alerts} stage={stage} />
+        </View>
+      ) : null}
 
       <Group title="Dictation">
         <Row icon="globe" title="Language" value={languageName(voice.locale)} go="pick" onPress={() => setLanguages(true)} />

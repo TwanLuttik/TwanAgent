@@ -206,7 +206,7 @@ pub fn manual_thinking_budget(id: &str, effort: Option<&str>) -> Option<u32> {
 }
 
 /// Effort ids the catalog lists for this model. A dated snapshot uses its family row.
-fn catalog_efforts(id: &str) -> Option<&'static [&'static str]> {
+pub(super) fn catalog_efforts(id: &str) -> Option<&'static [&'static str]> {
     let id = id.trim();
     if let Some(row) = claude_model(id) {
         return Some(row.4);

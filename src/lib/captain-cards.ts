@@ -115,7 +115,11 @@ export function splitPathLine(raw: string): { path: string; line: string } {
   return match ? { path: match[1], line: match[2] } : { path: clean, line: "" };
 }
 
-/** The request sent for the findings the user picked. */
+/**
+ * The request sent for the findings the user picked. It stays short: the runtime
+ * (`captain_runtime/picked.rs`) matches this exact wording back to the card and
+ * hands the full details to the captain and the builder.
+ */
 export function findingsRequest(card: { title: string; action: string }, picked: readonly Finding[], from = ""): string {
   const source = from ? `"${card.title}" (${from})` : `"${card.title}"`;
   const lines = picked.map((row) => `- ${row.title}${row.path ? ` (${row.path})` : ""}`);

@@ -13,8 +13,8 @@ export type UsageParams = { tab?: UsageTab; range?: UsageRange; metric?: "usd" |
 export type DocStart = { doc: DocRef; anchor?: string; /** For demo screenshots. */ source?: boolean };
 /** `under` is the member page the document was opened from, which stays loaded. */
 export type DocParams = DocStart & { target: CaptainRef; under?: string };
-/** `at` opens on the connection part; `host` unfolds that host. */
-export type AppSettingsParams = { at?: "connection"; host?: string; /** For demo screenshots. */ end?: boolean };
+/** `at` opens on that part; `host` unfolds that host. */
+export type AppSettingsParams = { at?: "connection" | "alerts"; host?: string; /** For demo screenshots. */ end?: boolean; /** For demo screenshots. */ alerts?: "on" | "ask" | "denied"; /** Demo only: fires a real notification or Live Activity. */ stage?: "notify" | "live" | "livesolo" | "liveask" | "livedone" };
 /** For demo screenshots. */
 export type CreateParams = { template?: string; picking?: "project" | "model" };
 /**
@@ -62,6 +62,9 @@ export function follow(client: CaptainClient, top: Entry | undefined) {
     if (member?.memberId !== wanted) client.openMember(wanted);
   } else if (member) client.closeMember();
 }
+
+/** The captain whose chat is on screen. */
+export const viewingIn = (top: Entry | undefined) => (top?.name === "Captain" ? (top.params?.target.captain.id ?? null) : null);
 
 /** How many screens to pop to reach a captain already in the stack, or 0 when it isn't there. */
 export function depthBack(stack: readonly Entry[], captainId: string) {

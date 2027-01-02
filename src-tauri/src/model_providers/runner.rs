@@ -87,6 +87,7 @@ pub struct StreamSession<'a> {
     order: twanagent_service::anthropic::BlockOrder,
     reasoning_items: Vec<serde_json::Value>,
     last_usage: Option<DevChatUsage>,
+    cache_known: bool,
     emitted_text: bool,
     emitted_reasoning: bool,
     /// Deltas already flushed. The final message is compared with this plus anything still pending.
@@ -109,6 +110,7 @@ impl<'a> StreamSession<'a> {
             order: Default::default(),
             reasoning_items: Vec::new(),
             last_usage: None,
+            cache_known: false,
             emitted_text: false,
             emitted_reasoning: false,
             streamed_text: String::new(),
@@ -201,6 +203,10 @@ impl<'a> StreamSession<'a> {
                 cache_read_tokens,
                 cache_creation_tokens,
             } => {
+                if cache_read_tokens != u64::MAX && !self.cache_known {
+                    self.cache_known = true;
+                    crate::workspace::chat::note_round_piece(self.stream_id, crate::workspace::chat::CACHE_KNOWN, "1");
+                }
                 let prev = self.last_usage.as_ref();
                 let (prompt_tokens, completion_tokens, cache_read_tokens, cache_creation_tokens) =
                     twanagent_service::anthropic::fold_usage(

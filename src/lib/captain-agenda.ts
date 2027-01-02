@@ -85,7 +85,8 @@ export function routineState(row: CaptainRoutine, now = Date.now()): RoutineStat
   if (status === "Running" || status === "Queued") return { text: status, tone: "live" };
   if (status === "Needs you") return { text: status, tone: "warn" };
   if (status === "Failed") return { text: ago ? `Failed ${ago}` : "Failed", tone: "err" };
-  if (/^(Could not start|Can't check)/.test(status)) return { text: status, tone: "err" };
+  if (/^(Could not start|Can't check|Paused after)/.test(status)) return { text: status, tone: "err" };
+  if (status.startsWith("Skipped:")) return { text: status, tone: "" };
   if (status === "Reported") return { text: ago ? `Reported ${ago}` : "Reported", tone: "ok" };
   return { text: ago ? `${status} ${ago}` : status, tone: "" };
 }

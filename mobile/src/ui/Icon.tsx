@@ -68,6 +68,7 @@ const PATHS = {
   vibrate: "M9 5h6v14H9zM5 9v6M19 9v6M2 11v2M22 11v2",
   pause: "M9 5v14M15 5v14",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4",
+  island: "M7.5 7h9a5 5 0 0 1 0 10h-9a5 5 0 0 1 0-10zM7.5 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM13 12h4",
   sparkle: "M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z",
   branch: "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9",
   calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",

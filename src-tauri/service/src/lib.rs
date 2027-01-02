@@ -41,6 +41,7 @@ mod session;
 pub mod shell_env;
 mod shell_guard;
 pub mod store;
+pub mod tool_output;
 pub mod tool_paths;
 pub mod tools;
 mod turn;

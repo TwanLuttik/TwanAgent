@@ -31,6 +31,7 @@ pub struct Report {
     pub checks: Checks,
     pub routines: Routines,
     pub needs: Needs,
+    pub cost: super::cost::Cost,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -444,6 +445,7 @@ pub(super) fn build(facts: &Facts, req: &Request, now: i64) -> Report {
         }
     }
     needs.wait_ms = percentile(&mut waits, 0.5);
+    report.cost = super::cost::build(facts, &scope, &events, from, now);
 
     let busy: HashSet<String> = events.iter().filter(|e| e.kind != ev::JOB).map(|e| group(&e.captain_id)).collect();
     let mut list: Vec<CaptainRow> = rows

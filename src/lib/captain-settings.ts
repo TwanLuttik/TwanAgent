@@ -26,6 +26,10 @@ export type CaptainSettings = {
   /** Left out while nothing is set. */
   role_models?: RoleModels;
   max_members?: number | null;
+  /** Members summarize their context early. */
+  member_fold?: boolean;
+  /** Small work keeps its usual effort instead of running one step lower. */
+  keep_small_effort?: boolean;
 };
 
 export type ChildPhase = "active" | "paused" | "done" | "closed";
@@ -108,7 +112,23 @@ export type CaptainRoutine = {
   next_run: number;
   last_run: number;
   last_status: string;
+  /** Shell command run before each scheduled run. */
+  precheck?: string;
+  /** Id of a macro run instead of that command. */
+  precheck_macro?: string;
+  /** Runs read the whole chat instead of this routine's recent outcomes. */
+  full_context?: boolean;
 };
+
+/** The precheck fields to save. Empty values clear what was stored. */
+export function precheckFields(row: Partial<CaptainRoutine>, once: boolean): Pick<CaptainRoutine, "precheck" | "precheck_macro" | "full_context"> {
+  const macro = once ? "" : (row.precheck_macro ?? "").trim();
+  return {
+    precheck: once || macro ? "" : (row.precheck ?? "").trim(),
+    precheck_macro: macro,
+    full_context: !once && Boolean(row.full_context),
+  };
+}
 
 export type CaptainApproval = {
   id: string;
@@ -158,7 +178,7 @@ export type CaptainDetail = {
 };
 
 /** Whether the machine running this captain supports a newer ability. */
-export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry" | "child_captains" | "macros" | "team_summary" | "team_settings"): boolean {
+export function captainCan(row: StoredCaptain | undefined, feature: "member_message" | "follow_up" | "retry" | "child_captains" | "macros" | "team_summary" | "team_settings" | "savings" | "routine_precheck"): boolean {
   return Boolean(row?.features?.includes(feature));
 }
 
@@ -197,6 +217,33 @@ export function withRoleModel(models: RoleModels | undefined, key: RoleModelKey,
   return readRoleModels({ ...models, [key]: next ?? undefined });
 }
 
+const EFFORT_LADDER = ["low", "medium", "high", "xhigh", "max"];
+
+/**
+ * What the savings preset changes. It only fills in what the user left unset:
+ * scouts and testers one effort step lower, small tasks on low, and early folding.
+ * `efforts` are the levels the captain's model offers, in any order.
+ */
+export function savingsPreset(settings: CaptainSettings, model: string, effort: string, efforts: readonly string[]): Partial<CaptainSettings> {
+  const patch: Partial<CaptainSettings> = {};
+  if (!settings.member_fold) patch.member_fold = true;
+  // MiniMax requests carry no effort.
+  if (/^minimax/i.test(model)) return patch;
+  const levels = EFFORT_LADDER.filter((level) => efforts.includes(level));
+  const at = levels.indexOf(effort);
+  const lower = at > 0 ? levels[at - 1] : "";
+  const low = at > 0 && levels[0] === "low" ? "low" : "";
+  const roles: RoleModels = { ...settings.role_models };
+  const fill = (key: RoleModelKey, level: string) => {
+    if (level && !roles[key]) roles[key] = { model: "", effort: level, context_window: null };
+  };
+  fill("scout", lower);
+  fill("tester", lower);
+  if (!settings.keep_small_effort) fill("small", low);
+  if (Object.keys(roles).length !== Object.keys(settings.role_models ?? {}).length) patch.role_models = roles;
+  return patch;
+}
+
 /** Minutes east of UTC. */
 export function localOffset(at = new Date()): number {
   return -at.getTimezoneOffset() || 0;
@@ -230,6 +277,8 @@ export function readSettings(value: Partial<CaptainSettings> | null | undefined)
     offset: given.offset ?? null,
     ...(Object.keys(roles).length ? { role_models: roles } : {}),
     ...(typeof given.max_members === "number" ? { max_members: given.max_members } : {}),
+    ...(given.member_fold === true ? { member_fold: true } : {}),
+    ...(given.keep_small_effort === true ? { keep_small_effort: true } : {}),
   };
 }
 
@@ -237,7 +286,7 @@ export function readSettings(value: Partial<CaptainSettings> | null | undefined)
 export function settingsPatch(before: CaptainSettings, after: CaptainSettings): Partial<CaptainSettings> {
   const patch: Record<string, unknown> = {};
   // Team settings are left out until set, so an unset one equals its cleared value.
-  const unset: Partial<CaptainSettings> = { role_models: {}, max_members: null };
+  const unset: Partial<CaptainSettings> = { role_models: {}, max_members: null, member_fold: false, keep_small_effort: false };
   for (const key of Object.keys(after) as (keyof CaptainSettings)[]) {
     if (JSON.stringify(before[key] ?? unset[key]) !== JSON.stringify(after[key] ?? unset[key])) patch[key] = after[key];
   }

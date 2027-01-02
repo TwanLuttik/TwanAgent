@@ -27,19 +27,26 @@ mod verdict;
 mod changes;
 mod children;
 mod choice;
+mod declared;
 mod extras;
+mod flow;
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod lean_tests;
 mod macros;
 pub(crate) mod mobile;
+mod picked;
 mod progress;
 mod recall;
+mod refs;
 mod retry;
 mod review;
 mod tail;
 mod team;
 mod tiny;
 mod trim;
+mod upkeep;
 mod verify;
 pub(crate) use verify::{adopt as adopt_verify, unmark as unmark_verify};
 pub(crate) use retry::HEAD as RETRY_HEAD;
@@ -122,6 +129,7 @@ pub fn start_host(host: Arc<dyn Host>) {
     let _ = db::reset_live(&dir);
     events::interrupted(&dir);
     macros::recover(&dir);
+    flow::recover(&dir);
     children::recover(&dir);
     let _ = std::thread::Builder::new().name("twanagent-captains".into()).spawn(move || loop {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(host.as_ref(), &dir)));
@@ -144,12 +152,12 @@ fn tick(host: &dyn Host, dir: &Path) {
     let events = routines::claim_due(dir, db::now_ms()).unwrap_or_default();
     if !events.is_empty() {
         let dir = dir.to_path_buf();
-        let jobs: Vec<(PathBuf, Routine)> = events
+        let jobs: Vec<(ProjectService, Routine)> = events
             .into_iter()
             .filter_map(|row| {
                 let owner = db::get(&dir, &row.captain_id).ok()??;
                 match host.open(&owner) {
-                    Some(service) => Some((service.project, row)),
+                    Some(service) => Some((ProjectService { data_dir: dir.clone(), ..service }, row)),
                     None => {
                         let _ = db::routine_status(&dir, &row.id, "Can't check: no project folder", None);
                         None
@@ -157,14 +165,23 @@ fn tick(host: &dyn Host, dir: &Path) {
                 }
             })
             .collect();
+        let (checked, plain): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(_, row)| routines::has_precheck(row));
+        // A slow precheck holds up nobody else's checks.
+        for (service, row) in checked {
+            std::thread::spawn(move || {
+                upkeep::poll(&service, &row);
+                nudge();
+            });
+        }
         std::thread::spawn(move || {
-            for (project, row) in jobs {
-                routines::poll_event(&dir, &project, &row);
+            for (service, row) in plain {
+                upkeep::poll(&service, &row);
             }
             nudge();
         });
     }
     team::deliver_resumes(host, dir);
+    flow::sweep(host, dir);
     mobile::deliver(host, dir);
     deliver_all(host);
 }
@@ -415,9 +432,12 @@ pub fn begin(
     // The system prompt describes the captain's own permission. A cap on this work goes in the tail.
     let own = permission_for(&owner, conversation, "");
     let standing = if auto && !chain.cap.is_empty() && capped(&own, &chain.cap) == request.permission { own } else { request.permission.clone() };
-    let mut brief = captain_brief(dir, &service.project, &owner, &standing, background);
+    let mut brief = captain_brief(dir, &service.project, &owner, &standing, background, children::job_line(dir, &owner, &conversation.messages));
     brief.push_str(&children::brief(dir, &owner));
     let mut extras = extras::Extras { mixed: owner.settings.role_models.get("wake").is_some_and(|w| !w.model.is_empty()), ..Default::default() };
+    if auto {
+        extras.lean = upkeep::lean(dir, &chain, &conversation.messages);
+    }
     let base = ModelChoice::from_request(request);
     if let Some(other) = choice::for_wake(&owner, conversation, &base).filter(|_| auto) {
         other.apply(request);
@@ -443,6 +463,10 @@ pub fn begin(
     tail.add(&children::status(dir, &owner, family.working));
     tail.add(&progress::brief(service, id, &conversation.messages, followup, !held.is_empty()));
     tail.add(&review::brief(service, &rows, &held, family.working));
+    extras.pick = picked::current(service, id, &rows);
+    if let Some(pick) = &extras.pick {
+        tail.add(&pick.brief());
+    }
     tail.add(&autopilot::missed(service, &conversation.messages, auto || field(asked, "content") == request.prompt.trim()));
     Ok(register(
         id,
@@ -511,6 +535,8 @@ impl Turn {
         };
         let tail = if self.scope.owner().is_some_and(|owner| owner.followups() == 0) {
             "Their report will appear in this channel."
+        } else if flow::hold(child).is_some() && !captain::marked(child, autopilot::MARK) {
+            "You will be woken once when the whole batch has finished."
         } else if captain::marked(child, autopilot::MARK) {
             "A clean result goes straight to the user. You will be woken only if something needs you."
         } else {
@@ -521,7 +547,11 @@ impl Turn {
 
     /// What goes behind the report of a member this turn waited for.
     pub(crate) fn cards_text(&self, child: &str, report: &str) -> String {
-        self.scope.service.get_conversation(child).map(|row| progress::cards_text(&row, report)).unwrap_or_default()
+        self.scope.service.get_conversation(child).map(|row| {
+            let note = bookkeeping::status_note(&row, report);
+            let note = if note.is_empty() { note } else { format!("\n\n{note}") };
+            note + &progress::cards_text(&row, report)
+        }).unwrap_or_default()
     }
 
     /// Mark a new member as running, or queued, before its thread starts.
@@ -536,7 +566,7 @@ impl Turn {
         drop(self);
         choice::settle(&scope.service, &scope.captain);
         let picking = !stopped && scope.family.working && scope.awaits_pick();
-        let outcome = end_turn(&scope.service, &scope.captain, stopped, error.as_deref(), scope.finished().as_deref(), picking);
+        let outcome = end_turn(&scope.service, &scope.captain, stopped, error.as_deref(), scope.closing_job().as_ref(), picking);
         events::end(&scope.service.data_dir, &scope.record, outcome);
     }
 }
@@ -544,6 +574,7 @@ impl Turn {
 impl TurnScope {
     pub(crate) fn relevel(&self, child: &Conversation) {
         events::relevel(&self.service.data_dir, &self.member, &self.role, captain::teammate_verify(child));
+        self.resize(child);
     }
 
     pub(crate) fn progress(&self, status: &str) {
@@ -564,6 +595,10 @@ impl TurnScope {
         if self.role.is_empty() {
             for tool in tools.iter_mut().filter(|t| tool_name(t) == tiny::TOOL) {
                 *tool = tiny::def();
+            }
+        } else if self.extras.referred {
+            for tool in tools.iter_mut().filter(|t| tool_name(t) == recall::TOOL) {
+                *tool = recall::scoped_def();
             }
         }
     }
@@ -672,11 +707,21 @@ impl TurnScope {
                 return Some(held);
             }
         }
+        if name == "assign" {
+            if let Some(text) = self.before_assign(arguments) {
+                return Some(text);
+            }
+        }
         if name == children::TOOL {
             return Some(self.create_child(arguments));
         }
         if name == children::FINISH {
             return Some(self.finish_job(arguments));
+        }
+        if name == "create_routine" {
+            if let Some(text) = upkeep::create(self, arguments) {
+                return Some(text);
+            }
         }
         let out = captain_call(&self.service.data_dir, &self.captain, &self.permission, name, arguments);
         if matches!(name, "follow_up" | "handoff") && out.as_ref().is_some_and(|text| !text.starts_with("Error")) {
@@ -728,7 +773,7 @@ fn abandon(dir: &Path, owner: &Captain, chain: &Chain, why: &str, reply: &str) {
     let _ = db::set_chain(dir, &owner.id, &Chain::default());
 }
 
-fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&str>, finished: Option<&str>, picking: bool) -> &'static str {
+fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&str>, finished: Option<&children::Closing>, picking: bool) -> &'static str {
     let dir = &service.data_dir;
     let mut outcome = if stopped { events::STOPPED } else { events::FAILED };
     let Ok(Some(owner)) = db::get(dir, id) else {
@@ -777,6 +822,7 @@ fn end_turn(service: &ProjectService, id: &str, stopped: bool, error: Option<&st
             match chain.origin.as_str() {
                 "routine" => {
                     status(dir, &chain, if failed { "Failed" } else if quiet { "Nothing to report" } else { "Reported" });
+                    upkeep::ended(dir, id, &chain, failed.then_some(reply.as_str()));
                     if !quiet && !reply.is_empty() {
                         let _ = db::log(dir, id, kind, &reply, true);
                     }
@@ -840,10 +886,29 @@ fn member_finished(service: &ProjectService, parent: &str, child: &str, name: &s
         };
         let told = team::user_notes(service, child);
         let ended = progress::ended_text(service, child, name, report);
-        let row = service.get_conversation(child).ok().filter(|row| told.is_empty() && bookkeeping::clean(row, report));
+        let seen = service.get_conversation(child).ok();
+        let led = seen.as_ref().map(flow::led).unwrap_or_default();
+        let ended = flow::told(service, &led) + &ended;
+        let ended = match flow::ended(service, parent, child, name) {
+            flow::Next::Carried => {
+                drop(_guard);
+                changed(parent);
+                return;
+            }
+            flow::Next::Wake(more) => ended + &more,
+        };
+        let last = seen.as_ref().is_some_and(|row| captain::marked(row, autopilot::MARK));
+        let row = seen.filter(|row| told.is_empty() && bookkeeping::clean(row, report));
+        if last {
+            events::final_ended(dir, parent, child, row.is_some());
+        }
         let prompt = if told.is_empty() { ended } else { format!("{ended}\nThe user told {name} directly:\n{told}") };
         let queued = match row {
-            Some(row) => autopilot::queue(dir, parent, name, &prompt, child, captain::marked(&row, autopilot::MARK)),
+            Some(row) => match flow::hold(&row).filter(|_| !captain::marked(&row, autopilot::MARK)) {
+                Some(cap) => autopilot::queue_held(dir, parent, name, &prompt, cap),
+                None => autopilot::queue(dir, parent, name, &prompt, child, captain::marked(&row, autopilot::MARK)),
+            },
+            None if !led.is_empty() => autopilot::queue_held(dir, parent, name, &prompt, format!("{}{child}", autopilot::LED)),
             None => queue_followup(dir, parent, name, &prompt, false),
         };
         if !queued {
@@ -894,6 +959,7 @@ fn halt(host: &dyn Host, dir: &Path, id: &str) {
 fn stop_all(dir: &Path, id: &str) {
     {
         let _guard = chain_lock();
+        flow::hush(dir, id);
         captain::stop_members(id);
         macros::stop(id);
         let _ = db::drop_followups(dir, id);
@@ -928,12 +994,14 @@ pub fn run_member<F>(
 {
     let dir = &service.data_dir;
     let parent = child.parent_id.clone().unwrap_or_default();
+    let running = flow::Running::new(&child.id);
     if !team::wait_for_slot(service, &parent, child, &cancel) {
         let _ = captain::close_teammate(service, &child.id, "Stopped.");
         let _ = captain::post_channel(service, &parent, &child.title, &child.id, "Stopped.");
         db::take_inbox(dir, &child.id);
         captain::forget_member(&parent, &child.id);
         db::drop_member(dir, &child.id);
+        flow::stopped(service, &parent, child);
         children::strand(dir, &parent);
         changed(&parent);
         nudge();
@@ -953,13 +1021,13 @@ pub fn run_member<F>(
             role: if role.is_empty() { "none".into() } else { role },
             permission,
             background: true,
-            budget: budget::Budget::member(&db::chain(dir, &parent), child),
+            budget: budget::folding(budget::Budget::member(&db::chain(dir, &parent), child), db::get(dir, &parent).ok().flatten().is_some_and(|o| o.settings.member_fold)),
             ask: Mutex::new(None),
             watch: progress::Watch::new(false),
             family: children::Family::default(),
             hold: review::Hold::default(),
-            tail: tail::Tail::once(changes::note(service, &parent, child)),
-            extras: extras::Extras { mixed: true, ..Default::default() },
+            tail: tail::Tail::once([changes::note(service, &parent, child), refs::note(service, &parent, child), picked::note(service, &parent, child)].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("\n\n")),
+            extras: extras::Extras { mixed: true, referred: !refs::of(child).is_empty(), ..Default::default() },
             record: record.clone(),
         },
     );
@@ -1007,12 +1075,15 @@ pub fn run_member<F>(
         }
     }
     if cancel.load(Ordering::Relaxed) {
+        flow::stopped(service, &parent, child);
         children::strand(dir, &parent);
         changed(&parent);
         nudge();
     } else {
         member_finished(service, &parent, &child.id, &child.title, &report);
     }
+    drop(running);
+    nudge();
 }
 
 // ---------- Delivery ----------
@@ -1097,13 +1168,17 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
             }
         }
     } else if !followups.is_empty() {
+        if children::record(host, &service, &owner, &mut conversation, &followups)? {
+            return Ok(());
+        }
         let moved = match autopilot::decide(host, &service, &owner, &mut conversation, &followups)? {
             autopilot::Verdict::Wake(moved) => moved,
             autopilot::Verdict::Done | autopilot::Verdict::Later => return Ok(()),
         };
         let body = followups.iter().map(|w| w.prompt.as_str()).collect::<Vec<_>>().join("\n\n");
         let held = !review::waiting(&service, &conversation.messages).is_empty();
-        let still = moved + &progress::followup_head(&service, id, &conversation.messages, held) + children::followup_head(dir, &owner);
+        let advanced = moved.contains(progress::ADVANCED);
+        let still = moved + &progress::followup_after(&service, id, &conversation.messages, held, advanced) + children::followup_head(dir, &owner);
         let next = if held { review::HEAD.to_string() } else { format!("{GO_ON} If nothing needs saying, reply with exactly {QUIET}.") };
         let text = format!("[Automatic follow-up, not a new message from the user. Reports are in the conversation.{still} {next}]\n\n{body}");
         (followups, text)
@@ -1140,6 +1215,7 @@ fn deliver(host: &dyn Host, dir: &Path, id: &str, items: Vec<Wake>) -> Result<()
     if !taken {
         return Ok(());
     }
+    autopilot::tally(dir, id, &batch, false);
     let first = &batch[0];
     let again = restored.is_some();
     let chain = {
@@ -1201,6 +1277,7 @@ fn fail_start(dir: &Path, owner: &Captain, item: &Wake, why: &str) {
     match item.kind.as_str() {
         "routine" => {
             let _ = db::routine_status(dir, &item.source, &format!("Could not start: {why}"), None);
+            upkeep::failed(dir, &owner.id, &item.source, why);
         }
         "handoff" => {
             let _guard = chain_lock();
@@ -1349,9 +1426,9 @@ pub fn tool_defs() -> Vec<Value> {
     let strings = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
     let mut defs = vec![
         tool("assign", "Hand work to a new team member. scout reads and searches, builder edits files and runs commands, tester runs tests and reports failures without editing, reviewer reads the code for bugs. When every slot is taken, more wait in a queue.",
-            json!({ "role": { "type": "string", "enum": ["scout", "builder", "tester", "reviewer"] }, "task": s("What to do, with every detail needed from earlier reports."), "name": s("Short readable name for this piece of work, such as \"Login fix\". Not a slug."), "goal": s(crate::captain_summary::GOAL_HELP), "verify": verify::arg(verify::ASSIGN_HELP), "small": extras::switch(extras::SMALL_HELP), changes::ARG: s(changes::HELP), bookkeeping::STEP: s(bookkeeping::STEP_HELP), autopilot::ARG: extras::switch(autopilot::HELP), bookkeeping::REPLY: s(bookkeeping::REPLY_HELP), "consent": s(review::CONSENT_HELP) }), &["role", "task"]),
+            json!({ "role": { "type": "string", "enum": ["scout", "builder", "tester", "reviewer"] }, "task": s("What to do, with the context needed. Use of for earlier members' work."), "name": s("Short readable name for this piece of work, such as \"Login fix\". Not a slug."), "goal": s(crate::captain_summary::GOAL_HELP), "verify": verify::arg(verify::ASSIGN_HELP), "small": extras::switch(extras::SMALL_HELP), changes::ARG: s(refs::HELP), flow::AFTER: s(flow::AFTER_HELP), flow::WAIT: extras::switch(flow::WAIT_HELP), bookkeeping::STEP: s(bookkeeping::STEP_HELP), autopilot::ARG: extras::switch(autopilot::HELP), bookkeeping::REPLY: s(bookkeeping::REPLY_HELP), "consent": s(review::CONSENT_HELP) }), &["role", "task"]),
         tool("message_member", "Write to one of your members. A working member adjusts mid-task. A finished, stopped, or failed member continues with what it learned; after a long run it keeps its reports, findings, and key files rather than every detail. Prefer this over assign for the next pass, corrections, follow-up questions, and retries on the same work.",
-            json!({ "name": s("Member name or id."), "message": s("What to change or do next."), "goal": s(crate::captain_summary::GOAL_HELP), "verify": verify::arg(verify::MESSAGE_HELP), "small": extras::switch(extras::SMALL_HELP), changes::ARG: s(changes::HELP), bookkeeping::STEP: s(bookkeeping::STEP_HELP), autopilot::ARG: extras::switch(autopilot::HELP), bookkeeping::REPLY: s(bookkeeping::REPLY_HELP), "consent": s(review::CONSENT_HELP) }), &["name", "message"]),
+            json!({ "name": s("Member name or id."), "message": s("What to change or do next."), "goal": s(crate::captain_summary::GOAL_HELP), "verify": verify::arg(verify::MESSAGE_HELP), "small": extras::switch(extras::SMALL_AGAIN), changes::ARG: s(refs::HELP), flow::WAIT: extras::switch(flow::WAIT_HELP), bookkeeping::STEP: s(bookkeeping::STEP_HELP), autopilot::ARG: extras::switch(autopilot::HELP), bookkeeping::REPLY: s(bookkeeping::REPLY_HELP), "consent": s(review::CONSENT_HELP) }), &["name", "message"]),
         tool("stop_member", "Stop a member who is working or queued. Only when the user wants that work dropped. To change course, use message_member.", json!({ "name": s("Member name or id.") }), &["name"]),
         tool("ask_user", "Ask the user when only a person can decide. options become choices; the user can always type another answer.",
             json!({ "question": s("The question."), "options": strings("Short labels."),
@@ -1363,7 +1440,8 @@ pub fn tool_defs() -> Vec<Value> {
         tool("forget", "Delete a memory.", json!({ "id": s("Memory id.") }), &["id"]),
         tool("set_job", "Save your standing job. Only when the user tells you what you are responsible for.", json!({ "job": s("The full job description.") }), &["job"]),
         tool("create_routine", &format!("Schedule recurring work for yourself. schedule is {}. Times are the user's local time.", routines::TRIGGERS_HELP),
-            json!({ "title": s("Short name."), "prompt": s("Self-contained instructions, including what is worth reporting."), "schedule": s("When to run."), "always_report": { "type": "boolean", "description": "Report every run, even with nothing new." } }), &["prompt", "schedule"]),
+            json!({ "title": s("Short name."), "prompt": s("Self-contained instructions, including what is worth reporting."), "schedule": s("When to run."), "always_report": { "type": "boolean", "description": "Report every run, even with nothing new." },
+                upkeep::ARG: s(upkeep::HELP), upkeep::MACRO_ARG: s(upkeep::MACRO_HELP), upkeep::FULL_ARG: extras::switch(upkeep::FULL_HELP) }), &["prompt", "schedule"]),
         tool("follow_up", &format!("Come back to something once, later. when is {}. Times are the user's local time.", routines::FOLLOW_UP_HELP),
             json!({ "title": s("Short name."), "prompt": s("Self-contained instructions for that later check."), "when": s("When to come back."),
                 "quiet": { "type": "boolean", "description": "Stay silent when nothing needs attention." } }), &["prompt", "when"]),
@@ -1467,6 +1545,7 @@ fn captain_call(dir: &Path, id: &str, permission: &str, name: &str, arguments: &
                     offset: owner.settings.offset.unwrap_or_else(routines::local_offset),
                     enabled: true,
                     quiet: !args["always_report"].as_bool().unwrap_or(false),
+                    full_context: extras::flag(&args, upkeep::FULL_ARG),
                     ..Routine::default()
                 })?;
                 Ok(format!("Routine {} \"{}\" is on: {}.", row.id, row.title, row.trigger))
@@ -1588,7 +1667,7 @@ fn followups_block(dir: &Path, id: &str) -> String {
 }
 
 /// The captain's system prompt. Only what rarely changes belongs here; the rest goes in `tail`.
-fn captain_brief(dir: &Path, project: &Path, owner: &Captain, permission: &str, background: bool) -> String {
+fn captain_brief(dir: &Path, project: &Path, owner: &Captain, permission: &str, background: bool, job: Option<String>) -> String {
     let flow = if !background {
         "assign waits for the member and returns their report."
     } else if owner.followups() == 0 {
@@ -1596,12 +1675,13 @@ fn captain_brief(dir: &Path, project: &Path, owner: &Captain, permission: &str, 
     } else {
         "assign returns as soon as the member starts. Tell the user briefly what is happening, ideally in the reply argument of your last call, and end your turn. You are woken when a member finishes, so move the goal forward without waiting for another prompt. When a clean result needs nothing more from you, set final so it goes straight to the user."
     };
+    let flow = if background && owner.followups() > 0 { format!("{flow} {}", flow::RULE) } else { flow.to_string() };
     let mut out = format!(
         "You are {name}, a persistent teammate in TwanAgent. Reply like a capable colleague: short, direct, in your own words. Don't dump status reports or lists of tools.\n\
 Workspace: {workspace}\n{perm}\n\
 You can look things up yourself and use connected MCP tools. Hands-on work in the repo goes to a member with assign. You may make a tiny edit of a few lines yourself with edit_file. You don't commit. A short shell command is fine; longer work goes to a builder.\n\
 {flow} Up to {slots} member(s) work at once.\n\
-See the goal through and give each member full context. Trust their reports; inspect the code yourself only when something looks wrong or is missing.\n\
+See the goal through and give each member full context. {refs} Trust their reports; inspect the code yourself only when something looks wrong or is missing.\n\
 {verify}\n\
 Team reports arrive labeled \"{report} <name>…]\". They are not from the user. Act on failures.\n\
 {review}\n\
@@ -1615,11 +1695,14 @@ Use create_routine when the user wants recurring or triggered work, and follow_u
         slots = owner.members_at_once(),
         review = review::RULE,
         verify = verify::RULE,
+        refs = refs::RULE,
         report = crate::captain_context::REPORT_HEAD,
         workspace = project.display(),
         perm = permission_line(permission, &owner.settings.rules),
     );
-    if owner.settings.job.is_empty() {
+    if let Some(job) = job {
+        out.push_str(&job);
+    } else if owner.settings.job.is_empty() {
         out.push_str("\n\nYou have no standing job yet. If the user describes an ongoing responsibility, save it with set_job.");
     } else {
         out.push_str(&format!("\n\nYour standing job, set by the user:\n{}", review::job(&owner.settings.job)));
@@ -1682,6 +1765,7 @@ fn member_brief(dir: &Path, project: &Path, child: &Conversation, permission: &s
         _ => "the answer and the facts the captain needs to act on it. Aim for under 200 words.",
     });
     out.push_str(" Skip the play-by-play. The app passes your cards to the captain, so don't repeat them.");
+    out.push_str(&declared::brief(&role));
     let memory = memory_block(dir, &parent);
     if !memory.is_empty() {
         out.push_str(&format!("\n\nBackground from the captain's memory:\n{memory}"));
@@ -1745,7 +1829,7 @@ pub fn save_identity(dir: &Path, home: &str, req: &Value, remote: bool) -> Resul
 }
 
 /// What this build supports, so the UI can hide controls an older server lacks.
-const FEATURES: [&str; 7] = ["member_message", "follow_up", "retry", "child_captains", "macros", "team_summary", "team_settings"];
+const FEATURES: [&str; 9] = ["routine_precheck", "member_message", "follow_up", "retry", "child_captains", "macros", "team_summary", "team_settings", "savings"];
 
 /// One entry point for the UI, locally and over the server protocol.
 pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec<String>, Vec<String>)) -> Result<Value> {
@@ -1819,10 +1903,7 @@ pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec
         }
         "memory_delete" => json!({ "ok": db::forget(dir, id, field(req, "memory_id"))? }),
         "routine_save" => {
-            known()?;
-            let mut row: Routine = serde_json::from_value(req["routine"].clone())?;
-            row.captain_id = id.into();
-            let saved = routines::save_routine(dir, row)?;
+            let saved = upkeep::save(dir, &known()?, &req["routine"])?;
             // Turning off the follow-up a child waited for leaves nothing to carry on.
             children::strand(dir, id);
             nudge();
@@ -1840,6 +1921,7 @@ pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec
             let row = db::routine(dir, field(req, "routine_id"))?
                 .filter(|r| r.captain_id == id)
                 .ok_or_else(|| Error::NotFound("routine not found".into()))?;
+            upkeep::by_hand(dir, &row);
             routines::run_now(dir, &row, "")?;
             nudge();
             json!({ "ok": true })
@@ -1880,6 +1962,8 @@ pub fn control(dir: &Path, home: &str, req: &Value, available: &dyn Fn() -> (Vec
                 let mut row: Routine = serde_json::from_value(row.clone())?;
                 row.id.clear();
                 row.captain_id = id.into();
+                // Macros stay behind on the other machine.
+                row.precheck_macro.clear();
                 let _ = routines::save_routine(dir, row);
             }
             json!({ "ok": true })
@@ -2959,7 +3043,7 @@ mod tests {
             run_member(&service, &ws, &child, cancel, None, |member, go| {
                 if name == "Free" {
                     let told = (0..1000).filter(|_| matches!(member.scope.pace(), Pace::Tell(_))).count();
-                    assert_eq!(told, 1);
+                    assert_eq!(told, 2);
                     assert!(!member.scope.closing());
                 } else {
                     lock(&member.scope.budget).set(10);

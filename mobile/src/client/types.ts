@@ -75,8 +75,25 @@ export type ClientState = {
   usageSupport: UsageSupport;
 };
 
+/** Something the user did to a captain from this phone. */
+export type ClientAction = { kind: "send" | "answer" | "approve" | "routine" | "stop"; hostId: string; captainId: string; text?: string };
+
+/** Following every captain from outside the UI. */
+export interface ClientFeed {
+  /** Each full list a host sends. `fresh` marks the first over a connection. */
+  onList(fn: (l: { hostId: string; captains: Captain[]; fresh: boolean }) => void): () => void;
+  onAction(fn: (a: ClientAction) => void): () => void;
+  /** Away from the screen: slower reconnects and pings, and the open chat isn't marked read. */
+  setBackground(on: boolean): void;
+  /** Connects or checks every host and resolves once each answered or failed, or time ran out. True when any answered. */
+  sync(limitMs: number): Promise<boolean>;
+  /** Closes connections but keeps what is known. `start` opens them again. */
+  suspend(): void;
+}
+
 /** The one interface the UI talks to. */
 export interface CaptainClient {
+  readonly feed?: ClientFeed;
   getState(): ClientState;
   subscribe(fn: () => void): () => void;
   start(): void;

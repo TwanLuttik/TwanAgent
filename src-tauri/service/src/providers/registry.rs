@@ -95,6 +95,47 @@ pub fn compact_at(model: &str, window: u64) -> u64 {
     }
 }
 
+const LADDER: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The effort one step below `effort` on this model. `None` when the model takes
+/// no effort, is already at `low`, or runs on a default this code doesn't know.
+/// Never steps down to `none`, which turns thinking off.
+pub fn lower_effort(model: &str, effort: &str) -> Option<&'static str> {
+    const BASIC: &[&str] = &["low", "medium", "high"];
+    let model = model.trim();
+    if custom_route(model).is_some() {
+        return None;
+    }
+    let id = model.to_ascii_lowercase();
+    let (levels, default): (&[&str], &str) = match find_by_prefix(model) {
+        // MiniMax requests carry no effort.
+        ProviderId::Minimax => return None,
+        ProviderId::Xai if super::xai::is_grok_5_beta(&id) => (super::xai::GROK_5_BETA_EFFORTS, super::xai::GROK_5_BETA_DEFAULT_EFFORT),
+        ProviderId::Xai if id.starts_with("grok-4.6") || id.starts_with("grok-4.7") => (&["low", "medium", "high", "xhigh"], ""),
+        ProviderId::Xai if id.starts_with("grok-4.5") => (BASIC, ""),
+        ProviderId::Xai => return None,
+        ProviderId::Anthropic => (super::anthropic::catalog_efforts(model)?, ""),
+        ProviderId::OpenAi => (super::openai::catalog().iter().find(|row| row.0 == model)?.4, ""),
+        ProviderId::DeepSeek => (&["low", "high", "max"], "high"),
+    };
+    let mut now = effort.trim().to_ascii_lowercase();
+    if now.is_empty() {
+        now = default.to_string();
+    }
+    if find_by_prefix(model) == ProviderId::DeepSeek && matches!(now.as_str(), "medium" | "xhigh") {
+        now = "high".into();
+    }
+    let rank = |level: &str| LADDER.iter().position(|l| *l == level);
+    let mut at = rank(&now)?;
+    // A level the model lacks runs as the one its provider maps it to.
+    if !levels.contains(&now.as_str()) {
+        let top = levels.iter().filter_map(|l| rank(l)).max()?;
+        at = if now == "xhigh" { top } else { at.min(top) };
+    }
+    let floor = rank("low")?;
+    (floor..at).rev().map(|i| LADDER[i]).find(|l| levels.contains(l))
+}
+
 /// Oldest provider first, one model id per provider.
 /// A later id for the same provider replaces the earlier one and moves to the end.
 pub fn collapse_used_models(models: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -178,6 +219,23 @@ mod tests {
             vec!["grok-4.6".to_string(), "claude-sonnet-4-6".to_string()]
         );
         assert!(reply_models_used(&[]).is_empty());
+    }
+
+    #[test]
+    fn lower_effort_follows_each_models_levels() {
+        assert_eq!(lower_effort("grok-4.6", "high"), Some("medium"));
+        assert_eq!(lower_effort("grok-4.6", "max"), Some("high"));
+        assert_eq!(lower_effort("grok-4.5", "xhigh"), Some("medium"));
+        assert_eq!(lower_effort("grok-5-beta", ""), Some("low"));
+        assert_eq!(lower_effort("grok-5-beta", "xhigh"), Some("high"));
+        assert_eq!(lower_effort("claude-sonnet-4-6", "max"), Some("high"));
+        assert_eq!(lower_effort("claude-opus-4-8", "max"), Some("xhigh"));
+        assert_eq!(lower_effort("gpt-6.1-sol", "medium"), Some("low"));
+        assert_eq!(lower_effort("deepseek-flash", ""), Some("low"));
+        assert_eq!(lower_effort("deepseek-flash", "medium"), Some("low"));
+        for (model, effort) in [("gpt-6-luna", "low"), ("gpt-6-luna", "none"), ("MiniMax-M3", "high"), ("grok-4.6", ""), ("grok-3", "high"), ("gpt-future_1", "high"), ("grok-4.6", "odd")] {
+            assert_eq!(lower_effort(model, effort), None, "{model} {effort}");
+        }
     }
 
     #[test]

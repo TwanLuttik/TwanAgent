@@ -128,17 +128,22 @@ pub struct Usage {
     pub cache_read_tokens: u64,
 }
 
+/// Cached prompt tokens of one usage payload. None when the provider did not say.
+pub fn reported_cache(json: &Value) -> Option<u64> {
+    let usage = json.get("usage")?;
+    usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(|v| v.as_u64())
+        .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(|v| v.as_u64()))
+}
+
 pub fn parse_usage(json: &Value) -> Option<Usage> {
     let usage = json.get("usage")?;
     let reported_prompt = usage
         .get("prompt_tokens")
         .or_else(|| usage.get("input_tokens"))
         .and_then(|v| v.as_u64())?;
-    let cached = usage
-        .get("prompt_tokens_details")
-        .and_then(|d| d.get("cached_tokens"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+    let cached = reported_cache(json).unwrap_or(0);
     let mut completion_tokens = usage
         .get("completion_tokens")
         .or_else(|| usage.get("output_tokens"))
@@ -876,6 +881,9 @@ mod tests {
             })
         );
         assert_eq!(parse_usage(&serde_json::json!({})), None);
+        assert_eq!(reported_cache(&json), None);
+        let hit = serde_json::json!({ "usage": { "prompt_tokens": 10, "prompt_cache_hit_tokens": 0 } });
+        assert_eq!(reported_cache(&hit), Some(0));
     }
 
     #[test]

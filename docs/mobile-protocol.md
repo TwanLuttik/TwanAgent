@@ -196,7 +196,9 @@ is away the client uses the last directory it stored.
 Host     { id, name, kind:"desktop"|"server", endpoints:string[], relay:boolean, key }
 Captain  { id, name, project, avatar, color, seed, status:"idle"|"working"|"needs_you"|"error",
            status_text, preview, updated_at, unread:boolean, approvals:number, members_active:number,
-           parent_id?, child_phase?, color_id? }
+           parent_id?, child_phase?, color_id?, news?:News }
+News     { id, kind?:"reply"|"finished"|"findings"|"error", text?, at?, seen?:true,
+           ask?:{id,kind:"question"|"approval"|"desktop",text}, muted?:true, pending?:true }
 Tool     { name, label, status:"running"|"done"|"error" }
 Message  { id, role:"user"|"captain"|"member"|"system", author, text, at, tools?:Tool[],
            card?:{kind,title,data}, suggestions?:string[], images?:Image[], feed?:Feed, docs?:Doc[] }
@@ -222,6 +224,11 @@ ModelOption   { id, name, efforts:{id,label}[], default_effort, context_window:n
   tells apart gradients that start with the same color. Ignore unknown names. `avatar` is the desktop's stored mark name (may be empty; the desktop
   draws every captain as a sphere from `color` and `seed`). `seed` is an integer.
 - `project` is a display name. `child_phase` is `active`, `paused`, `done`, or `closed`.
+- `Captain.news` is the latest thing worth a notification, so a client need not open every chat. Hosts
+  that support it always send it; an empty `id` means nothing yet. A new `id` is a new occurrence, and
+  the user's own messages never produce one. `seen` means it was already read, `ask` is the newest
+  thing waiting for the user, `muted` that the captain's notifications are off, and `pending` that
+  queued work will carry on. Older hosts, and older desktops relaying for a server, leave it out.
 - `Message.text` is markdown and may be empty when `tools` or `card` is present. `tools` ran before
   `text`, so draw them above it. A message holding only tools gains its text later under the same id. `author` is a display
   name. `at` falls back to the nearest known time when a stored row has none.

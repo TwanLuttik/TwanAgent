@@ -19,6 +19,11 @@ const CAPTAIN_KEEP: u64 = 12_000;
 /// An early fold must free at least this much. A prompt that is large because of
 /// its tools, or one huge message, would otherwise fold on every turn.
 const CAPTAIN_MIN_GAIN: u64 = 20_000;
+/// The same for a member whose captain turned early folding on. A member in the
+/// middle of its work keeps more of it word for word.
+pub const MEMBER_COMPACT_AT: u64 = 120_000;
+const MEMBER_KEEP: u64 = 25_000;
+const MEMBER_MIN_GAIN: u64 = 40_000;
 const IMAGE_TOKENS: u64 = 1_500;
 pub const COMPACTION_EVENT_TEXT: &str = "Conversation compacted";
 const SUMMARY_TAG: &str = "compaction_summary";
@@ -248,6 +253,39 @@ pub fn captain_fold(stored: &[Value], current: Option<&Compaction>, prompt_token
     })
 }
 
+/// The early fold for a member whose last prompt measured `prompt_tokens`.
+/// The task and progress stay beside the summary through `team_copy`.
+pub fn member_fold(stored: &[Value], current: Option<&Compaction>, prompt_tokens: u64) -> Option<FoldPlan> {
+    if prompt_tokens < MEMBER_COMPACT_AT {
+        return None;
+    }
+    let source = messages_for_context(stored, current);
+    let skip = usize::from(source.first().is_some_and(is_summary_message));
+    let mut fits = source.len();
+    let mut kept = 0;
+    while fits > skip {
+        kept += estimate_tokens(&source[fits - 1..fits]);
+        if kept > MEMBER_KEEP {
+            break;
+        }
+        fits -= 1;
+    }
+    let starts = |at: &usize| {
+        let row = &source[*at];
+        role(row) == "user" || (role(row) == "assistant" && has_tool_calls(row) && !crate::captain_context::by_app(row))
+    };
+    // The latest round always stays.
+    let cut = (fits.max(skip + 1)..source.len()).find(starts).or_else(|| (skip + 1..fits.min(source.len())).rev().find(starts))?;
+    if !foldable(&source[..cut]) || estimate_tokens(&source[skip..cut]) < MEMBER_MIN_GAIN {
+        return None;
+    }
+    Some(FoldPlan {
+        older: source[..cut].to_vec(),
+        through: stored.len() - (source.len() - cut),
+        previous_summary: if skip == 1 { current.map(|state| state.summary.trim().to_string()).unwrap_or_default() } else { String::new() },
+    })
+}
+
 pub fn commit_fold(stored: &mut Vec<Value>, summary: &str, through: usize) -> Option<Compaction> {
     let summary = summary.trim();
     if summary.is_empty() || through == 0 || through >= stored.len() {
@@ -292,6 +330,8 @@ pub fn api_messages(context: &[Value]) -> Vec<Value> {
 /// changes between requests. That restarts the prompt cache, and Claude rejects or
 /// drops every thinking block after the edit. Use `history_is_append_only` to choose.
 pub fn api_messages_with(context: &[Value], elide: bool) -> Vec<Value> {
+    let lean = crate::tool_output::for_model(context);
+    let context = lean.as_deref().unwrap_or(context);
     if crate::captain_context::is_channel(context) {
         return channel_messages(context, elide);
     }
@@ -368,6 +408,8 @@ fn team_copy(stored: &[Value], current: Option<&Compaction>, captain: bool, elid
 
 fn channel_copy(context: &[Value], elide: bool, busy: &std::collections::HashMap<usize, String>) -> Vec<Value> {
     use crate::captain_context as channel;
+    let lean = crate::tool_output::for_model(context);
+    let context = lean.as_deref().unwrap_or(context);
     let shaped = channel::shape(context);
     let latest_assistant = shaped
         .iter()

@@ -117,6 +117,8 @@ pub(super) struct Round {
     /// Claude's reply in arrival order. Empty for other providers.
     pub(super) content_blocks: Vec<serde_json::Value>,
     pub(super) usage: Option<super::super::types::DevChatUsage>,
+    /// The provider reported cache usage, so zero means a miss.
+    pub(super) cache_known: bool,
     pub(super) error: Option<String>,
     /// True when the live stream already painted this text, so the dock must not append it again.
     pub(super) streamed_text: bool,
@@ -213,6 +215,8 @@ impl RoundWait {
         attach_stored_image_bytes(&app, &mut messages);
         let clock = Arc::new(Mutex::new(RoundClock::start(std::time::Instant::now())));
         let clock_progress = clock.clone();
+        let cache_known = Arc::new(AtomicBool::new(false));
+        let cache_progress = cache_known.clone();
         let scope = {
             use crate::anthropic::code::{Keep, Scope};
             Scope {
@@ -269,6 +273,10 @@ impl RoundWait {
             }),
             scope,
             move |progress| {
+                if progress.kind == super::super::chat::CACHE_KNOWN {
+                    cache_progress.store(true, Ordering::Relaxed);
+                    return;
+                }
                 if let Ok(mut clock) = clock_progress.lock() {
                     clock.note(progress.kind, &progress.text, std::time::Instant::now());
                 }
@@ -328,6 +336,7 @@ impl RoundWait {
             reasoning_items: collected.reasoning_items,
             content_blocks: collected.content_blocks,
             usage: collected.usage,
+            cache_known: cache_known.load(Ordering::Relaxed),
             error,
             streamed_text: streamed_text_flag.load(Ordering::Relaxed),
             streamed_reasoning: streamed_reasoning_flag.load(Ordering::Relaxed),

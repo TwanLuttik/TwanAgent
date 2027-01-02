@@ -14,7 +14,7 @@ const SAME: &str = "The rest is unchanged since the earlier status.";
 /// Earlier notes kept per conversation before starting over.
 const MAX_KEPT: usize = 60_000;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Tail {
     /// First line: the clock.
     clock: String,
@@ -117,8 +117,16 @@ impl TurnScope {
             return Vec::new();
         }
         let at = messages.len();
-        let Some(last) = messages.last().filter(|_| crate::providers::anthropic::is_claude_model(model)) else {
-            return vec![(at, self.tail.render(None))];
+        let mut tail = std::borrow::Cow::Borrowed(&self.tail);
+        // Only now is it known what this turn's opening fold dropped.
+        if self.family.working && through > 0 {
+            if let Some(owner) = self.owner() {
+                tail.to_mut().add(&children::folded_brief(&self.service.data_dir, &owner, messages, through));
+            }
+        }
+        // A lean routine view has notes of its own and leaves the chat's alone.
+        let Some(last) = messages.last().filter(|_| self.lean_from(through).is_none() && crate::providers::anthropic::is_claude_model(model)) else {
+            return vec![(at, tail.render(None))];
         };
         let mut shelf = lock(shelf());
         let kept = shelf.entry((self.service.data_dir.clone(), self.captain.clone())).or_default();
@@ -132,9 +140,9 @@ impl TurnScope {
         if kept.notes.last().is_some_and(|n| n.at == at) {
             *kept = Kept { through, ..Kept::default() };
         }
-        let text = self.tail.render(Some(&kept.sections));
+        let text = tail.render(Some(&kept.sections));
         kept.notes.push(Note { at, after: anchor(last), text });
-        kept.sections = self.tail.sections.clone();
+        kept.sections = tail.into_owned().sections;
         kept.notes.iter().map(|n| (n.at, n.text.clone())).collect()
     }
 }

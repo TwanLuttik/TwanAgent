@@ -150,17 +150,97 @@ fn fits(next: &ModelChoice, base: &ModelChoice, used: u64) -> bool {
 
 pub(super) const SMALL: &str = "small";
 
+fn configured<'a>(owner: &'a Captain, key: &str) -> Option<&'a db::RoleModel> {
+    owner.settings.role_models.get(key).filter(|row| !(row.model.trim().is_empty() && row.effort.trim().is_empty()))
+}
+
+/// `under` one effort step lower, for small work nobody configured.
+fn lighter(owner: &Captain, under: &ModelChoice) -> Option<ModelChoice> {
+    if owner.settings.keep_small_effort {
+        return None;
+    }
+    let effort = crate::providers::registry::lower_effort(&under.model, &under.effort)?;
+    Some(ModelChoice { effort: effort.into(), ..under.clone() })
+}
+
 fn for_member(owner: &Captain, child: &Conversation, base: &ModelChoice) -> Option<ModelChoice> {
     let role = over(owner, &captain::teammate_role(child), base);
     let under = role.clone().unwrap_or_else(|| base.clone());
-    let small = if captain::marked(child, SMALL) { over(owner, SMALL, &under) } else { None };
+    let small = match configured(owner, SMALL) {
+        _ if !captain::marked(child, SMALL) => None,
+        Some(_) => over(owner, SMALL, &under),
+        None => lighter(owner, &under),
+    };
     small.or(role)
 }
 
+/// What a member that already answered ran on.
+fn ran_on(child: &Conversation) -> Option<ModelChoice> {
+    let model = child.messages.iter().rev().filter(|row| field(row, "role") == "assistant").map(|row| field(row, "model")).find(|m| !m.is_empty())?;
+    let mut was = ModelChoice::of(child);
+    if was.model != model {
+        was = ModelChoice { model: model.into(), effort: String::new(), context_window: None };
+    }
+    Some(was)
+}
+
+/// The models the user chose that bear on this member. Effort is left out,
+/// because it follows each pass anyway.
+fn chosen_models(owner: &Captain, child: &Conversation, base: &ModelChoice) -> String {
+    let named = |key: &str| configured(owner, key).map_or(String::new(), |row| row.model.trim().to_string());
+    json!([base.model.trim(), named(&captain::teammate_role(child)), named(SMALL)]).to_string()
+}
+
+fn route_key(child: &Conversation) -> String {
+    format!("route:{}", child.id)
+}
+
+/// A continued member stays on its model, so its history and cache carry over.
+/// Only the effort follows this pass.
+fn kept(owner: &Captain, child: &Conversation, base: &ModelChoice, was: ModelChoice) -> Option<ModelChoice> {
+    let next = for_member(owner, child, base);
+    if next.as_ref().unwrap_or(base).model == was.model {
+        return next;
+    }
+    let role = captain::teammate_role(child);
+    let small = captain::marked(child, SMALL);
+    let names = |key: &str| configured(owner, key).filter(|row| row.model.trim() == was.model);
+    let effort_only = |key: &str| configured(owner, key).filter(|row| row.model.trim().is_empty()).map(|row| row.effort.trim().to_string());
+    let mut now = if was.model == base.model {
+        ModelChoice { effort: effort_only(&role).unwrap_or_else(|| base.effort.clone()), ..base.clone() }
+    } else {
+        match names(&role).or_else(|| names(SMALL)) {
+            Some(row) => ModelChoice { model: was.model.clone(), effort: row.effort.trim().into(), context_window: row.context_window.filter(|v| *v > 0).or(was.context_window) },
+            None => was.clone(),
+        }
+    };
+    if small {
+        match configured(owner, SMALL) {
+            Some(_) => {
+                if let Some(effort) = effort_only(SMALL).or_else(|| names(SMALL).map(|row| row.effort.trim().to_string()).filter(|e| !e.is_empty())) {
+                    now.effort = effort;
+                }
+            }
+            // An effort left over from an earlier pass may be lowered already.
+            None if was.model == base.model || names(&role).is_some() => now = lighter(owner, &now).unwrap_or(now),
+            None => {}
+        }
+    }
+    (now != *base).then_some(now)
+}
+
 /// The model a member runs on instead of `base`, the captain's. None inherits.
+/// A continued member keeps its model only while the user's choices stand.
 pub fn member_model(service: &ProjectService, child: &Conversation, base: &ModelChoice) -> Option<ModelChoice> {
     let owner = db::get(&service.data_dir, child.parent_id.as_deref()?).ok()??;
     let used = child.context_usage.as_ref().map_or(0, |u| u.prompt_tokens);
+    let unchanged = || db::note::<String>(&service.data_dir, &owner.id, &route_key(child)) == chosen_models(&owner, child, base);
+    if let Some(was) = ran_on(child).filter(|was| (was.model == base.model || known(&was.model)) && unchanged()) {
+        let next = kept(&owner, child, base, was);
+        if next.as_ref().is_none_or(|next| fits(next, base, used)) {
+            return next;
+        }
+    }
     over_checked(for_member(&owner, child, base), base, used)
 }
 
@@ -188,6 +268,9 @@ pub fn member_route(service: &ProjectService, child: &mut Conversation, mut base
         base.context_window = parent.and_then(|row| row.context_window).filter(|v| *v > 0);
     }
     let chosen = member_model(service, child, &base).filter(|c| usable(&c.model));
+    if let Some(owner) = child.parent_id.as_deref().and_then(|id| db::get(&service.data_dir, id).ok().flatten()) {
+        let _ = db::put_note(&service.data_dir, &owner.id, &route_key(child), &chosen_models(&owner, child, &base));
+    }
     let route = Fallback::new(base, chosen);
     record_member_model(service, child, &route.now());
     route

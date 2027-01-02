@@ -11,6 +11,14 @@ pub(super) struct Extras {
     /// The model this turn really runs on.
     pub(super) route: Mutex<Option<Fallback>>,
     pub(super) edits: Mutex<tiny::Spent>,
+    /// Findings the user picked for this work.
+    pub(super) pick: Option<picked::Pick>,
+    /// The batch this turn's `wait_all` members share.
+    pub(super) batch: OnceLock<String>,
+    /// This member was handed others' work.
+    pub(super) referred: bool,
+    /// The part of the chat a routine run reads.
+    pub(super) lean: Option<upkeep::Lean>,
 }
 
 pub(super) fn flag(args: &Value, key: &str) -> bool {
@@ -25,7 +33,8 @@ pub(super) fn switch(description: &str) -> Value {
     json!({ "type": "boolean", "description": description })
 }
 
-pub(super) const SMALL_HELP: &str = "Optional. True for small, simple work, which then runs on a cheaper model.";
+pub(super) const SMALL_HELP: &str = "Optional. True for small, simple work, which then runs cheaper.";
+pub(super) const SMALL_AGAIN: &str = "Optional. True when this pass is small and simple. The member keeps its model.";
 
 impl Turn {
     /// The captain's own model, when this wake-up runs on another one.
@@ -54,7 +63,16 @@ impl TurnScope {
         if last {
             captain::mark(child, autopilot::MARK, true);
         }
-        if changes::mark(child, args) || small || last {
+        let picked = picked::mark(self.extras.pick.as_ref(), child, field(args, "task"));
+        let ids = refs::asked(&self.service, &self.captain, &captain::teammate_role(child), args).unwrap_or_default();
+        let referred = refs::set(child, &ids);
+        let batched = self.flow_marks(child, args);
+        let mut marked = changes::mark(child, args) || small || last || picked || referred || batched;
+        if !refs::names(args, flow::AFTER).is_empty() {
+            let deps = refs::resolve(&self.service, &self.captain, args, flow::AFTER).unwrap_or_default();
+            marked |= flow::inherit(child, &deps);
+        }
+        if marked {
             self.service.save_conversation(child)?;
         }
         Ok(())
@@ -63,6 +81,10 @@ impl TurnScope {
     /// Marks for the next pass of a continued member. The caller saves it.
     pub(super) fn continued(&self, child: &mut Conversation, args: &Value) {
         changes::mark(child, args);
+        let ids = refs::asked(&self.service, &self.captain, &captain::teammate_role(child), args).unwrap_or_default();
+        refs::set(child, &ids);
+        self.flow_marks(child, args);
+        picked::mark(self.extras.pick.as_ref(), child, field(args, "message"));
         captain::mark(child, choice::SMALL, flag(args, "small"));
         captain::mark(child, autopilot::MARK, autopilot::may_finish(self, args));
     }

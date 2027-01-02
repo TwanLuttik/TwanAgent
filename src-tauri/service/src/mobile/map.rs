@@ -28,7 +28,7 @@ pub(crate) fn time(raw: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(raw.trim()).ok().map(|t| t.timestamp_millis())
 }
 
-fn row_time(row: &Value) -> Option<i64> {
+pub(crate) fn row_time(row: &Value) -> Option<i64> {
     ["finishedAt", "createdAt", "startedAt", "at", "created_at"].iter().find_map(|k| match row.get(*k)? {
         Value::String(s) => time(s),
         Value::Number(n) => n.as_i64().filter(|n| *n > 0).map(|n| if n < 100_000_000_000 { n * 1000 } else { n }),
@@ -36,7 +36,7 @@ fn row_time(row: &Value) -> Option<i64> {
     })
 }
 
-fn content(row: &Value) -> String {
+pub(crate) fn content(row: &Value) -> String {
     match row.get("content") {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(Value::Array(parts)) => parts.iter().map(|p| field(p, "text")).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"),

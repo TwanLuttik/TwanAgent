@@ -13,6 +13,7 @@ import { join, Note } from "./AnalyticsBits";
 import { CheckSection, OutcomeSection, RoutineSection, TeamSection } from "./CaptainSections";
 import { CaptainTable } from "./CaptainTable";
 import { CaptainTokenChart } from "./CaptainTokenChart";
+import { CostSection } from "./CostSection";
 
 type Mode = "split" | "captains";
 const MODES: { id: Mode; label: string }[] = [
@@ -197,6 +198,8 @@ export function CaptainAnalyticsBody({
           <CaptainTokenChart key={`${range}-${focus?.id ?? ""}`} starts={starts} series={series} range={range} focus={mode === "captains" ? hover : null} />
         </UsageSection>
       </section>
+
+      <CostSection report={report} />
 
       {!focus || report.captains.some((row) => row.id !== focus.id) ? (
         <UsageSection

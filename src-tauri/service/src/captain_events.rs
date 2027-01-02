@@ -22,6 +22,7 @@ pub(crate) const ROUTINE: &str = "routine";
 pub(crate) const MACRO: &str = "macro";
 pub(crate) const APPROVAL: &str = "approval";
 pub(crate) const NEEDS: &str = "needs_you";
+pub(crate) const FINAL: &str = "final";
 
 pub(crate) const RUNNING: &str = "running";
 pub(crate) const DONE: &str = "done";
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS captain_history (
 /// - `macro`: one macro run. `source` is the macro id, `member_id` the run id, `label` its name.
 /// - `approval`: a request for permission.
 /// - `needs_you`: `source` says why the captain needed the user.
+/// - `final`: work marked final that ended. `member_id` names the work. `done` when
+///   it settled without the captain, `failed` when it needed the captain after all.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Event {
@@ -341,6 +344,32 @@ pub(crate) fn planned(dir: &Path, captain: &str, messages: &[serde_json::Value])
 pub(crate) fn needed(dir: &Path, captain: &str, why: &'static str) {
     let event = Event { source: why.into(), ..Event::new(captain, NEEDS, db::now_ms()) };
     later(dir, move |conn| insert(conn, event));
+}
+
+/// Work marked final ended. `waiting` leaves the outcome to `final_settled`.
+pub(crate) fn final_ended(dir: &Path, captain: &str, work: &str, waiting: bool) {
+    let now = db::now_ms();
+    let (outcome, ended_at) = if waiting { (RUNNING, 0) } else { (FAILED, now) };
+    let event = Event { member_id: work.into(), outcome: outcome.into(), ended_at, ..Event::new(captain, FINAL, now) };
+    later(dir, move |conn| {
+        // An earlier one the user overtook.
+        conn.execute(
+            "UPDATE captain_events SET outcome = 'dropped' WHERE captain_id = ?1 AND kind = 'final' AND member_id = ?2 AND outcome = 'running'",
+            params![event.captain_id, event.member_id],
+        )?;
+        insert(conn, event)
+    });
+}
+
+pub(crate) fn final_settled(dir: &Path, captain: &str, work: &str, hit: bool) {
+    let (captain, work, now) = (captain.to_string(), work.to_string(), db::now_ms());
+    later(dir, move |conn| {
+        conn.execute(
+            "UPDATE captain_events SET outcome = ?3, ended_at = ?4 WHERE captain_id = ?1 AND kind = 'final' AND member_id = ?2 AND outcome = 'running'",
+            params![captain, work, if hit { DONE } else { FAILED }, now],
+        )?;
+        Ok(())
+    });
 }
 
 /// The process restarted, so nothing recorded as running still is.

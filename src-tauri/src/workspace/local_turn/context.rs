@@ -287,7 +287,7 @@ fn fold_once(
             };
         }
     };
-    record_round_usage(data_dir, workspace_key, id, model, round.usage.as_ref(), round.duration_ms);
+    record_round_usage(data_dir, workspace_key, id, model, round.usage.as_ref(), round.duration_ms, round.cache_known);
     if stopped(live) || stopped_flag(cancel) || round.error.as_deref() == Some("Stopped.") {
         return FoldStep::Stopped;
     }

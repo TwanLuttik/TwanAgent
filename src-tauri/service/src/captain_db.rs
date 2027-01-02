@@ -61,6 +61,12 @@ pub struct Settings {
     /// Members that work at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_members: Option<u32>,
+    /// Members summarize their context early, around 120k tokens.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub member_fold: bool,
+    /// Small work keeps its usual effort instead of running one step lower.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_small_effort: bool,
 }
 
 /// Empty fields inherit.
@@ -203,6 +209,42 @@ pub struct Routine {
     pub last_status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub cursor: String,
+    /// Shell command run before each scheduled run. Kept beside the row, like the next two.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub precheck: String,
+    /// Id of a macro run before each scheduled run, instead of a command.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub precheck_macro: String,
+    /// Runs read the whole chat instead of this routine's recent outcomes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full_context: bool,
+}
+
+/// What the app keeps about a routine beside its row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RoutineSide {
+    pub precheck: String,
+    pub precheck_macro: String,
+    pub full_context: bool,
+    /// The exact precheck command the user approved for unattended runs.
+    pub approved: String,
+    /// Digest of the precheck output behind the last good run.
+    pub seen: String,
+    /// Digest of the output behind the run under way.
+    pub pending: String,
+    /// The run under way started after its precheck failed.
+    pub unchecked: bool,
+    /// Failed runs in a row.
+    pub failures: u32,
+    /// Short digests of the lines behind `seen`, to find what changed.
+    pub seen_lines: String,
+    /// The same for `pending`.
+    pub pending_lines: String,
+}
+
+pub(crate) fn routine_key(id: &str) -> String {
+    format!("routine:{id}")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +374,18 @@ CREATE TABLE IF NOT EXISTS captain_inbox (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS captain_inbox_member ON captain_inbox(member_id);
+CREATE TABLE IF NOT EXISTS captain_waiting (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id TEXT NOT NULL UNIQUE,
+    captain_id TEXT NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS captain_notes (
+    captain_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (captain_id, key)
+);
 CREATE TABLE IF NOT EXISTS captain_phone_sent (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     captain_id TEXT NOT NULL,
@@ -596,6 +650,8 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
             "captain_activity",
             "captain_members",
             "captain_inbox",
+            "captain_waiting",
+            "captain_notes",
             "captain_phone_sent",
             "captain_phone_made",
             "captain_phone_marks",
@@ -883,6 +939,60 @@ pub fn take_inbox(data_dir: &Path, member: &str) -> Vec<InboxNote> {
     .unwrap_or_default()
 }
 
+/// Keep or replace a member that waits for other work.
+pub(crate) fn put_waiting(data_dir: &Path, captain: &str, member: &str, body: &str) -> Result<()> {
+    with(data_dir, |conn| {
+        conn.execute(
+            "INSERT INTO captain_waiting (member_id, captain_id, body) VALUES (?1, ?2, ?3)
+             ON CONFLICT(member_id) DO UPDATE SET body = excluded.body",
+            params![member, captain, body],
+        )?;
+        Ok(())
+    })
+}
+
+/// (captain, member, body) of waiting members, oldest first. All when `captain` is empty.
+pub(crate) fn waiting(data_dir: &Path, captain: &str) -> Vec<(String, String, String)> {
+    with(data_dir, |conn| {
+        let mut stmt = conn.prepare("SELECT captain_id, member_id, body FROM captain_waiting WHERE ?1 = '' OR captain_id = ?1 ORDER BY seq")?;
+        let rows = stmt.query_map([captain], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn drop_waiting(data_dir: &Path, member: &str) -> bool {
+    with(data_dir, |conn| Ok(conn.execute("DELETE FROM captain_waiting WHERE member_id = ?1", [member])? > 0)).unwrap_or(false)
+}
+
+/// Side state kept for one captain under `key`. The default when there is none.
+pub(crate) fn note<T: serde::de::DeserializeOwned + Default>(data_dir: &Path, captain: &str, key: &str) -> T {
+    with(data_dir, |conn| {
+        let body: Option<String> = conn.query_row("SELECT body FROM captain_notes WHERE captain_id = ?1 AND key = ?2", [captain, key], |r| r.get(0)).optional()?;
+        Ok(body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default())
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn put_note<T: Serialize>(data_dir: &Path, captain: &str, key: &str, body: &T) -> Result<()> {
+    let body = serde_json::to_string(body)?;
+    with(data_dir, |conn| {
+        conn.execute("INSERT OR REPLACE INTO captain_notes (captain_id, key, body) VALUES (?1, ?2, ?3)", [captain, key, body.as_str()])?;
+        Ok(())
+    })
+}
+
+/// Read and change one note in a single step.
+pub(crate) fn edit_note<T: serde::de::DeserializeOwned + Serialize + Default, R>(data_dir: &Path, captain: &str, key: &str, f: impl FnOnce(&mut T) -> R) -> Result<R> {
+    with(data_dir, |conn| {
+        let body: Option<String> = conn.query_row("SELECT body FROM captain_notes WHERE captain_id = ?1 AND key = ?2", [captain, key], |r| r.get(0)).optional()?;
+        let mut value: T = body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+        let out = f(&mut value);
+        conn.execute("INSERT OR REPLACE INTO captain_notes (captain_id, key, body) VALUES (?1, ?2, ?3)", [captain, key, serde_json::to_string(&value)?.as_str()])?;
+        Ok(out)
+    })
+}
+
 /// Stop requests wait here until the process running the work picks them up.
 pub fn request_stop(data_dir: &Path, id: &str, member: &str) -> Result<()> {
     with(data_dir, |conn| {
@@ -969,9 +1079,15 @@ pub fn forget(data_dir: &Path, id: &str, memory_id: &str) -> Result<bool> {
 }
 
 const ROUTINE_COLS: &str = "id, captain_id, title, prompt, trigger, offset, enabled, quiet, next_run, last_run, last_status, cursor";
+const ROUTINE_READ: &str = "id, captain_id, title, prompt, trigger, offset, enabled, quiet, next_run, last_run, last_status, cursor,
+    (SELECT body FROM captain_notes n WHERE n.captain_id = captain_routines.captain_id AND n.key = 'routine:' || captain_routines.id)";
 
 fn routine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Routine> {
+    let side: RoutineSide = row.get::<_, Option<String>>(12)?.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
     Ok(Routine {
+        precheck: side.precheck,
+        precheck_macro: side.precheck_macro,
+        full_context: side.full_context,
         id: row.get(0)?,
         captain_id: row.get(1)?,
         title: row.get(2)?,
@@ -990,7 +1106,7 @@ fn routine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Routine> {
 pub fn routines(data_dir: &Path, id: &str) -> Result<Vec<Routine>> {
     with(data_dir, |conn| {
         let mut stmt = conn.prepare(&format!(
-            "SELECT {ROUTINE_COLS} FROM captain_routines WHERE captain_id = ?1 ORDER BY created_at, rowid"
+            "SELECT {ROUTINE_READ} FROM captain_routines WHERE captain_id = ?1 ORDER BY created_at, rowid"
         ))?;
         let rows = stmt.query_map([id], routine_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1001,7 +1117,7 @@ pub fn routine(data_dir: &Path, routine_id: &str) -> Result<Option<Routine>> {
     with(data_dir, |conn| {
         Ok(conn
             .query_row(
-                &format!("SELECT {ROUTINE_COLS} FROM captain_routines WHERE id = ?1"),
+                &format!("SELECT {ROUTINE_READ} FROM captain_routines WHERE id = ?1"),
                 [routine_id],
                 routine_row,
             )
@@ -1012,7 +1128,7 @@ pub fn routine(data_dir: &Path, routine_id: &str) -> Result<Option<Routine>> {
 pub fn due_routines(data_dir: &Path, now: i64) -> Result<Vec<Routine>> {
     with(data_dir, |conn| {
         let mut stmt = conn.prepare(&format!(
-            "SELECT {ROUTINE_COLS} FROM captain_routines WHERE enabled = 1 AND next_run <= ?1
+            "SELECT {ROUTINE_READ} FROM captain_routines WHERE enabled = 1 AND next_run <= ?1
              AND captain_id IN (SELECT id FROM captains WHERE remote = 0)
              AND captain_id NOT IN (SELECT captain_id FROM captain_children WHERE phase = 'closed') ORDER BY next_run"
         ))?;
@@ -1090,6 +1206,7 @@ pub fn remove_routine(data_dir: &Path, id: &str, routine_id: &str) -> Result<boo
             "DELETE FROM captain_wakes WHERE captain_id = ?1 AND kind = 'routine' AND source = ?2",
             params![id, routine_id],
         )?;
+        conn.execute("DELETE FROM captain_notes WHERE captain_id = ?1 AND key = ?2", params![id, routine_key(routine_id)])?;
         Ok(conn.execute(
             "DELETE FROM captain_routines WHERE id = ?2 AND captain_id = ?1",
             params![id, routine_id],
@@ -1379,6 +1496,11 @@ pub(crate) fn open_macro_run(data_dir: &Path, run: &MacroRun) -> Result<()> {
         )?;
         Ok(())
     })
+}
+
+/// Forget a finished run nobody needs to look back at.
+pub(crate) fn drop_macro_run(data_dir: &Path, id: &str) {
+    let _ = with(data_dir, |conn| Ok(conn.execute("DELETE FROM macro_runs WHERE id = ?1 AND status NOT IN ('waiting', 'running')", [id])?));
 }
 
 pub(crate) fn put_macro_run(data_dir: &Path, run: &MacroRun) -> Result<()> {

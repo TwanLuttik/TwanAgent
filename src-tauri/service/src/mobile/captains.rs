@@ -107,6 +107,8 @@ pub struct Captains {
     choosing: Mutex<()>,
     /// One settings change at a time.
     editing: Mutex<()>,
+    /// Each captain's news, with the mark it was read at.
+    news: Mutex<HashMap<String, (String, News)>>,
 }
 
 struct Found {
@@ -138,7 +140,7 @@ fn shell_id(id: &str, command: &str) -> String {
 
 impl Captains {
     pub fn new(platform: Box<dyn Platform>) -> Self {
-        Self { host: None, platform, services: Mutex::default(), cleaners: Mutex::default(), stored: Mutex::default(), finished: Mutex::default(), work: Mutex::default(), tails: Mutex::default(), shells: Mutex::default(), choosing: Mutex::default(), editing: Mutex::default() }
+        Self { host: None, platform, services: Mutex::default(), cleaners: Mutex::default(), stored: Mutex::default(), finished: Mutex::default(), work: Mutex::default(), tails: Mutex::default(), shells: Mutex::default(), choosing: Mutex::default(), editing: Mutex::default(), news: Mutex::default() }
     }
 
     #[cfg(any(test, debug_assertions))]
@@ -244,7 +246,60 @@ impl Captains {
         out
     }
 
-    fn summary(&self, f: &Found, c: &Cleaner, row: &Conversation, approvals: &[db::Approval], members: &[LiveMember]) -> Captain {
+    /// What a phone may notify about. Held still while work goes on.
+    fn news(&self, f: &Found, c: &Cleaner, row: &Conversation, recent: &[Value], around: &super::news::Around, working: bool) -> News {
+        let o = &f.owner;
+        let logged = around.logged.get(&o.id);
+        let pending = around.queued.contains(&o.id);
+        let mut out = if working || pending {
+            lock(&self.news).get(&o.id).map(|(_, n)| n.clone()).unwrap_or_default()
+        } else {
+            let end = recent.last().map(Value::to_string).unwrap_or_default();
+            let mark = format!("{}|{}|{}|{}|{end}", row.updated_at, recent.len(), o.seen, logged.map_or(0, |l| l.0));
+            let held = lock(&self.news).get(&o.id).filter(|(was, _)| *was == mark).map(|(_, n)| n.clone());
+            match held {
+                Some(n) => n,
+                None => {
+                    let longer = (recent.len() == 40 && !super::news::enough(recent)).then(|| tail(&f.service, &o.id, 400).ok()).flatten();
+                    let all = longer.as_ref().map_or(recent, |r| r.messages.as_slice());
+                    let n = super::news::pick(c, all, logged, o.seen, || bridge::findings(&f.service, all));
+                    let mut cache = lock(&self.news);
+                    if cache.len() > 500 {
+                        cache.clear();
+                    }
+                    cache.insert(o.id.clone(), (mark, n.clone()));
+                    n
+                }
+            }
+        };
+        out.muted = o.settings.muted;
+        out.pending = pending;
+        out
+    }
+
+    fn waiting(&self, f: &Found, c: &Cleaner, recent: &[Value], approvals: &[db::Approval], busy: bool) -> Option<Ask> {
+        let o = &f.owner;
+        let ask = |id: String, kind: &str, text: &str| Some(Ask { id, kind: kind.into(), text: c.line(text, 200) });
+        if let Some((key, name)) = self.platform.desktop_only(&o.id).first() {
+            return ask(format!("d{key}"), "desktop", map::desktop_notice(name));
+        }
+        if let Some((command, description)) = self.platform.shell(&o.id) {
+            let what = if description.trim().is_empty() { c.approval(&command).0 } else { description };
+            return ask(shell_id(&o.id, &command), "approval", &what);
+        }
+        if let Some(a) = approvals.iter().rev().find(|a| a.captain_id == o.id) {
+            let what = c.approval(&a.action).0;
+            let text = if a.member_id.is_empty() || a.who.is_empty() { what } else { format!("{}: {what}", a.who) };
+            return ask(a.id.clone(), "approval", &text);
+        }
+        if o.needs_you && !busy {
+            let q = map::choice(c, recent)?;
+            return ask(q.id, "question", &q.question.replace(['*', '`'], ""));
+        }
+        None
+    }
+
+    fn summary(&self, f: &Found, c: &Cleaner, row: &Conversation, approvals: &[db::Approval], members: &[LiveMember], around: &super::news::Around) -> Captain {
         let o = &f.owner;
         let recent = &row.messages[row.messages.len().saturating_sub(40)..];
         let (preview, failed) = map::preview(c, recent);
@@ -268,6 +323,8 @@ impl Captains {
         } else {
             ("idle", String::new())
         };
+        let mut news = self.news(f, c, row, recent, around, busy || active > 0);
+        news.ask = self.waiting(f, c, recent, approvals, busy);
         let created = map::time(&row.created_at).unwrap_or(o.created_at);
         let latest = recent.iter().rev().find_map(|m| map::time(field(m, "finishedAt"))).unwrap_or(0);
         Captain {
@@ -287,6 +344,7 @@ impl Captains {
             members_active: active,
             parent_id: o.child.as_ref().map(|k| k.parent_captain_id.clone()),
             child_phase: o.child.as_ref().map(|k| k.phase.clone()),
+            news: Some(news),
         }
     }
 
@@ -295,6 +353,7 @@ impl Captains {
         let dir = host.data_dir();
         let approvals = db::approvals(&dir)?;
         let members = db::members(&dir, "");
+        let around = super::news::Around::load(&dir);
         let mut out = Vec::new();
         for owner in db::list(&dir)? {
             if owner.remote || owner.child.as_ref().is_some_and(|k| k.phase == db::CHILD_CLOSED) {
@@ -307,7 +366,7 @@ impl Captains {
             }
             let f = Found { host: host.clone(), dir: dir.clone(), owner, service };
             let c = self.cleaner(&f);
-            out.push(self.summary(&f, &c, &row, &approvals, &members));
+            out.push(self.summary(&f, &c, &row, &approvals, &members, &around));
         }
         out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
         Ok(out)
@@ -445,7 +504,7 @@ impl Captains {
             }
         }
         Ok(View {
-            captain: self.summary(&f, &c, &row, &approvals, &members),
+            captain: self.summary(&f, &c, &row, &approvals, &members, &super::news::Around::load(&f.dir)),
             messages,
             members: self.team(&f, &c, &members, &goals(&row.messages)),
             plan: map::current_plan(&c, &row.messages),
@@ -824,6 +883,39 @@ mod tests {
     impl Platform for Offering {
         fn offers_models(&self) -> bool { true }
         fn models(&self) -> Option<Catalog> { Some(models::demo()) }
+    }
+
+    #[test]
+    fn news_follows_replies_findings_and_mute() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Arc::new(Fake { dir: root.path().join("data"), busy: AtomicBool::new(false), started: Mutex::default() });
+        let s = crate::open_server(&root.path().join("proj"), &host.dir).unwrap();
+        let home = s.project.to_string_lossy().to_string();
+        let mut rows = vec![json!({"role":"user","content":"Review it","author_kind":"user"})];
+        rows.extend(plan::tests::call("1", "show_card", json!({"kind":"findings","title":"Review","findings":[{"title":"Leaks","severity":"high"}]}), "Card shown."));
+        rows.push(json!({"role":"assistant","content":"Pick what to fix."}));
+        s.save_conversation(&conv(json!({"id":"news-a","messages":rows}))).unwrap();
+        db::ensure(&host.dir, "news-a", "news-a", &home).unwrap();
+        let b = Captains::over(host.clone(), Box::new(P));
+        let news = || match b.call(Call::Captains).unwrap() { Reply::Captains(mut l) => l.remove(0).news.unwrap(), _ => panic!() };
+        let n = news();
+        assert_eq!((n.kind.as_str(), n.text.as_str(), n.muted), ("findings", "Pick what to fix.", false));
+        let Reply::View(v) = b.call(Call::View { captain_id: "news-a".into() }).unwrap() else { panic!() };
+        assert_eq!(v.captain.news.unwrap(), n);
+
+        host.busy.store(true, Ordering::SeqCst);
+        assert_eq!(news().id, n.id);
+        host.busy.store(false, Ordering::SeqCst);
+
+        let mut ap = db::Approval { captain_id: "news-a".into(), action: "ls".into(), ..Default::default() };
+        db::open_approval(&host.dir, &mut ap).unwrap();
+        let ask = news().ask.unwrap();
+        assert_eq!((ask.id, ask.kind.as_str(), ask.text.as_str()), (ap.id, "approval", "ls"));
+
+        let mut o = db::get(&host.dir, "news-a").unwrap().unwrap();
+        o.settings.muted = true;
+        db::save(&host.dir, &o).unwrap();
+        assert!(news().muted);
     }
 
     #[test]

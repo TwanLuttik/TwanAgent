@@ -66,17 +66,18 @@ the existing build back on the phone. Changes to `metro.config.js` need `restart
 | --- | --- |
 | `src/protocol/` | Encoding, crypto, pairing links, handshake, and the RPC session |
 | `src/client/` | Connection manager: reconnects, relay fallback, dedupe, chat sync |
+| `src/alerts/` | Captain events, notifications, Live Activity state, background policy, and the headless runtime |
 | `src/demo/` | In-memory backend with fake captains |
-| `src/platform/` | Secure storage, cache files, randomness, haptics |
+| `src/platform/` | Secure storage, cache files, randomness, haptics, native alerts, the app runtime |
 | `src/connect/` | Pairing by address, host addresses, and network changes |
 | `src/dictation/` | Speech engine interface, dictation flow, languages, and transcript cleanup |
 | `src/nav/` | Native stack, providers, and demo deep links |
 | `src/screens/`, `src/chat/`, `src/team/`, `src/usage/`, `src/settings/`, `src/ui/` | Interface |
 | `src/lib/` | Markdown, cards, avatar and tint helpers |
-| `modules/`, `plugins/` | Local native module and config plugin |
+| `modules/`, `plugins/` | Local native modules and config plugins |
 | `scripts/` | Local build, signing, install, and screenshot scripts |
 
-`src/protocol` and `src/client` have no React Native imports. `src/client/index.ts` is the entry
+`src/protocol`, `src/client`, and `src/alerts` have no React Native imports. `src/client/index.ts` is the entry
 point for using them from Node; pass a `random` function and, if needed, a `socket` factory.
 
 ## Interface
@@ -129,7 +130,7 @@ keeps recently read ones in memory until you unpair. Images inside documents are
 ## Settings and new captains
 
 The gear on the captain list opens app settings, which also hold the connection details. App
-preferences (haptics, avatar motion, default model for new captains) stay on the phone.
+preferences (notifications, Live Activity, haptics, avatar motion, default model for new captains) stay on the phone.
 
 Hosts that announce the `settings` feature let you create captains with **+** and change a captain's
 settings from its header or by long-pressing it in the list. Relayed hosts are probed on first use,
@@ -140,6 +141,68 @@ routine whose reply got lost is looked up before it is sent again. Loosening an 
 first. The captain's own model goes through `captain.models` and `captain.set_model`, so settings
 opened from the list don't open the chat. Labels and templates in `src/lib/settings.ts` follow the
 desktop's `captain-settings.ts`.
+
+## Notifications and background running
+
+iOS only. Android hides these settings and keeps its old behavior. Notifications are local: there is
+no push server and no APNs, so alerts arrive only while iOS lets the app run.
+
+`src/alerts/events.ts` turns successive captain lists into events: replies and finished work,
+questions, approvals, review findings, and failures. It uses `Captain.news` when the host sends it and
+otherwise infers events from status changes. The first list from each host, after pairing, and after
+three days away is only a baseline. What was seen is saved before anything is shown, so restarts and
+reconnects don't repeat it. Bursts are merged, the chat on screen stays quiet, and opening a captain
+clears its notifications. Tapping one opens that captain, also from a cold start.
+
+iOS is asked for permission the first time you start work from the phone, or when you turn
+notifications on in Settings.
+
+The connection lives outside React in `src/alerts/runtime.ts`, started from `index.ts`. In the
+background (`src/alerts/background.ts`, `modules/captain-alerts`):
+
+- Leaving the app while a captain works holds the connection for the short time iOS grants (under 30
+  seconds). With nothing active, or with notifications off and no Live Activity showing, connections
+  close at once.
+- Background app refresh (`BGAppRefreshTask`) reconnects and catches up when iOS chooses, at most
+  every 15 minutes and often much less. It doesn't run after a force quit. A cold launch starts
+  JavaScript without a view through a hook `plugins/with-captain-alerts.js` adds to `AppDelegate`.
+- **Keep watching my tasks** (iOS 26+, off by default) uses `BGContinuedProcessingTask` for work you
+  started from the phone that runs longer than 4 seconds. iOS shows its own progress view for it, which
+  you can cancel, and may end it early. Leaving within those 4 seconds gets only the short window.
+- Reconnects and pings slow down, and a native tick drives timers in case React Native pauses them.
+  Returning to the app reconnects and catches up at once.
+
+The plugin adds only `BGTaskSchedulerPermittedIdentifiers` (derived from the bundle id) and
+`UIBackgroundModes`. No entitlements are needed.
+
+To show captain activity elsewhere, implement `Sink` from `src/alerts/pipeline.ts` and add it to
+`SINKS` in `src/platform/runtime.ts`. A sink gets every frame (all captains, new events, ended work),
+presence, the user's actions, and preference changes, and can ask for background time with `wants()`.
+
+## Live Activity
+
+iOS only, on by default, with its own switch in Settings. One Live Activity covers all active work on
+the Lock Screen and in the Dynamic Island. It features the most relevant captain (a question first,
+then work started from this phone) with its avatar, status or current step, elapsed time, and how many
+captains are active. Tapping it opens that captain through `twanagent://captain?id=…&host=…`.
+
+`src/alerts/live.ts` maps frames to what is shown and `src/alerts/live-sink.ts` drives the activity.
+
+- Work started from the phone shows at once, other work after 3 seconds. Muted captains are left out.
+  iOS only lets an app start an activity while it is on screen.
+- Progress comes from the captain's plan, which the app knows only for chats opened since launch.
+  Without one, a row of fading dots stands in.
+- Updates go out at most every 3 seconds (5 in the background). After 15 minutes without word, iOS
+  marks the activity out of date and it reads as paused.
+- When work ends away from the app, the outcome stays on the Lock Screen for 2 minutes, or 10 for a
+  failure or findings. Turning the feature off, unpairing, and revocation remove it at once.
+- Swiping it away hides that work until it ends or you start more from the phone. After a relaunch a
+  running activity is picked up again and leftovers are removed.
+
+`plugins/with-captain-live.js` generates the widget extension `CaptainLive` from
+`plugins/captain-live/` and adds `NSSupportsLiveActivities`. Its bundle id is the app's plus `.live`.
+There is no App Group: everything, including the avatar packed into 512 characters, travels in the
+activity's state (`modules/captain-alerts/ios/CaptainActivity.swift`), kept under 2.6 KB.
 
 ## Local builds
 
@@ -177,12 +240,16 @@ no capabilities that need an explicit App ID, so a wildcard development profile 
 
 `IOS_SIGNING_MODE` picks how signing happens:
 
-- `xcode`: manual signing settings are applied to the app target's Release (or Debug) configuration only, for
-  the length of the build. Pods keep their own settings.
-- `codesign`: the app is built unsigned, then the profile is embedded and the bundle is signed with
-  `codesign`, using entitlements derived from the profile.
+- `xcode`: manual signing settings are applied to the app and extension targets' Release (or Debug)
+  configuration only, for the length of the build. Pods keep their own settings.
+- `codesign`: the app is built unsigned, then the profile is embedded in the app and the extension and
+  each is signed with `codesign`, using entitlements derived from the profile for its own bundle id.
 - `auto` (default): `codesign` for Xcode-managed profiles, which Xcode rejects with manual signing,
   and `xcode` otherwise.
+
+The Live Activity extension (`<bundle id>.live`) reuses the same profile, which works with a wildcard
+profile. With an explicit profile, set `IOS_EXTENSION_PROVISIONING_PROFILE` to an existing one for the
+extension. The build stops early when no profile covers it.
 
 ### Android signing
 
@@ -200,7 +267,10 @@ Open it from the pairing screen or with `twanagent://demo/<screen>`, where scree
 `address`, or `pair`. `dictate`, `dictateidle`, `dictatedone`, `languages`, and `dictatedenied` show
 dictation with simulated speech. `usage`, `limits`, `credits`, `usageday`, `usageweek`, `usagemodels`,
 `usageprojects`, `usageoffline`, `usageempty`, `usageloading`, and `usageold` show usage. `docchat`, `doccards`, `docmember`, `doc`, `docmore`, `docsource`, `doclong`,
-`docempty`, `docerror`, and `docloading` show documents. `settings`, `settingsmore`, `listempty`,
+`docempty`, `docerror`, and `docloading` show documents. `alerts`, `alertsask`, and `alertsdenied`
+show notification settings. `notify` posts a real notification, and `live`, `livesolo`, `liveask`, and
+`livedone` start a real Live Activity; leave the app to see it. The same buttons sit under those
+settings when the demo is opened from the pairing screen. `settings`, `settingsmore`, `listempty`,
 `create`, `createproject`, `createmodel`, `createempty`, `createold`, `created`, `config`, `profile`,
 `profilemodel`, `behavior`, `locked`, `roles`, `tools`, `approvals`, `commands`, `routines`, `routine`,
 `routinetime`, `routinezone`, `macros`, `memory`, `configold`, `configloading`, `configoffline`, and `configfailing`
@@ -217,8 +287,13 @@ show settings and captain creation. The dev app uses `twanagent-dev://demo/<scre
 - A server that can't be reached directly is routed through a connected desktop when `relay` is true.
   Direct connections are retried in the background.
 - The open captain resyncs from its cursor after a reconnect and when the app returns to the foreground.
-- The device key and grant live in the keychain through `expo-secure-store`, readable only while
-  unlocked and never leaving the device. They are wiped only on an authenticated `revoked` denial or
-  when you leave.
+- The device key and grant live in the keychain through `expo-secure-store` and never leave the
+  device. On iOS they use `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, so background refresh can connect on
+  a locked phone once it was unlocked after boot. The trade-off is that they stay readable by the app
+  while the phone is locked. Items from older builds, readable only while unlocked, move over on the
+  first read (`src/lib/vault.ts`): copied to a new key, read back, and only then deleted. A read that
+  fails or happens while locked is never taken for a missing pairing; the app waits and retries. They
+  are wiped only on an authenticated `revoked` denial or when you leave. Installing an older build
+  afterwards asks you to pair again.
 - App Transport Security allows plain `ws://` only for Tailscale ranges, `*.ts.net`, and private LAN
   ranges. The protocol encrypts and authenticates every frame itself.

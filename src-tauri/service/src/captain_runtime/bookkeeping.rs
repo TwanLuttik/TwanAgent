@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::captain_context as channel;
-use super::verdict::plain_success;
+use super::declared::{self, Declared};
+use super::verdict::{declared_success, plain_success};
 use crate::captain_plan::{self as plan, Plan};
 use crate::model::ToolCall;
 
@@ -28,7 +29,7 @@ pub(super) fn went_well(name: &str, result: &str) -> bool {
             let lines: Vec<&str> = result.lines().collect();
             matches!(lines.as_slice(), [head, id] if id.starts_with("Member id:") && !plan::started_id(id).is_empty()
                 && !head.starts_with("Error")
-                && [" started. ", " is queued and starts when a slot frees up.", " will read this before their next step."].iter().any(|said| head.contains(said)))
+                && [" started. ", " is queued and starts when a slot frees up.", flow::QUEUED, " will read this before their next step."].iter().any(|said| head.contains(said)))
         }
         macros::RUN => opens(macros::STARTED),
         // A warning under the plan deserves a look.
@@ -97,32 +98,90 @@ pub(super) fn finished_step(rows: &[Value], id: &str, name: &str) -> Option<(Pla
     Some((before, next, why))
 }
 
+/// The plan with the step of work that waited for other work now active.
+pub(super) fn started_step(rows: &[Value], id: &str, name: &str) -> Option<(Plan, Plan, String)> {
+    let before = progress::chain_plan(rows)?;
+    let at = covered(&before, id, name).filter(|&i| before.steps[i].status == "todo")?;
+    let mut next = before.clone();
+    next.steps[at].status = "active".into();
+    let why = format!("Marked \"{}\" active because {name} started.", next.steps[at].text);
+    Some((before, next, why))
+}
+
 /// Whether the run a member just ended needs nothing from the captain.
 pub(super) fn clean(child: &Conversation, report: &str) -> bool {
+    against(child, report, false).is_none()
+}
+
+/// What speaks against the run a member just ended. None when it succeeded.
+/// `chained` judges work another member waits for: a scout's findings are then
+/// what that member was queued to act on.
+pub(super) fn against(child: &Conversation, report: &str, chained: bool) -> Option<String> {
     let role = captain::teammate_role(child);
-    if !plain_success(&role, report) || captain::closing(&child.messages).is_none() {
-        return false;
-    }
     let run = review::last_stretch(&child.messages);
-    if plan::plans(run).pop().or_else(|| plan::current(&child.messages)).is_some_and(|p| p.open()) {
-        return false;
+    let errored = run.iter().rev().find(|r| field(r, "role") == "assistant").is_some_and(|r| r["error"].as_bool() == Some(true));
+    if captain::closing(&child.messages).is_none() || errored || plan::outcome(report) != plan::Outcome::Done {
+        return Some("it did not finish".into());
     }
-    plan::answered(run).into_iter().all(|(_, name, arguments, result)| {
+    let declared = declared::of(child);
+    match declared {
+        Some(Declared::Partial) => return Some("it reported the work as only partly done".into()),
+        Some(Declared::Blocked) => return Some("it reported being blocked".into()),
+        _ => {}
+    }
+    let failed = crate::captain_summary::failed_checks(run);
+    if !failed.is_empty() {
+        return Some(format!("its checks failed ({})", failed.join(", ")));
+    }
+    let sound = if declared.is_some() { declared_success(&role, report) } else { plain_success(&role, report) };
+    if !sound {
+        return Some(if declared.is_some() { "its report contradicts the done status" } else { "its report doesn't clearly say it succeeded" }.into());
+    }
+    if plan::plans(run).pop().or_else(|| plan::current(&child.messages)).is_some_and(|p| p.open()) {
+        return Some("its own checklist is unfinished".into());
+    }
+    for (_, name, arguments, result) in plan::answered(run) {
         if result.starts_with("User skipped") || result.starts_with("The user declined:") || result.starts_with("Error: the user blocked") {
-            return false;
+            return Some("the user declined part of it".into());
         }
         if name != "show_card" || !result.starts_with("Card shown") {
-            return true;
+            continue;
         }
         let card = args_of(arguments);
         let rows = |key: &str| card[key].as_array().cloned().unwrap_or_default();
+        let scouted = chained && role == "scout" && declared.is_some();
         match field(&card, "kind") {
             // Findings ask the user to choose, which the captain should know about.
-            "findings" => role != "reviewer" && rows("findings").iter().all(|f| field(f, "severity") == "info"),
-            "stats" => rows("stats").iter().all(|s| field(s, "tone") != "bad"),
-            _ => true,
+            "findings" if !scouted && (role == "reviewer" || rows("findings").iter().any(|f| field(f, "severity") != "info")) => {
+                return Some("it reported findings".into());
+            }
+            "stats" if !scouted && rows("stats").iter().any(|s| field(s, "tone") == "bad") => return Some("it reported a bad measurement".into()),
+            _ => {}
         }
-    })
+    }
+    None
+}
+
+/// A line for the captain about a declared status that needs attention.
+pub(super) fn status_note(child: &Conversation, report: &str) -> String {
+    if plan::outcome(report) != plan::Outcome::Done {
+        return String::new();
+    }
+    match declared::of(child) {
+        Some(Declared::Partial) => "It marked this work as only partly done.".into(),
+        Some(Declared::Blocked) => "It marked this work as blocked.".into(),
+        Some(Declared::Done) => {
+            let failed = crate::captain_summary::failed_checks(review::last_stretch(&child.messages));
+            if !failed.is_empty() {
+                format!("It marked this work done, but its checks failed ({}).", failed.join(", "))
+            } else if !declared_success(&captain::teammate_role(child), report) {
+                "It marked this work done, but its report doesn't back that up.".into()
+            } else {
+                String::new()
+            }
+        }
+        None => String::new(),
+    }
 }
 
 /// What follows a round of tool calls.
@@ -162,6 +221,7 @@ impl TurnScope {
                     }
                     continue;
                 }
+                children::FINISH => (String::new(), String::new()),
                 "assign" | "message_member" => {
                     let id = plan::started_id(result);
                     let name = self.service.get_conversation(id).map(|c| c.title).unwrap_or_default();
@@ -198,13 +258,18 @@ impl TurnScope {
             };
             let Some(at) = at else { continue };
             let step = &mut open.steps[at];
-            if step.status == "active" && tied(step, &id, &name) {
+            let waits = captain::parked(&self.captain, &id).is_some();
+            if (step.status == "active" || waits) && tied(step, &id, &name) {
                 continue;
             }
-            step.status = "active".into();
             if !tied(step, &id, &name) {
                 step.member = name.clone();
             }
+            if waits {
+                moved.push(format!("Tied \"{}\" to {name}, who starts later.", step.text));
+                continue;
+            }
+            step.status = "active".into();
             moved.push(format!("Marked \"{}\" active for {name}.", step.text));
         }
         if let Some(open) = open.filter(|_| !moved.is_empty()) {

@@ -17,7 +17,7 @@ import { usageAccounts, usageHistory } from "../protocol/usage.ts";
 import { Pictures, type Picture } from "./images.ts";
 import { Docs, type DocRef } from "./docs.ts";
 import { SettingsStore, type SettingsSupport } from "./settings.ts";
-import type { CaptainClient, ChatView, ClientState, Credentials, CredentialStore, HostAddress, HostPhase, MemberView, PendingSend } from "./types.ts";
+import type { CaptainClient, ChatView, ClientAction, ClientFeed, ClientState, Credentials, CredentialStore, HostAddress, HostPhase, MemberView, PendingSend } from "./types.ts";
 
 export type Dialer = (host: Host, url: string, creds: Credentials, gate?: DialGate) => Promise<Session>;
 
@@ -58,6 +58,9 @@ const TIMING = {
   memberPoll: 3000,
   /** How long a relayed host that refused settings counts as too old. */
   settingsRetry: 300000,
+  /** Reconnects and pings stretch by this much in the background. */
+  awayFactor: 4,
+  awayMax: 120000,
 };
 const MAX_MANUAL = 4;
 const PAGE = 40;
@@ -199,6 +202,8 @@ type Link = {
   moving: (() => void) | null;
   moveAt: number;
   captains: Captain[];
+  /** The session this host's latest list came over. */
+  listed: Session | null;
   /** Host ids this desktop offered to relay. */
   offers: Set<string>;
   settings: SettingsSupport;
@@ -236,6 +241,10 @@ export class Manager implements CaptainClient {
   private bulk = new Map<Session, { at: number }[]>();
   readonly usage: UsageCache;
   readonly settings: SettingsStore;
+  readonly feed: ClientFeed;
+  private listFns = new Set<Parameters<ClientFeed["onList"]>[0]>();
+  private actFns = new Set<Parameters<ClientFeed["onAction"]>[0]>();
+  private away = false;
 
   constructor(o: ManagerOptions) {
     this.o = o;
@@ -252,7 +261,11 @@ export class Manager implements CaptainClient {
       reachable: () => this.usage.support === "supported" && !!this.desktop(),
     });
     this.settings = new SettingsStore({
-      call: (hostId, method, params) => this.call(hostId, method, params),
+      call: async (hostId, method, params) => {
+        const r = await this.call(hostId, method, params);
+        if (method === "captain.routine_run") this.acted({ kind: "routine", hostId, captainId: (params as Methods["captain.routine_run"][0]).captain_id });
+        return r;
+      },
       hostOf: (id, fallback) => this.state.captains.find((r) => r.captain.id === id)?.hostId ?? fallback,
       support: (hostId) => this.links.get(hostId)?.settings ?? "unknown",
       learn: (hostId, s) => {
@@ -270,7 +283,119 @@ export class Manager implements CaptainClient {
       },
       random: o.random,
     });
+    this.feed = {
+      onList: (fn) => {
+        this.listFns.add(fn);
+        for (const l of this.links.values()) if (l.listed && l.listed === this.routeTo(l)?.session) fn({ hostId: l.host.id, captains: l.captains, fresh: true });
+        return () => void this.listFns.delete(fn);
+      },
+      onAction: (fn) => {
+        this.actFns.add(fn);
+        return () => void this.actFns.delete(fn);
+      },
+      setBackground: (on) => this.setAway(on),
+      sync: (ms) => this.syncAll(ms),
+      suspend: () => this.suspend(),
+    };
     this.state = this.build();
+  }
+
+  // ---------- outside the UI ----------
+
+  private acted(a: ClientAction) {
+    for (const fn of this.actFns) {
+      try {
+        fn(a);
+      } catch {}
+    }
+  }
+
+  private listed(l: Link, captains: Captain[]) {
+    const s = this.routeTo(l)?.session ?? null;
+    const fresh = l.listed !== s;
+    l.listed = s;
+    l.captains = captains;
+    this.followLooks(l.captains);
+    this.loaded = true;
+    this.emit();
+    for (const fn of this.listFns) {
+      try {
+        fn({ hostId: l.host.id, captains, fresh });
+      } catch {}
+    }
+  }
+
+  private setAway(on: boolean) {
+    if (this.away === on) return;
+    this.away = on;
+    if (on) {
+      if (this.seenTimer) clearTimeout(this.seenTimer);
+      if (this.memberTimer) clearTimeout(this.memberTimer);
+      this.seenTimer = this.memberTimer = null;
+    } else if (this.running) {
+      for (const l of this.links.values()) if (!l.session && !l.dialing && !l.timer && l.failed && this.order(l).urls.length) this.redial(l);
+    }
+    if (!on && this.running && this.chat) {
+      if (this.chat.phase === "live") this.markSeen(0);
+      if (this.member) this.scheduleMember(0);
+    }
+  }
+
+  private suspend() {
+    if (!this.running) return;
+    this.stop();
+    this.markStale();
+    for (const l of this.links.values()) {
+      l.failed = false;
+      l.error = "";
+      l.attempt = 0;
+      l.listed = null;
+      l.offers.clear();
+    }
+    this.emit();
+  }
+
+  private async syncAll(limitMs: number): Promise<boolean> {
+    const until = Date.now() + limitMs;
+    const answered = new Set<string>();
+    const off = this.feed.onList((l) => void answered.add(l.hostId));
+    answered.clear();
+    if (!this.running) this.start();
+    else {
+      this.watched = Date.now();
+      for (const l of this.links.values()) {
+        if (l.session) this.probe(l, true, true);
+        else if (!l.via) this.redial(l);
+      }
+    }
+    const settled = (l: Link) => {
+      if (answered.has(l.host.id)) return true;
+      if (this.routeTo(l) || l.dialing) return false;
+      if (!l.failed) return false;
+      // A server may still be reached through a desktop that is on its way.
+      return l.host.kind === "desktop" || ![...this.links.values()].some((g) => g.host.kind === "desktop" && (g.dialing || (!g.session && !g.failed)));
+    };
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const end = () => {
+        if (done) return;
+        done = true;
+        clearInterval(poll);
+        unsubscribe();
+        resolve();
+      };
+      const check = () => {
+        if (!this.running || Date.now() >= until || [...this.links.values()].every(settled)) end();
+      };
+      const poll = setInterval(check, 200);
+      const unsubscribe = this.subscribe(() => void Promise.resolve().then(check));
+    });
+    off();
+    return answered.size > 0;
+  }
+
+  private retryIn(attempt: number) {
+    return this.away ? backoff(attempt, this.t.backoffMin * this.t.awayFactor, this.t.awayMax) : backoff(attempt, this.t.backoffMin, this.t.backoffMax);
   }
 
   // ---------- store ----------
@@ -471,9 +596,10 @@ export class Manager implements CaptainClient {
       if (s.heard !== undefined) {
         const quick = s.features.includes("liveness");
         const stalled = quick && !!s.waiting && now - Math.max(s.waiting, s.heard) >= this.t.stall;
-        if (stalled || now - s.heard >= (quick ? this.t.ping : this.t.ping * 3)) this.probe(l, false, false);
+        const quiet = (quick ? this.t.ping : this.t.ping * 3) * (this.away ? this.t.awayFactor : 1);
+        if (stalled || now - s.heard >= quiet) this.probe(l, false, false);
       }
-      if (now >= l.moveAt) this.upgrade(l);
+      if (now >= l.moveAt && !this.away) this.upgrade(l);
     }
   }
 
@@ -580,7 +706,7 @@ export class Manager implements CaptainClient {
   // ---------- connections ----------
 
   private addLink(host: Host): Link {
-    const l: Link = { host, session: null, via: null, through: null, dialing: false, failed: false, error: "", attempt: 0, timer: null, lastUrl: "", captains: [], settings: "unknown", offers: new Set(), manual: manualOf(this.creds, host), abort: null, again: false, probing: null, holding: null, moving: null, moveAt: 0 };
+    const l: Link = { host, session: null, via: null, through: null, dialing: false, failed: false, error: "", attempt: 0, timer: null, lastUrl: "", captains: [], listed: null, settings: "unknown", offers: new Set(), manual: manualOf(this.creds, host), abort: null, again: false, probing: null, holding: null, moving: null, moveAt: 0 };
     this.links.set(host.id, l);
     return l;
   }
@@ -676,9 +802,10 @@ export class Manager implements CaptainClient {
       l.failed = true;
       l.error = unreachableText(err, urls, this.network);
       this.reroute(l);
-      const wait = l.via ? Math.max(this.t.relayRetry, backoff(l.attempt, this.t.backoffMin, this.t.backoffMax)) : backoff(l.attempt, this.t.backoffMin, this.t.backoffMax);
+      const wait = l.via ? Math.max(this.t.relayRetry, this.retryIn(l.attempt)) : this.retryIn(l.attempt);
       l.attempt++;
-      if (urls.length) l.timer = setTimeout(() => void this.dial(l), wait);
+      // In the background a relayed host isn't worth more direct attempts.
+      if (urls.length && !(this.away && l.via)) l.timer = setTimeout(() => void this.dial(l), wait);
       this.emit();
     }
   }
@@ -719,9 +846,14 @@ export class Manager implements CaptainClient {
     l.holding?.();
     if (!this.running) return;
     this.reroute(l);
-    for (const other of this.links.values()) if (other.via === l.host.id) this.reroute(other);
+    for (const other of this.links.values()) {
+      if (other.via !== l.host.id) continue;
+      this.reroute(other);
+      // Direct retries rest while a host is relayed in the background.
+      if (!other.via && !other.timer && !other.dialing && this.order(other).urls.length) other.timer = setTimeout(() => void this.dial(other), this.retryIn(other.attempt));
+    }
     // The first retry comes quickly; later ones back off.
-    const wait = backoff(l.attempt++, this.t.backoffMin, this.t.backoffMax);
+    const wait = this.retryIn(l.attempt++);
     l.timer = setTimeout(() => void this.dial(l), l.attempt === 1 ? wait / 4 : wait);
     this.emit();
   }
@@ -803,6 +935,7 @@ export class Manager implements CaptainClient {
     // A relay says nothing about the server's version. An old desktop can't pass these on, though.
     if (changed && through) l.settings = !through.features.includes("settings") ? "unsupported" : l.settings === "unsupported" ? "unknown" : l.settings;
     if (changed && via) void this.loadCaptains(l).catch(() => {});
+    // Direct retries rest while relayed in the background.
     if (this.chat?.hostId === l.host.id && (changed || !via)) {
       if (via) void this.syncChat();
       else this.markStale();
@@ -838,10 +971,7 @@ export class Manager implements CaptainClient {
 
   private async loadCaptains(l: Link) {
     const r = await this.call(l.host.id, "captains.list", {});
-    l.captains = norm.captains(norm.obj(r).captains);
-    this.followLooks(l.captains);
-    this.loaded = true;
-    this.emit();
+    this.listed(l, norm.captains(norm.obj(r).captains));
   }
 
   private onPush(from: Link, p: Push) {
@@ -853,10 +983,7 @@ export class Manager implements CaptainClient {
     }
     const d = norm.obj(p.data);
     if (p.event === "captains.changed") {
-      l.captains = norm.captains(d.captains);
-      this.followLooks(l.captains);
-      this.loaded = true;
-      return this.emit();
+      return this.listed(l, norm.captains(d.captains));
     }
     if (p.event === "hosts.changed") {
       if (l === from && Array.isArray(d.hosts)) this.learn(l, norm.hosts(d.hosts));
@@ -977,7 +1104,7 @@ export class Manager implements CaptainClient {
   private markSeen(delay: number) {
     if (this.seenTimer) clearTimeout(this.seenTimer);
     const c = this.chat;
-    if (!c) return;
+    if (!c || this.away) return;
     this.seenTimer = setTimeout(() => {
       this.seenTimer = null;
       if (this.chat?.captainId === c.captainId) this.call(c.hostId, "captain.seen", { captain_id: c.captainId }).catch(() => {});
@@ -1045,6 +1172,7 @@ export class Manager implements CaptainClient {
     try {
       const r = norm.obj(await this.call(hostId, "captain.send", { captain_id: captainId, text: p.text, client_id: p.client_id }));
       this.patchSend(captainId, p.client_id, { state: r.queued === true ? "queued" : "sent" });
+      this.acted({ kind: "send", hostId, captainId, text: p.text });
       // If the host rewrote the text, don't leave a ghost behind.
       if (r.queued !== true) {
         const t = setTimeout(() => this.patchSend(captainId, p.client_id, null), 4000);
@@ -1074,7 +1202,10 @@ export class Manager implements CaptainClient {
 
   async stopWork(memberId?: string) {
     const captainId = this.chat?.captainId;
+    const hostId = this.chat?.hostId ?? "";
     const queued = this.chat?.pending.filter((p) => p.state === "queued") ?? [];
+    // Before the call: the list may change ahead of its reply.
+    if (!memberId && captainId) this.acted({ kind: "stop", hostId, captainId });
     await this.act("captain.stop", memberId ? { member_id: memberId } : {});
     if (memberId && this.member?.memberId === memberId) this.scheduleMember(200);
     // Stopping the captain drops what was queued on the host. Keep it here to resend or discard.
@@ -1083,6 +1214,7 @@ export class Manager implements CaptainClient {
 
   async approve(id: string, allow: boolean) {
     const captainId = this.chat?.captainId;
+    const hostId = this.chat?.hostId ?? "";
     if (allow && this.chat?.chat?.approvals.find((a) => a.id === id)?.desktop_only) throw new RpcError("forbidden", REVIEW_ON_DESKTOP);
     try {
       await this.act("captain.approve", { approval_id: id, allow });
@@ -1091,6 +1223,7 @@ export class Manager implements CaptainClient {
       if (e instanceof RpcError && e.code === "forbidden" && this.chat?.captainId === captainId) void this.syncChat();
       throw e;
     }
+    if (captainId) this.acted({ kind: "approve", hostId, captainId });
     const chat = this.chat?.chat;
     if (chat && this.chat?.captainId === captainId) {
       this.setChat({ chat: { ...chat, approvals: chat.approvals.filter((a) => a.id !== id) } });
@@ -1099,7 +1232,9 @@ export class Manager implements CaptainClient {
   }
 
   async choose(id: string, answers: string[]) {
+    const c = this.chat;
     await this.act("captain.choose", { choice_id: id, answers });
+    if (c) this.acted({ kind: "answer", hostId: c.hostId, captainId: c.captainId, text: answers.join("\n") });
     const chat = this.chat?.chat;
     if (chat?.choice?.id === id) {
       this.setChat({ chat: { ...chat, choice: null } });
@@ -1312,6 +1447,7 @@ export class Manager implements CaptainClient {
 
   private scheduleMember(ms: number) {
     if (this.memberTimer) clearTimeout(this.memberTimer);
+    if (this.away) return;
     this.memberTimer = setTimeout(() => void this.loadMember(), ms);
   }
 

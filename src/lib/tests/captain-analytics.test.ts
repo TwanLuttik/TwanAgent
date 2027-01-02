@@ -4,11 +4,14 @@ import {
   analyticsBuckets,
   chartSeries,
   checkTrend,
+  costFigures,
+  costNotes,
   isEmptyReport,
   needRows,
   runLength,
   trackingCover,
   type CaptainAnalytics,
+  type CaptainCost,
   type CaptainRow,
 } from "../captain-analytics.ts";
 
@@ -76,6 +79,32 @@ describe("captain analytics", () => {
     assert.equal(series.length, 6);
     assert.deepEqual([series[5]!.label, series[5]!.total, series[5]!.values[0]], ["3 others", 30, 30]);
     assert.deepEqual(chartSeries(report(), "split").map((s) => s.key), ["captain", "members"]);
+  });
+
+  it("shows unmeasured cost as a dash, not zero", () => {
+    const blank: CaptainCost = {
+      input: 0, output: 0, requests: 0, usd: null, unpriced: 0, measured: 0, cached: 0, cache_rate: null,
+      wakes: 0, wake_share: null, wake_priced: false, wake_usd: null, wake_tokens: 0,
+      final_hits: 0, final_misses: 0, final_rate: null, rounds_per_run: null, median_rounds: null, rounds_per_turn: null,
+    };
+    assert.deepEqual(costFigures(blank).map((f) => f.value), ["—", "—", "—", "—", "—"]);
+    assert.equal(costFigures(blank)[1]!.hint, "Not reported");
+    const cover = { partial: true, since: "on Nov 2" };
+    assert.match(costNotes({ ...blank, input: 100, requests: 1 }, cover).join(" "), /No cache usage was reported/);
+
+    const full: CaptainCost = {
+      ...blank, input: 2000, output: 100, requests: 4, usd: 2, measured: 1000, cached: 0, cache_rate: 0,
+      wakes: 2, wake_share: 0.25, wake_priced: true, wake_usd: 0.5, final_hits: 3, final_misses: 1, final_rate: 0.75,
+      rounds_per_run: 12, median_rounds: 9, rounds_per_turn: 2.5,
+    };
+    const figures = costFigures(full);
+    assert.deepEqual(figures.slice(1).map((f) => f.value), ["0%", "25%", "75%", "12.0"]);
+    assert.equal(figures[2]!.hint, "2 wake-ups · $0.50");
+    assert.equal(figures[3]!.hint, "3 of 4 skipped a wake-up");
+    assert.equal(figures[4]!.hint, "Median 9 · 2.5 per captain turn");
+    assert.match(costNotes(full, cover).join(" "), /covers the 50% of input/);
+    assert.equal(costFigures({ ...full, wake_priced: false, wake_usd: null })[2]!.label, "Tokens on wake-ups");
+    assert.equal(isEmptyReport(report({ cost: full })), false);
   });
 
   it("formats lengths and trends", () => {

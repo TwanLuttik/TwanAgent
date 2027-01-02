@@ -499,6 +499,7 @@ fn content_string(value: Option<&Value>) -> String {
 pub enum SseEvent {
     Delta(String),
     Reasoning(String),
+    /// `cache_read_tokens` is `u64::MAX` when the provider did not report it.
     Usage {
         prompt_tokens: u64,
         completion_tokens: u64,
@@ -707,7 +708,7 @@ fn usage_event(usage: Option<&Value>) -> Option<SseEvent> {
     let cached = usage
         .pointer("/input_tokens_details/cached_tokens")
         .and_then(|item| item.as_u64())
-        .unwrap_or(0);
+        .unwrap_or(u64::MAX);
     Some(SseEvent::Usage {
         prompt_tokens: prompt,
         completion_tokens: completion,

@@ -198,6 +198,9 @@ fn round_slots() -> &'static Mutex<HashMap<String, RoundSlot>> {
     SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Tells the local turn that the provider reported cache usage, even if it was zero.
+pub(crate) const CACHE_KNOWN: &str = "cache-known";
+
 pub(crate) fn publish_round_event(event: &DevChatEvent) {
     publish_round(event);
 }
@@ -478,6 +481,7 @@ fn wait_round(
                 }
             }
             "usage" => usage = event.usage.or(usage),
+            CACHE_KNOWN => on_progress(RoundProgress { kind: CACHE_KNOWN, text: String::new() }),
             "done" => {
                 if let Some(calls) = event.tool_calls {
                     tool_calls = calls;
@@ -1101,7 +1105,7 @@ fn parse_xai_data(
         pieces.push(StreamPiece::Usage {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
+            cache_read_tokens: twanagent_service::xai::reported_cache(&json).unwrap_or(u64::MAX),
             cache_creation_tokens: usage.cache_creation_tokens,
         });
     }

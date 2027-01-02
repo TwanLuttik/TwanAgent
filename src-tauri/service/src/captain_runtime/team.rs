@@ -120,10 +120,15 @@ impl TurnScope {
                 return Early::Text(held);
             }
         }
+        let mut referred = match refs::asked(&self.service, parent, &role, &args) {
+            Ok(ids) => ids,
+            Err(error) => return fail(&error),
+        };
+        referred.retain(|id| *id != child.id);
         let author = if self.who.is_empty() { "Captain" } else { self.who.as_str() };
         let _guard = chain_lock();
         if captain::active_members(parent).contains(&child.id) {
-            return match db::post_inbox(dir, parent, &child.id, author, &verify::steer(&note, &role, &verify)) {
+            return match db::post_inbox(dir, parent, &child.id, author, &verify::steer(&refs::steer(&note, &referred), &role, &verify)) {
                 Ok(()) => Early::Text(format!("{} will read this before their next step.\nMember id: {}", child.title, child.id)),
                 Err(error) => fail(&error.to_string()),
             };
@@ -229,6 +234,9 @@ fn resume(host: &dyn Host, dir: &Path, wake: &Wake) -> Result<()> {
     };
     verify::reopen(&mut child, "");
     captain::mark(&mut child, autopilot::MARK, false);
+    refs::set(&mut child, &[]);
+    flow::clear(&mut child);
+    picked::mark(None, &mut child, "");
     trim::reopen(&service, child, "", &wake.prompt, &permission)?;
     let (child, cancel) = reserve(&service, id, &wake.source)?;
     if let Err(error) = host.start_member(&owner, &parent, service.clone(), child.clone(), cancel) {

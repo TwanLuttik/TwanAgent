@@ -18,18 +18,37 @@ pub(super) const START: &str = "child_start";
 /// Children of one parent that are not closed.
 const MAX_OPEN: usize = 8;
 const TASK_CHARS: usize = 20_000;
-const JOB_CHARS: usize = 2000;
+const JOB_CHARS: usize = 160;
+/// How much of the task older children kept as their job.
+const OLD_JOB_CHARS: usize = 2000;
 const SUMMARY_CHARS: usize = 1500;
+const SIDE: &str = "child";
+const WAKE: &str = "wake";
+/// Marks a queued report that may be recorded without waking the parent.
+const QUIETLY: &str = "child:";
+
+/// What the app keeps about a child's job beside its link.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Side {
+    /// The job line the app wrote. Any other job was set by the user.
+    job: String,
+    /// The parent asked to be woken even for a clean result.
+    wake: bool,
+}
 
 pub(super) fn tool_def() -> Value {
     let s = |d: &str| json!({ "type": "string", "description": d });
-    tool(TOOL, "Start a child captain: a separate captain in its own chat, with its own team, for one job. Only when the user asks for a child captain or a separate chat for some work. It sends you one short summary when the job is done.",
-        json!({ "name": s("Short readable name for this child captain."), "task": s("The job, opening with its purpose, followed by all the context needed. The child can't see this chat."), "goal": s(crate::captain_summary::GOAL_HELP) }), &["name", "task"])
+    tool(TOOL, "Start a child captain: a separate captain in its own chat, with its own team, for one job. Only when the user asks for a child captain or a separate chat for some work. When the job is done its short summary appears in this chat. You are woken only if something needs you.",
+        json!({ "name": s("Short readable name for this child captain."), "task": s("The job, opening with its purpose, followed by all the context needed. The child can't see this chat."), "goal": s(crate::captain_summary::GOAL_HELP),
+            WAKE: extras::switch("Optional. True to be woken even when it finishes cleanly.") }), &["name", "task"])
 }
 
 pub(super) fn finish_def() -> Value {
-    tool(FINISH, "Declare your job as a child captain finished. Call it once the work is done and no member is working, just before your final reply. Your parent captain gets this summary once, when this turn ends. Without it the job is only paused.",
-        json!({ "summary": { "type": "string", "description": "A few plain sentences on the outcome and anything left. The parent can't see this chat." } }), &["summary"])
+    tool(FINISH, "Declare your job as a child captain finished. Call it once the work is done and no member is working, with your final reply in reply. Your parent captain gets this summary once, when this turn ends. Without it the job is only paused.",
+        json!({ "summary": { "type": "string", "description": "A few plain sentences on the outcome and anything left. The parent can't see this chat." },
+            "status": { "type": "string", "enum": ["done", "partial", "blocked", "failed"], "description": "done only when all of it is finished with nothing open. Anything else wakes your parent." },
+            bookkeeping::REPLY: { "type": "string", "description": "Optional. Your final reply to the user. Once this call succeeds it is sent and your turn ends." } }), &["summary"])
 }
 
 fn phase(owner: &Captain) -> &str {
@@ -100,6 +119,11 @@ impl TurnScope {
             if waiting(dir, id) {
                 return Err(err("a new report is waiting for you. End this turn to read it, then finish the job."));
             }
+            let status = field(&args, "status").to_lowercase();
+            if !matches!(status.as_str(), "" | "done" | "partial" | "blocked" | "failed") {
+                return Err(err("status must be done, partial, blocked, or failed"));
+            }
+            *lock(&self.family.status) = status;
             *lock(&self.family.finished) = Some(summary);
             Ok("Job marked finished. Your parent captain gets this summary when this turn ends. Now write your final reply.".into())
         })();
@@ -109,6 +133,14 @@ impl TurnScope {
     /// The summary this turn recorded with `finish_job`.
     pub(super) fn finished(&self) -> Option<String> {
         lock(&self.family.finished).clone()
+    }
+
+    /// That summary, judged for whether the parent has to look at it.
+    pub(super) fn closing_job(&self) -> Option<Closing> {
+        let summary = self.finished()?;
+        let rows = self.service.get_conversation(&self.captain).map(|c| c.messages).unwrap_or_default();
+        let doubt = doubt(&self.service, &self.captain, &rows, &summary, &lock(&self.family.status), self.awaits_pick());
+        Some(Closing { summary, doubt })
     }
 
     /// This turn would leave an active job hanging.
@@ -136,6 +168,7 @@ pub(super) struct Family {
     /// This turn works on the child's active job.
     pub working: bool,
     pub finished: Mutex<Option<String>>,
+    pub status: Mutex<String>,
     /// Context window of this turn, which may not be saved yet.
     pub window: Option<u64>,
 }
@@ -193,7 +226,8 @@ fn create(service: &ProjectService, parent: &str, permission: &str, asked: bool,
         provider_account: from.provider_account.clone(),
     };
     let mut settings = owner.settings.clone();
-    settings.job = plan::cut(&task, JOB_CHARS);
+    settings.job = one_line(&task);
+    let side = Side { job: settings.job.clone(), wake: extras::flag(args, WAKE) };
     settings.last_model = model;
     settings.last_effort = effort;
     settings.last_permission = permission.into();
@@ -211,6 +245,7 @@ fn create(service: &ProjectService, parent: &str, permission: &str, asked: bool,
         service.save_conversation(&row)?;
         db::save(dir, &child)?;
         db::put_child(dir, &id, &Child { parent_captain_id: parent.into(), phase: ACTIVE.into(), summary: String::new() })?;
+        db::put_note(dir, &id, SIDE, &side)?;
         // The wake goes last, so nothing starts before the rest is stored.
         db::enqueue(dir, &Wake {
             captain_id: id.clone(),
@@ -235,6 +270,176 @@ fn create(service: &ProjectService, parent: &str, permission: &str, asked: bool,
     changed(parent);
     nudge();
     Ok(format!("Started child captain {name}.\nChild id: {id}"))
+}
+
+fn one_line(task: &str) -> String {
+    let line = task.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    plan::cut(&line.split_whitespace().collect::<Vec<_>>().join(" "), JOB_CHARS).trim().to_string()
+}
+
+fn first_brief(rows: &[Value]) -> Option<(usize, &str)> {
+    rows.iter().enumerate().find(|(_, r)| field(r, "role") == "user" && field(r, "author_kind") == START).map(|(at, r)| (at, plan::body(r)))
+}
+
+/// Whether a child's standing job is still the one the app wrote for it.
+fn given(dir: &Path, owner: &Captain, rows: &[Value]) -> bool {
+    let job = owner.settings.job.trim();
+    if owner.child.is_none() || job.is_empty() {
+        return false;
+    }
+    let side: Side = db::note(dir, &owner.id, SIDE);
+    if !side.job.is_empty() {
+        return side.job == job;
+    }
+    first_brief(rows).is_some_and(|(_, task)| plan::cut(task, OLD_JOB_CHARS).trim() == job)
+}
+
+/// The standing job line for a child, in place of the usual one. None keeps that.
+pub(super) fn job_line(dir: &Path, owner: &Captain, rows: &[Value]) -> Option<String> {
+    let child = owner.child.as_ref()?;
+    if owner.settings.job.is_empty() {
+        return (!over(child)).then(String::new);
+    }
+    if !given(dir, owner, rows) {
+        return None;
+    }
+    Some(if over(child) { String::new() } else { format!("\n\nYour job: {} The full brief is the first message in this chat.", one_line(&owner.settings.job)) })
+}
+
+/// The full brief, when a fold dropped it from what the model reads.
+/// Read once the turn's opening fold is done.
+pub(super) fn folded_brief(dir: &Path, owner: &Captain, rows: &[Value], through: u64) -> String {
+    let through = (through as usize).min(rows.len());
+    if through == 0 || !owner.child.as_ref().is_some_and(|c| !over(c)) || !given(dir, owner, rows) {
+        return String::new();
+    }
+    let Some((at, task)) = first_brief(rows).filter(|(at, _)| *at < through) else { return String::new() };
+    if plan::origin(&rows[..through]) == Some(at) {
+        return String::new();
+    }
+    format!("The full brief of your job:\n{}", plan::cut(task, 6000))
+}
+
+// ---------- Judging ----------
+
+/// A finished job on its way to the parent.
+pub(super) struct Closing {
+    summary: String,
+    /// Why the parent should look. None for a clean result.
+    doubt: Option<String>,
+}
+
+fn asks(text: &str) -> bool {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(?i)\b(?:open questions?|unanswered|unresolved|undecided|needs? (?:a |your |the user's )?(?:decision|input|approval|confirmation)|(?:waiting|waits?|awaiting) (?:for |on )?(?:you|the user|a decision|approval|input|review)|for the user to (?:decide|pick|choose)|to be decided|tbd)\b").unwrap());
+    let bare: String = text.split_whitespace().filter(|w| !w.contains("://")).collect::<Vec<_>>().join(" ");
+    bare.contains("? ") || bare.ends_with('?') || bare.contains("?)") || re.is_match(&bare)
+}
+
+fn doubt(service: &ProjectService, id: &str, rows: &[Value], summary: &str, status: &str, picking: bool) -> Option<String> {
+    match status {
+        "partial" => return Some("It marked the job as only partly done.".into()),
+        "blocked" => return Some("It marked the job as blocked.".into()),
+        "failed" => return Some("It marked the job as failed.".into()),
+        _ => {}
+    }
+    if asks(summary) {
+        return Some("Its summary leaves a question open.".into());
+    }
+    if picking {
+        return Some("Review findings there wait for the user.".into());
+    }
+    let sound = if status == "done" { verdict::declared_success("builder", summary) } else { verdict::plain_success("builder", summary) };
+    if !sound {
+        return Some("Its summary doesn't clearly say it succeeded.".into());
+    }
+    if plan::current(rows).is_some_and(|p| p.open()) {
+        return Some("Its plan still has open steps.".into());
+    }
+    if !db::chain(&service.data_dir, id).macro_failures.is_empty() {
+        return Some("A macro failed there.".into());
+    }
+    let turn = &rows[rows.iter().rposition(|r| field(r, "role") == "user").unwrap_or(0)..];
+    let failed = crate::captain_summary::failed_checks(turn);
+    if !failed.is_empty() {
+        return Some(format!("Its checks failed ({}).", failed.join(", ")));
+    }
+    // Earlier trouble was often mended since, so only the latest member counts.
+    let last = captain::team(service, id).into_iter().next().and_then(|m| service.get_conversation(&m.id).ok())?;
+    let report = captain::closing(&last.messages).unwrap_or("");
+    let troubled = plan::outcome(report) == plan::Outcome::Failed
+        || matches!(declared::of(&last), Some(declared::Declared::Partial | declared::Declared::Blocked))
+        || !crate::captain_summary::failed_checks(review::last_stretch(&last.messages)).is_empty();
+    troubled.then(|| format!("Its last member, {}, did not finish cleanly.", last.title))
+}
+
+/// Whether the parent's plan may be waiting on one of these children. Nothing
+/// ties a step to a child, so any open step counts, unless the plan was left
+/// behind before the request that started the child.
+fn awaited(rows: &[Value], batch: &[Wake]) -> bool {
+    let Some(open) = plan::current(rows) else { return false };
+    if progress::chain_plan(rows).is_some() {
+        return true;
+    }
+    let calls = plan::answered(rows);
+    batch.iter().any(|w| {
+        let child = &w.cap[QUIETLY.len()..];
+        if open.steps.iter().any(|s| s.open() && bookkeeping::tied(s, child, &w.label)) {
+            return true;
+        }
+        let began = calls.iter().find(|(_, name, _, result)| *name == TOOL && result.starts_with("Started child captain") && result.ends_with(child));
+        began.is_some_and(|(at, ..)| open.at >= plan::origin(&rows[..*at]).unwrap_or(0))
+    })
+}
+
+/// Record clean child reports in the parent's chat without a turn. True when
+/// that settled `batch` or it has to wait.
+pub(super) fn record(host: &dyn Host, service: &ProjectService, owner: &Captain, conversation: &mut Conversation, batch: &[Wake]) -> Result<bool> {
+    let (dir, id) = (&service.data_dir, owner.id.as_str());
+    if !batch.iter().all(|w| w.hops > 0 && w.cap.starts_with(QUIETLY)) {
+        return Ok(false);
+    }
+    if host.busy(id) {
+        return Ok(true);
+    }
+    let chain = db::chain(dir, id);
+    let awaited = awaited(&conversation.messages, batch);
+    if chain.origin == "handoff" || awaited {
+        let _guard = chain_lock();
+        let mut chain = db::chain(dir, id);
+        chain.failed = None;
+        chain.wakeups += 1;
+        let _ = db::set_chain(dir, id, &chain);
+        return Ok(false);
+    }
+    let mut taken = Vec::new();
+    for item in batch {
+        if db::take_wake(dir, item.id)? {
+            taken.push(item);
+        }
+    }
+    if taken.is_empty() {
+        return Ok(true);
+    }
+    let body = taken.iter().map(|w| w.prompt.as_str()).collect::<Vec<_>>().join("\n\n");
+    let label = taken.iter().map(|w| w.label.as_str()).collect::<Vec<_>>().join(", ");
+    conversation.messages.push(json!({ "role": "user", "content": format!("{}]\n\n{body}", autopilot::HEAD), "author_kind": "wake", "author_name": label, "author_id": "", "finishedAt": stamp() }));
+    conversation.messages.push(json!({ "role": "assistant", "content": QUIET, "finishedAt": stamp() }));
+    conversation.updated_at = stamp();
+    if let Err(error) = service.save_conversation(conversation) {
+        for item in taken {
+            let _ = db::enqueue(dir, item);
+        }
+        return Err(error);
+    }
+    for item in taken {
+        let said = item.prompt.split_once("): ").map_or(item.prompt.as_str(), |(_, s)| s);
+        let _ = db::log(dir, id, "update", &format!("{}: {said}", item.label), true);
+    }
+    host.recorded(conversation);
+    host.changed(id);
+    nudge();
+    Ok(true)
 }
 
 // ---------- First turn ----------
@@ -455,7 +660,7 @@ pub(super) fn question(messages: &[Value]) -> String {
 /// A child's turn ended with nobody working and no follow-up queued. Only a
 /// `finished` summary completes the job. True when this told the user it stalled.
 /// The caller holds the chain lock.
-pub(super) fn settle(dir: &Path, owner: &Captain, chain: &Chain, messages: &[Value], reply: &str, failed: bool, finished: Option<&str>, picking: bool) -> bool {
+pub(super) fn settle(dir: &Path, owner: &Captain, chain: &Chain, messages: &[Value], reply: &str, failed: bool, finished: Option<&Closing>, picking: bool) -> bool {
     let id = owner.id.as_str();
     let Some(child) = owner.child.as_ref().filter(|_| working(dir, owner, chain)) else {
         return false;
@@ -467,7 +672,7 @@ pub(super) fn settle(dir: &Path, owner: &Captain, chain: &Chain, messages: &[Val
     if waiting(dir, id) {
         return false;
     }
-    let Some(summary) = finished else {
+    let Some(Closing { summary, doubt }) = finished else {
         let why = if picking {
             "review findings are waiting for you to pick which ones to fix.".to_string()
         } else if capped_out(dir, id) {
@@ -480,25 +685,40 @@ pub(super) fn settle(dir: &Path, owner: &Captain, chain: &Chain, messages: &[Val
         return stall(dir, owner, chain, &why, reply);
     };
     let to = child.parent_captain_id.as_str();
+    let summary = summary.as_str();
+    let doubt = doubt.clone().or_else(|| (asks(reply) || plan::outcome(reply) != plan::Outcome::Done).then(|| "Its closing reply leaves something open.".to_string()));
+    let side: Side = db::note(dir, id, SIDE);
+    let quietly = doubt.is_none() && !side.wake;
     let report = db::get(dir, to).ok().flatten().filter(|parent| !parent.remote).map(|_| {
         let mut next = db::chain(dir, to);
-        next.failed = None;
-        if !db::has_followup(dir, to) {
-            next.wakeups += 1;
+        let mut prompt = format!("{} finished as your child captain ({id}): {summary}", owner.name);
+        if let Some(why) = &doubt {
+            prompt.push_str(&format!("\n\n(Note from the app: {why})"));
+        }
+        if !quietly {
+            next.failed = None;
+            if !db::has_followup(dir, to) {
+                next.wakeups += 1;
+            }
         }
         let wake = Wake {
             captain_id: to.into(),
             kind: "wake".into(),
             label: owner.name.clone(),
-            prompt: format!("{} finished as your child captain ({id}): {summary}", owner.name),
+            prompt,
             // Kept, like a handoff report: this row is its only copy.
             hops: 1,
+            cap: if quietly { format!("{QUIETLY}{id}") } else { String::new() },
             ..Wake::default()
         };
         (wake, next)
     });
     match db::finish_child(dir, id, summary, report.as_ref().map(|(wake, next)| (wake, next))) {
         Ok(true) => {
+            if let Some(mut now) = db::get(dir, id).ok().flatten().filter(|now| given(dir, now, messages)) {
+                now.settings.job.clear();
+                let _ = db::save(dir, &now);
+            }
             changed(to);
             nudge();
         }
@@ -514,7 +734,7 @@ pub(super) fn settle(dir: &Path, owner: &Captain, chain: &Chain, messages: &[Val
 /// Guidance for the header of a follow-up. Must not contain `]`.
 pub(super) fn followup_head(dir: &Path, owner: &Captain) -> &'static str {
     if working(dir, owner, &db::chain(dir, &owner.id)) {
-        " When your job is finished, call finish_job with a short summary for your parent captain before you reply."
+        " When your job is finished, call finish_job with a short summary for your parent captain, a status, and your reply."
     } else {
         ""
     }
@@ -529,7 +749,7 @@ pub(super) fn brief(dir: &Path, owner: &Captain) -> String {
         let parent = db::get(dir, &child.parent_captain_id).ok().flatten().map_or_else(|| "another captain".to_string(), |p| p.name);
         out.push_str(&format!("\n\nYou are a child captain of {parent}, started to work on this job."));
         if !over(child) {
-            out.push_str(&format!(" When the job is finished and no member is working, call finish_job with a short summary: a few plain sentences on the outcome and anything left. It is sent once to {parent}, which can't see this chat. If you use a plan, close its steps first. Ending a turn without finish_job and with nothing running or scheduled pauses the job. Messages from the user here continue the same job; answering a side question does not finish it."));
+            out.push_str(&format!(" When the job is finished and no member is working, call finish_job with a short summary (a few plain sentences on the outcome and anything left), a status, and your final reply in reply. It is sent once to {parent}, which can't see this chat. If you use a plan, close its steps first. Ending a turn without finish_job and with nothing running or scheduled pauses the job. Messages from the user here continue the same job; answering a side question does not finish it."));
         } else {
             out.push_str(&format!(" That job is finished and was reported to {parent}. This is now an ordinary chat with the user."));
         }

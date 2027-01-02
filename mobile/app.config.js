@@ -66,6 +66,8 @@ module.exports = {
       ["expo-speech-recognition", { microphonePermission: microphone, speechRecognitionPermission: speech }],
       ...(dev ? [["./plugins/with-android-name.js", name]] : []),
       ["expo-secure-store", { faceIDPermission: false }],
+      "./plugins/with-captain-alerts.js",
+      "./plugins/with-captain-live.js",
       ["expo-build-properties", { android: { usesCleartextTraffic: true } }],
       ["expo-splash-screen", { image: "./assets/splash-icon.png", imageWidth: 120, backgroundColor: "#0a0a0a" }],
     ],

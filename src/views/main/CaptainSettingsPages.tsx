@@ -5,7 +5,7 @@ import { Symbol } from "../../components/Symbol";
 import { Button, OptionSelect, Segmented, type OptionItem } from "../../components/ui";
 import { controlTransition, focusRing } from "../../components/ui/styles";
 import { CAPTAIN_AVATAR_COLORS, captainAvatarColor, captainAvatarSwatch, captainBubbleFill, newCaptainSeed, type CaptainAvatarType } from "../../lib/captain-avatar";
-import { DEFAULT_FOLLOWUPS, DEFAULT_MEMBERS, MOST_MEMBERS, withRoleModel, type RoleModel, type RoleModelKey, type CaptainRules, type CaptainSettings, type RuleKey, type RuleValue } from "../../lib/captain-settings";
+import { DEFAULT_FOLLOWUPS, DEFAULT_MEMBERS, MOST_MEMBERS, savingsPreset, withRoleModel, type RoleModel, type RoleModelKey, type CaptainRules, type CaptainSettings, type RuleKey, type RuleValue } from "../../lib/captain-settings";
 import { captainAvailable } from "../../lib/captain-store";
 import { cn } from "../../lib/cn";
 import { Block, Empty, Group, Page, Row, Toggle, flatAreaClass, flatFieldClass } from "../settings/SettingsChrome";
@@ -231,13 +231,21 @@ export type TeamModels = {
   efforts: (model: string) => OptionItem[];
   /** A pick with an effort and context size that model offers. */
   choose: (model: string, effort: string) => RoleModel;
+  /** The captain's own effort. */
+  effort: string;
+  /** Whether the machine running this captain has the savings settings. */
+  savings: boolean;
 };
 
-function RoleRow({ title, text, inherit, value, models, onChange }: { title: string; text: string; inherit: string; value: RoleModel | undefined; models: TeamModels; onChange: (next: RoleModel | null) => void }) {
+const KEEP_EFFORT = "keep";
+
+/** `keep` is set on the row whose unset effort means one step lower. */
+function RoleRow({ title, text, inherit, value, models, keep, onChange }: { title: string; text: string; inherit: string; value: RoleModel | undefined; models: TeamModels; keep?: boolean; onChange: (next: RoleModel | null, keep?: boolean) => void }) {
   const model = value?.model ?? "";
   const effort = value?.effort ?? "";
   const efforts = models.efforts(model || models.base);
   const shown = effort && !efforts.some((row) => row.value === effort) ? [...efforts, { value: effort, label: effort }] : efforts;
+  const inherited: OptionItem[] = keep === undefined ? [{ value: "", label: "Same effort" }] : [{ value: "", label: "One step lower" }, { value: KEEP_EFFORT, label: "Same effort" }];
   return (
     <Row title={title} text={text}>
       <div className="w-44 max-w-full">
@@ -249,15 +257,15 @@ function RoleRow({ title, text, inherit, value, models, onChange }: { title: str
           onValueChange={(next) => onChange(next ? models.choose(next, effort) : null)}
         />
       </div>
-      <div className="w-32 max-w-full">
+      <div className={cn("max-w-full", keep === undefined ? "w-32" : "w-40")}>
         <OptionSelect
           flat
           label={`Effort for ${title.toLowerCase()}`}
-          value={effort}
+          value={keep && !model && !effort ? KEEP_EFFORT : effort}
           placeholder="No effort"
           disabled={!shown.length}
-          options={model ? shown : [{ value: "", label: "Same effort" }, ...shown]}
-          onValueChange={(next) => onChange({ model, effort: next, context_window: value?.context_window ?? null })}
+          options={model ? shown : [...inherited, ...shown]}
+          onValueChange={(next) => onChange({ model, effort: next === KEEP_EFFORT ? "" : next, context_window: value?.context_window ?? null }, next === KEEP_EFFORT)}
         />
       </div>
     </Row>
@@ -268,8 +276,22 @@ export function TeamPage({ settings, models, onChange }: { settings: CaptainSett
   const roles = settings.role_models ?? {};
   const set = (key: RoleModelKey) => (next: RoleModel | null) => onChange({ role_models: withRoleModel(roles, key, next) });
   const members = settings.max_members ?? DEFAULT_MEMBERS;
+  const preset = savingsPreset(settings, models.base, models.effort, models.efforts(models.base).map((row) => row.value));
+  const applied = !Object.keys(preset).length;
+  const setSmall = (next: RoleModel | null, keep?: boolean) =>
+    onChange({ role_models: withRoleModel(roles, "small", next), ...(keep === undefined ? {} : { keep_small_effort: keep }) });
   return (
     <Page title="Team" text="How many members work at once, and which models they use.">
+      {models.savings ? (
+        <Group title="Savings">
+          <Row title="Save tokens" text="Runs scouts and testers one effort step lower, small tasks on low effort, and summarizes long member work early. Choices you already made stay.">
+            <Button variant="toolbar" disabled={applied} onClick={() => onChange(preset)}>
+              {applied ? "Applied" : "Apply preset"}
+            </Button>
+          </Row>
+          <Toggle checked={Boolean(settings.member_fold)} title="Summarize long member work" text="Members fold older context into a summary around 120k tokens. Cheaper on long tasks, but they may reread files." onChange={(on) => onChange({ member_fold: on })} />
+        </Group>
+      ) : null}
       <Group title="Size">
         <Row title="Members at once" text="More members finish sooner but spend tokens faster. Extra members wait in line.">
           <div className="w-32">
@@ -285,7 +307,7 @@ export function TeamPage({ settings, models, onChange }: { settings: CaptainSett
       </Group>
       <Group title="Models by role" text="If a chosen model isn't available, the member uses the captain's model.">
         {ROLE_ROWS.map((row) => (
-          <RoleRow key={row.key} title={row.title} text={row.text} inherit={row.key === "small" ? "Same as role" : "Same as captain"} value={roles[row.key]} models={models} onChange={set(row.key)} />
+          <RoleRow key={row.key} title={row.title} text={row.text} inherit={row.key === "small" ? "Same as role" : "Same as captain"} value={roles[row.key]} models={models} {...(row.key === "small" && models.savings ? { keep: Boolean(settings.keep_small_effort), onChange: setSmall } : { onChange: set(row.key) })} />
         ))}
       </Group>
       <Group title="Automatic follow-ups" text="By default these use the captain's model. A different model can't reuse the captain's prompt cache, so each switch rereads the whole conversation and can cost more than it saves.">

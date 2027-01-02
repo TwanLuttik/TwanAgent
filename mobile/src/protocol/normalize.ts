@@ -3,7 +3,7 @@
 import { guardApproval } from "./approval.ts";
 import type { ModelGroup, ModelList, ModelOption, ModelSettings } from "./types.ts";
 import type { Doc, DocData, FeedItem, ImageData, Outcome, ImageRef, PlanStep, Run, StepState } from "./types.ts";
-import type { Approval, Captain, CaptainUpdate, Card, Choice, Cursor, Host, Live, Member, MemberDetail, Message, Plan, Snapshot, Tool } from "./types.ts";
+import type { Approval, Captain, News, CaptainUpdate, Card, Choice, Cursor, Host, Live, Member, MemberDetail, Message, Plan, Snapshot, Tool } from "./types.ts";
 
 type Obj = Record<string, unknown>;
 export const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -33,6 +33,17 @@ export function host(v: unknown): Host {
 /** Hosts without a key to pin are dropped. */
 export const hosts = (v: unknown) => arr(v).map(host).filter((h) => h.id && h.key);
 
+function news(v: unknown): News {
+  const o = obj(v);
+  const n: News = { id: str(o.id), kind: oneOf(o.kind, ["reply", "finished", "findings", "error"], "finished"), text: str(o.text), at: num(o.at) };
+  if (bool(o.seen)) n.seen = true;
+  if (bool(o.muted)) n.muted = true;
+  if (bool(o.pending)) n.pending = true;
+  const a = obj(o.ask);
+  if (str(a.id)) n.ask = { id: str(a.id), kind: oneOf(a.kind, ["question", "approval", "desktop"], "question"), text: str(a.text) };
+  return n;
+}
+
 export function captain(v: unknown): Captain {
   const o = obj(v);
   return {
@@ -52,6 +63,7 @@ export function captain(v: unknown): Captain {
     members_active: num(o.members_active),
     parent_id: opt(o.parent_id),
     child_phase: opt(o.child_phase),
+    ...(o.news && typeof o.news === "object" && !Array.isArray(o.news) ? { news: news(o.news) } : {}),
   };
 }
 export const captains = (v: unknown) => arr(v).map(captain).filter((c) => c.id);

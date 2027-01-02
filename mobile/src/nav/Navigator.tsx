@@ -2,14 +2,16 @@ import { createNavigationContainerRef, DarkTheme, NavigationContainer, StackActi
 import { createNativeStackNavigator, type NativeStackNavigationOptions, type NativeStackScreenProps } from "@react-navigation/native-stack";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, Platform } from "react-native";
+import { targetOf } from "../alerts/runtime";
 import { ImageViewer } from "../chat/Images";
 import { MessageMenu } from "../chat/MessageMenu";
 import type { CaptainClient, CaptainRef } from "../client/types";
 import { ClientContext, useClient } from "../hooks/useClient";
 import { useReducedMotion } from "../hooks/useMotion";
 import { scopeClient } from "../lib/scoped-client";
-import { depthBack, entriesFor, follow, type AppSettingsParams, type ConfigStart, type Entry, type Route, type Routes } from "../lib/stack";
+import { depthBack, entriesFor, follow, viewingIn, type AppSettingsParams, type ConfigStart, type Entry, type Route, type Routes } from "../lib/stack";
 import { haptic } from "../platform/native";
+import { runtime } from "../platform/runtime";
 import { CaptainScreen } from "../screens/CaptainScreen";
 import { ConfigScreen } from "../screens/ConfigScreen";
 import { CreateScreen } from "../screens/CreateScreen";
@@ -248,12 +250,23 @@ export function Navigator({ route, onLeft }: { route: Route; onLeft: (told: bool
   const client = useClient();
   const calm = useReducedMotion();
   const [ref] = useState(() => createNavigationContainerRef<Routes>());
-  const [initial] = useState(() => entriesFor(route));
+  const [initial] = useState(() => {
+    // A notification that launched the app opens straight on its captain.
+    const tap = runtime.takeTap(client);
+    if (!tap) return entriesFor(route);
+    const target = targetOf(tap, client.getState().captains);
+    return entriesFor(target ? { k: "captain", target } : { k: "list" });
+  });
   const stack = useRef<readonly Entry[]>(initial);
   const leftRef = useRef(onLeft);
   leftRef.current = onLeft;
 
-  const sync = useCallback(() => follow(client, stack.current[stack.current.length - 1]), [client]);
+  const sync = useCallback(() => {
+    const top = stack.current[stack.current.length - 1];
+    follow(client, top);
+    runtime.view(client, viewingIn(top));
+  }, [client]);
+  useEffect(() => () => runtime.view(client, null), [client]);
   useEffect(() => {
     sync();
     // Dedupe can move the open captain to another host.
@@ -271,6 +284,37 @@ export function Navigator({ route, onLeft }: { route: Route; onLeft: (told: bool
     stack.current = s!.routes as Entry[];
     sync();
   }, [sync]);
+
+  /** Opens what a tapped notification is about. */
+  const answer = useCallback(() => {
+    if (!ref.isReady()) return;
+    const tap = runtime.takeTap(client);
+    if (!tap) return;
+    Keyboard.dismiss();
+    const list = (ref.getRootState()?.routes ?? stack.current) as Entry[];
+    const target = targetOf(tap, client.getState().captains);
+    if (!target) {
+      if (list.length > 1) ref.dispatch(StackActions.popToTop());
+      return;
+    }
+    const id = target.captain.id;
+    const top = list[list.length - 1];
+    const n = viewingIn(top) === id ? 0 : depthBack(list, id);
+    if (n || viewingIn(top) === id) {
+      const at = list[list.length - 1 - n];
+      if (n) {
+        stack.current = list.slice(0, list.length - n);
+        sync();
+        ref.dispatch(StackActions.pop(n));
+      }
+      ref.dispatch({ type: "SET_PARAMS", payload: { params: { toChat: Date.now() } }, source: at.key });
+      return;
+    }
+    stack.current = [...list, { name: "Captain", params: { target } }];
+    sync();
+    ref.dispatch(StackActions.push("Captain", { target }));
+  }, [client, ref, sync]);
+  useEffect(() => runtime.subscribe(answer), [answer]);
 
   const nav = useMemo<Nav>(() => {
     let last = 0;
@@ -313,7 +357,10 @@ export function Navigator({ route, onLeft }: { route: Route; onLeft: (told: bool
   return (
     <Root.Provider value={client}>
       <NavContext.Provider value={nav}>
-        <NavigationContainer ref={ref} theme={theme} initialState={{ routes: initial } as InitialState} onReady={() => track(ref.getRootState())} onStateChange={track}>
+        <NavigationContainer ref={ref} theme={theme} initialState={{ routes: initial } as InitialState} onReady={() => {
+            track(ref.getRootState());
+            answer();
+          }} onStateChange={track}>
           <Stack.Navigator screenOptions={options} screenListeners={listeners}>
             <Stack.Screen name="List" component={ListRoute} />
             <Stack.Screen name="Captain" component={CaptainRoute} />

@@ -10,7 +10,7 @@ use super::context::{
     append_app_tools_line, context_failure_text, fit_prompt, recover_overflow, Fit,
 };
 use super::drive::{run_tool, stream_round, RanTool};
-use super::tools::{cap_tool_text, tools_for_child};
+use super::tools::{cap_tool_output, tools_for_child};
 use super::{
     assistant_value, close_dangling, emit, hold_provider_outage, int_arg, live,
     normalize_permission, parse_args, record_round_usage, retryable_model_error, round_is_empty,
@@ -341,6 +341,7 @@ fn drive_subagent(
             &model,
             round.usage.as_ref(),
             round.duration_ms,
+            round.cache_known,
         );
         if stopped_flag(cancel) || stopped(parent) || round.error.as_deref() == Some("Stopped.") {
             emit_subagent(
@@ -528,8 +529,12 @@ fn drive_subagent(
             let stored = if ran.text.is_empty() {
                 "Error: the command did not finish.".to_string()
             } else {
-                cap_tool_text(&ran.text)
+                cap_tool_output(&call.name, &call.arguments, &ran.text)
             };
+            if ran.images.is_empty() {
+                let from = compaction.as_ref().map_or(0, |state| super::service_compaction(state).through as usize);
+                twanagent_service::tool_output::note(&mut transcript, from, 0, &call.id, &stored);
+            }
             let mut tool_row = json!({
                 "role": "tool",
                 "tool_call_id": call.id,

@@ -6,6 +6,7 @@ import {
   captainCan,
   isEventTrigger,
   isOnceTrigger,
+  precheckFields,
   tomorrowDate,
   readTrigger,
   triggerLabel,
@@ -27,6 +28,7 @@ import {
   saveCaptainMemory,
   saveCaptainRoutine,
 } from "../lib/captain-store";
+import { usePrecheckMacros } from "../hooks/usePrecheckMacros";
 import { cn } from "../lib/cn";
 import { keepSame } from "../lib/keep-same";
 import { formatRelativeAge } from "../lib/relative-time";
@@ -319,6 +321,13 @@ export function RoutineEditor({ id, initial, onClose }: { id: string; initial: R
   const setForm = (patch: Partial<TriggerForm>) => setDraft({ ...draft, form: { ...form, ...patch } });
   const event = isEventTrigger(form.kind);
   const once = isOnceTrigger(writeTrigger(form));
+  const canCheck = captainCan(captainRecord(id), "routine_precheck");
+  const checks = usePrecheckMacros(id, canCheck && !once, draft.precheck_macro ?? "");
+  const [checkKind, setCheckKind] = useState(draft.precheck_macro || (draft.precheck ? "command" : "none"));
+  const pickCheck = (kind: string) => {
+    setCheckKind(kind);
+    setDraft({ ...draft, precheck: kind === "command" ? (draft.precheck ?? "") : "", precheck_macro: kind === "command" || kind === "none" ? "" : kind });
+  };
   const kinds = canOnce || form.kind === "once" ? [ONCE_KIND, ...TRIGGER_KINDS] : TRIGGER_KINDS;
   const pickKind = (kind: TriggerKind) => {
     const next = { ...form, kind, date: form.date || tomorrowDate() };
@@ -331,7 +340,7 @@ export function RoutineEditor({ id, initial, onClose }: { id: string; initial: R
     const trigger = writeTrigger(chosen);
     // Giving a finished follow-up a new time schedules it again.
     const again = Boolean(draft.trigger && isOnceTrigger(draft.trigger) && !draft.enabled && draft.last_run && trigger !== draft.trigger);
-    if (await run(() => saveCaptainRoutine(id, { ...rest, enabled: rest.enabled || again, trigger }))) onClose();
+    if (await run(() => saveCaptainRoutine(id, { ...rest, ...(canCheck ? precheckFields(rest, once) : {}), enabled: rest.enabled || again, trigger }))) onClose();
   };
   return (
     <div
@@ -390,6 +399,39 @@ export function RoutineEditor({ id, initial, onClose }: { id: string; initial: R
           )}
         </div>
       </Labeled>
+      {canCheck && !once ? (
+        <Labeled
+          label="Check first"
+          hint={
+            checkKind === "none"
+              ? "Skip runs when a quick check finds nothing new."
+              : checkKind === "command"
+              ? "Runs unattended before each scheduled run. The run is skipped when it prints nothing or the same as last time. A non-zero exit counts as an error."
+              : "Runs unattended before each scheduled run. The run is skipped when its last step prints nothing or the same as last time."
+          }
+        >
+          <div className="grid gap-2">
+            <OptionSelect
+              flat
+              label="Check first"
+              value={checkKind}
+              options={[{ value: "none", label: "No check" }, { value: "command", label: "Shell command" }, ...checks]}
+              onValueChange={pickCheck}
+            />
+            {checkKind === "command" ? (
+              <input
+                aria-label="Check command"
+                className={cn(FIELD, "font-mono")}
+                value={draft.precheck ?? ""}
+                maxLength={600}
+                spellCheck={false}
+                placeholder="git status --porcelain"
+                onChange={(e) => setDraft({ ...draft, precheck: e.target.value })}
+              />
+            ) : null}
+          </div>
+        </Labeled>
+      ) : null}
       <div className={cn(ITEM, "grid gap-3")}>
         {event && (canOnce || form.single) ? (
           <Toggle on={Boolean(form.single)} onChange={(single) => setForm({ single })} label="Only the next time" hint="Run once, then stop watching." />
@@ -400,6 +442,14 @@ export function RoutineEditor({ id, initial, onClose }: { id: string; initial: R
           label="Only speak up when needed"
           hint="Stay quiet when a run finds nothing that needs attention."
         />
+        {canCheck && !once ? (
+          <Toggle
+            on={Boolean(draft.full_context)}
+            onChange={(full_context) => setDraft({ ...draft, full_context })}
+            label="Read the whole chat"
+            hint="Off, each run reads only this routine's recent outcomes, which costs less."
+          />
+        ) : null}
       </div>
       <Failure text={error} />
       <div className="flex justify-end gap-2">
@@ -446,7 +496,7 @@ export function RoutinesPanel({ id, routines, remote }: { id: string; routines: 
             const state = finished
               ? row.last_status || "Done"
               : !row.enabled
-              ? "Paused"
+              ? row.last_status.startsWith("Paused after") ? row.last_status : "Paused"
               : once && !event
               ? "Scheduled"
               : [row.last_status, !event && row.next_run ? `Next: ${when(row.next_run)}` : ""].filter(Boolean).join(" · ") || "Waiting";
@@ -458,7 +508,7 @@ export function RoutinesPanel({ id, routines, remote }: { id: string; routines: 
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className={cn("truncate text-[13px] font-medium", row.enabled ? "text-ink" : "text-muted")}>{row.title}</div>
-                    <div className="text-[12px] leading-[1.4] text-muted">{triggerLabel(row.trigger)}</div>
+                    <div className="text-[12px] leading-[1.4] text-muted">{triggerLabel(row.trigger)}{row.precheck || row.precheck_macro ? " · checks first" : ""}</div>
                     {row.prompt ? <p className="m-0 mt-1 line-clamp-2 text-[12px] leading-relaxed break-words text-muted/80">{row.prompt}</p> : null}
                   </div>
                   {finished ? null : (

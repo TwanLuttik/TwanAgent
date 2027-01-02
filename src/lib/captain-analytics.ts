@@ -1,4 +1,5 @@
-import { rangeStartMs, type UsageRange } from "./usage.ts";
+import { formatTokenCount } from "./context.ts";
+import { formatUsd, rangeStartMs, type UsageRange } from "./usage.ts";
 
 /** Mirrors `captain_analytics::Report` in the service crate. */
 export type CaptainAnalyticsRequest = { buckets: number[]; captain: string; split: boolean; refresh: boolean };
@@ -25,6 +26,29 @@ export type WorkShare = { key: string; members: number; runs: number; tokens: nu
 export type CaptainJob = { title: string; captain: string; origin: string; at: number; passes: number; members: number };
 export type RoutineRow = { id: string; title: string; captain: string; runs: number; failed: number; last_at: number; last: string };
 
+/** What requests really cost. A null rate means it wasn't measured. */
+export type CaptainCost = {
+  input: number;
+  output: number;
+  requests: number;
+  usd: number | null;
+  unpriced: number;
+  measured: number;
+  cached: number;
+  cache_rate: number | null;
+  wakes: number;
+  wake_share: number | null;
+  wake_priced: boolean;
+  wake_usd: number | null;
+  wake_tokens: number;
+  final_hits: number;
+  final_misses: number;
+  final_rate: number | null;
+  rounds_per_run: number | null;
+  median_rounds: number | null;
+  rounds_per_turn: number | null;
+};
+
 export type CaptainAnalytics = {
   generated_at: number;
   tracking_since: number;
@@ -43,6 +67,8 @@ export type CaptainAnalytics = {
   checks: { roles: WorkShare[]; tokens: number; runs: number; earlier: number | null; later: number | null; levels: WorkShare[] };
   routines: { runs: number; outcomes: Record<string, number>; rows: RoutineRow[] };
   needs: { total: number; reasons: Record<string, number>; approvals: number; allowed: number; denied: number; unanswered: number; wait_ms: number | null };
+  /** Missing from reports built by an older app. */
+  cost?: CaptainCost;
 };
 
 const HOUR = 3_600_000;
@@ -65,6 +91,7 @@ export const endedRuns = (runs: RunOutcomes) => runs.done + runs.failed + runs.s
 export function isEmptyReport(report: CaptainAnalytics): boolean {
   return (
     rowTokens(report) === 0 &&
+    !report.cost?.requests &&
     report.team.runs === 0 &&
     endedRuns(report.turns) + report.turns.running === 0 &&
     report.routines.runs === 0 &&
@@ -124,6 +151,62 @@ export function checkTrend(earlier: number | null, later: number | null): { text
   return move < 0
     ? { text: `Down recently (${span})`, tone: "good" }
     : { text: `Up recently (${span})`, tone: "bad" };
+}
+
+export type CostFigure = { label: string; value: string; hint: string };
+
+const rate = (share: number | null) => (share == null ? "—" : percent(share));
+
+/** The headline numbers on real cost and wake-ups. */
+export function costFigures(cost: CaptainCost): CostFigure[] {
+  const finals = cost.final_hits + cost.final_misses;
+  const spent = cost.wake_usd != null ? formatUsd(cost.wake_usd) : `${formatTokenCount(cost.wake_tokens)} tokens`;
+  const rounds = [
+    cost.median_rounds != null && `Median ${cost.median_rounds}`,
+    cost.rounds_per_turn != null && `${cost.rounds_per_turn.toFixed(1)} per captain turn`,
+  ].filter(Boolean);
+  return [
+    {
+      label: "Billed input",
+      value: cost.requests ? formatTokenCount(cost.input) : "—",
+      hint: cost.requests ? `${count(cost.requests, "request")} · ${formatTokenCount(cost.output)} output` : "No requests",
+    },
+    {
+      label: "Cache hit rate",
+      value: rate(cost.cache_rate),
+      hint: cost.cache_rate == null ? "Not reported" : `${formatTokenCount(cost.cached)} of ${formatTokenCount(cost.measured)} input`,
+    },
+    {
+      label: cost.wake_share == null || cost.wake_priced ? "Cost of wake-ups" : "Tokens on wake-ups",
+      value: rate(cost.wake_share),
+      hint: cost.wake_share == null ? "No tracked turns" : cost.wakes ? `${count(cost.wakes, "wake-up")} · ${spent}` : "No wake-ups",
+    },
+    {
+      label: "Final hit rate",
+      value: rate(cost.final_rate),
+      hint: finals ? `${cost.final_hits} of ${finals} skipped a wake-up` : "No final work tracked",
+    },
+    {
+      label: "Rounds per run",
+      value: cost.rounds_per_run == null ? "—" : cost.rounds_per_run.toFixed(1),
+      hint: rounds.join(" · ") || "No measured runs",
+    },
+  ];
+}
+
+/** What the cost numbers cover and leave out. */
+export function costNotes(cost: CaptainCost, cover: { partial: boolean; since: string }): string[] {
+  const notes = ["Billed input counts the whole prompt of every request, including context sent again."];
+  if (cost.usd != null) {
+    notes.push(
+      `Estimated at list prices${cost.unpriced ? `, leaving out ${formatTokenCount(cost.unpriced)} tokens from models without a price` : ""}. Cache reads without a listed rate count as 10% of input.`,
+    );
+  }
+  if (cost.cache_rate == null && cost.input > 0) notes.push("No cache usage was reported for these requests.");
+  else if (cost.measured < cost.input) notes.push(`Cache hit rate covers the ${percent(cost.measured / cost.input)} of input with known cache usage.`);
+  if (cover.partial && cost.wake_share != null) notes.push(`Wake-ups cover usage since tracking started ${cover.since}.`);
+  notes.push("Final hit rate is how often work marked final reached you without waking the captain.");
+  return notes;
 }
 
 const ROLE_LABELS: Record<string, string> = { scout: "Scouts", builder: "Builders", tester: "Testers", reviewer: "Reviewers", other: "Other" };

@@ -1,4 +1,5 @@
-//! Whether a member's report reads as a plain success. Any hint of trouble
+//! Whether a member's report reads as a success. A declared status decides,
+//! unless the report plainly contradicts it. Without one, any hint of trouble
 //! counts against it, because a wrong guess only costs one captain turn.
 
 use crate::captain_plan::{self as plan, Outcome};
@@ -213,9 +214,70 @@ pub(super) fn plain_success(role: &str, report: &str) -> bool {
     }
 }
 
+/// Checks a report counts as failed, whatever status came with it.
+fn counted_failures(text: &str) -> bool {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [re, mended] = RE.get_or_init(|| {
+        let n = r"(?:[1-9][\d,]*|one|two|three|four|five|six|seven|eight|nine|ten|several|some|a few)";
+        let what = r"(?:tests?|checks?|cases?|specs?|suites?|assertions?)";
+        [Regex::new(&format!(r"(?:^|[\s(,;:])(?:{n} (?:{what} )?(?:still )?(?:failed|failing|fail|failures?)\b|(?:failed|failures?|failing) ?[:=] ?[1-9]|(?:the )?(?:tests?|checks?|build|suite|typecheck|type check) (?:still |is still |are still )?(?:failing|fails|is failing|are failing|did not pass|didn't pass|don't pass|doesn't pass|do not pass|does not pass)\b)")).unwrap(),
+        Regex::new(&format!(r"\b(?:fixed|repaired|resolved|corrected|updated) (?:the |all )?{n} (?:{what} )?(?:that )?(?:were |was )?(?:failing|failed|failures?)\b")).unwrap()]
+    });
+    re.is_match(&mended.replace_all(text, FINE))
+}
+
+/// Problems a reviewer wrote into its report instead of a card.
+fn uncarded_findings(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"\b(?:(?:i |we )?(?:found|spotted|noticed|identified|caught|saw|there (?:is|are)|has|have|with|contains?) (?:a|an|one|two|three|four|five|\d+|some|several|a few|a couple of) (?:[\w-]+ ){0,2}?(?:bugs?|issues?|problems?|regressions?|flaws?|defects?|concerns?|findings?|leaks?|vulnerabilit\w*|race conditions?|crash(?:es)?|nits?)|(?:one|two|three|four|five|[1-9]\d*) (?:[\w-]+ ){0,2}?(?:bugs?|issues?|problems?|regressions?|flaws?|defects?|concerns?|findings?|nits?)|unsound|not ready|isn't ready|not safe|unsafe to|do not merge|don't merge|request(?:ing)? changes|needs? (?:a |some )?(?:fix|fixing|fixes|work|changes))\b").unwrap()
+    });
+    re.is_match(text)
+}
+
+/// Whether a report its member declared done holds up.
+pub(super) fn declared_success(role: &str, report: &str) -> bool {
+    let report = report.trim();
+    if plan::outcome(report) != Outcome::Done || report.is_empty() || report == "Done." || super::is_quiet(report) {
+        return false;
+    }
+    let text = strip(&plain(report), clear());
+    match role {
+        "builder" => !counted_failures(&strip_loose(&text, solved())),
+        "tester" => !counted_failures(&text) && !short_count(role, &text) && !report.contains(['❌', '✗', '✘', '✖', '🔴']),
+        "reviewer" => !uncarded_findings(&text),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::plain_success;
+    use super::{declared_success, plain_success};
+
+    #[test]
+    fn a_declared_done_outweighs_wording_but_not_failures() {
+        for (role, report) in [
+            ("builder", "Built the form, but kept the old API. It does not touch auth. Overall 3 of 4 files changed."),
+            ("builder", "Fixed the crash. 40 passed, 0 failed."),
+            ("scout", "I found the cause of the crash, but it is not in auth."),
+            ("tester", "All 12 checks passed, 0 failed, but the suite is not fast."),
+            ("reviewer", "Looks good overall. No issues, and I didn't find any bugs."),
+        ] {
+            assert!(declared_success(role, report), "{role}: {report}");
+        }
+        for (role, report) in [
+            ("builder", "Done."),
+            ("builder", "Failed: no access."),
+            ("builder", "Built it. 2 tests failed."),
+            ("tester", "10 passed and 2 failed."),
+            ("tester", "9 of 10 checks passed."),
+            ("tester", "The checks did not pass."),
+            ("reviewer", "I found two bugs in the parser."),
+            ("reviewer", "Looks good, one minor nit in the parser."),
+        ] {
+            assert!(!declared_success(role, report), "{role}: {report}");
+        }
+    }
 
     #[test]
     fn obvious_successes_pass() {

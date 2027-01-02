@@ -20,6 +20,10 @@ export function demoRoute(screen: string): Route {
   switch (screen) {
     case "settings": return { k: "settings" };
     case "settingsmore": return { k: "settings", start: { end: true } };
+    case "alerts": return { k: "settings", start: { at: "alerts", alerts: "on" } };
+    case "alertsask": return { k: "settings", start: { at: "alerts", alerts: "ask" } };
+    case "alertsdenied": return { k: "settings", start: { at: "alerts", alerts: "denied" } };
+    case "notify": case "live": case "livesolo": case "liveask": case "livedone": return { k: "settings", start: { at: "alerts", alerts: "on", stage: screen } };
     case "create": case "createold": case "createempty": return { k: "create", start: { template: "brief" } };
     case "createproject": return { k: "create", start: { template: "brief", picking: "project" } };
     case "createmodel": return { k: "create", start: { template: "brief", picking: "model" } };

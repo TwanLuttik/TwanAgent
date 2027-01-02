@@ -190,8 +190,8 @@ pub fn local_turns() -> Vec<LocalTurnInfo> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn local_turn_stop(conversation_id: String) {
     // Members keep running after the lead's turn ends. Stop still reaches them.
-    twanagent_service::captain::stop_members(&conversation_id);
     twanagent_service::captain_runtime::user_stopped(&conversation_id);
+    twanagent_service::captain::stop_members(&conversation_id);
     cancel_turn(conversation_id);
 }
 
@@ -490,6 +490,7 @@ fn record_round_usage(
     model: &str,
     usage: Option<&super::types::DevChatUsage>,
     duration_ms: Option<i64>,
+    cache_known: bool,
 ) {
     let Some(usage) = usage else {
         return;
@@ -504,7 +505,7 @@ fn record_round_usage(
         .ok()
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| "Chat".into());
-    let _ = crate::usage::record(
+    let _ = crate::usage::record_round(
         data_dir,
         crate::usage::UsageRecord {
             workspace_path: workspace.to_string(),
@@ -518,6 +519,7 @@ fn record_round_usage(
             cache_read_tokens: usage.cache_read_tokens,
             duration_ms,
         },
+        cache_known,
     );
 }
 
@@ -1049,6 +1051,7 @@ mod tests {
                 cache_creation_tokens: 0,
             }),
             Some(1500),
+            true,
         );
         let rows = crate::usage::list_since(dir.path(), None).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1064,8 +1067,10 @@ mod tests {
             "MiniMax-M3",
             None,
             None,
+            false,
         );
         assert_eq!(crate::usage::list_since(dir.path(), None).unwrap().len(), 1);
+        assert!(crate::usage::analytics_rows(dir.path()).unwrap()[0].cache_known);
     }
 
     #[test]
@@ -1085,6 +1090,7 @@ mod tests {
             reasoning_items: Vec::new(),
             content_blocks: Vec::new(),
             usage: None,
+            cache_known: false,
             error: None,
             streamed_text: false,
             streamed_reasoning: false,

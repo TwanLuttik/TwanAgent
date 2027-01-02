@@ -400,7 +400,7 @@ test("prefs persist and cached usage can be cleared", async () => {
   const p = new PrefStore(DEFAULT_PREFS, async () => disk, parseAppPrefs, (t) => (disk = t));
   p.set({ haptics: false });
   await p.ready;
-  assert.deepEqual(parseAppPrefs(disk), { haptics: false, stillAvatars: true, model: "m", modelName: "M" });
+  assert.deepEqual(parseAppPrefs(disk), { ...DEFAULT_PREFS, haptics: false, stillAvatars: true, model: "m", modelName: "M" });
 
   const files = memoryDisk();
   const make = () => new UsageCache({ identity: "i", deviceId: "d", disk: files, fetch: { accounts: async () => demoAccounts(Date.now()), history: () => Promise.reject(new Error("x")) }, reachable: () => true });

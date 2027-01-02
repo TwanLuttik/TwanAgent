@@ -45,6 +45,7 @@ fn facts() -> Facts {
         hands: HashMap::from([("m1".into(), hand("a", "builder")), ("m2".into(), hand("a", "reviewer"))]),
         all: spends.iter().map(|s| (s.at, s.tokens)).chain([(T0, 810)]).collect(),
         spend: spends,
+        rounds: vec![],
         events: vec![
             job,
             run("a", "m1", "builder", "light", "j1", 1, 4, "done"),
@@ -117,6 +118,7 @@ fn tokens_count_like_the_usage_overview() {
         completion,
         total: prompt + completion,
         server: false,
+        ..UsageRow::default()
     };
     let rows = [
         row(-5, "a", 100, 10),
@@ -129,6 +131,65 @@ fn tokens_count_like_the_usage_overview() {
     let (spend, all) = deltas(&rows, T0, |id| id == "a");
     assert_eq!(spend.iter().map(|s| s.tokens).collect::<Vec<_>>(), [60, 5]);
     assert_eq!(all.iter().map(|r| r.1).sum::<i64>(), 105);
+}
+
+fn billed(min: i64, id: &str, model: &str, prompt: i64, cached: i64, known: bool) -> UsageRow {
+    UsageRow { at: stamp(min), conversation: id.into(), model: model.into(), prompt, completion: 1000, total: prompt + 1000, cached, cache_known: known, ..UsageRow::default() }
+}
+
+fn turn(captain: &str, source: &str, min: i64, took: i64) -> Event {
+    Event { source: source.into(), ended_at: T0 + (min + took) * MIN, outcome: ev::DONE.into(), ..Event::new(captain, ev::TURN, T0 + min * MIN) }
+}
+
+#[test]
+fn cost_counts_whole_prompts_cache_wakes_and_rounds() {
+    let mut f = facts();
+    let g = "grok-4.6";
+    f.rounds = cost::rounds(
+        &[
+            billed(0, "a", g, 100_000, 0, true),
+            billed(2, "m1", g, 100_000, 50_000, true),
+            billed(3, "m1", g, 100_000, 100_000, true),
+            billed(6, "a", g, 100_000, 50_000, true),
+            billed(7, "x", g, 100_000, 0, true),
+            UsageRow { server: true, ..billed(8, "a", g, 5, 0, true) },
+            billed(12, "m1", g, 100_000, 100_000, true),
+        ],
+        T0,
+        |id| id != "x",
+    );
+    let last = |outcome: &str| Event { outcome: outcome.into(), ..Event::new("a", ev::FINAL, T0 + 5 * MIN) };
+    f.events.extend([turn("a", "user", 0, 1), turn("a", "wake", 6, 1), last(ev::DONE), last(ev::DONE), last(ev::FAILED), last(ev::RUNNING)]);
+    f.events.sort_by_key(|e| e.at);
+    let c = report::build(&f, &ask("a", false), T0 + 120 * MIN).cost;
+    assert_eq!((c.input, c.output, c.requests, c.unpriced), (500_000, 5000, 5, 0));
+    assert_eq!(c.cache_rate, Some(0.6));
+    // 200k fresh at $2, 300k cached at $0.50, 5k out at $6.
+    assert!((c.usd.unwrap() - 0.58).abs() < 1e-9, "{:?}", c.usd);
+    assert_eq!((c.wakes, c.wake_priced, c.wake_tokens), (1, true, 101_000));
+    assert!((c.wake_share.unwrap() - 0.131 / 0.58).abs() < 1e-9);
+    assert_eq!((c.final_hits, c.final_misses), (2, 1));
+    assert_eq!((c.rounds_per_run, c.rounds_per_turn), (Some(1.5), Some(1.0)));
+}
+
+#[test]
+fn unknown_cost_is_left_blank() {
+    let mut f = facts();
+    f.rounds = cost::rounds(&[billed(0, "a", "mystery", 500, 0, false), billed(1, "a", "mystery", 900, 0, false)], T0, |_| true);
+    let c = report::build(&f, &ask("", false), T0 + 120 * MIN).cost;
+    assert_eq!(c.input, 1400);
+    assert_eq!((c.usd, c.cache_rate, c.wake_share, c.final_rate, c.rounds_per_run), (None, None, None, None, None));
+
+    f.events.push(turn("a", "wake", 1, 1));
+    f.events.sort_by_key(|e| e.at);
+    let c = report::build(&f, &ask("", false), T0 + 120 * MIN).cost;
+    assert!(!c.wake_priced);
+    assert_eq!(c.wake_share, Some(1900.0 / 3400.0));
+
+    // A reported miss is a real zero. Older zeros count once that model showed cache hits.
+    let rows = [billed(0, "p", "g", 10, 0, false), billed(1, "q", "g", 10, 0, false), billed(2, "q", "g", 20, 5, false), billed(3, "r", "g", 10, 0, false), billed(4, "s", "h", 10, 0, true)];
+    let seen: Vec<_> = cost::rounds(&rows, T0, |_| true).iter().map(|r| r.cached).collect();
+    assert_eq!(seen, [None, Some(0), Some(5), Some(0), Some(0)]);
 }
 
 fn user(min: i64, kind: &str, text: &str) -> Value {
@@ -234,7 +295,7 @@ fn a_report_gathers_stored_captains_and_is_cached() {
     }
     db::put_child(&data, "kid", &Child { parent_captain_id: "a".into(), phase: "active".into(), ..Child::default() }).unwrap();
     db::with(&data, |conn| Ok(conn.execute("UPDATE captain_events_since SET at = ?1", [T0 + 60 * MIN])?)).unwrap();
-    let usage = vec![UsageRow { at: stamp(2), conversation: "m1".into(), model: "m".into(), prompt: 90, completion: 10, total: 100, server: false }];
+    let usage = vec![UsageRow { at: stamp(2), conversation: "m1".into(), model: "m".into(), prompt: 90, completion: 10, total: 100, ..UsageRow::default() }];
     let find = |_: &str| Some(store.clone());
     let first = report(&data, &ask("", false), || Ok((vec![], usage.clone())), &find).unwrap();
     assert_eq!((first.known, first.remote, first.member_tokens, first.team.runs), (2, 1, 100, 2));

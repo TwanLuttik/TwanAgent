@@ -38,7 +38,7 @@ fn bench(prefix: &str) -> Bench {
 }
 
 fn args(name: &str) -> String {
-    json!({ "name": name, "task": "Fix the login bug.\n\nIt lives in auth.rs." }).to_string()
+    json!({ "name": name, "task": "Fix the login bug.\n\nIt lives in auth.rs.", "wake": true }).to_string()
 }
 
 fn offers(turn: &Turn, name: &str) -> bool {
@@ -210,6 +210,103 @@ fn a_child_is_a_captain_of_its_own_with_the_parents_setup() {
     let turn = b.say(&b.parent, "how is it", "ask");
     assert!(turn.tail().contains(&format!("- Login ({id}): active")));
     turn.finish(false, None);
+}
+
+impl Bench {
+    fn quiet_child(&self, name: &str) -> (String, Turn) {
+        let turn = self.say(&self.parent, "start one", "ask");
+        let out = call(&turn, TOOL, &json!({ "name": name, "task": "Fix the login bug.\n\nIt lives in auth.rs." }).to_string());
+        let id = out.rsplit(' ').next().unwrap().to_string();
+        self.end(turn, "Started.");
+        let (who, _, turn) = self.next();
+        assert_eq!(who, id);
+        (id, turn)
+    }
+}
+
+#[test]
+fn a_clean_child_is_recorded_without_waking_its_parent() {
+    let b = bench("quiet");
+    b.op(json!({ "op": "save", "id": b.parent, "name": "Ada", "settings": { "job": "Everything\n\nIn detail." } })).unwrap();
+    let (id, kid) = b.quiet_child("Login");
+    assert_eq!(b.get(&id).settings.job, "Fix the login bug.");
+    assert!(kid.brief().contains("Your job: Fix the login bug.") && !kid.brief().contains("auth.rs"));
+    let args = r#"{"summary":"Fixed the login bug, but kept the old form.","status":"done","reply":"Login works."}"#;
+    let seen = b.drive(kid, &b.prompt(&id), vec![("", Some((FINISH, args)))]);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(field(b.service.get_conversation(&id).unwrap().messages.last().unwrap(), "content"), "Login works.");
+    assert_eq!((b.phase(&id).as_str(), b.get(&id).settings.job.as_str()), ("done", ""));
+    let before = db::chain(b.dir(), &b.parent).wakeups;
+    deliver_all(&b);
+    assert!(lock(&b.started).is_empty() && b.reports().is_empty());
+    assert_eq!(db::chain(b.dir(), &b.parent).wakeups, before);
+    let said = b.prompt(&b.parent);
+    assert!(said.starts_with(autopilot::HEAD) && said.contains(&format!("Login finished as your child captain ({id}): Fixed")), "{said}");
+    assert!(b.alerts(&b.parent).iter().any(|a| a.1.starts_with("Login: Fixed")));
+    let kid = b.say(&id, "thanks", "ask");
+    assert!(!kid.brief().contains("Fix the login bug."));
+    b.end(kid, "Welcome.");
+    let turn = b.say(&b.parent, "hi", "ask");
+    assert!(turn.brief().contains("Your standing job, set by the user:\nEverything\n\nIn detail."));
+    b.end(turn, "hi");
+
+    // A job the user gave the child stays.
+    let (id, kid) = b.quiet_child("Mine");
+    call(&kid, "set_job", r#"{"job":"Watch auth from now on"}"#);
+    b.done(kid, "Fixed login.");
+    assert_eq!(b.get(&id).settings.job, "Watch auth from now on");
+}
+
+#[test]
+fn an_open_plan_wakes_the_parent_of_a_clean_child() {
+    let b = bench("planned");
+    let turn = b.say(&b.parent, "start one", "ask");
+    let out = call(&turn, TOOL, &json!({ "name": "Login", "task": "Fix the login bug." }).to_string());
+    let id = out.rsplit(' ').next().unwrap().to_string();
+    b.push(&b.parent, vec![
+        json!({ "role": "assistant", "content": "", "tool_calls": [
+            { "id": "p", "name": "set_plan", "arguments": r#"{"title":"Ship","steps":[{"text":"Fix login","status":"active"},{"text":"Release","status":"todo"}]}"# },
+            { "id": "k", "name": TOOL, "arguments": "{}" }] }),
+        json!({ "role": "tool", "tool_call_id": "p", "content": "Plan shown" }),
+        json!({ "role": "tool", "tool_call_id": "k", "content": out }),
+    ]);
+    b.end(turn, "Started.");
+    let (who, _, kid) = b.next();
+    assert_eq!(who, id);
+    // The user wrote in between, which doesn't end that plan.
+    let side = b.say(&b.parent, "thanks", "ask");
+    b.end(side, "Welcome.");
+    b.done(kid, "Fixed login.");
+    let (who, prompt, turn) = b.next();
+    assert_eq!(who, b.parent);
+    assert!(prompt.contains("Fixed login."), "{prompt}");
+    b.end(turn, "Noted.");
+}
+
+#[test]
+fn the_full_brief_follows_a_fold_made_in_the_same_turn() {
+    let b = bench("folded");
+    let (id, kid) = b.quiet_child("Login");
+    b.end(kid, "Working on it.");
+    let kid = b.say(&id, "go on", "ask");
+    let rows = b.service.get_conversation(&id).unwrap().messages;
+    assert!(!kid.scope.tail(&rows, 0, "m1")[0].1.contains("auth.rs"));
+    assert!(kid.scope.tail(&rows, rows.len() as u64, "m1")[0].1.contains("auth.rs"));
+    b.end(kid, "Ok.");
+}
+
+#[test]
+fn doubtful_children_wake_their_parent() {
+    let b = bench("doubt");
+    for (i, (summary, status)) in [("Fixed login.", "partial"), ("Fixed login.", "blocked"), ("Fixed login.", "failed"), ("Fixed login. Keep the old form?", "done"), ("Fixed login. 2 tests failed.", "done"), ("Built the form, but saving is manual.", "")].into_iter().enumerate() {
+        let (_, kid) = b.quiet_child(&format!("Kid {i}"));
+        call(&kid, FINISH, &json!({ "summary": summary, "status": status }).to_string());
+        b.end(kid, "All set.");
+        let (who, prompt, turn) = b.next();
+        assert_eq!(who, b.parent);
+        assert!(prompt.contains(summary) && prompt.contains("Note from the app"), "{prompt}");
+        b.end(turn, "Noted.");
+    }
 }
 
 #[test]

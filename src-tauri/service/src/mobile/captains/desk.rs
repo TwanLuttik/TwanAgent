@@ -186,7 +186,7 @@ impl Desk for Real<'_> {
         let f = self.found.as_mut().ok_or_else(missing)?;
         f.owner = owner;
         let row = tail(&f.service, id, 40)?;
-        Ok(b.summary(f, &c, &row, &approvals, &members))
+        Ok(b.summary(f, &c, &row, &approvals, &members, &super::super::news::Around::load(&f.dir)))
     }
 
     fn tools(&mut self, id: &str) -> RpcResult<(Vec<String>, Vec<String>)> {
