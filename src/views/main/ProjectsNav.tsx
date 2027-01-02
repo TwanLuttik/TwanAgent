@@ -22,7 +22,7 @@ import { UsageTeaser } from "../../components/UsageTeaser";
 import { tip } from "../../lib/tooltip";
 import { chatInProjectScope, isSameProject, matchesSidebarQuery, projectScopePaths, sidebarActivity, sidebarAgeSections, sidebarMoveBack, sidebarMoveToPast, sidebarStay, sidebarThreads, sidebarTodoKey, type SidebarChatOrder, type SidebarThread } from "../../lib/all-projects";
 import { folderName, projectKey } from "../../lib/core";
-import { fileRefreshRevision, subscribeFileRefresh } from "../../lib/file-structure";
+import { fileRefreshRevision, subscribeCalmFileRefresh, subscribeFileRefresh } from "../../lib/file-structure";
 import { SIDEBAR_RECENT_DAYS_EVENT, loadSidebarChatHold, loadSidebarList, loadSidebarRecentDays, loadSidebarSections, saveSidebarChatHold, saveSidebarList, saveSidebarSection, subscribeSidebarChatHold, type SidebarSection } from "../../lib/prefs";
 import { projectGitKey, projectGitLabel, sameGitLabels, type ProjectGit } from "../../lib/project-git";
 import { publishProjectGroups } from "../../lib/project-groups";
@@ -44,7 +44,7 @@ import { ThreadList } from "./ThreadList";
 import { SidebarToolbar } from "./SidebarToolbar";
 import { enableUiDebug } from "../../lib/ui-debug";
 import { UiDebugPanel } from "../UiDebugPanel";
-import { UiKitScreen } from "../UiKitScreen";
+import { UiKitScreen } from "./LazyScreens";
 import { useAppUpdate } from "../../lib/update-store";
 import { UpdateNotice, VersionChip } from "./UpdateRow";
 
@@ -369,15 +369,18 @@ export function ProjectsNav({
   useEffect(() => {
     loadWorktrees.current();
   }, [worktreePaths]);
-  useEffect(
-    () =>
-      subscribeFileRefresh(() => {
-        if (projectsOpenRef.current) loadGitLabels.current(true);
-        else gitStale.current = true;
-        loadWorktrees.current();
-      }),
-    [],
-  );
+  useEffect(() => {
+    const stopLabels = subscribeFileRefresh(() => {
+      if (projectsOpenRef.current) loadGitLabels.current(true);
+      else gitStale.current = true;
+    });
+    // Every project's worktrees are listed again, and an edit rarely changes them.
+    const stopWorktrees = subscribeCalmFileRefresh(() => loadWorktrees.current());
+    return () => {
+      stopLabels();
+      stopWorktrees();
+    };
+  }, []);
 
   const worktreeChatPaths = Object.values(worktreesByRepo)
     .flatMap((list) => list.filter((row) => !row.main && !row.bare).map((row) => row.path))

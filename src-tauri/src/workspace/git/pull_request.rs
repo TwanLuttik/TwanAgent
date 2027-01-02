@@ -4,13 +4,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread;
 use std::time::Duration;
 
 use super::worktree::{git_worktree_add, git_worktrees, GitWorktreeAdd};
 use super::{
     clip, clip_bytes, drain, git_output, git_run, git_text, kill_git, GitTarget, GitText,
-    OUTPUT_LIMIT,
+    PipeWait, OUTPUT_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -563,10 +562,11 @@ pub(super) fn local_tool(root: &Path, program: &str, args: &[&str]) -> Result<St
     }
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
+    let mut pause = PipeWait::default();
     let started = std::time::Instant::now();
     let status = loop {
-        drain(&mut stdout, &mut out_buf);
-        drain(&mut stderr, &mut err_buf);
+        pause.open[0] = drain(&mut stdout, &mut out_buf);
+        pause.open[1] = drain(&mut stderr, &mut err_buf);
         // Nothing reads past the cap, so the command would block on its pipe until the timeout.
         if out_buf.len() >= OUTPUT_LIMIT {
             kill_git(&mut child);
@@ -582,7 +582,7 @@ pub(super) fn local_tool(root: &Path, program: &str, args: &[&str]) -> Result<St
                 kill_git(&mut child);
                 return Err(Error::Other(format!("{program} timed out")));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => pause.wait(&stdout, &stderr),
             Err(err) => return Err(Error::Other(err.to_string())),
         }
     };

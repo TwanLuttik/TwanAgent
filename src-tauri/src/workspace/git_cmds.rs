@@ -19,8 +19,8 @@ use crate::workspace::git::{
     git_stage as inner_git_stage, git_stash as inner_git_stash, git_status_with,
     git_switch as inner_git_switch, git_sync as inner_git_sync, git_unstage as inner_git_unstage,
     git_worktree_add as inner_git_worktree_add, git_worktree_remove as inner_git_worktree_remove,
-    git_worktree_rename as inner_git_worktree_rename, git_worktrees as inner_git_worktrees,
-    github_repo_slug, relocate_nested_worktrees, GitActionRun, GitActionsSnapshot,
+    git_worktree_rename as inner_git_worktree_rename,
+    git_worktrees_parked, github_repo_slug, relocate_nested_worktrees, GitActionRun, GitActionsSnapshot,
     GitBranchPullRequest, GitCommit, GitCreatedPullRequest, GitIdentity, GitIgnored,
     GitPullRequest, GitPullRequestDraft, GitPullRequestPage, GitRepoSummary, GitTarget,
     GitWorktree, GitWorktreeAdd,
@@ -216,6 +216,10 @@ fn park_nested_worktrees(target: &GitTarget, data_dir: &std::path::Path) {
     let Ok(moved) = relocate_nested_worktrees(target) else {
         return;
     };
+    follow_parked_worktrees(data_dir, moved);
+}
+
+fn follow_parked_worktrees(data_dir: &std::path::Path, moved: Vec<(String, String)>) {
     for (from, to) in moved {
         let _ = crate::workspace::project_location::relocate_project_records(data_dir, &from, &to);
     }
@@ -229,8 +233,7 @@ pub async fn git_worktrees(
     let target = git_target(&state, &workspace)?;
     let data_dir = state.data_dir.clone();
     off_main(move || {
-        park_nested_worktrees(&target, &data_dir);
-        inner_git_worktrees(&target)
+        git_worktrees_parked(&target, |moved| follow_parked_worktrees(&data_dir, moved))
     })
     .await
 }

@@ -15,10 +15,12 @@ import { CreateCaptainDialog } from "./CreateCaptainDialog";
 import { NewThreadModal } from "./NewThreadModal";
 import { newThreadOpen } from "../../lib/new-thread-open";
 import { DocsDialog } from "../docs/DocsDialog";
-import { SettingsDialog } from "../settings/SettingsDialog";
+import { SettingsDialog } from "./LazyScreens";
+import { usePreloadScreens } from "../../hooks/usePreloadScreens";
 
 export function MainShell() {
   const { showLanding } = useMain();
+  usePreloadScreens();
   return (
     <>
       <CommandPalette />

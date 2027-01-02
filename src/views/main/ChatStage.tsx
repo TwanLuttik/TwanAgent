@@ -1,6 +1,6 @@
 import { tip } from "../../lib/tooltip";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Editor } from "../../components/Editor";
+import { Editor } from "./LazyScreens";
 import { Workspace } from "../../components/Workspace";
 import { BrowserPane } from "./BrowserPane";
 import { BrowserSplit } from "../../components/browser/BrowserSplit";

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { samePorts } from "../lib/same-ports";
 import { listListeningPorts, type ListeningPort } from "../lib/tauri";
 
 const POLL_MS = 1000;
@@ -9,6 +10,8 @@ let timer = 0;
 let subscribers = 0;
 
 function publish(next: ListeningPort[]) {
+  // Most polls find the same list. Keeping it spares every reader a render each second.
+  if (samePorts(ports, next)) return;
   ports = next;
   listeners.forEach((listener) => listener());
 }

@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal as XTerm } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
 import { afterInput, afterQuiet } from "../lib/after-input";
+import { withModule } from "../lib/lazy-module";
+import { xtermLib, type XTerm, type XtermLib } from "../lib/xterm-lazy";
 import { shellSessionId, type ShellSession } from "../lib/shell-sessions";
 import { shellSessions } from "../lib/shell-terminal";
 import { browserFitClock, createPaneFitGate, onPaneFit, paneLayoutMoving } from "../lib/terminal-fit";
@@ -14,7 +13,7 @@ type TermView = {
   id: string;
   node: HTMLDivElement;
   term: XTerm;
-  fit: FitAddon;
+  fit: InstanceType<XtermLib["FitAddon"]>;
   theme: string;
   error: string | null;
   onError: ((error: string | null) => void) | null;
@@ -39,7 +38,7 @@ function errorOf(session: ShellSession): string | null {
   return session.phase === "error" ? session.error : null;
 }
 
-function createView(id: string, workspace: string, host: HTMLElement): TermView {
+function createView({ XTerm, FitAddon }: XtermLib, id: string, workspace: string, host: HTMLElement): TermView {
   const node = document.createElement("div");
   node.style.height = "100%";
   node.style.width = "100%";
@@ -178,6 +177,7 @@ export function Terminal({
       }
     }
     let cancelIdle = () => {};
+    let cancelLoad = () => {};
     if (!kept) {
       // Opening xterm measures fonts on the main thread. Wait until a click on
       // the conversation can land first. Cancel keeps a fast project switch from
@@ -185,13 +185,16 @@ export function Terminal({
       const build = () => {
         buildNow.current = null;
         cancelIdle();
-        if (!viewRef.current) attach(createView(id, workspace, el));
+        cancelLoad = withModule(xtermLib, (lib) => {
+          if (!viewRef.current) attach(createView(lib, id, workspace, el));
+        });
       };
       buildNow.current = build;
       cancelIdle = activeRef.current ? afterInput(build) : afterQuiet(build);
     }
     return () => {
       cancelIdle();
+      cancelLoad();
       buildNow.current = null;
       stopWatch?.();
       const view = viewRef.current;

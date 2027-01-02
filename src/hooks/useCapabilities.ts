@@ -2,7 +2,7 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { cloudSendWaiting } from "../lib/hosted";
 import { detectMcp, withMcpAuth, type DetectedMcpServer } from "../lib/mcp";
 import { detectSkills, parseSkillOrigin, type DetectedSkill, type SkillFileInput } from "../lib/skill";
-import { onCapabilitiesChanged, subscribeFileRefresh } from "../lib/file-structure";
+import { onCapabilitiesChanged, subscribeCalmFileRefresh, subscribeFileRefresh } from "../lib/file-structure";
 import { keepSame } from "../lib/keep-same";
 import { afterQuiet } from "../lib/after-input";
 import type { RemoteWorkspace } from "../lib/permission";
@@ -84,12 +84,21 @@ export function useCapabilities({
     let stopLater = () => {};
     if (remoteWorkspace || !entry.servers || !entry.skills) load();
     else if (!(entry.at > 0 && Date.now() - entry.at < FRESH_MS)) stopLater = afterQuiet(load);
-    const stopRefresh = subscribeFileRefresh(() => {
+    let owed = false;
+    const stopOwing = subscribeFileRefresh(() => {
+      owed = true;
+    });
+    const stopRefresh = subscribeCalmFileRefresh(() => {
       stopLater();
+      owed = false;
+      // A load that began while this one waited may have missed the change.
+      forgetCapabilities();
       load();
     });
     return () => {
       cancelled = true;
+      stopOwing();
+      if (owed) forgetCapabilities();
       stopLater();
       stopRefresh();
     };

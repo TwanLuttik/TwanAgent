@@ -262,7 +262,19 @@ export function modelColorIndex(model: string): number {
   return hash % 8;
 }
 
+const ratesByModel = new Map<string, ModelRate | null>();
+
 export function modelRate(model: string): ModelRate | null {
+  let rate = ratesByModel.get(model);
+  if (rate === undefined) {
+    if (ratesByModel.size > 500) ratesByModel.clear();
+    rate = findModelRate(model);
+    ratesByModel.set(model, rate);
+  }
+  return rate;
+}
+
+function findModelRate(model: string): ModelRate | null {
   const id = model.trim().toLowerCase();
   if (!id) return null;
   if (MODEL_RATES[id]) return MODEL_RATES[id];
@@ -346,12 +358,7 @@ export function estimateUsageCost(
   let deepseek = 0;
   let unpricedTokens = 0;
   const byModel: Record<string, number> = {};
-  for (const { ev, atMs, delta } of eachUsageDelta(events, (row, t) => {
-    if (t < startMs || t > nowMs) return false;
-    if (want && projectKey(row.workspace_path) !== want) return false;
-    return true;
-  })) {
-    void atMs;
+  for (const { ev, delta } of usageDeltasBetween(events, startMs, nowMs, want)) {
     const cost = usageCostUsd(delta, ev.model, ev.prompt_tokens);
     if (cost == null) {
       unpricedTokens += delta.total;
@@ -370,22 +377,64 @@ export function estimateUsageCost(
   return { usd, xai, anthropic, minimax, openai, deepseek, unpricedTokens, byModel };
 }
 
+export type UsageDeltaRow = { ev: UsageEvent; atMs: number; delta: UsageDelta };
+
+/**
+ * Every row's new tokens, oldest first, worked out once per loaded list.
+ * A list is treated as fixed once read. A new load is a new array.
+ */
+const deltaCache = new WeakMap<UsageEvent[], { length: number; rows: UsageDeltaRow[] }>();
+
+function allUsageDeltas(events: UsageEvent[], keep = true): UsageDeltaRow[] {
+  const held = deltaCache.get(events);
+  if (held && held.length === events.length) return held.rows;
+  const ordered: { ev: UsageEvent; atMs: number }[] = [];
+  for (const ev of events) {
+    const atMs = Date.parse(ev.recorded_at);
+    if (Number.isFinite(atMs)) ordered.push({ ev, atMs });
+  }
+  ordered.sort((a, b) => a.atMs - b.atMs || a.ev.id - b.ev.id);
+  const previous = new Map<string, UsageEvent>();
+  const rows = ordered.map(({ ev, atMs }) => {
+    const key = usageSeriesKey(ev);
+    const delta = usageDelta(ev, previous.get(key));
+    previous.set(key, ev);
+    return { ev, atMs, delta };
+  });
+  if (keep) deltaCache.set(events, { length: events.length, rows });
+  return rows;
+}
+
 /** New tokens of each row inside the window, oldest first. Rows before it still count as history. */
 export function eachUsageDelta(
   events: UsageEvent[],
   inside: (ev: UsageEvent, atMs: number) => boolean,
-): { ev: UsageEvent; atMs: number; delta: UsageDelta }[] {
-  const ordered = events
-    .map((ev) => ({ ev, atMs: Date.parse(ev.recorded_at) }))
-    .filter((row) => Number.isFinite(row.atMs))
-    .sort((a, b) => a.atMs - b.atMs || a.ev.id - b.ev.id);
-  const previous = new Map<string, UsageEvent>();
-  const out: { ev: UsageEvent; atMs: number; delta: UsageDelta }[] = [];
-  for (const row of ordered) {
-    const key = usageSeriesKey(row.ev);
-    const delta = usageDelta(row.ev, previous.get(key));
-    previous.set(key, row.ev);
-    if (inside(row.ev, row.atMs)) out.push({ ev: row.ev, atMs: row.atMs, delta });
+): UsageDeltaRow[] {
+  return allUsageDeltas(events).filter((row) => inside(row.ev, row.atMs));
+}
+
+/**
+ * `eachUsageDelta` for rows from `fromMs` through `toMs`, optionally in one project.
+ * The rows are shared with later calls, so callers only read them.
+ */
+export function usageDeltasBetween(
+  events: UsageEvent[],
+  fromMs: number,
+  toMs: number,
+  project = "",
+): UsageDeltaRow[] {
+  const rows = allUsageDeltas(events);
+  if (!(fromMs <= toMs)) return [];
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (rows[mid].atMs < fromMs) low = mid + 1;
+    else high = mid;
+  }
+  const out: UsageDeltaRow[] = [];
+  for (let i = low; i < rows.length && rows[i].atMs <= toMs; i++) {
+    if (!project || projectKey(rows[i].ev.workspace_path) === project) out.push(rows[i]);
   }
   return out;
 }
@@ -416,11 +465,7 @@ export function usageMix(
   const startMs = rangeStartMs(opts.range, nowMs);
   const want = opts.workspacePath ? projectKey(opts.workspacePath) : "";
   const mix: UsageMix = { total: 0, cached: 0, fresh: 0, completion: 0, freshUsd: 0, cachedUsd: 0, savedUsd: 0 };
-  for (const { ev, delta } of eachUsageDelta(events, (row, t) => {
-    if (t < startMs || t > nowMs) return false;
-    if (want && projectKey(row.workspace_path) !== want) return false;
-    return true;
-  })) {
+  for (const { ev, delta } of usageDeltasBetween(events, startMs, nowMs, want)) {
     const cached = Math.min(Math.max(0, delta.cached), Math.max(0, delta.prompt));
     const fresh = Math.max(0, delta.prompt - cached);
     mix.total += delta.total;
@@ -479,7 +524,7 @@ export function buildUsageSnapshot(
   const byModel = new Map<string, UsageModel>();
   let durationSum = 0;
   let durationCount = 0;
-  for (const { ev, delta } of eachUsageDelta(rows, () => true)) {
+  for (const { ev, delta } of allUsageDeltas(rows, false)) {
     const ms = ev.duration_ms;
     if (typeof ms === "number" && ms >= 0) {
       durationSum += ms;
@@ -641,7 +686,7 @@ export const USAGE_TEASER_WINDOWS = [
 
 export function usageTotalSince(events: UsageEvent[], sinceMs: number, nowMs = Date.now()): number {
   let total = 0;
-  for (const { delta } of eachUsageDelta(events, (_ev, atMs) => atMs >= sinceMs && atMs <= nowMs)) {
+  for (const { delta } of usageDeltasBetween(events, sinceMs, nowMs)) {
     total += delta.total;
   }
   return total;
@@ -657,7 +702,7 @@ export function usageSeries(
   const values = Array.from({ length: n }, () => 0);
   const span = nowMs - sinceMs;
   if (span <= 0) return values;
-  for (const { atMs, delta } of eachUsageDelta(events, (_ev, t) => t >= sinceMs && t <= nowMs)) {
+  for (const { atMs, delta } of usageDeltasBetween(events, sinceMs, nowMs)) {
     let i = Math.floor(((atMs - sinceMs) / span) * n);
     if (i >= n) i = n - 1;
     if (i < 0) i = 0;
@@ -798,10 +843,7 @@ export function buildUsageTrend(
     return { atMs, label: trendLabel(opts.range, atMs), models: [], ...emptyTotals() };
   });
   const totals = emptyTotals();
-  for (const { ev, atMs, delta } of eachUsageDelta(
-    events,
-    (row, t) => t >= startMs && t <= nowMs && (!want || projectKey(row.workspace_path) === want),
-  )) {
+  for (const { ev, atMs, delta } of usageDeltasBetween(events, startMs, nowMs, want)) {
     addTotals(totals, delta);
     let i = byDay ? dayIndex(startMs, atMs) : Math.floor((atMs - startMs) / HOUR);
     if (i >= count) i = count - 1;

@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal as XTerm } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
 import { terminalOutput, watchTerminalOutput } from "../../lib/credential-store";
 import { terminalLink } from "../../lib/credentials";
+import { withModule } from "../../lib/lazy-module";
+import { xtermLib, type XTerm } from "../../lib/xterm-lazy";
 import { openUrl, ptyResize, ptyWrite, ptyWriteBytes } from "../../lib/tauri";
 import { attachTerminalLinks, attachXtermInput } from "../../lib/term-io";
 import { watchTerminalBox, xtermTheme } from "../Terminal";
@@ -19,13 +18,14 @@ export function PromptTerminal({ id, pty, onLink }: { id: string; pty: string; o
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const term = new XTerm({
-      cursorBlink: true,
-      fontSize: 12,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-      theme: xtermTheme(),
-      scrollback: 4000,
-      macOptionClickForcesSelection: true,
+    return withModule(xtermLib, ({ XTerm, FitAddon }) => {
+      const term = new XTerm({
+        cursorBlink: true,
+        fontSize: 12,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        theme: xtermTheme(),
+        scrollback: 4000,
+        macOptionClickForcesSelection: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -46,6 +46,7 @@ export function PromptTerminal({ id, pty, onLink }: { id: string; pty: string; o
     };
     const held = terminalOutput(id);
     if (held) {
+      setEmpty(false);
       term.write(held);
       findLink();
     }
@@ -70,6 +71,7 @@ export function PromptTerminal({ id, pty, onLink }: { id: string; pty: string; o
       term.dispose();
       termRef.current = null;
     };
+    });
   }, [id, pty]);
 
   return (

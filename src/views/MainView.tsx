@@ -41,7 +41,7 @@ import {
   setSecondaryLiveStream,
   subscribeLiveStream,
 } from "../lib/live-stream";
-import { bumpFileRefresh, fileStructureFiles, fileStructureSignature, publishFileStructure, subscribeFileStructure } from "../lib/file-structure";
+import { bumpFileRefresh, bumpTurnFileRefresh, fileStructureFiles, fileStructureSignature, publishFileStructure, subscribeFileStructure } from "../lib/file-structure";
 import { attachmentPathsFromDrop, imagesForChat } from "../lib/image";
 import { isSameProject } from "../lib/all-projects";
 import { githubLink } from "../lib/github-link";
@@ -479,9 +479,20 @@ export function MainView() {
   const runTurnRef = useRef<RunTurn>(async () => {});
   const openSeededProjectRef = useRef<((path: string, name: string) => void) | null>(null);
   const fileRefreshTimer = useRef(0);
+  // A refresh the user asked for stays urgent when a chat's refresh joins it.
+  const fileRefreshUrgent = useRef(false);
   const bumpFiles = useCallback(() => {
     window.clearTimeout(fileRefreshTimer.current);
-    fileRefreshTimer.current = window.setTimeout(() => bumpFileRefresh(), 400);
+    fileRefreshUrgent.current = true;
+    fileRefreshTimer.current = window.setTimeout(() => {
+      fileRefreshUrgent.current = false;
+      bumpFileRefresh();
+    }, 400);
+  }, []);
+  const bumpTurnFiles = useCallback(() => {
+    if (fileRefreshUrgent.current) return;
+    window.clearTimeout(fileRefreshTimer.current);
+    fileRefreshTimer.current = window.setTimeout(() => bumpTurnFileRefresh(), 400);
   }, []);
   const {
     reloadConversations,
@@ -589,7 +600,7 @@ export function MainView() {
     pendingRef,
     editingRef,
     onPlanChange: bumpPlan,
-    bumpFiles,
+    bumpFiles: bumpTurnFiles,
     sideChatIdRef,
     openSeededProjectRef,
   });

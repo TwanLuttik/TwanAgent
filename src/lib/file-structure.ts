@@ -29,6 +29,57 @@ export function bumpFileRefresh(): void {
   refreshListeners.forEach((listener) => listener());
 }
 
+let fromTurn = false;
+
+/** A running chat wrote a file or ran a command. These come in bursts. */
+export function bumpTurnFileRefresh(): void {
+  fromTurn = true;
+  try {
+    bumpFileRefresh();
+  } finally {
+    fromTurn = false;
+  }
+}
+
+/** Least time between two background reloads that running chats ask for. */
+export const TURN_REFRESH_GAP_MS = 5000;
+
+/**
+ * For costly reloads that can lag a little. The first refresh from a running chat
+ * reloads at once. Later ones within the gap share one reload at its end, so the
+ * last change is always seen. Any other refresh reloads immediately.
+ */
+export function subscribeCalmFileRefresh(
+  reload: () => void,
+  gapMs = TURN_REFRESH_GAP_MS,
+  clock: { now: () => number; set: (run: () => void, ms: number) => unknown; clear: (id: unknown) => void } = {
+    now: () => Date.now(),
+    set: (run, ms) => setTimeout(run, ms),
+    clear: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
+  },
+): () => void {
+  let last = -Infinity;
+  let timer: unknown = null;
+  const drop = () => {
+    if (timer !== null) clock.clear(timer);
+    timer = null;
+  };
+  const run = () => {
+    drop();
+    last = clock.now();
+    reload();
+  };
+  const stop = subscribeFileRefresh(() => {
+    const wait = last + gapMs - clock.now();
+    if (!fromTurn || wait <= 0 || wait > gapMs) run();
+    else if (timer === null) timer = clock.set(run, wait);
+  });
+  return () => {
+    drop();
+    stop();
+  };
+}
+
 const capabilityListeners = new Set<() => void>();
 
 /** This window changed a skill, an MCP server, or a file. Cached lists are out of date. */

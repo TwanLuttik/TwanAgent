@@ -87,7 +87,7 @@ fn collect_listening_ports() -> Result<Vec<ListeningPort>> {
     if procs.is_empty() {
         return Ok(Vec::new());
     }
-    let ports = owned_listeners(&read_listeners(), &procs, &roots);
+    let ports = owned_listeners(&read_owned_listeners(&procs, &roots), &procs, &roots);
     crate::workspace::cmd::release_dead_command_roots(&alive_ids(&procs));
     Ok(ports)
 }
@@ -115,7 +115,8 @@ fn list_for_roots(roots: &[PortRoot]) -> Result<Vec<ListeningPort>> {
     if roots.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(owned_listeners(&read_listeners(), &read_processes(), roots))
+    let procs = read_processes();
+    Ok(owned_listeners(&read_owned_listeners(&procs, roots), &procs, roots))
 }
 
 fn owned_listeners(
@@ -221,6 +222,58 @@ fn proc_session(proc: &sysinfo::Process) -> u32 {
     {
         let _ = proc;
         0
+    }
+}
+
+/// Past this many processes, one scan of the whole machine is the safer ask.
+#[cfg(any(not(windows), test))]
+const SCOPED_PID_LIMIT: usize = 200;
+
+/// Every live process whose listener `owned_listeners` would keep.
+#[cfg(any(not(windows), test))]
+fn owned_pids(procs: &[ProcSnap], roots: &[PortRoot]) -> Vec<u32> {
+    let proc_by_pid: HashMap<u32, &ProcSnap> = procs.iter().map(|proc| (proc.pid, proc)).collect();
+    let roots_by_pid: HashMap<u32, &PortRoot> = roots.iter().map(|root| (root.pid, root)).collect();
+    let mut pids: Vec<u32> = procs
+        .iter()
+        .map(|proc| proc.pid)
+        .filter(|pid| owner_of(*pid, &proc_by_pid, &roots_by_pid).is_some())
+        // A root started after the snapshot still owns its own listener.
+        .chain(roots.iter().map(|root| root.pid))
+        .filter(|pid| *pid != 0)
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+/// Listeners that may belong to these roots. `lsof` is much cheaper when it only
+/// looks at our own processes. `netstat` has no such filter.
+fn read_owned_listeners(procs: &[ProcSnap], roots: &[PortRoot]) -> Vec<RawListener> {
+    #[cfg(windows)]
+    {
+        let _ = (procs, roots);
+        read_listeners()
+    }
+    #[cfg(not(windows))]
+    {
+        let pids = owned_pids(procs, roots);
+        if pids.is_empty() {
+            return Vec::new();
+        }
+        if pids.len() > SCOPED_PID_LIMIT {
+            return read_listeners();
+        }
+        let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        // `lsof` exits nonzero when one of these has no listener, so only its output counts.
+        let Ok(output) = Command::new("lsof")
+            .args(["-a", "-p", &list, "+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
+            .hide_console_window()
+            .output()
+        else {
+            return Vec::new();
+        };
+        parse_lsof(&String::from_utf8_lossy(&output.stdout))
     }
 }
 
@@ -480,6 +533,31 @@ mod tests {
         let rows = owned_listeners(&listeners, &procs, &[root(10, "npm run dev")]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].port, 3000);
+    }
+
+    #[test]
+    fn only_owned_processes_are_asked_for_listeners() {
+        let procs = vec![
+            proc(50, 1, 10, "node"),
+            proc(70, 1, 70, "zsh"),
+            proc(80, 70, 80, "vite"),
+            proc(90, 1, 90, "caddy"),
+        ];
+        let roots = [root(10, "npm run dev"), root(70, "Terminal")];
+        assert_eq!(owned_pids(&procs, &roots), vec![10, 50, 70, 80]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scoped_scan_finds_what_a_full_scan_finds() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let roots = [root(std::process::id(), "test")];
+        let procs = read_processes();
+        let scoped = owned_listeners(&read_owned_listeners(&procs, &roots), &procs, &roots);
+        let full = owned_listeners(&read_listeners(), &procs, &roots);
+        assert!(scoped.iter().any(|row| row.port == port));
+        assert!(full.iter().any(|row| row.port == port));
     }
 
     #[cfg(unix)]

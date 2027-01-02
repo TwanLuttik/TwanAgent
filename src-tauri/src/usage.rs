@@ -269,13 +269,19 @@ pub fn replace_workspace_paths(data_dir: &Path, moves: &[(String, String)]) -> R
 pub fn list_since(data_dir: &Path, since: Option<&str>) -> Result<Vec<UsageEvent>> {
     let conn = open(data_dir)?;
     ensure_cache_column(&conn)?;
+    // A plain comparison lets SQLite seek on the index. An `OR ?1 IS NULL` walks the whole log.
+    let filter = if since.is_some() {
+        "WHERE recorded_at >= ?1"
+    } else {
+        ""
+    };
     let mut stmt = conn.prepare(&format!(
         "SELECT {USAGE_EVENT_COLUMNS}
          FROM usage_events
-         WHERE (?1 IS NULL OR recorded_at >= ?1)
+         {filter}
          ORDER BY recorded_at ASC, id ASC",
     ))?;
-    let rows = stmt.query_map([since], read_usage_event)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(since), read_usage_event)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
@@ -394,33 +400,34 @@ pub fn merge_synced(data_dir: &Path, rows: &[SyncedUsage]) -> Result<usize> {
     if rows.is_empty() {
         return Ok(0);
     }
-    let conn = open(data_dir)?;
+    let mut conn = open(data_dir)?;
     ensure_cache_column(&conn)?;
+    // Taking the write lock first keeps an overlapping sync from copying the same rows.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // `source` has no index, so one scan collects every known value.
+    let mut known: std::collections::HashSet<String> = tx
+        .prepare("SELECT source FROM usage_events WHERE source != ''")?
+        .query_map([], |found| found.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut insert = tx.prepare(
+        "INSERT INTO usage_events (
+            recorded_at, workspace_path, workspace_name, conversation_id, conversation_title,
+            model, prompt_tokens, completion_tokens, total_tokens, duration_ms, cache_read_tokens, source
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11)",
+    )?;
     let mut added = 0usize;
     for row in rows {
         let source = row.source.trim();
-        if source.is_empty() {
-            continue;
-        }
-        let exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM usage_events WHERE source = ?1",
-            [source],
-            |found| found.get(0),
-        )?;
-        if exists > 0 {
+        if source.is_empty() || known.contains(source) {
             continue;
         }
         let path = normalize_workspace(&row.workspace_path);
         if path.is_empty() {
             continue;
         }
+        known.insert(source.to_string());
         let total = row.prompt_tokens.saturating_add(row.completion_tokens);
-        conn.execute(
-            "INSERT INTO usage_events (
-                recorded_at, workspace_path, workspace_name, conversation_id, conversation_title,
-                model, prompt_tokens, completion_tokens, total_tokens, duration_ms, cache_read_tokens, source
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11)",
-            params![
+        insert.execute(params![
                 row.recorded_at,
                 path,
                 row.workspace_name,
@@ -436,6 +443,8 @@ pub fn merge_synced(data_dir: &Path, rows: &[SyncedUsage]) -> Result<usize> {
         )?;
         added += 1;
     }
+    drop(insert);
+    tx.commit()?;
     Ok(added)
 }
 
@@ -787,5 +796,38 @@ mod tests {
         .unwrap();
         assert_eq!(again, 0);
         assert_eq!(list_since(dir.path(), None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_synced_batch_copies_each_source_once() {
+        let dir = tempdir().unwrap();
+        let row = |source: &str, path: &str| SyncedUsage {
+            source: source.into(),
+            recorded_at: "2026-10-02T00:00:00.000Z".into(),
+            workspace_path: path.into(),
+            workspace_name: "Hello".into(),
+            conversation_id: "c9".into(),
+            conversation_title: "On the server".into(),
+            model: "minimax-m3".into(),
+            prompt_tokens: 80,
+            completion_tokens: 20,
+            cache_read_tokens: 0,
+        };
+        let batch = [
+            row("server:a:1", ""),
+            row("server:a:1", "/proj/a"),
+            row(" server:a:1 ", "/proj/a"),
+            row("", "/proj/a"),
+            row("server:a:2", "/proj/a"),
+        ];
+        assert_eq!(merge_synced(dir.path(), &batch).unwrap(), 2);
+        let more = [row("server:a:2", "/proj/a"), row("server:a:3", "/proj/a")];
+        assert_eq!(merge_synced(dir.path(), &more).unwrap(), 1);
+        let sources: Vec<_> = list_since(dir.path(), None)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.source)
+            .collect();
+        assert_eq!(sources, ["server:a:1", "server:a:2", "server:a:3"]);
     }
 }

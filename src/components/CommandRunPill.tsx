@@ -1,8 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal as XTerm } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
 import { useShownCommand } from "../hooks/useShownCommand";
 import { Spinner } from "./ui/spinner";
 import {
@@ -18,6 +15,8 @@ import {
   type CommandPhase,
   type CommandRun,
 } from "../lib/command-run";
+import { withModule } from "../lib/lazy-module";
+import { xtermLib, type XTerm } from "../lib/xterm-lazy";
 import { attachTerminalLinks } from "../lib/term-io";
 import { openUrl, stopCommand } from "../lib/tauri";
 import { formatElapsed } from "../lib/relative-time";
@@ -127,6 +126,10 @@ export function CommandRunPill({ run }: { run: CommandRun }) {
   const status = phase === "background" ? "Background" : commandEndLabel(run);
   const failed = commandFailed(run);
   const others = useOtherCommandCount(run);
+  // Have the terminal ready before the output is unfolded.
+  useEffect(() => {
+    if (!xtermLib.get()) void xtermLib.load().catch(() => undefined);
+  }, []);
 
   return (
     <div className={`${composerShellClass} command-card relative`} role="group" aria-label="Terminal command">
@@ -400,20 +403,21 @@ function CommandTerminal({ run, empty }: { run: CommandRun; empty: boolean }) {
   useLayoutEffect(() => {
     const el = host.current;
     if (!el) return;
-    const theme = xtermTheme();
-    const term = new XTerm({
-      cursorBlink: false,
-      cursorStyle: "bar",
-      cursorInactiveStyle: "none",
-      disableStdin: true,
-      // Pipes end lines with a bare line feed.
-      convertEol: true,
-      fontSize: 11.5,
-      lineHeight: 1.1,
-      rows: MAX_ROWS,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-      theme: { ...theme, cursor: "transparent" },
-      scrollback: 3000,
+    return withModule(xtermLib, ({ XTerm, FitAddon }) => {
+      const theme = xtermTheme();
+      const term = new XTerm({
+        cursorBlink: false,
+        cursorStyle: "bar",
+        cursorInactiveStyle: "none",
+        disableStdin: true,
+        // Pipes end lines with a bare line feed.
+        convertEol: true,
+        fontSize: 11.5,
+        lineHeight: 1.1,
+        rows: MAX_ROWS,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        theme: { ...theme, cursor: "transparent" },
+        scrollback: 3000,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -450,6 +454,7 @@ function CommandTerminal({ run, empty }: { run: CommandRun; empty: boolean }) {
       termRef.current = null;
       written.current = { id: "", total: 0 };
     };
+    });
   }, []);
 
   useEffect(() => {

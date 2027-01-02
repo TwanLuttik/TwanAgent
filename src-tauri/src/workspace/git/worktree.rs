@@ -219,10 +219,41 @@ pub fn relocate_nested_worktrees(target: &GitTarget) -> Result<Vec<(String, Stri
         return Ok(Vec::new());
     }
     let listed = git_worktrees(target)?;
+    relocate_listed(target, &listed, &mut false)
+}
+
+/// `relocate_nested_worktrees`, then the list as it stands. Git is asked a second time
+/// only when a checkout may have moved. `parked` hears about the moves before that.
+pub fn git_worktrees_parked(
+    target: &GitTarget,
+    parked: impl FnOnce(Vec<(String, String)>),
+) -> Result<Vec<GitWorktree>> {
+    if target.remote.is_some() {
+        return git_worktrees(target);
+    }
+    let Ok(listed) = git_worktrees(target) else {
+        return git_worktrees(target);
+    };
+    let mut tried = false;
+    if let Ok(moved) = relocate_listed(target, &listed, &mut tried) {
+        parked(moved);
+    }
+    if tried {
+        git_worktrees(target)
+    } else {
+        Ok(listed)
+    }
+}
+
+fn relocate_listed(
+    target: &GitTarget,
+    listed: &[GitWorktree],
+    tried: &mut bool,
+) -> Result<Vec<(String, String)>> {
     if listed.is_empty() {
         return Ok(Vec::new());
     }
-    let main = main_worktree_path(&listed)?;
+    let main = main_worktree_path(listed)?;
     let home = home_for(target, &main);
     if home.inside {
         return Ok(Vec::new());
@@ -252,6 +283,7 @@ pub fn relocate_nested_worktrees(target: &GitTarget) -> Result<Vec<(String, Stri
         let Some(dest_str) = dest.to_str().map(str::to_string) else {
             continue;
         };
+        *tried = true;
         if git_run(target, &["worktree", "move", &row.path, &dest_str]).is_err() {
             continue;
         }

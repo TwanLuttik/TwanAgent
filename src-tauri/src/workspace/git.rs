@@ -44,7 +44,7 @@ pub use pull_request::{
 };
 pub use worktree::{
     external_worktree_root, git_worktree_add, git_worktree_remove, git_worktree_rename,
-    git_worktrees, measure_project, relocate_nested_worktrees,
+    git_worktrees, git_worktrees_parked, measure_project, relocate_nested_worktrees,
     remove_project_worktrees,
     GitWorktreeAdd, ProjectRemoval, StorageAsk,
 };
@@ -472,10 +472,11 @@ pub(super) fn local_git(root: &Path, args: &[&str]) -> Result<String> {
     }
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
+    let mut pause = PipeWait::default();
     let started = std::time::Instant::now();
     let status = loop {
-        drain(&mut stdout, &mut out_buf);
-        drain(&mut stderr, &mut err_buf);
+        pause.open[0] = drain(&mut stdout, &mut out_buf);
+        pause.open[1] = drain(&mut stderr, &mut err_buf);
         match child.try_wait() {
             Ok(Some(status)) => {
                 drain(&mut stdout, &mut out_buf);
@@ -490,7 +491,7 @@ pub(super) fn local_git(root: &Path, args: &[&str]) -> Result<String> {
                     "git timed out after {GIT_TIMEOUT_SECS}s"
                 )));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => pause.wait(&stdout, &stderr),
             Err(err) => return Err(Error::Other(err.to_string())),
         }
     };
@@ -512,22 +513,74 @@ pub(super) fn set_nonblocking(fd: i32) {
     }
 }
 
-pub(super) fn drain(file: &mut impl Read, buf: &mut Vec<u8>) {
+/// Reads what the pipe holds. True while more may still come and there is room for it.
+pub(super) fn drain(file: &mut impl Read, buf: &mut Vec<u8>) -> bool {
     let mut chunk = [0u8; 8192];
     loop {
         if buf.len() >= OUTPUT_LIMIT {
-            break;
+            return false;
         }
         match file.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => return false,
             Ok(n) => {
                 let room = OUTPUT_LIMIT.saturating_sub(buf.len());
                 buf.extend_from_slice(&chunk[..n.min(room)]);
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) if err.kind() == ErrorKind::WouldBlock => break,
-            Err(_) => break,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => return true,
+            Err(_) => return false,
         }
+    }
+}
+
+/// The longest a running command goes without a check for exit or timeout.
+const PIPE_WAIT_MAX: Duration = Duration::from_millis(20);
+const PIPE_WAIT_FIRST: Duration = Duration::from_micros(500);
+
+/// Pauses between checks on a running command.
+/// On Unix it wakes as soon as a pipe has output or closes. With no pipe left to watch,
+/// and on other platforms, it sleeps in steps that grow from half a millisecond.
+#[derive(Default)]
+pub(super) struct PipeWait {
+    /// What `drain` last said about stdout and stderr.
+    pub(super) open: [bool; 2],
+    step: Duration,
+}
+
+impl PipeWait {
+    pub(super) fn wait(
+        &mut self,
+        stdout: &std::process::ChildStdout,
+        stderr: &std::process::ChildStderr,
+    ) {
+        #[cfg(unix)]
+        if self.open[0] || self.open[1] {
+            use std::os::fd::AsRawFd;
+            // poll skips a negative descriptor. A closed pipe would wake it at once, every time.
+            let watch = |open: bool, fd: i32| libc::pollfd {
+                fd: if open { fd } else { -1 },
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let mut fds = [
+                watch(self.open[0], stdout.as_raw_fd()),
+                watch(self.open[1], stderr.as_raw_fd()),
+            ];
+            let ready = unsafe {
+                libc::poll(
+                    fds.as_mut_ptr(),
+                    fds.len() as libc::nfds_t,
+                    PIPE_WAIT_MAX.as_millis() as libc::c_int,
+                )
+            };
+            if ready >= 0 {
+                return;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (stdout, stderr);
+        self.step = (self.step * 2).clamp(PIPE_WAIT_FIRST, PIPE_WAIT_MAX);
+        thread::sleep(self.step);
     }
 }
 
@@ -1766,6 +1819,69 @@ bare
         assert!(!repo.join("worktrees").exists());
         let again = relocate_nested_worktrees(&target).unwrap();
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn listing_worktrees_moves_a_nested_one_first() {
+        let dir = temp_ws();
+        let (repo, target) = owned_repo(&dir);
+        let mut heard = None;
+        let listed = git_worktrees_parked(&target, |moved| heard = Some(moved)).unwrap();
+        assert_eq!(heard, Some(Vec::new()));
+        assert_eq!(listed.len(), 1);
+
+        let nested = repo.join("worktrees").join("old");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(repo.join(".git/info/exclude"), "/worktrees/\n").unwrap();
+        let out = Command::new("git")
+            .args(["worktree", "add", "-b", "old", nested.to_str().unwrap()])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let mut heard = Vec::new();
+        let listed = git_worktrees_parked(&target, |moved| heard = moved).unwrap();
+        assert_eq!(heard.len(), 1);
+        let linked = listed.iter().find(|row| !row.main).unwrap();
+        assert_eq!(
+            fs::canonicalize(&linked.path).unwrap(),
+            fs::canonicalize(&heard[0].1).unwrap()
+        );
+        let again = git_worktrees_parked(&target, |moved| assert!(moved.is_empty())).unwrap();
+        assert_eq!(again.len(), 2);
+    }
+
+    #[test]
+    fn git_output_larger_than_a_pipe_arrives_whole() {
+        let dir = temp_ws();
+        let (repo, _) = owned_repo(&dir);
+        let body = "0123456789abcdef\n".repeat(30_000);
+        fs::write(repo.join("big.txt"), &body).unwrap();
+        let hash = local_git(&repo, &["hash-object", "-w", "--no-filters", "big.txt"]).unwrap();
+        let out = local_git(&repo, &["cat-file", "blob", hash.trim()]).unwrap();
+        assert_eq!(out, body);
+        let err = local_git(&repo, &["cat-file", "blob", "missing-object"]).unwrap();
+        assert!(err.starts_with("ERR\n"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_closes_its_pipes_early_is_still_awaited() {
+        let dir = temp_ws();
+        let out = pull_request::local_tool(
+            dir.path(),
+            "sh",
+            &["-c", "echo hi; exec >&- 2>&-; sleep 0.1"],
+        )
+        .unwrap();
+        assert_eq!(out, "hi\n");
+        let err = pull_request::local_tool(
+            dir.path(),
+            "sh",
+            &["-c", "echo no >&2; exec >&- 2>&-; sleep 0.05; exit 3"],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no"));
     }
 
     #[test]

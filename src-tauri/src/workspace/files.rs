@@ -171,17 +171,18 @@ fn walk_tree(
         if TREE_SKIP.contains(&name.as_str()) {
             continue;
         }
-        let full = entry.path();
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
+        // The listing usually carries the kind, which saves a stat per file.
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
             Err(_) => continue,
         };
+        let full = entry.path();
         let rel = crate::paths::relative_to(root, &full).unwrap_or(name);
         let rel = rel.replace('\\', "/");
-        if meta.is_dir() {
+        if kind.is_dir() {
             rows.push(format!("d\t{rel}"));
             walk_tree(root, &full, rows, dir_mtimes)?;
-        } else if meta.is_file() {
+        } else if kind.is_file() {
             rows.push(format!("f\t{rel}"));
         }
     }

@@ -3,6 +3,7 @@ import { accountFromUsage, forecastAccounts, forecastHeadline } from "../lib/acc
 import { useAccountUsage, useClaudeAccountUsages } from "../lib/account-usage-store";
 import * as api from "../lib/tauri";
 import { rangeStartMs, type UsageEvent } from "../lib/usage";
+import { createUsageSync } from "../lib/usage-sync";
 
 type UsageLog = { phase: "loading" | "ready"; events: UsageEvent[]; error: string };
 
@@ -10,6 +11,7 @@ const NO_EVENTS: UsageEvent[] = [];
 /** The rows from the last open, so reopening paints at once while fresh rows load. */
 let lastEvents: UsageEvent[] | null = null;
 let lastCloud: api.ApiCloudUsageProject[] = [];
+const usageSync = createUsageSync(() => api.usageSync());
 
 /** Ninety days of recorded turns. Ranges filter these same rows. */
 export function useUsageLog() {
@@ -25,6 +27,7 @@ export function useUsageLog() {
     let gone = false;
     const since = new Date(rangeStartMs(90)).toISOString();
     let latest = 0;
+    let failed = false;
     const load = () => {
       const request = ++latest;
       return api
@@ -36,15 +39,16 @@ export function useUsageLog() {
         })
         .catch((e) => {
           if (gone || request !== latest) return;
+          failed = true;
           setLog((prev) => ({ phase: "ready", events: prev.events, error: String(e) }));
         });
     };
+    const mark = usageSync.mark();
     void load();
-    // The server log lands in the same table, so the list is read again once it arrives.
-    void api
-      .usageSync()
-      .then(() => load())
-      .catch(() => undefined);
+    // The server log lands in the same table, so the list is read again when it brought rows.
+    void usageSync.changedSince(mark).then((changed) => {
+      if ((changed || failed) && !gone) void load();
+    });
     void api
       .usageCloud()
       .then((rows) => {

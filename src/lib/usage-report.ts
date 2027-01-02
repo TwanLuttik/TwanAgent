@@ -1,11 +1,11 @@
 import { folderName, projectKey } from "./core.ts";
 import { knownProviderFor, type ProviderId } from "./provider.ts";
 import {
-  eachUsageDelta,
   formatModelName,
   modelRate,
   rangeStartMs,
   usageCostUsd,
+  usageDeltasBetween,
   usageOnServer,
   type UsageEvent,
   type UsageRange,
@@ -141,10 +141,10 @@ export function buildUsageReport(
   let durationSum = 0;
   let durationCount = 0;
 
-  const rows = eachUsageDelta(
-    events,
-    (row, t) => t >= startMs && t <= nowMs && (!want || projectKey(row.workspace_path) === want),
-  );
+  const rows = usageDeltasBetween(events, startMs, nowMs, want);
+  // Rows arrive in order, so the calendar day is looked up once per day instead of once per row.
+  let dayFrom = Infinity;
+  let dayTo = -Infinity;
   for (const { ev, atMs, delta } of rows) {
     if (typeof ev.duration_ms === "number" && ev.duration_ms >= 0) {
       durationSum += ev.duration_ms;
@@ -202,7 +202,11 @@ export function buildUsageReport(
     if (ev.conversation_title.trim()) chat.name = ev.conversation_title.trim();
     chat.provider = id;
 
-    const index = range === "24h" ? Math.floor((atMs - startMs) / HOUR) : Math.round((dayStart(atMs) - startMs) / DAY);
+    if (range !== "24h" && !(atMs >= dayFrom && atMs < dayTo)) {
+      dayFrom = dayStart(atMs);
+      dayTo = dayStart(atMs, 1);
+    }
+    const index = range === "24h" ? Math.floor((atMs - startMs) / HOUR) : Math.round((dayFrom - startMs) / DAY);
     const bucket = buckets[Math.max(0, Math.min(count - 1, index))]!;
     add(bucket, tokens, usd);
     add((bucket.byProvider[id] ??= { tokens: 0, usd: 0 }), tokens, usd);
