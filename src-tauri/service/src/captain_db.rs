@@ -210,7 +210,7 @@ pub struct Routine {
 pub struct Wake {
     pub id: i64,
     pub captain_id: String,
-    /// `wake`, `routine`, `handoff`, or `child_start`.
+    /// `wake`, `routine`, `handoff`, `child_start`, or `phone`.
     pub kind: String,
     pub label: String,
     pub source: String,
@@ -332,6 +332,13 @@ CREATE TABLE IF NOT EXISTS captain_inbox (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS captain_inbox_member ON captain_inbox(member_id);
+CREATE TABLE IF NOT EXISTS captain_phone_sent (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    captain_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    queued INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (captain_id, key)
+);
 CREATE TABLE IF NOT EXISTS captain_children (
     captain_id TEXT PRIMARY KEY,
     parent_captain_id TEXT NOT NULL,
@@ -577,6 +584,7 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<()> {
             "captain_activity",
             "captain_members",
             "captain_inbox",
+            "captain_phone_sent",
             "captain_children",
             "macro_proposals",
         ] {

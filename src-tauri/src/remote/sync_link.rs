@@ -73,6 +73,16 @@ pub fn supports(target: &Target, feature: &str, wait: Duration) -> Option<bool> 
     }
 }
 
+/// Machines whose link is up now, with its generation and features. Opens nothing.
+pub fn connected() -> HashMap<String, (u64, Vec<String>)> {
+    lock()
+        .map
+        .iter()
+        .filter(|(_, link)| link.out.is_some())
+        .filter_map(|(id, link)| Some((id.clone(), (link.generation, link.features.clone()?))))
+        .collect()
+}
+
 fn wait_up(machine: &str, wait: Duration) -> Result<()> {
     let until = Instant::now() + wait;
     let mut all = lock();
@@ -96,9 +106,24 @@ pub fn send(machine: &str, value: &Value) -> bool {
         .is_some_and(|out| out.send(value.to_string()).is_ok())
 }
 
-pub fn call(target: &Target, project: &str, mut body: Value, wait: Duration) -> Result<Value> {
+pub fn call(target: &Target, project: &str, body: Value, wait: Duration) -> Result<Value> {
     super::socket::open_for_sync(target);
-    let machine = target.machine.id.as_str();
+    call_on(&target.machine.id, project, body, wait)
+}
+
+/// The features of a link that is coming up. Opens nothing.
+pub fn features(machine: &str, wait: Duration) -> Result<(u64, Vec<String>)> {
+    wait_up(machine, wait)?;
+    let all = lock();
+    all.map
+        .get(machine)
+        .filter(|link| link.out.is_some())
+        .and_then(|link| Some((link.generation, link.features.clone()?)))
+        .ok_or_else(|| Error::Other("the live socket closed".into()))
+}
+
+/// Like `call`, over a link someone else opened. Opens nothing.
+pub fn call_on(machine: &str, project: &str, mut body: Value, wait: Duration) -> Result<Value> {
     let started = Instant::now();
     wait_up(machine, wait.min(Duration::from_secs(15)))?;
     let req = uuid::Uuid::new_v4().to_string();

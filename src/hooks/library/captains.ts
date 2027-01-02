@@ -6,7 +6,7 @@ import { captainHome, isGlobalCaptainHome, type CaptainProfile } from "../../lib
 import { isCaptainProject } from "../../lib/create-captain";
 import { captainWorking, type CaptainSetup } from "../../lib/captain-settings";
 import { captainError, captainOverview, captainRecord, relocateCaptain, saveCaptain, saveCaptainRoutine, setCaptainModel } from "../../lib/captain-store";
-import { captainModelChoice, captainModelOf, captainModels, loadCaptainDefaultModel, pickCaptainModel, type CaptainModelChoice } from "../../lib/captain-model";
+import { captainModelChoice, captainModelOf, captainModels, loadCaptainDefaultModel, movedRemoteModels, pickCaptainModel, type CaptainModelChoice } from "../../lib/captain-model";
 import { loadContextWindow, loadEffort, loadModel } from "../../lib/prefs";
 import { newConversationId } from "../../lib/turn-prompt";
 import { chatHasRunningTurn } from "../../lib/turn";
@@ -16,6 +16,8 @@ import type { LibraryScope } from "./scope";
 
 /** Captains this session already looked at for a missing model. */
 const settled = new Set<string>();
+/** Server captains' models as last polled. */
+const polled = new Map<string, string>();
 
 const rowModel = (choice: CaptainModelChoice) => ({
   model: choice.model,
@@ -94,6 +96,31 @@ export function bindCaptains(scope: LibraryScope) {
       } catch {
         // The next launch tries again.
       }
+    }
+  }
+
+  /** Follow a model chosen on a phone, so the next message from here keeps it. */
+  function followCaptainModel(change: CaptainModelChoice & { id: string; home: string }) {
+    const { id, home } = change;
+    const choice = { model: change.model, effort: change.effort || "", context_window: change.context_window || null };
+    if (!id || !choice.model) return;
+    const row = scope.rowForOpenedChat(id, home) ?? groupOf(home)?.conversations.find((item) => item.id === id);
+    if (row && row.model === choice.model && (row.effort || "") === choice.effort && (row.context_window || null) === choice.context_window) return;
+    showModel(id, choice);
+  }
+
+  /** Servers send no event, so a changed model in the poll is read back. */
+  function followRemoteModels() {
+    for (const id of movedRemoteModels(polled, captainOverview().captains)) {
+      const captain = captainRecord(id);
+      if (!captain?.last_model) continue;
+      const row = scope.rowForOpenedChat(id, captain.home) ?? groupOf(captain.home)?.conversations.find((item) => item.id === id);
+      if (!row) continue;
+      if (row.model === captain.last_model && (!captain.last_effort || row.effort === captain.last_effort)) continue;
+      // `ifMissing` only reads the stored choice.
+      void setCaptainModel(id, captain.home, { model: captain.last_model, effort: "", context_window: null }, true)
+        .then((now) => followCaptainModel({ ...now, effort: now.effort || captain.last_effort || "", id, home: captain.home }))
+        .catch(() => undefined);
     }
   }
 
@@ -315,5 +342,7 @@ export function bindCaptains(scope: LibraryScope) {
     createCaptain,
     updateCaptain,
     settleCaptainModels,
+    followCaptainModel,
+    followRemoteModels,
   };
 }

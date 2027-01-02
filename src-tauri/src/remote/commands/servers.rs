@@ -1008,12 +1008,14 @@ pub async fn pair_agent_server(
 /// every paired desktop out, then forgets the server here. `rotate` writes a fresh token that
 /// only this desktop keeps, so the other clients stop working and this one stays paired.
 /// Neither touches the program or the provider keys.
+/// Removing first releases mobile access. When that fails, only `force` goes on.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn remove_agent_server(
     state: State<'_, AppState>,
     id: String,
     wipe: Option<bool>,
     rotate: Option<bool>,
+    force: Option<bool>,
 ) -> Result<()> {
     let work = super::server_work(&state);
     let wipe = wipe.unwrap_or(false);
@@ -1026,22 +1028,24 @@ pub async fn remove_agent_server(
             write_token_mode(&work, &machine, &id, "replace")?;
             return Ok(());
         }
-        if wipe {
-            if let Ok(server) = agent_server_by_id(&conn, &id) {
-                if let Ok(machine) = super::machine_for_server(&work, &server) {
-                    let _ = super::either_exec(
-                        &work,
-                        &machine,
-                        &super::super::agent_server::forget_token_script(false),
-                        20,
-                        |session, host| windows::ctl_text(session, host, "forget", serde_json::json!({}), 20),
-                    );
-                }
-            }
-        }
-        let _ = super::super::agent_server::delete_server(&conn, &id)?;
-        let _ = crate::secrets::delete_agent_token(&id);
-        Ok(())
+        let mut clear = || {
+            let Ok(server) = agent_server_by_id(&conn, &id) else { return false };
+            let Ok(machine) = super::machine_for_server(&work, &server) else { return false };
+            super::either_exec(
+                &work,
+                &machine,
+                &super::super::agent_server::forget_token_script(false),
+                20,
+                |session, host| windows::ctl_text(session, host, "forget", serde_json::json!({}), 20),
+            )
+            .is_ok_and(|out| out.contains("removed"))
+        };
+        let wiped: Option<&mut dyn FnMut() -> bool> = if wipe { Some(&mut clear) } else { None };
+        crate::owner::removing(&work.data_dir, &id, crate::owner::Removal::Forget, force.unwrap_or(false), wiped, || {
+            let _ = super::super::agent_server::delete_server(&conn, &id)?;
+            let _ = crate::secrets::delete_agent_token(&id);
+            Ok(())
+        })
     })
     .await
 }

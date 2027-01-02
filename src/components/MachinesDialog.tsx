@@ -6,6 +6,8 @@ import { IconButton } from "./ui/button";
 import { fieldClass } from "./ui/field";
 import { useDialogMotion } from "./ui/dialog-motion";
 import { dialogPanelClass, dialogScrimClass } from "./ui/styles";
+import { UnreleasedPrompt } from "./servers/UnreleasedPrompt";
+import { unreleasedWarning } from "../lib/mobile-access";
 import { machineProject } from "../lib/remote-path";
 import * as api from "../lib/tauri";
 import type { HostPrompt, LanHost, Machine } from "../lib/tauri";
@@ -32,6 +34,7 @@ export function MachinesDialog({
   const [projectName, setProjectName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unreleased, setUnreleased] = useState<{ row: Machine; text: string } | null>(null);
   const [manual, setManual] = useState("");
 
   useEffect(() => {
@@ -87,14 +90,17 @@ export function MachinesDialog({
     setStep("project");
   }
 
-  async function forget(row: Machine) {
+  async function forget(row: Machine, force = false) {
     setBusy(true);
     setError(null);
     try {
-      await api.deleteMachine(row.id);
+      await api.deleteMachine(row.id, force);
+      setUnreleased(null);
       setSaved((rows) => rows.filter((item) => item.id !== row.id));
     } catch (e) {
-      setError(String(e));
+      const text = unreleasedWarning(e);
+      setUnreleased(text ? { row, text } : null);
+      if (!text) setError(String(e));
     } finally {
       setBusy(false);
     }
@@ -394,6 +400,11 @@ export function MachinesDialog({
             )}
           </AnimatePresence>
           {error && <p className="mt-3 mb-0 text-[12px] text-err">{error}</p>}
+          {unreleased && (
+            <div className="mt-3">
+              <UnreleasedPrompt text={unreleased.text} busy={busy} onCancel={() => setUnreleased(null)} onConfirm={() => void forget(unreleased.row, true)} />
+            </div>
+          )}
         </div>
       </motion.div>
     </div>

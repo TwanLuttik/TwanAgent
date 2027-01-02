@@ -136,6 +136,25 @@ fn emit(
     tool: Option<DevToolCall>,
     saved: Option<Value>,
 ) {
+    {
+        use twanagent_service::mobile::live as track;
+        match kind {
+            "status" => {
+                if let Some(t) = text.as_deref() {
+                    track::status(conversation_id, t);
+                }
+            }
+            "delta" => track::delta(conversation_id, text.as_deref().unwrap_or("")),
+            "tool" => {
+                if let Some(t) = &tool {
+                    track::tool(conversation_id, &t.id, &t.name, &t.arguments);
+                }
+            }
+            "saved" => track::saved(conversation_id, saved.as_ref().and_then(|s| s["messages"].as_array()).map_or(&[], Vec::as_slice)),
+            "reasoning" | "refresh" | "reply" => {}
+            _ => track::touch(),
+        }
+    }
     let _ = app.emit(
         EVENT,
         DevChatEvent {
@@ -269,6 +288,11 @@ fn live(id: &str) -> Option<Arc<LiveTurn>> {
         .or_else(|| member_turns().lock().ok()?.get(id).cloned())
 }
 
+/// The command this turn waits on approval for.
+pub(crate) fn waiting_shell(id: &str) -> Option<String> {
+    live(id)?.shell.lock().ok()?.first().map(|w| w.command.clone())
+}
+
 /// True while that chat's turn is still in this process. A second start would cancel it.
 pub(crate) fn turn_is_running(id: &str) -> bool {
     let id = id.trim();
@@ -350,6 +374,7 @@ pub(crate) fn spawn_local_turn(
     if let Ok(mut map) = turns().lock() {
         map.insert(id.clone(), live_turn.clone());
     }
+    twanagent_service::mobile::live::begin(&id);
     let app_for_turn = app.clone();
     let data_dir = data_dir.to_path_buf();
     let workspace = workspace.to_path_buf();
@@ -382,6 +407,7 @@ pub(crate) fn spawn_local_turn(
                 .is_some_and(|slot| Arc::ptr_eq(slot, &live_turn))
             {
                 map.remove(&id);
+                twanagent_service::mobile::live::end(&id);
             }
         }
     });

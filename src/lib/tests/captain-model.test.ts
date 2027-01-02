@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { captainModelChoice, captainModelOf, captainModelOptions, captainModels, loadCaptainDefaultModel, pickCaptainModel, saveCaptainDefaultModel } from "../captain-model.ts";
+import { captainModelChoice, captainModelOf, captainModelOptions, captainModels, loadCaptainDefaultModel, movedRemoteModels, pickCaptainModel, saveCaptainDefaultModel } from "../captain-model.ts";
 import { emptySettings, readCaptain, type StoredCaptain } from "../captain-settings.ts";
 
 const models = [
@@ -48,5 +48,20 @@ describe("captain model", () => {
     assert.equal(loadCaptainDefaultModel(), "grok-4.7");
     saveCaptainDefaultModel("");
     assert.equal(loadCaptainDefaultModel(), "");
+  });
+});
+
+describe("movedRemoteModels", () => {
+  it("notices a server captain's model changing elsewhere once", () => {
+    const seen = new Map<string, string>();
+    const rows = (last_model: string, last_effort = "high") => [
+      { id: "a", remote: true, last_model, last_effort },
+      { id: "b", remote: false, last_model },
+    ];
+    assert.deepEqual(movedRemoteModels(seen, rows("grok-4.7")), []);
+    assert.deepEqual(movedRemoteModels(seen, []), []);
+    assert.deepEqual(movedRemoteModels(seen, rows("grok-4.7")), []);
+    assert.deepEqual(movedRemoteModels(seen, rows("grok-4.7", "low")), ["a"]);
+    assert.deepEqual(movedRemoteModels(seen, rows("grok-4.7", "low")), []);
   });
 });

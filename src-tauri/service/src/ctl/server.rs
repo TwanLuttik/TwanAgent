@@ -262,8 +262,12 @@ fn forget(ctx: &Ctx, request: Value) -> Result<Done> {
     }
     if !left.is_empty() {
         write_private(&file, format!("{}\n", left.join("\n")).as_bytes())?;
-    } else if file.exists() {
-        fs::remove_file(&file)?;
+    } else {
+        // With every desktop signed out, no phone keeps access either.
+        crate::mobile::server::wipe(&ctx.data)?;
+        if file.exists() {
+            fs::remove_file(&file)?;
+        }
     }
     Ok(Done { text: "removed\n".into(), data: json!({"clients": left.len()}) })
 }
@@ -453,11 +457,14 @@ mod tests {
         let seen = run(&ctx, "status", json!({}));
         assert!(seen.text.contains(&format!("hash {}", sha256_hex(a.as_bytes()))));
         assert!(!serde_json::to_string(&seen).unwrap().contains(&a));
+        let mobile = ctx.data.join(crate::mobile::server::FILE);
+        fs::write(&mobile, "{}").unwrap();
         assert_eq!(run(&ctx, "forget", json!({"token": a})).data["clients"], 1);
+        assert!(mobile.exists());
         assert_eq!(run(&ctx, "pair", json!({"token": a, "mode": "replace"})).data["clients"], 1);
         assert_eq!(KeyFile::in_dir(&ctx.data).auth_tokens(), [a]);
         assert_eq!(run(&ctx, "forget", Value::Null).text, "removed\n");
-        assert!(!token_file(&ctx.data).exists());
+        assert!(!token_file(&ctx.data).exists() && !mobile.exists());
         let bad = run(&ctx, "pair", json!({"token": 12345678}));
         assert_eq!(bad.code, "bad_request");
         assert!(!bad.error.contains("12345678"));

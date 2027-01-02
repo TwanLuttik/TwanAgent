@@ -163,6 +163,7 @@ const REGISTERED: &[&str] = &[
     "captain_control",
     "captain_analytics",
     "credential_control",
+    "mobile_control",
     "local_turns",
     "local_turn_shell",
     "local_turn_plan",

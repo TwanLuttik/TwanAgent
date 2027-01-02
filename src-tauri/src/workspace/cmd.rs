@@ -15,6 +15,8 @@ pub(crate) const CMD_OUTPUT_LIMIT: usize = 80_000;
 const CMD_TIMEOUT_SECS: u64 = 60;
 /// A command that backgrounds itself (a server, `cmd &`) only has to start.
 const CMD_DETACH_SECS: u64 = 3;
+/// How long a launched background job may print before the runner stops listening.
+const CMD_STARTUP_WINDOW: Duration = Duration::from_secs(1);
 const DETACH_PID_MARKER: &str = "\u{1e}bg:";
 /// Double-fork into a new session, then run the command with the user's shell.
 const DETACH_LAUNCHER: &str = r#"import os, sys
@@ -365,11 +367,17 @@ fn set_nonblocking(fd: i32) {
 /// Append newly available bytes. Returns how many were added, so a live view can show only those.
 #[cfg(not(windows))]
 fn read_available(file: &mut impl Read, buf: &mut Vec<u8>) -> usize {
+    read_pipe(file, buf).0
+}
+
+/// `read_available`, plus whether every writer has closed the pipe.
+#[cfg(not(windows))]
+fn read_pipe(file: &mut impl Read, buf: &mut Vec<u8>) -> (usize, bool) {
     let before = buf.len();
     let mut chunk = [0u8; 8192];
-    loop {
+    let closed = loop {
         match file.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => break true,
             Ok(n) => {
                 if buf.len() < CMD_OUTPUT_LIMIT + 1 {
                     let room = (CMD_OUTPUT_LIMIT + 1).saturating_sub(buf.len());
@@ -380,11 +388,20 @@ fn read_available(file: &mut impl Read, buf: &mut Vec<u8>) -> usize {
                 }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) if err.kind() == ErrorKind::WouldBlock => break,
-            Err(_) => break,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => break false,
+            Err(_) => break true,
         }
-    }
-    buf.len().saturating_sub(before)
+    };
+    (buf.len().saturating_sub(before), closed)
+}
+
+/// Windows never detaches, so there is nothing to wait for.
+#[cfg(windows)]
+fn read_pipe(
+    file: &mut (impl Read + std::os::windows::io::AsRawHandle),
+    buf: &mut Vec<u8>,
+) -> (usize, bool) {
+    (read_available(file, buf), true)
 }
 
 #[cfg(windows)]
@@ -843,6 +860,7 @@ fn run_command_traced_with_timeout(
     } else {
         timeout
     };
+    let mut launched: Option<std::time::Instant> = None;
     let mut outcome = loop {
         let out_added = read_available(&mut stdout, &mut out_buf);
         let err_added = read_available(&mut stderr, &mut err_buf);
@@ -859,12 +877,21 @@ fn run_command_traced_with_timeout(
                 break CommandWait::Stopped;
             }
             Ok(Some(status)) => {
-                let out_added = read_available(&mut stdout, &mut out_buf);
-                let err_added = read_available(&mut stderr, &mut err_buf);
+                let (out_added, out_closed) = read_pipe(&mut stdout, &mut out_buf);
+                let (err_added, err_closed) = read_pipe(&mut stderr, &mut err_buf);
                 emit_fresh(&out_buf, out_added, &mut hide_out, &mut on_chunk);
                 emit_fresh(&err_buf, err_added, &mut hide_err, &mut on_chunk);
-                // `cmd &` makes the shell exit immediately and leave the job running.
+                // `cmd &` makes the launcher exit immediately and leave the job running.
                 if detaches && status.success() {
+                    // The job may not have started yet. Keep its startup output until it
+                    // lets go of both pipes or the window ends.
+                    if !(out_closed && err_closed) && detached_pid(&out_buf).is_some() {
+                        let since = *launched.get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() < CMD_STARTUP_WINDOW {
+                            thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
+                    }
                     break CommandWait::Detached;
                 }
                 forget_command(id);
@@ -1242,6 +1269,54 @@ mod tests {
         assert!(out.contains("hello-bg"), "{out}");
         assert!(out.contains("still running in the background"), "{out}");
         assert!(!out.contains('\u{1e}'), "{out}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn background_output_after_the_launcher_exits_is_kept() {
+        let dir = temp_ws();
+        let mut seen = String::new();
+        let (out, ended) = run_command_traced(
+            dir.path(),
+            "(sleep 0.3; echo late-out; echo late-err >&2) &",
+            "",
+            |chunk| seen.push_str(chunk),
+        )
+        .unwrap();
+        assert_eq!(ended, "background");
+        for text in [&out, &seen] {
+            assert!(text.contains("late-out") && text.contains("late-err"), "{text}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stop_reaches_a_background_job_while_it_starts() {
+        let dir = temp_ws();
+        let mut seen = String::new();
+        let (out, ended) = run_command_traced(
+            dir.path(),
+            "(echo $$ > job.pid; sleep 0.2; echo up; exec sleep 30) &",
+            "bg-starting",
+            |chunk| {
+                seen.push_str(chunk);
+                if seen.contains("up") {
+                    stop_command("bg-starting").unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(ended, "stopped", "{out}");
+        let pid: i32 = fs::read_to_string(dir.path().join("job.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let gone = std::time::Instant::now();
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(gone.elapsed() < Duration::from_secs(5), "job still alive");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[cfg(windows)]

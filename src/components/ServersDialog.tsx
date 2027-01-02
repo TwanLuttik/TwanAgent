@@ -6,6 +6,7 @@ import { cn } from "../lib/cn";
 import { applyLiveSample, mergeHostPull } from "../lib/host-stats";
 import { createFeedTracker } from "../lib/host-watch";
 import { detectMcp, withMcpAuth, type DetectedMcpServer } from "../lib/mcp";
+import { unreleasedWarning } from "../lib/mobile-access";
 import { guardLeaving } from "../lib/overlay";
 import { hostLabel, selectedAfterReload } from "../lib/server-add";
 import { statusErrorOnDialog } from "../lib/server-error";
@@ -25,6 +26,7 @@ import { ServerDetail } from "./servers/ServerDetail";
 import { NoServers, reachOf, ServerRow, type InstallView } from "./servers/ServerRow";
 import { ServerSetupFlow } from "./servers/ServerSetupFlow";
 import { LeavePrompt } from "./servers/ServersHeader";
+import { UnreleasedPrompt } from "./servers/UnreleasedPrompt";
 import { Symbol } from "./Symbol";
 import { Button, InHeader, ScreenDialogBody } from "./ui";
 import { useInnerEscape } from "./ui/dialog";
@@ -103,6 +105,7 @@ export function ServersPane({
   const [defaults, setDefaults] = useState<SshDefaults>({ user: "", key_path: null });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unreleased, setUnreleased] = useState<{ id: string; mode: "keep" | "wipe" | "rotate"; text: string } | null>(null);
   const [installs, setInstalls] = useState<Record<string, InstallView>>({});
   const savedRef = useRef(saved);
   savedRef.current = saved;
@@ -425,9 +428,17 @@ export function ServersPane({
 
   const markPaired = (id: string) => setSaved((rows) => rows.map((item) => (item.id === id ? { ...item, paired: true } : item)));
 
-  function forget(row: AgentServer, mode: "keep" | "wipe" | "rotate") {
+  function forget(row: AgentServer, mode: "keep" | "wipe" | "rotate", force = false) {
     return run(async () => {
-      await api.removeAgentServer(row.id, mode);
+      try {
+        await api.removeAgentServer(row.id, mode, force);
+      } catch (err) {
+        const text = unreleasedWarning(err);
+        setUnreleased(text ? { id: row.id, mode, text } : null);
+        if (text) return;
+        throw err;
+      }
+      setUnreleased(null);
       if (mode === "rotate") {
         markPaired(row.id);
         setFlash({
@@ -510,6 +521,9 @@ export function ServersPane({
                 )}
               </div>
             </>
+          ) : null}
+          {view === "detail" && selected && unreleased?.id === selected.id ? (
+            <UnreleasedPrompt text={unreleased.text} busy={busy} onCancel={() => setUnreleased(null)} onConfirm={() => void forget(selected, unreleased.mode, true)} />
           ) : null}
           {view === "detail" && selected ? (
             <ServerDetail

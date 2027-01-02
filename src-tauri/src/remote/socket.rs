@@ -57,6 +57,94 @@ struct Link {
     target: Arc<Mutex<Target>>,
     /// Bumped on each retarget, so a connection opened for the old address is not used.
     moved: Arc<AtomicU64>,
+    quiet: Arc<Quiet>,
+}
+
+/// A link opened in the background. It only reaches a server that is already
+/// running, tries once per request, and never starts or restarts one.
+#[derive(Default)]
+struct Quiet {
+    state: Mutex<QuietState>,
+    changed: std::sync::Condvar,
+    bell: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct QuietState {
+    on: bool,
+    asked: bool,
+    closed: bool,
+    trying: bool,
+    up: bool,
+    /// Finished attempts, and why the last one failed.
+    tries: u64,
+    error: String,
+}
+
+impl Quiet {
+    fn lock(&self) -> std::sync::MutexGuard<'_, QuietState> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn edit(&self, f: impl FnOnce(&mut QuietState)) {
+        f(&mut self.lock());
+        self.changed.notify_all();
+    }
+
+    fn on(&self) -> bool {
+        self.lock().on
+    }
+
+    /// The app itself wants this link now. True when it was quiet until now.
+    fn promote(&self) -> bool {
+        let was = std::mem::take(&mut self.lock().on);
+        if was {
+            self.changed.notify_all();
+            self.bell.notify_one();
+        }
+        was
+    }
+
+    /// Wait until another attempt is asked for or the link is promoted.
+    async fn parked(&self) {
+        loop {
+            {
+                let mut st = self.lock();
+                if !st.on || st.asked || st.closed {
+                    st.asked = false;
+                    st.trying = true;
+                    return;
+                }
+            }
+            self.bell.notified().await;
+        }
+    }
+
+    /// Make one attempt, or join the one under way.
+    fn attempt(&self, wait: Duration) -> std::result::Result<(), String> {
+        let until = std::time::Instant::now() + wait;
+        let mut st = self.lock();
+        if !st.on || st.up {
+            return Ok(());
+        }
+        let before = st.tries;
+        if !st.trying {
+            st.asked = true;
+            self.bell.notify_one();
+        }
+        while st.on && !st.up && st.tries == before {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err("the server did not answer".into());
+            }
+            st = self.changed.wait_timeout(st, left).unwrap_or_else(|err| err.into_inner()).0;
+        }
+        if !st.on || st.up {
+            Ok(())
+        } else {
+            Err(st.error.clone())
+        }
+    }
 }
 
 /// Send this machine's live socket to a new address. Listeners and subscriptions stay.
@@ -97,24 +185,69 @@ fn ensure_link(target: &Target) -> async_mpsc::UnboundedSender<Cmd> {
     super::conv_cache::note_secret(target.secret.as_deref().unwrap_or(""));
     let mut map = links().lock().unwrap_or_else(|err| err.into_inner());
     if let Some(link) = map.get(&target.machine.id) {
+        if link.quiet.on() {
+            // A background link was opened without the SSH secret.
+            *link.target.lock().unwrap_or_else(|err| err.into_inner()) = target.clone();
+            link.quiet.promote();
+        }
         return link.cmd.clone();
     }
+    start_link(&mut map, target, false).0
+}
+
+fn start_link(map: &mut HashMap<String, Link>, target: &Target, quiet: bool) -> (async_mpsc::UnboundedSender<Cmd>, Arc<Quiet>) {
     let (cmd_tx, cmd_rx) = async_mpsc::unbounded_channel();
     let slot = Arc::new(Mutex::new(target.clone()));
     let moved = Arc::new(AtomicU64::new(0));
-    let (started, seen) = (slot.clone(), moved.clone());
+    let mode = Arc::new(Quiet::default());
+    mode.lock().on = quiet;
+    let (started, seen, held) = (slot.clone(), moved.clone(), mode.clone());
     let _ = std::thread::Builder::new()
         .name("twanagent-live-link".into())
-        .spawn(move || link_thread(started, seen, cmd_rx));
+        .spawn(move || link_thread(started, seen, held, cmd_rx));
     map.insert(
         target.machine.id.clone(),
         Link {
             cmd: cmd_tx.clone(),
             target: slot,
             moved,
+            quiet: mode.clone(),
         },
     );
-    cmd_tx
+    (cmd_tx, mode)
+}
+
+/// Bring this machine's link up without starting, installing, or restarting
+/// its server. Blocks for one attempt. A link the app opened itself is left as it is.
+pub fn open_quietly(target: &Target, wait: Duration) -> std::result::Result<(), String> {
+    super::conv_cache::note_secret(&target.token);
+    let mode = {
+        let mut map = links().lock().unwrap_or_else(|err| err.into_inner());
+        match map.get(&target.machine.id) {
+            Some(link) => {
+                if link.quiet.on() {
+                    *link.target.lock().unwrap_or_else(|err| err.into_inner()) = target.clone();
+                }
+                link.quiet.clone()
+            }
+            None => start_link(&mut map, target, true).1,
+        }
+    };
+    mode.attempt(wait)
+}
+
+/// End a link `open_quietly` made. A link the app uses itself stays.
+pub fn close_quietly(machine: &str) {
+    let mut map = links().lock().unwrap_or_else(|err| err.into_inner());
+    if !map.get(machine).is_some_and(|l| l.quiet.on()) {
+        return;
+    }
+    if let Some(link) = map.remove(machine) {
+        link.quiet.edit(|st| st.closed = true);
+        link.quiet.bell.notify_one();
+    }
+    drop(map);
+    drop_live_tunnel(machine);
 }
 
 /// Keep this machine's socket up for turn streams and incremental reads.
@@ -244,6 +377,7 @@ fn deliver(machine_id: &str, port: u16, text: &str) {
 fn link_thread(
     slot: Arc<Mutex<Target>>,
     moved: Arc<AtomicU64>,
+    quiet: Arc<Quiet>,
     mut cmds: async_mpsc::UnboundedReceiver<Cmd>,
 ) {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -253,9 +387,14 @@ fn link_thread(
     runtime.block_on(async move {
         let mut wanted: HashSet<String> = HashSet::new();
         loop {
+            quiet.parked().await;
+            if quiet.lock().closed {
+                break;
+            }
             let generation = moved.load(Ordering::SeqCst);
             let target = slot.lock().unwrap_or_else(|err| err.into_inner()).clone();
-            let opened = open_socket(&target).await;
+            let gently = quiet.on();
+            let opened = if gently { open_running(&target).await } else { open_socket(&target).await };
             if moved.load(Ordering::SeqCst) != generation {
                 // The address changed while this was opening. Drop what the old one left behind.
                 drop_live_tunnel(&target.machine.id);
@@ -264,11 +403,30 @@ fn link_thread(
                 }
                 continue;
             }
-            let Ok((socket, port)) = opened else {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
+            let (socket, port) = match opened {
+                Ok(pair) => pair,
+                Err(error) => {
+                    quiet.edit(|st| {
+                        st.trying = false;
+                        st.asked = false;
+                        st.tries += 1;
+                        st.error = error;
+                    });
+                    if !gently {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    continue;
+                }
             };
-            if !run_socket(&target, socket, port, &mut cmds, &mut wanted).await {
+            quiet.edit(|st| {
+                st.trying = false;
+                st.asked = false;
+                st.up = true;
+                st.tries += 1;
+            });
+            let again = run_socket(&target, socket, port, &mut cmds, &mut wanted).await;
+            quiet.edit(|st| st.up = false);
+            if !again {
                 break;
             }
         }
@@ -333,6 +491,30 @@ async fn open_socket(
         }
     }
     Err("the live socket speaks an older protocol".into())
+}
+
+/// Reach a server that is already running. Nothing is started on the machine.
+async fn open_running(
+    target: &Target,
+) -> std::result::Result<
+    (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        u16,
+    ),
+    String,
+> {
+    // A tunnel left from a dropped connection may be stale.
+    drop_live_tunnel(&target.machine.id);
+    let opened = match open_live_tunnel(&target.machine).await {
+        Ok(port) => try_hello(port, &target.token).await.map(|socket| (socket, port)),
+        Err(err) => Err(err.to_string()),
+    };
+    if opened.is_err() {
+        drop_live_tunnel(&target.machine.id);
+    }
+    opened
 }
 
 async fn try_hello(
@@ -513,6 +695,37 @@ fn take_message(
         }
     }
     deliver(machine_id, port, text);
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    #[test]
+    fn a_quiet_link_tries_once_per_ask_until_promoted() {
+        let quiet = Arc::new(Quiet::default());
+        quiet.lock().on = true;
+        let worker = quiet.clone();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                worker.parked().await;
+                worker.edit(|st| {
+                    st.trying = false;
+                    st.tries += 1;
+                    st.error = "down".into();
+                });
+                assert!(tokio::time::timeout(Duration::from_millis(50), worker.parked()).await.is_err());
+                worker.parked().await;
+            });
+        });
+        assert_eq!(quiet.attempt(Duration::from_secs(5)), Err("down".into()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(quiet.promote());
+        assert!(!quiet.promote());
+        thread.join().unwrap();
+        assert_eq!(quiet.attempt(Duration::ZERO), Ok(()));
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,58 @@
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native credentials
+.kotlin/
+*.orig.*
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.provisionprofile
+*.pem
+*.cer
+
+# Local signing config and build output
+signing.local.env
+*.local.env
+/build/
+/screenshots/
+*.ipa
+*.apk
+*.aab
+*.xcarchive
+
+# Metro and debug
+.metro-health-check*
+npm-debug.*
+.DS_Store
+.env
+.env.*
+.xcode.env.local
+*.tsbuildinfo
+
+# Logs, scratch files, and stray native output
+*.log
+*.log.*
+*.pid
+*.tmp
+*.orig
+*.bak
+/tmp/
+/scratch/
+__pycache__/
+*.dSYM/
+*.xcresult/
+DerivedData/
+
+# generated native folders
+/ios
+/android

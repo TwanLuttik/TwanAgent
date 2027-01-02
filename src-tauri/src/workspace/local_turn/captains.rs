@@ -1065,6 +1065,15 @@ fn handle(state: &AppState, home: &str, req: &Value) -> Result<Value> {
     }
 }
 
+/// `model_set` for a local captain, asked from a paired phone.
+pub(crate) fn choose_local_model(app: &AppHandle, home: &str, req: &Value) -> Result<Value> {
+    let state = app.state::<AppState>();
+    if remote_for(&state, home)?.is_some() {
+        return Err(Error::NotFound("captain not found".into()));
+    }
+    choose_model(&state, home, req)
+}
+
 /// Every captain action from the UI. `workspace` is the captain's home.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn captain_control(app: AppHandle, workspace: String, request: Value) -> Result<Value> {

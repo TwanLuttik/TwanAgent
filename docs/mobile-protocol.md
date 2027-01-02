@@ -1,0 +1,438 @@
+# TwanAgent mobile protocol v1
+
+The phone talks to a captain-only gateway. The desktop runs one for local captains and each
+`twanagent-server` runs one for its own captains. Deterministic test vectors are in
+[`mobile-protocol-vectors.json`](mobile-protocol-vectors.json).
+
+## Conventions
+
+- JSON with `snake_case` keys. All binary values are base64url without padding.
+- Times are Unix milliseconds. `?` marks an optional field. Optional fields are omitted, not `null`,
+  except where `null` is listed (`plan`, `choice`, `context_window`).
+- Receivers ignore unknown fields.
+- WebSocket at `ws://host:8742/mobile/v1`. Default port 8742. IPv6 hosts are bracketed:
+  `ws://[fd7a:115c:a1e0::1]:8742/mobile/v1`. Every entry in an `endpoints` list is a full URL like this.
+- Confidentiality and authentication come from the handshake below, not from TLS.
+
+## Signed envelopes
+
+`Signed = { payload, sig }`
+
+- `payload` = base64url(UTF-8 JSON).
+- `sig` = Ed25519(owner key, UTF-8(`"twanagent-mobile-v1:" + kind + ":"`) || raw payload bytes).
+- Verify the signature over the raw bytes before parsing them. Never re-serialize.
+
+| kind | payload |
+| --- | --- |
+| `host` | `{ v:1, host_id, name, kind:"desktop"\|"server", key, issued_at }` |
+| `device` | `{ v:1, device_id, name, key, scope:"captains", issued_at }` |
+
+`key` is a 32-byte Ed25519 public key. Reject `v != 1`, an unknown host kind, or a scope other than `captains`.
+
+The owner fingerprint shown on the desktop is the first 8 bytes of SHA-256(owner public key) as
+lowercase hex in groups of four: `1a2b-3c4d-5e6f-7a8b`.
+
+## Pairing link
+
+`twanagent://pair?d=` + base64url(JSON `{ v:1, identity, identity_name, endpoints:string[], secret, expires_at }`)
+
+`identity` is the owner public key the phone pins. `secret` is 32 random bytes, single use, valid for
+5 minutes. Only the desktop gateway accepts pairing. The phone keeps the secret in memory only.
+
+A link carries at most 6 endpoints. The phone rejects a link with more, and before dialing shows every
+endpoint it may dial, each labeled by its own network (Tailscale, local network, this device, internet).
+
+## Handshake
+
+`hello` and `challenge` are WebSocket text frames.
+
+1. C→S `{ t:"hello", v:1, eph, nonce }` — `eph` is a fresh X25519 public key, `nonce` 32 random bytes.
+2. S→C `{ t:"challenge", v:1, eph, nonce, cert:Signed, sig }`
+
+```
+T = SHA256(UTF8("twanagent-mobile-v1:hs") || c_eph || c_nonce || s_eph || s_nonce || SHA256(raw cert payload bytes))
+challenge.sig = Ed25519(host key, UTF8("twanagent-mobile-v1:host-hs:") || T)
+```
+
+The client verifies `cert` against the pinned identity and `sig` against `cert.key`. When reconnecting
+it checks that `cert.host_id`, `cert.kind`, and `cert.key` equal the `Host` it holds: the desktop's key
+is pinned at pairing and each server's key comes from the desktop's directory. Pairing requires
+`cert.kind == "desktop"`.
+
+```
+shared = X25519(own ephemeral secret, peer eph)   // reject an all-zero result
+c2s = HKDF-SHA256(ikm=shared, salt=T, info="twanagent-mobile-v1:c2s", length=32)
+s2c = HKDF-SHA256(ikm=shared, salt=T, info="twanagent-mobile-v1:s2c", length=32)
+```
+
+Every later frame is a binary WebSocket frame: ChaCha20-Poly1305 (IETF) `ciphertext || tag` of UTF-8 JSON.
+The 12-byte nonce is 4 zero bytes || u64 big-endian counter. Each direction counts from 0 and adds 1 per
+frame. AAD is empty. Any decryption failure, or a text frame after the challenge, closes the connection.
+WebSocket ping/pong control frames are not counted.
+
+```
+devsig = Ed25519(device key, UTF8("twanagent-mobile-v1:dev-hs:") || T)
+```
+
+3. First encrypted C→S frame, one of:
+   - `{ t:"auth", grant:Signed, sig:devsig }`
+   - `{ t:"join", … }`, pairing by address (below).
+   - `{ t:"pair", key, name, platform, proof, sig:devsig }` with
+     `proof = HMAC-SHA256(secret, UTF8("twanagent-mobile-v1:pair:") || T || raw device public key)`.
+     `name` is clipped to 60 characters; `platform` is a short string such as `ios` or `android`.
+4. S→C `{ t:"ready", grant:Signed, host:Host, hosts:Host[], features:string[] }`
+   or `{ t:"denied", code, message }` followed by close.
+
+`features` currently contains `"captains"` and `"liveness"`, plus `"relay"` on the desktop. With
+`"liveness"` the host answers `ping` at once, ahead of requests still running, so a client can use a
+short timeout to notice a dead connection. Without it `ping` queues behind earlier requests. On reconnect the client
+keeps the grant it already holds.
+
+| code | meaning |
+| --- | --- |
+| `revoked` | Desktop only. The grant was revoked or is unknown. Sent only after the device proved it holds the key. |
+| `unknown` | Server only. The desktop hasn't listed this device there, or removed it. The client keeps its credentials and retries. |
+| `expired` | The pairing secret expired, was already used, or no pairing is open. |
+| `invalid` | Bad signature, grant, proof, or malformed frame. |
+| `unsupported` | Wrong protocol version, or pairing on a server. |
+| `declined` | Pairing by address only. The user declined on the desktop. |
+| `cancelled` | Pairing by address only. The desktop closed or replaced the pairing offer. |
+| `busy` | Pairing by address only. Another request is waiting, or too many were made. |
+
+Errors before encryption may arrive as a plain text `{ t:"denied", code, message }`. That frame is not
+authenticated, so the client must not wipe credentials because of it. Only an authenticated `revoked`
+from the pinned desktop wipes credentials; the client treats `revoked` from a server as `unknown`.
+
+### Pairing by address
+
+Without a link the phone knows neither the owner key nor a secret. Trust comes from the user comparing
+a short code on both screens. The phone accepts a typed Tailscale address (100.64.0.0/10,
+fd7a:115c:a1e0::/48, bare IPv6 allowed), a MagicDNS name (`*.ts.net` or a single label), a private LAN
+address, a `.local` name, or loopback, with an optional port. It rejects every other address and always
+dials `ws://host:port/mobile/v1`.
+
+`hello` and `challenge` are unchanged. The phone reads the certificate payload without verifying it,
+requires `kind == "desktop"`, and verifies `challenge.sig` against its `key`. All later frames are
+encrypted as usual. Each `tag:` below is UTF-8(`"twanagent-mobile-v1:" + tag + ":"`).
+
+1. C→S `{ t:"join", key, name, platform, commit, sig:devsig }`. The phone draws 32 random bytes
+   `c_secret` and sends `commit = SHA256(tag("join-commit") || T || device key || c_secret)`.
+2. S→C `{ t:"join_nonce", nonce:s_secret, identity, identity_name, expires_at }`. The desktop checks
+   `sig`, that a pairing offer is open, and the limits below, then draws 32 random bytes `s_secret`.
+   The phone now verifies `cert` against `identity`.
+3. C→S `{ t:"join_reveal", nonce:c_secret }`. The desktop checks it against `commit`.
+4. Both compute
+   `D = SHA256(tag("join-code") || T || identity || host key || device key || c_secret || s_secret)`
+   and show `u64 big-endian(D[0..8]) mod 1000000` as six digits. `T` covers both ephemeral keys and
+   nonces and the certificate. The phone is bound to `c_secret` before it sees `s_secret`, and the
+   desktop picks `s_secret` before it sees `c_secret`, so neither side, nor anyone in between, can
+   search for a matching code. Each attempt is one guess in a million.
+5. C→S `{ t:"join_confirm" }` when the user confirms on the phone, or `{ t:"join_cancel" }`.
+   S→C `{ t:"join_approved" }` when the user approves on the desktop. Either may come first.
+6. Once both have agreed, the desktop uses up the offer and answers `ready` with the same grant as QR
+   pairing. The phone must refuse a `ready` that arrives before it sent `join_confirm`, and pins
+   `identity` and the host key only then.
+
+The desktop shows the code only after a valid reveal. It accepts `join` only while a pairing offer is
+open, holds one request at a time, and allows 5 attempts per offer (counted when `s_secret` is sent)
+and a burst of 8 across offers, refilling one every 15 seconds. The reveal must arrive within 10
+seconds and both answers within 2 minutes or before the offer expires, whichever is first. Declining,
+cancelling on the phone, or timing out ends that request and leaves the offer open for another attempt.
+Closing or replacing the offer, or using its QR secret, ends the request with `cancelled`. Failed
+attempts don't count against the QR secret. A desktop that predates this answers `invalid`.
+
+### Choosing an address
+
+A client may race several endpoints of one host, starting them a few hundred milliseconds apart and
+keeping at most 3 open. It races only up to a verified `challenge`. The first verified one wins, the
+others are closed, and only the winner sends its first encrypted frame, so a pairing secret is never
+spent twice.
+
+The desktop's own entry in `hosts.changed` carries its current endpoints, so a phone connected over the
+local network learns a Tailscale address that appears later. A client may remember earlier endpoints
+and let the user add addresses. An address only decides where to dial; every check above still applies.
+
+## RPC
+
+```
+C→S  { id:number, method, params, host? }
+S→C  { id, result } | { id, error:{ code, message } }
+push { event, data, host? }
+```
+
+`id` is a non-negative integer chosen by the client. Requests on one connection are handled in order.
+A reply to `captain.open` arrives before any event for that subscription.
+
+Error codes: `forbidden`, `not_found`, `invalid`, `conflict`, `unavailable`, `rate_limited`, `internal`.
+Unknown methods return `forbidden`. Unknown or mistyped params return `invalid`.
+
+### Routing
+
+`host` is accepted only by the desktop gateway, to relay to a server whose `Host.relay` is `true`.
+Omit it to talk to the host on the other end of the socket. Events for a relayed host carry the same
+`host`. `ping`, `hosts.list`, and `device.leave` are never relayed; sending them with
+`host` returns `invalid`. A `host` on a server connection, or one that is not relayable, returns `forbidden`.
+
+The desktop marks every server it owns `relay: true`, including servers that also have
+direct endpoints, unless its latest attempt to reach that server failed. A relayed call wakes a
+dropped link, and returns `unavailable` if the server can't be reached. The phone should prefer a direct connection when `endpoints` is non-empty and fall
+back to the relay when that fails.
+
+### Host directory
+
+The desktop's `hosts` list (in `ready`, `hosts.list`, and `hosts.changed`) is authoritative. The client
+pins each server's `key` from it, ignores entries without a key or of kind `desktop`, and drops every
+host the list leaves out or lists with another key, closing its connection. A server's own `hosts`
+list is a copy of the desktop's last sync with `relay: false`; the client ignores it. While the desktop
+is away the client uses the last directory it stored.
+
+## Types
+
+```ts
+Host     { id, name, kind:"desktop"|"server", endpoints:string[], relay:boolean, key }
+Captain  { id, name, project, avatar, color, seed, status:"idle"|"working"|"needs_you"|"error",
+           status_text, preview, updated_at, unread:boolean, approvals:number, members_active:number,
+           parent_id?, child_phase?, color_id? }
+Tool     { name, label, status:"running"|"done"|"error" }
+Message  { id, role:"user"|"captain"|"member"|"system", author, text, at, tools?:Tool[],
+           card?:{kind,title,data}, suggestions?:string[], images?:Image[], feed?:Feed }
+Live     { running:boolean, status, text, tools:Tool[], activity? }
+Image    { id, name, width, height, member_id?, url?, file?:true }
+Member   { id, name, role, status:"queued"|"working"|"done"|"failed"|"stopped", goal, activity,
+           started_at, ended_at? }
+Plan     { title, steps:{text,status:"todo"|"active"|"done"|"skipped",member?}[] }
+Approval { id, who, member_id?, title, detail, at, desktop_only?:true }
+Choice   { id, question, options:{label,detail?}[], multiple:boolean, recommended? }
+Snapshot { captain, messages:Message[], from:number, reset:boolean, has_more:boolean, cursor,
+           live, members:Member[], plan:Plan|null, approvals:Approval[], choice:Choice|null,
+           model?:ModelSettings }
+ModelSettings { model, effort, context_window:number|null, provider }
+ModelGroup    { id, label, available:boolean, models:ModelOption[] }
+ModelOption   { id, name, efforts:{id,label}[], default_effort, context_window:number|null,
+                context_windows:number[] }
+```
+
+- All ids, `cursor`, and `Live.status` are strings. `cursor` is opaque.
+- `Captain.color` is `#rrggbb`. `color_id` is the desktop palette name (`blue`, `tide`, `dusk`, …), which
+  tells apart gradients that start with the same color. Ignore unknown names. `avatar` is the desktop's stored mark name (may be empty; the desktop
+  draws every captain as a sphere from `color` and `seed`). `seed` is an integer.
+- `project` is a display name. `child_phase` is `active`, `paused`, `done`, or `closed`.
+- `Message.text` is markdown and may be empty when `tools` or `card` is present. `tools` ran before
+  `text`, so draw them above it. A message holding only tools gains its text later under the same id. `author` is a display
+  name. `at` falls back to the nearest known time when a stored row has none.
+- `Message.id` is stable while the transcript is append-only.
+- `Approval.detail` is plain text, shown whole and left to right, never clipped. Without `desktop_only`
+  it is the complete action; the only rewrite allowed is `~` for the host user's own home folder.
+  `desktop_only` is set when the text was redacted or shortened (over 4,000 characters), is empty, or
+  holds control, bidi, invisible, or right-to-left characters or long runs of blank space. `detail` is
+  then a scrubbed preview, the client tells the user to review it on the desktop, and only denying works.
+- `Choice.recommended` is the label of one option. `options` may be empty (free-text question).
+- `Member.role` is `scout`, `builder`, `tester`, `reviewer`, or `macro`.
+- Steps that need a credential or an interactive terminal appear as a `system` message (and in
+  `Live.status`) saying they must be finished on the desktop. They are never an `Approval` or `Choice`.
+
+### Model settings
+
+`Snapshot.model` is present only on hosts that support `captain.models` and `captain.set_model`. Hide
+the control without it. `model` is empty when none was chosen, and may name a model the host no longer
+lists. `provider` and `ModelGroup.id` are `xai`, `anthropic`, `minimax`, `openai`, or `deepseek`; groups
+come in the desktop picker's order. `available` is false when the host has no access to that provider.
+`context_windows` is empty when there is nothing to choose. No credentials or accounts are exposed.
+
+### Cards
+
+`card.data` has the shape of the `show_card` / `set_plan` arguments, including `kind` and `title`:
+
+```ts
+stats    { kind, title, note?, stats:{label,value,change?,tone?:"good"|"bad"|"neutral"}[] }
+chart    { kind, title, note?, chart?:"bar"|"line", unit?, points:{label,value:number}[] }
+findings { kind, title, note?, action?, findings:{title,detail?,severity?:"high"|"medium"|"low"|"info",path?}[] }
+files    { kind, title, note?, files:{path,note?}[] }
+plan     { title, steps:{text,status,member?}[] }
+```
+
+`stats[].value` is always a string. To act on findings, send a normal `captain.send`.
+
+Findings in a feed also carry `after` (`open`, `taken`, or `answered`) and `picked`, the titles
+already acted on.
+
+### Feed
+
+`Message.feed` describes the item as the desktop captain chat draws it. The host builds it with the same
+rules as `src/lib/captain-timeline.ts`: which messages show, their order, grouping, and folding of working
+notes. `role`, `text`, `tools`, and `card` stay filled for older clients. Draw an unknown `kind`, or a
+message without `feed`, the plain way. Empty fields and `false` flags are left out.
+
+```ts
+user     { quote?:{who,text} }                       // text and images on the message
+captain  { ask?:{id,open,answered,picked:string[]}, failed?, retry? }
+handoff  { id }                                      // author is the other captain
+brief    { id }                                      // author is the parent captain
+note     { detail? }
+steps    { count, notes?:{at,text}[], trailing? }    // text is the summary; note goes before tools[at]
+event    { type, label, subject?, detail?, trigger? }
+plan     { title, steps:{text,status,member?,state,member_id?}[], current?, moving? }
+card     {}                                          // card on the message
+team     { runs:Run[] }
+child    { id, task?, summary?, phase? }             // author is the child's name
+macro    { what:"run"|"proposal", id, name, status?, reason?, description?, error?,
+           started_at?, ended_at?, steps?:{title,status,ms?,error?}[], approval_id? }
+Run      { key, id, name, role?, task?, resumed?, by_user?, later?, started?, stands?, started_at?,
+           ended_at?, report?, outcome?:"done"|"failed"|"stopped", notes?:{from,text}[],
+           work?:{steps?,files?,additions?,deletions?,paths?,checks?:{kind,ok,label}[]},
+           images?:Image[], plan?:Plan, cards?:Card[] }
+```
+
+- Any item may have `untimed: true`: `at` is a fallback, so show no time divider.
+- `steps` with `trailing` belongs to the running turn and is drawn inside the status line.
+  `Live.activity` is that line. Replies appear once saved, so `Live.text` is not drawn.
+- `ask.id` matches `Choice.id` while the question is open. `retry` is the text to send to try again.
+- A run without `outcome` takes its live state from `members` and `approvals` by `id`. Draw those
+  approvals, and a macro's `approval_id`, inside the card.
+- `event.type` is `memory`, `forgot`, `job`, `routine`, `follow_up`, `unscheduled`, or `handoff`.
+- Plan step `state` is `todo`, `done`, `skipped`, `working`, `checking`, `queued`, `waiting`, `failed`,
+  `stopped`, or `paused`.
+- Items change in place as work goes on and arrive again through `captain.update`.
+
+### Images
+
+`Image.id` is opaque. It resolves only among the images in that captain's transcript, or in the
+transcript of its member named by `member_id`. `url` is the page a screenshot shows. `file` marks an
+attachment that isn't a picture and can't be fetched.
+
+### Applying messages
+
+- `reset: true` — replace everything held with `messages`. `from` is 0.
+- `reset: false` — keep the first `from` messages held and append `messages`.
+- `from` counts from the oldest message delivered by the last reset, so messages fetched with
+  `captain.history` are kept in front of that window and are not counted. On a reset, drop them too.
+- In `captain.update`, `messages` always comes with `from`, `reset`, and `cursor`. When `reset` is true
+  there, the optional `has_more` field is included too.
+- Store `cursor` together with the window it describes.
+
+## Methods
+
+| method | params | result |
+| --- | --- | --- |
+| `ping` | `{}` | `{ at }` |
+| `hosts.list` | `{}` | `{ hosts }` |
+| `captains.list` | `{}` | `{ captains }` |
+| `captain.open` | `{ captain_id, cursor?, limit? }` | `Snapshot` |
+| `captain.history` | `{ captain_id, before, limit? }` | `{ messages, has_more }` |
+| `captain.close` | `{ captain_id }` | `{}` |
+| `captain.send` | `{ captain_id, text, client_id }` | `{ queued:boolean }` |
+| `captain.stop` | `{ captain_id, member_id? }` | `{}` |
+| `captain.approve` | `{ captain_id, approval_id, allow:boolean }` | `{}` |
+| `captain.choose` | `{ captain_id, choice_id, answers:string[] }` | `{}` |
+| `captain.seen` | `{ captain_id }` | `{}` |
+| `member.open` | `{ captain_id, member_id }` | `{ member, messages, live }` |
+| `captain.image` | `{ captain_id, image_id, member_id?, size?:"thumb"\|"full" }` | `{ mime, data, width, height }` |
+| `captain.models` | `{ captain_id }` | `{ groups:ModelGroup[], current:ModelSettings }` |
+| `captain.set_model` | `{ captain_id, model, effort?, context_window? }` | `ModelSettings` |
+| `device.leave` | `{}` | `{}` |
+
+- `captain.open` subscribes. One captain is open per connection; opening another (on any host) replaces it.
+- `limit` defaults to 50 and is capped at 200. `before` is the id of the oldest held message.
+  History is oldest first.
+- `captain.send`: `text` up to 20,000 characters. `client_id` is a client-chosen string up to 128
+  characters. Repeating it for the same device and captain returns the first result without sending
+  again. The host remembers its latest 1,000 across restarts, whether they came directly or relayed.
+  `queued` is true when the captain is busy and the message waits for the current turn. Queued
+  messages survive a restart of the host and are delivered once. Several queued messages arrive
+  together as one user message, joined by blank lines. The host may rewrite text, for example to hide
+  a home path, so a delivered message is not always identical to what was sent.
+- `captain.stop` without `member_id` stops the captain and its team and drops its queued messages.
+- `captain.choose`: one answer unless `multiple`. An answer is normally an option label; free text is
+  accepted, as on the desktop. Several answers are joined with newlines.
+- `captain.approve` and `captain.choose` return `conflict` when the item was already settled.
+  Approving a `desktop_only` approval returns `forbidden`.
+- `member.open` returns the latest 100 messages and does not subscribe. Call it again after
+  `member.update` to refresh.
+- `captain.image` returns standard base64 `data` as PNG, JPEG, or GIF. `thumb` (default) fits 800 px
+  and about 160 KiB, `full` 2048 px and about 1.2 MiB. An id outside that conversation is `not_found`.
+- `captain.set_model` stores the choice through the same path as the desktop composer. An unlisted
+  model is `not_found`, an unavailable provider `unavailable`, and an `effort` or `context_window` the
+  model doesn't offer `invalid`. Omitted values carry over when the model offers them, else fall back to
+  its defaults. During a turn the change applies from the next one.
+- `device.leave` revokes this device, replies, and closes.
+
+## Events
+
+| event | data |
+| --- | --- |
+| `captains.changed` | `{ captains }` full list for that host, debounced |
+| `hosts.changed` | `{ hosts }` |
+| `captain.live` | `{ captain_id, live }` |
+| `captain.update` | `{ captain_id, captain?, messages?, from?, reset?, cursor?, members?, plan?, approvals?, choice?, model? }` |
+| `member.update` | `{ captain_id, member }` |
+
+Present fields replace. `captains.changed` for the connected host needs no subscription. For a relayed
+host it starts after the first `captains.list` with that `host`. The other captain and member events
+are only for the open captain.
+
+## Limits
+
+- Handshake: 10 seconds in total. Waiting for approval when pairing by address is not counted.
+- Client frames: 128 KiB (16 KiB during the handshake). Server frames: at most 4 MiB.
+- 32 authenticated connections per gateway, 4 per device.
+- 16 unauthenticated connections, 4 per source address (per /64 for LAN IPv6; loopback has no separate
+  cap). When either is full the oldest unauthenticated one is closed to make room.
+- Requests: burst of 40, refilling 10 per second. `captain.send` and `captain.choose`: burst of 10,
+  refilling 1 every 3 seconds per device.
+- A client that falls 256 frames behind is disconnected.
+- The gateway sends a WebSocket ping every 25 seconds and closes after 90 seconds of silence.
+
+## Trust and revocation
+
+The owner private key never leaves the desktop. Each host has its own Ed25519 key, certified by the
+owner over the desktop's existing SSH channel. The desktop creates its identity on startup but claims
+servers only while mobile access is on. Debug builds keep a separate identity and settings file.
+
+A server refuses enrollment by a different owner. The user can explicitly take over such a server over
+the SSH channel, confirming the current owner's fingerprint. Takeover, release, and "Sign everyone out"
+all stop the gateway, forget its devices, and discard the host id and key, so certificates issued
+before can't be used again.
+
+Removing a server from the desktop, deleting its login, or moving its entry to another machine releases
+it first. If the server can't be reached, removal stops with a warning. Going ahead keeps a pending
+release, with the server's login in secure storage, and retries it in the background until it lands or
+the user dismisses it.
+
+While mobile access is on, the desktop connects to its configured servers in the background: when
+access is turned on, on pairing, on revocation, and again with backoff (10 seconds up to 5 minutes)
+when one can't be reached. This only reaches servers that are already running. It never installs,
+updates, starts, or restarts one, and never asks for credentials.
+
+Hosts accept **only devices the desktop currently lists**. The desktop pushes the full list of device
+ids and keys on every sync, and it replaces the one held before. A validly signed grant that isn't
+listed is refused. This fails closed: if the desktop loses its settings but keeps its key, it checks
+every server, even with mobile access off, and clears earlier devices. The cost is that a newly paired
+phone can't reach a server directly until the desktop has synced with it; meanwhile it uses the relay.
+A revoked device keeps access to a server that has not heard about the revocation yet. The desktop
+connects to every owned server to push a revocation, or the turning off of mobile access, and keeps
+retrying until it lands. `device.leave` on a server revokes there at once and reaches the desktop and
+other servers on the desktop's next sync.
+
+The gateway listens only on Tailscale addresses (100.64.0.0/10, fd7a:115c:a1e0::/48) by default, and on
+private LAN addresses when the user opts in. It rechecks interfaces every 10 seconds.
+
+## Demo gateway
+
+Debug builds include a demo gateway with seeded captains and a scripted model:
+
+```
+cd src-tauri/service && cargo run --target-dir ../target/mobile-demo --bin twanagent-server -- mobile-demo [--port 8742] [--bind 127.0.0.1] [--pace 120] [--control]
+```
+
+The separate target directory keeps the desktop app from picking this build up for real servers.
+
+It prints a pairing link and prints a new one after each pairing. It keeps everything in memory and is
+compiled out of release builds. For an Android emulator use `--bind` with a LAN address of the machine.
+
+`--control` is for integration tests. The relayed server then runs the real captain backend over a
+temporary store, and stdin takes `revoke`, `host`, `rewrite`, and `quit`, plus `direct`, `mispin`,
+`refuse`, `accept`, and `drop` for a second, directly reachable server. `approve` and `decline` answer
+a request to pair by address, whose code is printed as `Join code 123456`, and `learn` adds an endpoint
+to the desktop's own entry. Closing stdin stops it. Without `--control` the demo prints the code and
+approves by itself after 3 seconds.
+`npm run integration` in `mobile/` builds this and exercises every method and event.

@@ -31,6 +31,7 @@ mod extras;
 #[cfg(test)]
 mod lean_tests;
 mod macros;
+pub(crate) mod mobile;
 mod progress;
 mod recall;
 mod retry;
@@ -45,6 +46,7 @@ pub(crate) use retry::HEAD as RETRY_HEAD;
 pub use children::lost_turn;
 pub use choice::{choose_model, current_model, member_model, member_route, Fallback, ModelChoice};
 pub(crate) use choice::record_member_model;
+pub(crate) use choice::held_model;
 pub(crate) use choice::own_reasoning;
 pub(crate) use budget::Pace;
 pub(crate) use team::queues;
@@ -163,6 +165,7 @@ fn tick(host: &dyn Host, dir: &Path) {
         });
     }
     team::deliver_resumes(host, dir);
+    mobile::deliver(host, dir);
     deliver_all(host);
 }
 
@@ -172,6 +175,7 @@ pub fn hosted(dir: &Path) -> bool {
 }
 
 fn changed(id: &str) {
+    crate::mobile::live::touch();
     if let Some(host) = HOST.get() {
         host.changed(id);
     }
@@ -187,6 +191,17 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a str {
 
 fn clip(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
+}
+
+/// Ends approval text that was shortened. A phone can't approve what it cut off.
+pub(crate) const ASK_CLIPPED: &str = "… [shortened]";
+
+fn clip_ask(text: &str) -> String {
+    let mut out = clip(text, 600);
+    if text.trim().chars().nth(600).is_some() {
+        out.push_str(ASK_CLIPPED);
+    }
+    out
 }
 
 fn err(text: impl Into<String>) -> Error {
@@ -608,7 +623,7 @@ impl TurnScope {
             if decision != "deny" && (decision == "allow" || denied_early(&chain, &self.permission)) {
                 return Ok(None);
             }
-            what = format!("Hand work to {}: {}", target.name, clip(field(&args, "message"), 600));
+            what = format!("Hand work to {}: {}", target.name, clip_ask(field(&args, "message")));
         }
         if matches!(name, "create_routine" | "follow_up") && automatic(&chain) {
             return Ok(None);
@@ -1005,7 +1020,13 @@ pub fn run_member<F>(
 fn deliver_all(host: &dyn Host) {
     let dir = host.data_dir();
     let mut wakes = db::wakes(&dir).unwrap_or_default();
-    wakes.retain(|wake| wake.kind != team::RESUME);
+    // A person's message from their phone goes before background work.
+    let held: Vec<String> = wakes.iter().filter(|w| w.kind == mobile::KIND).map(|w| w.captain_id.clone()).collect();
+    let held: Vec<String> = held
+        .into_iter()
+        .filter(|id| db::get(&dir, id).ok().flatten().is_some_and(|owner| host.open(&owner).is_some()))
+        .collect();
+    wakes.retain(|wake| wake.kind != team::RESUME && wake.kind != mobile::KIND && !held.contains(&wake.captain_id));
     let mut seen: Vec<&str> = Vec::new();
     for wake in &wakes {
         let id = wake.captain_id.as_str();
@@ -1251,7 +1272,7 @@ fn decide(rules: &Rules, role: &str, name: &str, args: &Value, permission: &str)
     }
     if name.starts_with("mcp__") {
         let rule = if rules.mcp.is_empty() && permission == "read-only" { "ask" } else { rules.mcp.as_str() };
-        return (rule.into(), format!("{} {}", name.trim_start_matches("mcp__"), clip(&args.to_string(), 600)));
+        return (rule.into(), format!("{} {}", name.trim_start_matches("mcp__"), clip_ask(&args.to_string())));
     }
     if matches!(name, "create_routine" | "follow_up") && role.is_empty() {
         let rule = match rules.routines.as_str() {
@@ -1260,9 +1281,9 @@ fn decide(rules: &Rules, role: &str, name: &str, args: &Value, permission: &str)
             other => other,
         };
         if name == "follow_up" {
-            return (rule.into(), format!("Follow up \"{}\" ({}): {}", field(args, "title"), field(args, "when"), clip(field(args, "prompt"), 600)));
+            return (rule.into(), format!("Follow up \"{}\" ({}): {}", field(args, "title"), field(args, "when"), clip_ask(field(args, "prompt"))));
         }
-        return (rule.into(), format!("Create routine \"{}\" ({}): {}", field(args, "title"), field(args, "schedule"), clip(field(args, "prompt"), 600)));
+        return (rule.into(), format!("Create routine \"{}\" ({}): {}", field(args, "title"), field(args, "schedule"), clip_ask(field(args, "prompt"))));
     }
     if permission == "read-only" {
         return none;
@@ -1904,6 +1925,7 @@ pub fn start_server(dir: &Path) {
         repair_conversations(&host);
     }
     start_host(Arc::new(host));
+    crate::mobile::server::resume(dir);
 }
 
 /// Older desktops sent only the profile. Give each of those captains its conversation.

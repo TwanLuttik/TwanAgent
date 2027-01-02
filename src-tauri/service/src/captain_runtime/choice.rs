@@ -61,6 +61,11 @@ pub fn current_model(owner: &Captain, row: &Conversation) -> ModelChoice {
     now
 }
 
+/// The choice made during the running turn, which that turn may have written over.
+pub(crate) fn held_model(id: &str) -> Option<ModelChoice> {
+    held().get(id).cloned()
+}
+
 /// Give a captain one model for its messages and its background work.
 /// `if_missing` leaves a captain that already has one alone.
 pub fn choose_model(dir: &Path, store: &Path, id: &str, req: &Value) -> Result<Value> {

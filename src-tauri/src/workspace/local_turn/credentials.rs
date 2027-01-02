@@ -113,7 +113,17 @@ fn err(text: impl Into<String>) -> Error {
 }
 
 fn changed(app: &AppHandle) {
+    twanagent_service::mobile::live::touch();
     let _ = app.emit(EVENT, ());
+}
+
+/// Requests waiting in this chat, as (id, tool). Only the desktop can answer them.
+pub(crate) fn waiting_in(chat: &str) -> Vec<(String, String)> {
+    open()
+        .iter()
+        .filter(|r| r.prompt.chat == chat && r.prompt.phase != "answered")
+        .map(|r| (r.prompt.id.clone(), if r.prompt.kind == "terminal" { "run_interactive" } else { "request_credential" }.to_string()))
+        .collect()
 }
 
 fn field(args: &Value, key: &str) -> String {

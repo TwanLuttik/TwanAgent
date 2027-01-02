@@ -17,6 +17,7 @@ mod command_surface;
 mod credentials;
 mod heic;
 mod image;
+mod owner;
 mod paths;
 mod perf;
 mod ports;
@@ -63,6 +64,7 @@ pub fn run() {
             let data_dir = state.data_dir.clone();
             app.manage(state);
             workspace::local_turn::captains::start(app.handle(), &data_dir);
+            owner::start(app.handle(), &data_dir);
             if let Some(window) = app.get_webview_window("main") {
                 let data_dir = data_dir.clone();
                 window.clone().on_window_event(move |event| {
@@ -230,6 +232,7 @@ pub fn run() {
             workspace::local_turn::captains::captain_control,
             workspace::local_turn::captains::analytics::captain_analytics,
             workspace::local_turn::credentials::credential_control,
+            owner::mobile_control,
             workspace::local_turn::local_turns,
             workspace::local_turn::local_turn_shell,
             workspace::local_turn::local_turn_plan,

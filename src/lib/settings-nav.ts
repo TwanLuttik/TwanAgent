@@ -8,6 +8,7 @@ export type SettingsTab =
   | "limits"
   | "projects"
   | "servers"
+  | "mobile"
   | "permissions"
   | "credentials"
   | "macros"
@@ -33,6 +34,7 @@ export const SETTINGS_TABS: readonly SettingsSection[] = [
   { id: "limits", label: "Limits", icon: "settings.limits", group: "Usage" },
   { id: "projects", label: "Projects", icon: "settings.projects", group: "System" },
   { id: "servers", label: "Servers", icon: "settings.servers", group: "System" },
+  { id: "mobile", label: "Mobile", icon: "settings.mobile", group: "System" },
   { id: "permissions", label: "Permissions", icon: "settings.permissions", group: "System" },
   { id: "credentials", label: "Credentials", icon: "settings.credentials", group: "System" },
   { id: "macros", label: "Macros", icon: "bolt", group: "System" },

@@ -678,12 +678,13 @@ chmod 600 \"$file\" && echo installed"
     ))
 }
 
-/// Drop the pairing file, or write a fresh token that replaces every client.
+/// Drop the pairing file and mobile ownership, or write a fresh token that replaces every client.
 pub fn forget_token_script(rotate: bool) -> String {
     if rotate {
         return install_script("replace").unwrap_or_default();
     }
-    "rm -f \"$HOME/.twanagent/auth-token\" && echo removed".into()
+    // Removing the mobile file also stops a running gateway.
+    format!("rm -f \"$HOME/.twanagent/{}\" \"$HOME/.twanagent/auth-token\" && echo removed", twanagent_service::mobile::server::FILE)
 }
 
 /// SHA-256 of each token on the machine, one digest per line. The token itself is not printed.

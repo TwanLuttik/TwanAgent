@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The mobile companion is a separate app. */
+@source not "../mobile";
 
 @theme {
   --color-canvas: #0a0a0a;

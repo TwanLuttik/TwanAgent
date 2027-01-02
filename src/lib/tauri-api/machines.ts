@@ -126,8 +126,9 @@ export function saveMachine(input: {
   });
 }
 
-export function deleteMachine(id: string): Promise<void> {
-  return invoke("delete_machine", { id });
+/** `force` goes on when mobile access to the server behind it couldn't be turned off. */
+export function deleteMachine(id: string, force = false): Promise<void> {
+  return invoke("delete_machine", { id, force });
 }
 
 export function listRemoteProjects(): Promise<RemoteProject[]> {
@@ -442,10 +443,14 @@ export function pairAgentServer(id: string): Promise<AgentServer> {
   return invoke("pair_agent_server", { id });
 }
 
-/** `keep` forgets the server here. `wipe` deletes the token on the machine. `rotate` replaces it. */
-export function removeAgentServer(id: string, mode: "keep" | "wipe" | "rotate" = "keep"): Promise<void> {
+/**
+ * `keep` forgets the server here. `wipe` deletes the token on the machine. `rotate` replaces it.
+ * `force` goes on when mobile access to the server couldn't be turned off.
+ */
+export function removeAgentServer(id: string, mode: "keep" | "wipe" | "rotate" = "keep", force = false): Promise<void> {
   return invoke("remove_agent_server", {
     id,
+    force,
     wipe: mode === "wipe",
     rotate: mode === "rotate",
   });

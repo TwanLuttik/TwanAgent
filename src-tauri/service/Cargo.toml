@@ -26,6 +26,9 @@ uuid = { version = "1", features = ["v4"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
 tokio-tungstenite = "0.26"
+if-addrs = "0.16.0"
+# Shrinks chat images for phones. The desktop app already links it.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 
 [dev-dependencies]
 tempfile = "3"

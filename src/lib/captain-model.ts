@@ -64,3 +64,21 @@ export function captainModelOptions(models: readonly CaptainModel[], keep = ""):
   if (keep && !options.some((row) => row.value === keep)) options.push({ value: keep, label: keep });
   return options;
 }
+
+type LastModel = { id: string; remote?: boolean; last_model?: string; last_effort?: string };
+
+/**
+ * Server captains whose model changed since the last poll. Servers send no
+ * event when a phone changes it. `seen` is updated in place.
+ */
+export function movedRemoteModels(seen: Map<string, string>, captains: readonly LastModel[]): string[] {
+  const moved: string[] = [];
+  for (const row of captains) {
+    if (!row.remote || !row.last_model) continue;
+    const now = `${row.last_model}\n${row.last_effort ?? ""}`;
+    const was = seen.get(row.id);
+    seen.set(row.id, now);
+    if (was !== undefined && was !== now) moved.push(row.id);
+  }
+  return moved;
+}

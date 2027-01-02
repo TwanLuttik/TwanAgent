@@ -31,6 +31,7 @@ pub mod host_stream;
 mod inbox;
 mod keys;
 mod live;
+pub mod mobile;
 mod model;
 mod paths;
 mod providers;

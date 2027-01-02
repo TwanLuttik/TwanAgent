@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Signed Release build for a physical iPhone, using an existing provisioning profile.
+# --debug builds the Debug app that loads its JavaScript from Metro (see dev-ios.sh).
+# Never asks Xcode to create or update anything in the developer account.
+source "$(dirname "$0")/common.sh"
+usage() { echo "usage: npm run build:ios -- [--demo] [--clean] [--debug]"; }
+parse_flags "$@"
+CONFIG=Release
+NAME=ios
+for arg in ${REST[@]+"${REST[@]}"}; do
+  case "$arg" in --debug) CONFIG=Debug; NAME=ios-debug ;; *) usage; exit 1 ;; esac
+done
+[ "$CONFIG" = Release ] || [ "$DEMO" = 0 ] || die "debug builds always include the demo; drop --demo"
+
+load_signing
+for v in IOS_TEAM_ID IOS_SIGNING_IDENTITY IOS_PROVISIONING_PROFILE; do
+  [ -n "${!v:-}" ] || die "$v is not set. Copy signing.local.env.example to signing.local.env and fill it in."
+done
+export MOBILE_BUNDLE_ID="$(bundle_id)"
+
+helper() { /usr/bin/env python3 "$ROOT/scripts/signing.py" "$@"; }
+field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" <<< "$INFO"; }
+
+INFO="$(helper inspect "$IOS_PROVISIONING_PROFILE" "$IOS_TEAM_ID" "$IOS_SIGNING_IDENTITY" "$MOBILE_BUNDLE_ID")"
+PROFILE="$(field path)"
+UUID="$(field uuid)"
+IDENTITY="$(field identity)"
+MODE="${IOS_SIGNING_MODE:-auto}"
+if [ "$MODE" = auto ]; then
+  # Xcode refuses manual signing with profiles it manages, so those are signed afterwards.
+  if [ "$(field managed)" = True ]; then MODE=codesign; else MODE=xcode; fi
+fi
+case "$MODE" in xcode|codesign) ;; *) die "IOS_SIGNING_MODE must be auto, xcode, or codesign" ;; esac
+
+ensure_native ios
+ios_project
+DERIVED="$OUT/derived-ios"
+LOG="$OUT/build-$NAME.log"
+ARGS=(-workspace "$WORKSPACE" -scheme "$SCHEME" -configuration "$CONFIG" -sdk iphoneos
+  -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED")
+if [ "$CONFIG" = Debug ]; then
+  python3 "$ROOT/scripts/metro_host.py" "ios/$SCHEME/AppDelegate.swift" "$(metro_hosts)"
+  ARGS+=(RCT_METRO_PORT="$(metro_port)")
+fi
+
+if [ "$MODE" = xcode ]; then
+  PBX="$XCODEPROJ/project.pbxproj"
+  cp "$PBX" "$OUT/project.pbxproj.orig"
+  trap 'cp "$OUT/project.pbxproj.orig" "$PBX"' EXIT
+  helper patch "$PBX" "$IOS_TEAM_ID" "$IDENTITY" "$UUID" "$CONFIG"
+  xcb "$LOG" "${ARGS[@]}" build
+else
+  xcb "$LOG" "${ARGS[@]}" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build
+fi
+
+DEST="$OUT/$NAME"
+STAGE="$DEST/stage"
+APP="$DEST/$SCHEME$SUFFIX.app"
+IPA="$DEST/$SCHEME$SUFFIX.ipa"
+rm -rf "$STAGE" "$APP" "$IPA"
+mkdir -p "$STAGE/Payload"
+cp -R "$DERIVED/Build/Products/$CONFIG-iphoneos/$SCHEME.app" "$STAGE/Payload/"
+BUILT="$STAGE/Payload/$SCHEME.app"
+[ "$CONFIG" = Debug ] || [ -f "$BUILT/main.jsbundle" ] || die "the JS bundle is missing from the app"
+
+if [ "$MODE" = codesign ]; then
+  log "Signing with the existing profile"
+  ENT="$DEST/entitlements.plist"
+  helper entitlements "$PROFILE" "$MOBILE_BUNDLE_ID" "ios/$SCHEME/$SCHEME.entitlements" "$ENT"
+  cp "$PROFILE" "$BUILT/embedded.mobileprovision"
+  # Nested code first, deepest paths first.
+  find "$BUILT" -depth \( -name '*.framework' -o -name '*.dylib' -o -name '*.appex' \) -print0 |
+    while IFS= read -r -d '' item; do
+      codesign --force --sign "$IDENTITY" --timestamp=none "$item" 2>> "$LOG" || die "couldn't sign $item"
+    done
+  codesign --force --sign "$IDENTITY" --entitlements "$ENT" --generate-entitlement-der --timestamp=none "$BUILT"
+fi
+
+codesign --verify --deep --strict "$BUILT" || die "signature verification failed"
+if [ "$CONFIG" = Debug ]; then
+  mv "$BUILT" "$APP"
+  rm -rf "$STAGE" "$DEST/installed"
+  debug_stamp > "$DEST/stamp"
+  log "Built ${APP#"$ROOT/"}"
+  exit 0
+fi
+(cd "$STAGE" && /usr/bin/zip -qry "$IPA" Payload)
+mv "$BUILT" "$APP"
+rm -rf "$STAGE"
+log "Built ${APP#"$ROOT/"}"
+log "Built ${IPA#"$ROOT/"}"

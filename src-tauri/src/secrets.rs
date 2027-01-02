@@ -228,6 +228,22 @@ pub(crate) fn delete_credential(id: &str) -> Result<()> {
         .map_err(|err| Error::Keychain(format!("could not delete the credential: {err}")))
 }
 
+const OWNER_ACCOUNT: &str = "owner-identity";
+
+/// The owner identity's private keys. A failed read is an error, never `None`.
+pub(crate) fn get_owner_secret() -> Result<Option<String>> {
+    // A retry after a refused prompt should ask again.
+    #[cfg(target_os = "macos")]
+    forget_account(keychain_service(), OWNER_ACCOUNT);
+    read_account(keychain_service(), OWNER_ACCOUNT)
+        .map_err(|err| Error::Keychain(format!("could not read the owner identity: {err}")))
+}
+
+pub(crate) fn set_owner_secret(value: &str) -> Result<()> {
+    write_account(keychain_service(), OWNER_ACCOUNT, value)
+        .map_err(|err| Error::Keychain(format!("could not save the owner identity: {err}")))
+}
+
 /// Write a generic password and read it back. `keyring` can report success while the
 /// login keychain never stores the item, so the settings page keeps saying nothing is saved.
 fn write_account(service: &str, account: &str, value: &str) -> std::result::Result<(), String> {

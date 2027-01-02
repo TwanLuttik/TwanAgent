@@ -832,8 +832,8 @@ function DangerZone({
   useInnerEscape(choice, armed != null, () => setArmed(null));
   const rows = [
     { id: "rotate", title: "Rotate token", text: `Signs every other computer out. ${ThisComputer()} stays paired.`, confirm: "Rotate", off: unreachable, run: onRotate },
-    { id: "wipe", title: "Sign everyone out", text: `Deletes the login on the machine and removes this server from ${thisComputer()}.`, confirm: "Sign out", off: unreachable, run: onWipe },
-    { id: "remove", title: "Remove server", text: `Forgets this server on ${thisComputer()}. The machine and its login stay.`, confirm: "Remove", off: false, run: onRemove },
+    { id: "wipe", title: "Sign everyone out", text: `Deletes the login and mobile access on the machine and removes this server from ${thisComputer()}.`, confirm: "Sign out", off: unreachable, run: onWipe },
+    { id: "remove", title: "Remove server", text: `Forgets this server on ${thisComputer()} and turns off your mobile access to it. The machine and its login stay.`, confirm: "Remove", off: false, run: onRemove },
   ];
   return (
     <Section title="Danger zone">

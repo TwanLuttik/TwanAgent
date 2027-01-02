@@ -31,6 +31,10 @@ fn main() -> ExitCode {
     if env::args().nth(1).as_deref() == Some("ctl") {
         return ExitCode::from(twanagent_service::ctl::main(env::args().skip(2)));
     }
+    #[cfg(debug_assertions)]
+    if env::args().nth(1).as_deref() == Some("mobile-demo") {
+        return ExitCode::from(twanagent_service::mobile::demo::main(env::args().skip(2)));
+    }
     if env::args().nth(1).as_deref() == Some("github-token") {
         return ExitCode::from(twanagent_service::github::main(env::args().skip(2)));
     }

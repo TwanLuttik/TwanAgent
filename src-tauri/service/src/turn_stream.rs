@@ -21,8 +21,10 @@ use crate::{ProjectService, TurnEvent};
 pub const FEATURE_STREAM: &str = "turn_stream";
 pub const FEATURE_DELTA: &str = "conversation_delta";
 pub const FEATURE_RECEIPT: &str = "turn_receipt";
+/// Versioned, so a server that admits devices the desktop never pushed counts as outdated.
+pub const FEATURE_MOBILE: &str = "mobile_gateway_2";
 /// Answered to `sync_hello`. Older servers ignore that message.
-pub const FEATURES: [&str; 3] = [FEATURE_STREAM, FEATURE_DELTA, FEATURE_RECEIPT];
+pub const FEATURES: [&str; 4] = [FEATURE_STREAM, FEATURE_DELTA, FEATURE_RECEIPT, FEATURE_MOBILE];
 
 const MAX_RECEIPTS: usize = 1024;
 
@@ -360,6 +362,7 @@ pub(crate) fn begin(service: &ProjectService, id: &str) -> Recorder {
             stopping: false,
         },
     );
+    crate::mobile::live::begin(&id);
     CURRENT.with(|slot| *slot.borrow_mut() = Some((id.clone(), turn.clone())));
     Recorder { id, turn }
 }
@@ -395,6 +398,7 @@ impl Recorder {
 
     pub(crate) fn record(&self, event: &TurnEvent) {
         let id = self.id.as_str();
+        crate::mobile::live::record(id, event);
         self.with(|hub| {
             let Some(live) = hub.turns.get_mut(id) else {
                 return;
@@ -465,6 +469,7 @@ impl Recorder {
                 return;
             }
             live.approval = next.clone();
+            crate::mobile::live::touch();
             match next {
                 Some((command, description)) => {
                     push(hub, id, "approval", json!({ "command": command, "description": description }))
@@ -500,6 +505,7 @@ impl Recorder {
                 }
             }
             hub.turns.remove(id);
+            crate::mobile::live::end(id);
         });
     }
 
@@ -661,6 +667,9 @@ fn conversation_reply(root: &Path, value: &Value, req: &str) -> Result<Option<St
 }
 
 fn call(conn: u64, tx: &UnboundedSender<String>, root: &Path, value: &Value) -> Result<Value, String> {
+    if field(value, "op") == "mobile" {
+        return crate::mobile::server::control(root, &value["mobile"]).map(|reply| json!({ "mobile": reply }));
+    }
     let project = field(value, "project").trim();
     if project.is_empty() {
         return Err("project is empty".into());

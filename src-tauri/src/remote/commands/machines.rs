@@ -169,8 +169,12 @@ pub fn save_machine(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn delete_machine(app: AppHandle, id: String) -> Result<()> {
-    crate::state::run_with_state(app, move |state| delete_machine_now(state, id)).await
+pub async fn delete_machine(app: AppHandle, id: String, force: Option<bool>) -> Result<()> {
+    crate::state::run_with_state(app, move |state| {
+        // Without this login, revocations can't reach the server behind it.
+        crate::owner::unlinking(&state.data_dir, &id, force.unwrap_or(false), || delete_machine_now(state, id.clone()))
+    })
+    .await
 }
 
 fn delete_machine_now(state: &AppState, id: String) -> Result<()> {

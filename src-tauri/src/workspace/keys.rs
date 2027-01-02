@@ -52,11 +52,19 @@ pub async fn runtime(
 ) -> Result<grok_cli::DevRuntime> {
     let data_dir = state.data_dir.clone();
     // CLI probes and the model list block. Keep them off the thread that answers clicks.
-    let status = crate::state::run_blocking(move || {
+    crate::state::run_blocking(move || Ok(probe_runtime(data_dir, force.unwrap_or(false)))).await
+}
+
+/// The runtime the composer last showed, probed only when there is none yet. Blocks.
+pub fn current_runtime(data_dir: &std::path::Path) -> grok_cli::DevRuntime {
+    cached_runtime(data_dir).unwrap_or_else(|| probe_runtime(data_dir.to_path_buf(), false))
+}
+
+fn probe_runtime(data_dir: std::path::PathBuf, force: bool) -> grok_cli::DevRuntime {
         let mut status = grok_cli::runtime(&data_dir);
         // A new key can see models the old one could not. The cached lists are
         // dropped so this probe asks the providers again.
-        if force.unwrap_or(false) {
+        if force {
             crate::model_providers::catalog::forget_catalog(
                 &data_dir,
                 crate::anthropic::PROVIDER_ANTHROPIC,
@@ -131,10 +139,7 @@ pub async fn runtime(
             },
         ];
         store_runtime(&data_dir, &status);
-        Ok(status)
-    })
-    .await?;
-    Ok(status)
+        status
 }
 
 #[tauri::command(rename_all = "snake_case")]

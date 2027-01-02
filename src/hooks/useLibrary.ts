@@ -15,7 +15,7 @@ import { acceptCreatedChat } from "../lib/worktree";
 import { bindCaptains } from "./library/captains";
 import { bindChildCaptains } from "./library/child-captains";
 import { useChildCaptainRows } from "./useChildCaptainRows";
-import { useCaptainModels } from "./useCaptainModels";
+import { useCaptainModels, useFollowedCaptainModels } from "./useCaptainModels";
 import { bindChatSettings } from "./library/chat-settings";
 import { bindHosted } from "./library/hosted";
 import { bindOpenChat, type NewChatKind } from "./library/open-chat";
@@ -96,6 +96,7 @@ export function useLibrary(deps: LibraryDeps) {
   const childCaptains = bindChildCaptains(scope);
   useChildCaptainRows(childCaptains.fillChildRows, deps.allProjectGroups, deps.conversations, deps.workspace);
   useCaptainModels(captains.settleCaptainModels, deps.models.length, deps.allProjectGroups, deps.conversations.length);
+  useFollowedCaptainModels(captains.followCaptainModel, captains.followRemoteModels);
 
   useEffect(() => () => stopAllHostedRef.current(), []);
   useEffect(() => {

@@ -755,7 +755,13 @@ pub async fn repoint_agent_server(
             )));
         }
         let current = machine_of(&conn, &server)?;
-        let moved = identity::move_server(&conn, &server, current.as_ref(), new_machine(&login), login.secret.is_some())?;
+        let shift = || identity::move_server(&conn, &server, current.as_ref(), new_machine(&login), login.secret.is_some());
+        // Moving to another machine leaves the old one's mobile access behind.
+        let moved = if identity::needs_confirmation(verdict, unchanged(&server, &probe.seen)) {
+            crate::owner::removing(&work.data_dir, &id, crate::owner::Removal::Move, true, None, shift)?
+        } else {
+            shift()?
+        };
         let machine = moved.machine;
         store_secret(&machine, current.as_ref(), login.secret.as_deref())?;
         for other in &moved.absorbed {

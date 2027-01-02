@@ -48,6 +48,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 symphonia = { version = "0.6", default-features = false, features = ["wav", "mp3", "ogg", "vorbis", "flac", "isomp4", "aac", "alac", "pcm"] }
 transcribe-cpp = "0.6"
+qrcode = { version = "0.15.0", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

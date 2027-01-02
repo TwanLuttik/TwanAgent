@@ -196,6 +196,12 @@ const ICONS: Record<string, ReactNode> = {
       </g>
     </>
   ),
+  "settings.mobile": (
+    <>
+      <rect x="6.4" y="2.8" width="11.2" height="18.4" rx="2.6" {...stroke} />
+      <path d="M10.6 17.6h2.8" {...stroke} />
+    </>
+  ),
   "settings.storage": (
     <>
       <ellipse cx="12" cy="6.6" rx="7.4" ry="2.8" {...stroke} />
