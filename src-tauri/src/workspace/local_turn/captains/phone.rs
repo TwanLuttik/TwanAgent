@@ -101,6 +101,12 @@ fn usable(row: &crate::workspace::FolderSuggestion) -> bool {
     !row.missing && !path.is_empty() && !row.name.trim().is_empty() && !path.starts_with("twanagent://")
 }
 
+/// Whether `path` lies in the mounts folder, given as named and as resolved.
+/// `is_under` sees past the `\\?\` prefix Windows puts on a resolved path.
+fn in_mounts(path: &Path, folder: &Path, real: &Path) -> bool {
+    crate::paths::is_under(path, folder) || crate::paths::is_under(path, real)
+}
+
 /// Saved projects on this machine that `CreateCaptainDialog` offers.
 pub(crate) fn local_places(dir: &Path) -> Vec<Place> {
     let read = || -> Result<_> {
@@ -116,7 +122,7 @@ pub(crate) fn local_places(dir: &Path) -> Vec<Place> {
         .filter(|row| {
             let path = Path::new(&row.path);
             // A mount left behind by a removed server is no local project.
-            !mounts.contains(&key(&row.path)) && !path.starts_with(&folder) && !path.starts_with(&real) && path.is_dir()
+            !mounts.contains(&key(&row.path)) && !in_mounts(path, &folder, &real) && path.is_dir()
         })
         .map(|row| Place { home: row.path, name: row.name })
         .collect()
@@ -356,6 +362,18 @@ mod tests {
         assert_eq!(sent.projects, [Place { home: "/srv/shop".into(), name: "Shop".into() }]);
         assert_eq!((sent.start.models, sent.start.effort.as_str()), (vec!["grok-4.7".to_string()], "high"));
         assert!(offer(&dir, "other").unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn mounts_match_with_or_without_the_windows_prefix() {
+        let real = Path::new(r"\\?\C:\Users\dev\data\mounts");
+        let plain = Path::new(r"C:\Users\dev\data\mounts");
+        let named = Path::new(r"C:\Users\DEV~1\data\mounts");
+        let orphan = Path::new(r"C:\Users\dev\data\mounts\orphan");
+        assert!(in_mounts(orphan, real, real));
+        assert!(in_mounts(orphan, named, real));
+        assert!(in_mounts(Path::new(r"\\?\C:\Users\dev\data\mounts\orphan"), plain, plain));
+        assert!(!in_mounts(Path::new(r"C:\Users\dev\data\mounts-old\site"), real, real));
     }
 
     #[test]

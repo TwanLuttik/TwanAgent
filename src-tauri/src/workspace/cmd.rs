@@ -1222,43 +1222,43 @@ mod tests {
     fn run_command_leaves_a_background_job_running() {
         let dir = temp_ws();
         let started = std::time::Instant::now();
-        let out = run_command_streaming(dir.path(), "sleep 30 &", "bg-sleep", |_| {}).unwrap();
+        // Follow this job by its pid. Other tests and unrelated programs run `sleep 30` too.
+        let out = run_command_streaming(
+            dir.path(),
+            "(echo $$ > job.pid; exec sleep 30) &",
+            "bg-sleep",
+            |_| {},
+        )
+        .unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(8),
             "background command blocked the tool"
         );
         assert!(out.contains("still running in the background"), "{out}");
+        let waiting = std::time::Instant::now();
+        let pid: i32 = loop {
+            let written = fs::read_to_string(dir.path().join("job.pid")).unwrap_or_default();
+            if let Some(pid) = written.strip_suffix('\n').and_then(|pid| pid.parse().ok()) {
+                break pid;
+            }
+            assert!(
+                waiting.elapsed() < Duration::from_secs(5),
+                "background process never started"
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
         thread::sleep(Duration::from_millis(200));
-        // A full `ps` listing is longer than the command output cap on a busy Mac, so the
-        // sleep line would be cut off and look like the job had died.
-        let listed = run_command(
-            dir.path(),
-            "ps -ax -o command= | grep -E '(^| )sleep 30$' || true",
-        )
-        .unwrap();
-        let alive = listed.lines().any(|line| {
-            let command = line.trim();
-            command == "sleep 30" || command.ends_with(" sleep 30")
-        });
-        assert!(alive, "background process was killed: {listed}");
+        assert!(alive(), "background process was killed");
         stop_command("bg-sleep").unwrap();
         let gone = std::time::Instant::now();
-        while gone.elapsed() < Duration::from_secs(2) {
-            let listed = run_command(
-                dir.path(),
-                "ps -ax -o command= | grep -E '(^| )sleep 30$' || true",
-            )
-            .unwrap();
-            let still = listed.lines().any(|line| {
-                let command = line.trim();
-                command == "sleep 30" || command.ends_with(" sleep 30")
-            });
-            if !still {
-                return;
-            }
-            thread::sleep(Duration::from_millis(50));
+        while alive() {
+            assert!(
+                gone.elapsed() < Duration::from_secs(5),
+                "stop did not kill the background process"
+            );
+            thread::sleep(Duration::from_millis(20));
         }
-        panic!("stop did not kill the background process");
     }
 
     #[test]
